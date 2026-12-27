@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 import * as v from 'valibot';
 import { PriorityRequestsFileSchema } from '../src/lib/domain/schemas';
 import { SweepConfigSchema } from '../src/lib/domain/sweep';
-import { E2E_DATA_DIR, FIXTURE_KEYS } from './fixtureBuilder';
+import { E2E_DATA_DIR, FIXTURE_KEYS, FIXTURE_SOLO_CONFIG_IDS } from './fixtureBuilder';
 import { trackPageInvariants } from './invariants';
 
 test('Overview (/) summarizes active config across Rules, Sweep, Roles, and Icons', async ({
@@ -153,14 +153,34 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
       rpcs.push(new URL(url).pathname);
     }
   });
+
+  let markTunerInFlight!: () => void;
+  const tunerInFlight = new Promise<void>((resolve) => {
+    markTunerInFlight = resolve;
+  });
+  let releaseTuner!: () => void;
+  const tunerGate = new Promise<void>((resolve) => {
+    releaseTuner = resolve;
+  });
+  await page.route('**/api/rules/tuner', async (route) => {
+    markTunerInFlight();
+    await tunerGate;
+    await route.continue();
+  });
+
   const beforeH = await page.evaluate(() => document.body.scrollHeight);
-  const secondTradeoffLink = page.locator('table tbody tr a').nth(1);
-  await expect(secondTradeoffLink).toBeVisible();
-  await secondTradeoffLink.click();
-  await page.waitForTimeout(80);
+  const moveFirstSwapBtn = page.getByRole('button', { name: 'Set Turn order to move-first' });
+  await expect(moveFirstSwapBtn).toBeVisible();
+  const tunerResponsePromise = page.waitForResponse(
+    (res) => res.url().includes('/api/rules/tuner') && res.status() === 200,
+  );
+  await moveFirstSwapBtn.click();
+  await tunerInFlight;
   const midH = await page.evaluate(() => document.body.scrollHeight);
   const midCurves = await page.locator('#tuner-target-curves').count();
-  await page.waitForTimeout(500);
+  releaseTuner();
+  await tunerResponsePromise;
+  await page.unroute('**/api/rules/tuner');
   const afterCurves = await page.locator('#tuner-target-curves').count();
 
   expect(midCurves).toBe(1);
@@ -173,8 +193,8 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   );
   expect(
     neighborDetailRpcs.length,
-    `Expected <= 1 detail/neighborhood RPC per click, got: ${neighborDetailRpcs.join(', ')}`,
-  ).toBeLessThanOrEqual(1);
+    `Expected exactly 1 detail/neighborhood RPC on uncached selection, got: ${neighborDetailRpcs.join(', ')}`,
+  ).toBe(1);
 
   inv.assertClean();
 });
@@ -386,6 +406,126 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await page.goto('/style');
   await expect(page).toHaveURL(/\/style\/overview$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
+
+  inv.assertClean();
+});
+
+test('Reload persistence works across /rules/solo (?config=), /roles/cards (draft localStorage), /roles/rater (rating persistence), and /style/icons (selection persistence)', async ({
+  page,
+}) => {
+  const inv = trackPageInvariants(page);
+
+  // 1. /rules/solo (?config= selection persists across reload)
+  await page.goto('/rules/solo');
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo (1P)' })).toBeVisible();
+  const secondSoloRow = page.locator('table tbody tr', { hasText: 'e2e-contender' }).first();
+  await expect(secondSoloRow).toBeVisible({ timeout: 15_000 });
+  await secondSoloRow.click();
+  await expect(page).toHaveURL(
+    new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
+  );
+  await expect(secondSoloRow).toHaveClass(/is-selected/);
+
+  await page.reload();
+  await expect(page).toHaveURL(
+    new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
+  );
+  await expect(page.locator('table tbody tr', { hasText: 'e2e-contender' }).first()).toHaveClass(
+    /is-selected/,
+  );
+
+  // 2. /roles/cards (custom draft persists in localStorage across reload)
+  await page.goto('/roles/cards');
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+  const firstTextarea = page.locator('textarea[id^="copy-"]').first();
+  await expect(firstTextarea).toBeVisible({ timeout: 15_000 });
+  const targetTextareaId = await firstTextarea.getAttribute('id');
+  expect(targetTextareaId).toBeTruthy();
+  const customDraft = 'clockwork\ncartographer';
+  await firstTextarea.fill(customDraft);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => localStorage.getItem('lllab-role-explorer-state-v1') ?? ''),
+    )
+    .toContain('clockwork\\ncartographer');
+
+  await page.reload();
+  const reloadedTextarea = page.locator(`#${targetTextareaId!}`);
+  await expect(reloadedTextarea).toHaveValue(customDraft, { timeout: 15_000 });
+
+  // 3. /roles/rater (rating persistence writes to isolated .e2e-data/audience/human-role-ratings.json and survives reload)
+  // Allow this isolated E2E fixture run (port 4184 -> .e2e-data) to exercise POST /api/roles/rater
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'webdriver', {
+      configurable: true,
+      get: () => false,
+    });
+  });
+  await page.goto('/roles/rater');
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Rater' })).toBeVisible();
+  const nameInput = page.locator('#human-rater-name');
+  await expect(nameInput).toBeVisible({ timeout: 15_000 });
+  await nameInput.fill('E2E Rater');
+  await nameInput.press('Enter');
+  await expect(page).toHaveURL(/rater=E2E\+Rater|rater=E2E%20Rater/);
+
+  const ratePostPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/roles/rater') &&
+      res.request().method() === 'POST' &&
+      res.status() === 200,
+  );
+  await page
+    .getByRole('group', { name: 'Rate this role from 1 to 5' })
+    .getByRole('button')
+    .nth(3)
+    .click();
+  await ratePostPromise;
+  await expect(page.getByText(/E2E Rater: 1\//)).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator('#human-rater-name')).toHaveValue('E2E Rater', { timeout: 15_000 });
+  await expect(page.getByText(/E2E Rater: 1\//)).toBeVisible();
+  await expect(page.getByRole('button', { name: /E2E Rater.*\(1\)/ })).toBeVisible();
+  const ratingsDiskPath = path.join(E2E_DATA_DIR, 'audience', 'human-role-ratings.json');
+  expect(existsSync(ratingsDiskPath)).toBe(true);
+  const persistedRatings = v.parse(
+    v.object({
+      ratings: v.array(v.object({ raterName: v.string(), rating1To5: v.number() })),
+    }),
+    JSON.parse(readFileSync(ratingsDiskPath, 'utf8')),
+  );
+  expect(persistedRatings.ratings).toHaveLength(1);
+  expect(persistedRatings.ratings[0]).toMatchObject({ raterName: 'E2E Rater', rating1To5: 4 });
+
+  // 4. /style/icons (power + custom candidate selection persists across reload)
+  await page.goto('/style/icons');
+  await expect(page.getByRole('heading', { level: 1, name: 'Icon Config' })).toBeVisible();
+  const logicCandidatesPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/icons/candidates/logic') && res.status() === 200,
+  );
+  await page.getByRole('button', { name: 'logic', exact: true }).click();
+  await expect(page).toHaveURL(/power=logic/);
+  await logicCandidatesPromise;
+
+  const targetOption = page.locator('button[aria-label^="logic option #2,"]');
+  await expect(targetOption).toBeVisible({ timeout: 15_000 });
+  await targetOption.click();
+  await expect(page).toHaveURL(/set=CUSTOM/);
+  await expect(
+    page.locator('button[aria-label^="logic option #2,"][aria-pressed="true"]'),
+  ).toHaveCount(1);
+
+  await page.reload();
+  await expect(page).toHaveURL(/power=logic/);
+  await expect(page).toHaveURL(/set=CUSTOM/);
+  await expect(page.getByRole('button', { name: 'logic', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(
+    page.locator('button[aria-label^="logic option #2,"][aria-pressed="true"]'),
+  ).toHaveCount(1);
 
   inv.assertClean();
 });

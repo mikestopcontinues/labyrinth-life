@@ -8,14 +8,33 @@ const repoRoot = path.resolve(E2E_APP_DIR, '../..');
 const staticDir = path.join(E2E_APP_DIR, 'dist');
 const labdBin = path.join(repoRoot, 'target', 'release', 'lablife-labd');
 
-if (!existsSync(path.join(staticDir, 'index.html'))) {
-  const buildRes = spawnSync('pnpm', ['--filter', '@lablife/lllab', 'build'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  });
-  if (buildRes.status !== 0) {
-    process.exit(buildRes.status ?? 1);
+function assertSyncStepOk(label: string, res: ReturnType<typeof spawnSync>): void {
+  if (res.error) {
+    console.error(`[e2e] ${label} failed to spawn: ${res.error.message}`);
+    process.exit(1);
   }
+  if (res.signal) {
+    console.error(`[e2e] ${label} terminated by signal ${res.signal}`);
+    process.exit(1);
+  }
+  if (res.status !== 0) {
+    console.error(`[e2e] ${label} exited with status ${String(res.status ?? 1)}`);
+    process.exit(res.status ?? 1);
+  }
+}
+
+if (!existsSync(path.join(staticDir, 'index.html'))) {
+  const localViteBin = path.join(E2E_APP_DIR, 'node_modules', '.bin', 'vite');
+  const buildRes = existsSync(localViteBin)
+    ? spawnSync(localViteBin, ['build'], {
+        cwd: E2E_APP_DIR,
+        stdio: 'inherit',
+      })
+    : spawnSync('pnpm', ['--filter', '@lablife/lllab', 'build'], {
+        cwd: repoRoot,
+        stdio: 'inherit',
+      });
+  assertSyncStepOk('lllab static build', buildRes);
 }
 
 if (!existsSync(labdBin)) {
@@ -23,9 +42,7 @@ if (!existsSync(labdBin)) {
     cwd: repoRoot,
     stdio: 'inherit',
   });
-  if (cargoRes.status !== 0) {
-    process.exit(cargoRes.status ?? 1);
-  }
+  assertSyncStepOk('cargo build lablife-labd', cargoRes);
 }
 
 const child = spawn(

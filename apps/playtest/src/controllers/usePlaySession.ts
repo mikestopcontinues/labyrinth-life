@@ -156,10 +156,12 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   let configReqSeq = 0;
   let activeConfigController: AbortController | null = null;
+  const initialDeckController = new AbortController();
   let disposed = false;
 
   onCleanup(() => {
     disposed = true;
+    initialDeckController.abort();
     if (activeConfigController) {
       activeConfigController.abort();
       activeConfigController = null;
@@ -229,7 +231,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   );
 
   // Persist initial seed in SQLite deck store
-  void fetchOrStoreDeck(initialConfig.seed);
+  void fetchOrStoreDeck(initialConfig.seed, initialDeckController.signal);
 
   // Ensure URL always carries the active seed when navigated directly to /play without ?seed=
   createEffect(
@@ -512,6 +514,11 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     URL.revokeObjectURL(url);
   };
 
+  const persistPausedSpeed = () => {
+    setAiSpeed('paused');
+    setSearch({ speed: 'paused' }, { replace: true });
+  };
+
   const handleUndo = () => {
     hooks.onCancelAi();
     setReplayIndex(null);
@@ -540,7 +547,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     }
 
     if (aiSpeed() !== 'paused') {
-      setAiSpeed('paused');
+      persistPausedSpeed();
     }
     const sliced = sliceHistoryAndActions(h, recordedActions(), h.length - 1);
     if (!sliced) return;
@@ -569,7 +576,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     const actorIdx = getActingPlayerIndex(sliced.targetState);
     const actor = actorIdx >= 0 ? sliced.targetState.players[actorIdx] : null;
     if (actor && actor.control !== 'human' && aiSpeed() !== 'paused') {
-      setAiSpeed('paused');
+      persistPausedSpeed();
     }
   };
 
@@ -615,11 +622,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const toggleHighlightGoals = (checked: boolean) => {
     setHighlightGoalMatches(checked);
     setSearch({ goals: checked ? undefined : false }, { replace: true });
-  };
-
-  const persistPausedSpeed = () => {
-    setAiSpeed('paused');
-    setSearch({ speed: 'paused' }, { replace: true });
   };
 
   return {

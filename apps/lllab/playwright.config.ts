@@ -13,6 +13,6 @@ export default defineConfig({
     cwd: '../..',
     url: 'http://localhost:4184/api/manifest',
     reuseExistingServer: false,
-    timeout: 45_000,
+    timeout: 90_000,
   },
 });

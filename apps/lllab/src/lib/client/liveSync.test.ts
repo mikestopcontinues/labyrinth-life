@@ -8,7 +8,7 @@ vi.mock('@solidjs/router', () => ({
   revalidate: (...args: unknown[]) => revalidateMock(...args),
 }));
 
-import { createLiveSyncController } from './liveSync';
+import { createLiveSyncController, LiveSyncContext, useLiveSync } from './liveSync';
 
 const BASE_SCREENS: ScreenFingerprints = {
   overview: 'o1',
@@ -22,9 +22,9 @@ const BASE_SCREENS: ScreenFingerprints = {
   manifest: 'm1',
 };
 
-function stubBrowser(pathname: string) {
+function stubBrowser(pathname: string, hidden = false) {
   vi.stubGlobal('window', { location: { pathname } });
-  vi.stubGlobal('document', { hidden: false });
+  vi.stubGlobal('document', { hidden });
 }
 
 describe('createLiveSyncController', () => {
@@ -38,7 +38,7 @@ describe('createLiveSyncController', () => {
     vi.unstubAllGlobals();
   });
 
-  it('isolates state per instance (no cross-request module-scope leaks)', () => {
+  it('isolates state per instance and ignores subsequent seed calls once populated', () => {
     const { a, b, dispose } = createRoot((d) => ({
       a: createLiveSyncController(),
       b: createLiveSyncController(),
@@ -46,12 +46,16 @@ describe('createLiveSyncController', () => {
     }));
     try {
       a.seed('fp-a', '2026-12-23T01:00:00Z', BASE_SCREENS);
+      flush();
+      a.seed('fp-a-ignored', '2026-12-23T03:00:00Z', BASE_SCREENS);
       b.seed('fp-b', '2026-12-23T02:00:00Z', BASE_SCREENS);
       flush();
 
       expect(a.fingerprint).toBe('fp-a');
+      expect(a.updatedAt).toBe('2026-12-23T01:00:00Z');
       expect(b.fingerprint).toBe('fp-b');
-      expect(a.updatedAt).not.toBe(b.updatedAt);
+      expect(b.updatedAt).not.toBe(a.updatedAt);
+      expect(a.lastChecked).toBeNull();
     } finally {
       dispose();
     }
@@ -81,11 +85,20 @@ describe('createLiveSyncController', () => {
       ctrl.seed('fp-1', '2026-12-23T01:00:00Z', BASE_SCREENS);
       flush();
 
+      // No stale keys yet -> onNavigate is a no-op
+      ctrl.onNavigate('/roles/cards');
+      expect(revalidateMock).not.toHaveBeenCalled();
+
       await ctrl.check(false);
       flush();
       expect(ctrl.status).toBe('updated');
+      expect(ctrl.lastChecked).not.toBeNull();
       expect(revalidateMock).toHaveBeenCalledTimes(1);
       expect(revalidateMock).toHaveBeenCalledWith(['lllab:rules']);
+
+      // Navigating to an unaffected route does not trigger revalidation
+      ctrl.onNavigate('/style/icons');
+      expect(revalidateMock).toHaveBeenCalledTimes(1);
 
       ctrl.onNavigate('/roles/cards');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
@@ -103,11 +116,49 @@ describe('createLiveSyncController', () => {
     }
   });
 
-  it('marks offline on fetch failure and recovers to synced on next healthy check', async () => {
+  it('forceReload revalidates current route plus manifest and clears pending flash on stop', async () => {
+    stubBrowser('/rules');
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        fingerprint: 'fp-force',
+        updatedAt: '2026-12-23T01:10:00Z',
+        screens: BASE_SCREENS,
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { ctrl, dispose } = createRoot((d) => ({
+      ctrl: createLiveSyncController(),
+      dispose: d,
+    }));
+    try {
+      await ctrl.check(true);
+      flush();
+      expect(ctrl.status).toBe('updated');
+      expect(revalidateMock).toHaveBeenCalledWith(['lllab:rules', 'lllab:manifest']);
+
+      // Second forceReload resets flash timer, and stop() clears pending timer cleanly
+      await ctrl.check(true);
+      ctrl.stop();
+      vi.advanceTimersByTime(3000);
+      flush();
+      expect(ctrl.status).toBe('updated');
+    } finally {
+      dispose();
+    }
+  });
+
+  it('marks offline on network error, non-OK HTTP status, or invalid schema and recovers cleanly', async () => {
     stubBrowser('/rules');
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ invalid: true }),
+      })
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -132,10 +183,76 @@ describe('createLiveSyncController', () => {
 
       await ctrl.check(false);
       flush();
+      expect(ctrl.status).toBe('offline');
+
+      await ctrl.check(false);
+      flush();
+      expect(ctrl.status).toBe('offline');
+
+      await ctrl.check(false);
+      flush();
       expect(ctrl.status).toBe('synced');
       ctrl.stop();
     } finally {
       dispose();
     }
+  });
+
+  it('polls on start(), skips when document.hidden is true, ignores duplicate start(), and stops cleanly', async () => {
+    const doc = { hidden: false };
+    vi.stubGlobal('window', { location: { pathname: '/' } });
+    vi.stubGlobal('document', doc);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        fingerprint: 'fp-1',
+        updatedAt: '2026-12-23T01:00:00Z',
+        screens: BASE_SCREENS,
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { ctrl, dispose } = createRoot((d) => ({
+      ctrl: createLiveSyncController(),
+      dispose: d,
+    }));
+    try {
+      ctrl.seed('fp-1', '2026-12-23T01:00:00Z', BASE_SCREENS);
+      ctrl.start(1000);
+      ctrl.start(1000); // duplicate start is ignored
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Hidden tab skips polling
+      doc.hidden = true;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Visible again resumes polling
+      doc.hidden = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Stopping halts further polls
+      ctrl.stop();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('throws from useLiveSync outside LiveSyncContext provider', () => {
+    expect(LiveSyncContext.defaultValue).toBeNull();
+    expect(() =>
+      createRoot((d) => {
+        try {
+          useLiveSync();
+        } finally {
+          d();
+        }
+      }),
+    ).toThrow('useLiveSync must be called inside LiveSyncContext provider');
   });
 });

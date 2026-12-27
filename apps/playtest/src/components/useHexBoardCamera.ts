@@ -52,6 +52,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   } | null = null;
   let movedDistance = 0;
   let windowPointerListenersAttached = false;
+  let disposed = false;
   let moveRafId: number | null = null;
   let pendingCameraUpdate: {
     readonly pan: { readonly x: number; readonly y: number };
@@ -198,7 +199,10 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
       const finishedSetupPlace =
         lastPhaseKind === 'setup-place' && phaseKind !== 'setup-place' && pm === null;
       if (switchedMode || enteredFirstCard || finishedSetupPlace) {
-        queueMicrotask(() => fitBoard(pm !== null ? 1.0 : 1.18));
+        queueMicrotask(() => {
+          if (disposed || pointers.size > 0) return;
+          fitBoard(pm !== null ? 1.0 : 1.18);
+        });
       }
       lastCardCount = count;
       lastPhaseKind = phaseKind;
@@ -285,6 +289,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   };
 
   onCleanup(() => {
+    disposed = true;
     cancelPendingCameraRaf();
     detachWindowPointerListeners();
     releaseAllCapturedPointers();

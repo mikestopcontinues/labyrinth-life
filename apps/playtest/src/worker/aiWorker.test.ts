@@ -9,7 +9,7 @@ import {
   RULESET_PRESETS,
   runSimulation,
 } from '@lablife/engine';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAiWorkerClient, isAbortError, type WorkerLike } from './aiWorkerClient';
 import { createAiWorkerHandler } from './handler';
 import {
@@ -18,6 +18,7 @@ import {
   type AiWorkerResponse,
   type BalanceProgress,
 } from './protocol';
+import { createEngineReadiness } from './readiness';
 
 beforeAll(async () => {
   await initEngine();
@@ -249,5 +250,52 @@ describe('playtest AI worker', () => {
       rngSeed: 'late-2',
     });
     expect(responses[1]?.type).toBe('ai-action-result');
+  });
+
+  it('clears cached weightsReadyPromise on transient weight-fetch failure so next attempt succeeds', async () => {
+    let loaded = false;
+    let weightAttempts = 0;
+    const initWasm = vi.fn(async () => {});
+    const initAlphaZeroWeights = vi.fn(async () => {
+      weightAttempts += 1;
+      if (weightAttempts === 1) {
+        // Simulates initEngine swallowing an HTTP 503/offline failure and resolving with !hasAlphaZeroWeights()
+        loaded = false;
+        return;
+      }
+      if (weightAttempts === 2) {
+        throw new Error('transient network timeout');
+      }
+      loaded = true;
+    });
+
+    const ensureEngineReady = createEngineReadiness({
+      initWasm,
+      initAlphaZeroWeights,
+      hasAlphaZeroWeights: () => loaded,
+    });
+
+    // Heuristic-only readiness must initialize WASM once without touching AlphaZero weights
+    await ensureEngineReady(false);
+    expect(initWasm).toHaveBeenCalledTimes(1);
+    expect(initAlphaZeroWeights).toHaveBeenCalledTimes(0);
+
+    // Attempt 1: resolves with !hasAlphaZeroWeights() -> cache must be cleared, NOT poisoned
+    await ensureEngineReady(true);
+    expect(loaded).toBe(false);
+    expect(initAlphaZeroWeights).toHaveBeenCalledTimes(1);
+
+    // Attempt 2: rejects -> error propagates and cache is cleared
+    await expect(ensureEngineReady(true)).rejects.toThrow('transient network timeout');
+    expect(initAlphaZeroWeights).toHaveBeenCalledTimes(2);
+
+    // Attempt 3: succeeds -> weights loaded and cached across subsequent calls
+    await ensureEngineReady(true);
+    expect(loaded).toBe(true);
+    expect(initAlphaZeroWeights).toHaveBeenCalledTimes(3);
+
+    await ensureEngineReady(true);
+    expect(initAlphaZeroWeights).toHaveBeenCalledTimes(3);
+    expect(initWasm).toHaveBeenCalledTimes(1);
   });
 });
