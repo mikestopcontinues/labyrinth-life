@@ -12,10 +12,15 @@ pub mod store;
 pub mod wasm;
 
 pub use error::{WorkerError, WorkerResult};
-pub use room::{GameRoomState, RoomEvent, RoomSeat, RoomSnapshot, validate_room_id};
+pub use room::{
+    RoomActionRecord, RoomEvent, RoomMeta, RoomMutation, RoomSeat, RoomSnapshot, validate_room_id,
+};
 pub use router::{
-    MAX_REPLAY_BYTES, ModelManifestEntry, WorkerRequest, WorkerResponse, canonical_model_manifest,
-    handle_request, list_canonical_models, resolve_canonical_model, validate_replay_payload,
+    IMMUTABLE_CACHE_CONTROL, IfNoneMatch, MAX_REPLAY_BYTES, ModelManifestEntry, WorkerRequest,
+    WorkerResponse, canonical_model_manifest, canonical_spec_hash, canonical_spec_hash_for_seed,
+    deck_etag, evaluate_if_none_match, handle_request, list_canonical_models,
+    list_canonical_models_json, replay_etag, resolve_canonical_model, resolve_canonical_model_json,
+    validate_replay_payload,
 };
 pub use store::{
     DeckStore, InMemoryStore, ModelAsset, ModelStore, ReplayStore, StoredDeckSummary,

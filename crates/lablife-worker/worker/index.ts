@@ -6,30 +6,37 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import {
-  apply_room_event_json,
+  apply_room_meta_event_json,
   compute_canonical_spec_hash,
-  create_room_state_json,
-  generate_canonical_deck_json,
+  compute_deck_etag,
+  create_room_meta_json,
+  generate_canonical_deck,
   initSync,
   list_models_json,
   resolve_model_entry_json,
-  snapshot_room_state_json,
-  validate_replay_json,
+  validate_replay,
   validate_room_id_wasm,
   worker_max_replay_bytes,
   worker_ruleset_schema_version,
 } from '../pkg/lablife_worker.js';
 import wasmModule from '../pkg/lablife_worker_bg.wasm';
+import {
+  IMMUTABLE_CACHE_CONTROL,
+  checkIfNoneMatch,
+  decodeSegment,
+  jsonResponse,
+  methodNotAllowed,
+  notModifiedResponse,
+  parseWasmError,
+  rawJsonResponse,
+  readBoundedText,
+  replayEtag,
+} from './http.js';
 
 // Instantiate precompiled WebAssembly.Module once at isolate startup (zero per-request cost).
 initSync({ module: wasmModule });
 
 const MAX_ROOM_BODY_BYTES = 16 * 1024;
-
-interface StructuredError {
-  readonly status: number;
-  readonly error: string;
-}
 
 export interface RoomSeat {
   seatIndex: number;
@@ -52,6 +59,43 @@ export interface RoomRpcResult {
   error?: string;
 }
 
+export interface RoomEventsRpcResult {
+  ok: boolean;
+  status: number;
+  bodyJson?: string;
+  error?: string;
+}
+
+type RoomMetaRow = {
+  room_id: string;
+  seed: string;
+  max_players: number;
+  seats_json: string;
+  action_seq: number;
+};
+
+type RoomActionRow = {
+  seq: number;
+  seat_index: number;
+  action_json: string;
+};
+
+type RoomMutation =
+  | {
+      readonly kind: 'seats-updated';
+      readonly seatsJson: string;
+      readonly snapshot: RoomSnapshot;
+    }
+  | {
+      readonly kind: 'action-appended';
+      readonly action: {
+        readonly seq: number;
+        readonly seatIndex: number;
+        readonly actionJson: string;
+      };
+      readonly snapshot: RoomSnapshot;
+    };
+
 interface DeckRow {
   readonly seed: string;
   readonly spec_hash: string;
@@ -69,28 +113,8 @@ interface ReplayRow {
   readonly created_at: string;
 }
 
-interface GeneratedDeckPayload {
-  readonly seed: string;
-  readonly specHash: string;
-  readonly powers: readonly string[];
-  readonly config: {
-    readonly maxDelta: number;
-    readonly maxTries: number;
-    readonly spanValue: number;
-    readonly exitValue: number;
-  };
-  readonly cards: readonly unknown[];
-  readonly powerValueDelta: number;
-  readonly source: string;
-}
-
-interface ValidatedReplayMeta {
+interface ReplayIdRow {
   readonly id: string;
-  readonly seed: string;
-  readonly rulesetSchemaVersion: number;
-  readonly playerCount: number;
-  readonly actionCount: number;
-  readonly canonicalJson: string;
 }
 
 interface ResolvedModelEntry {
@@ -101,127 +125,37 @@ interface ResolvedModelEntry {
   readonly status: string;
 }
 
-interface RoomMutationEnvelope {
-  readonly stateJson: string;
-  readonly snapshot: RoomSnapshot;
-}
-
-function jsonResponse(
-  payload: unknown,
-  status = 200,
-  extraHeaders: Record<string, string> = {},
-): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      ...extraHeaders,
-    },
-  });
-}
-
-function methodNotAllowed(allow: string): Response {
-  return jsonResponse({ error: `Method not allowed; expected ${allow}` }, 405, { Allow: allow });
-}
-
-function parseWasmError(err: unknown): StructuredError {
-  const raw = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      'status' in parsed &&
-      'error' in parsed &&
-      typeof parsed.status === 'number' &&
-      typeof parsed.error === 'string'
-    ) {
-      return { status: parsed.status, error: parsed.error };
-    }
-  } catch {
-    // Non-JSON exception message from runtime or bindings
-  }
-  return { status: 500, error: raw };
-}
-
-/**
- * Streams a request body up to `maxBytes` without buffering unbounded payloads into Worker memory.
- * Returns `null` when the payload exceeds `maxBytes`.
- */
-async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
-  const contentLength = request.headers.get('content-length');
-  if (contentLength !== null) {
-    const declared = Number(contentLength);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      return null;
-    }
-  }
-  if (!request.body) {
-    return '';
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
-}
-
-function decodeSegment(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
-
 export class GameRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS room_state (
+        CREATE TABLE IF NOT EXISTS room_meta (
           id INTEGER PRIMARY KEY CHECK (id = 1),
-          state_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+          room_id TEXT NOT NULL,
+          seed TEXT NOT NULL,
+          max_players INTEGER NOT NULL,
+          seats_json TEXT NOT NULL,
+          action_seq INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_actions (
+          seq INTEGER PRIMARY KEY,
+          seat_index INTEGER NOT NULL,
+          action_json TEXT NOT NULL
         )
       `);
     });
   }
 
-  private loadStateJson(): string | null {
+  private loadMeta(): RoomMetaRow | null {
     const rows = this.ctx.storage.sql
-      .exec<{ state_json: string }>('SELECT state_json FROM room_state WHERE id = 1')
+      .exec<RoomMetaRow>(
+        'SELECT room_id, seed, max_players, seats_json, action_seq FROM room_meta WHERE id = 1',
+      )
       .toArray();
-    return rows[0]?.state_json ?? null;
-  }
-
-  private saveStateJson(stateJson: string): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO room_state (id, state_json, updated_at)
-       VALUES (1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
-      stateJson,
-      new Date().toISOString(),
-    );
+    return rows[0] ?? null;
   }
 
   private broadcastSnapshot(snapshot: RoomSnapshot): void {
@@ -240,16 +174,23 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   initRoom(roomId: string, seed: string, maxPlayers: number): RoomRpcResult {
-    if (this.loadStateJson() !== null) {
+    if (this.loadMeta() !== null) {
       return { ok: false, status: 409, error: `Room '${roomId}' is already initialized` };
     }
     try {
-      const result = JSON.parse(
-        create_room_state_json(roomId, seed, maxPlayers),
-      ) as RoomMutationEnvelope;
-      this.saveStateJson(result.stateJson);
-      this.broadcastSnapshot(result.snapshot);
-      return { ok: true, status: 201, snapshot: result.snapshot };
+      const snapshot = JSON.parse(
+        create_room_meta_json(roomId, seed, maxPlayers),
+      ) as RoomSnapshot;
+      this.ctx.storage.sql.exec(
+        'INSERT INTO room_meta (id, room_id, seed, max_players, seats_json, action_seq) VALUES (1, ?, ?, ?, ?, ?)',
+        snapshot.roomId,
+        snapshot.seed,
+        snapshot.maxPlayers,
+        '[]',
+        0,
+      );
+      this.broadcastSnapshot(snapshot);
+      return { ok: true, status: 201, snapshot };
     } catch (err) {
       const parsed = parseWasmError(err);
       return { ok: false, status: parsed.status, error: parsed.error };
@@ -257,12 +198,18 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   getSnapshot(): RoomRpcResult {
-    const stateJson = this.loadStateJson();
-    if (stateJson === null) {
+    const meta = this.loadMeta();
+    if (meta === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
     }
     try {
-      const snapshot = JSON.parse(snapshot_room_state_json(stateJson)) as RoomSnapshot;
+      const snapshot: RoomSnapshot = {
+        roomId: meta.room_id,
+        seed: meta.seed,
+        maxPlayers: meta.max_players,
+        seats: JSON.parse(meta.seats_json) as RoomSeat[],
+        actionSeq: meta.action_seq,
+      };
       return { ok: true, status: 200, snapshot };
     } catch (err) {
       const parsed = parseWasmError(err);
@@ -271,22 +218,71 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   applyEvent(eventJson: string): RoomRpcResult {
-    const stateJson = this.loadStateJson();
-    if (stateJson === null) {
+    const meta = this.loadMeta();
+    if (meta === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
     }
     try {
-      const result = JSON.parse(
-        apply_room_event_json(stateJson, eventJson),
-      ) as RoomMutationEnvelope;
-      // Persist to SQLite FIRST before broadcasting to connected clients.
-      this.saveStateJson(result.stateJson);
-      this.broadcastSnapshot(result.snapshot);
-      return { ok: true, status: 200, snapshot: result.snapshot };
+      const mutation = JSON.parse(
+        apply_room_meta_event_json(
+          meta.room_id,
+          meta.seed,
+          meta.max_players,
+          meta.seats_json,
+          BigInt(meta.action_seq),
+          eventJson,
+        ),
+      ) as RoomMutation;
+
+      // Persist atomically to SQLite FIRST before broadcasting to connected clients.
+      this.ctx.storage.transactionSync(() => {
+        if (mutation.kind === 'seats-updated') {
+          this.ctx.storage.sql.exec(
+            'UPDATE room_meta SET seats_json = ? WHERE id = 1',
+            mutation.seatsJson,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            'INSERT INTO room_actions (seq, seat_index, action_json) VALUES (?, ?, ?)',
+            mutation.action.seq,
+            mutation.action.seatIndex,
+            mutation.action.actionJson,
+          );
+          this.ctx.storage.sql.exec(
+            'UPDATE room_meta SET action_seq = ? WHERE id = 1',
+            mutation.action.seq,
+          );
+        }
+      });
+
+      this.broadcastSnapshot(mutation.snapshot);
+      return { ok: true, status: 200, snapshot: mutation.snapshot };
     } catch (err) {
       const parsed = parseWasmError(err);
       return { ok: false, status: parsed.status, error: parsed.error };
     }
+  }
+
+  listEvents(afterSeq = 0): RoomEventsRpcResult {
+    const meta = this.loadMeta();
+    if (meta === null) {
+      return { ok: false, status: 404, error: 'Room not initialized' };
+    }
+    const rows = this.ctx.storage.sql
+      .exec<RoomActionRow>(
+        'SELECT seq, seat_index, action_json FROM room_actions WHERE seq > ? ORDER BY seq ASC',
+        afterSeq,
+      )
+      .toArray();
+    const parts = rows.map(
+      (row) =>
+        `{"seq":${String(row.seq)},"seatIndex":${String(row.seat_index)},"action":${row.action_json}}`,
+    );
+    const bodyJson =
+      `{"roomId":${JSON.stringify(meta.room_id)},` +
+      `"actionSeq":${String(meta.action_seq)},` +
+      `"actions":[${parts.join(',')}]}`;
+    return { ok: true, status: 200, bodyJson };
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -334,6 +330,7 @@ export class GameRoom extends DurableObject<Env> {
 
 async function handleRoomRoute(
   request: Request,
+  url: URL,
   env: Env,
   subpath: string,
 ): Promise<Response> {
@@ -393,17 +390,31 @@ async function handleRoomRoute(
   }
 
   if (action === 'events') {
-    if (request.method !== 'POST') {
-      return methodNotAllowed('POST');
+    if (request.method === 'GET') {
+      const afterSeqRaw = url.searchParams.get('afterSeq');
+      let afterSeq = 0;
+      if (afterSeqRaw !== null) {
+        afterSeq = Number(afterSeqRaw);
+        if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+          return jsonResponse({ error: 'afterSeq must be a non-negative integer' }, 400);
+        }
+      }
+      const listed = await stub.listEvents(afterSeq);
+      return listed.ok && listed.bodyJson !== undefined
+        ? rawJsonResponse(listed.bodyJson, listed.status)
+        : jsonResponse({ error: listed.error }, listed.status);
     }
-    const rawBody = await readBoundedText(request, MAX_ROOM_BODY_BYTES);
-    if (rawBody === null) {
-      return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413);
+    if (request.method === 'POST') {
+      const rawBody = await readBoundedText(request, MAX_ROOM_BODY_BYTES);
+      if (rawBody === null) {
+        return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413);
+      }
+      const applied = await stub.applyEvent(rawBody);
+      return applied.ok
+        ? jsonResponse(applied.snapshot, applied.status)
+        : jsonResponse({ error: applied.error }, applied.status);
     }
-    const applied = await stub.applyEvent(rawBody);
-    return applied.ok
-      ? jsonResponse(applied.snapshot, applied.status)
-      : jsonResponse({ error: applied.error }, applied.status);
+    return methodNotAllowed('GET, POST');
   }
 
   if (action === 'ws') {
@@ -451,6 +462,12 @@ export default {
         }
         const seed = decoded.trim();
         const specHash = compute_canonical_spec_hash(seed);
+        const etag = compute_deck_etag(seed);
+        const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
+        if (inm === 'match' || inm === 'wildcard') {
+          return notModifiedResponse(etag);
+        }
+
         const existing = await env.DB.prepare(
           'SELECT seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1',
         )
@@ -458,47 +475,55 @@ export default {
           .first<DeckRow>();
 
         if (existing) {
-          return jsonResponse({
-            seed: existing.seed,
-            specHash: existing.spec_hash,
-            powers: JSON.parse(existing.powers_json) as readonly string[],
-            config: {
-              maxDelta: existing.max_delta,
-              maxTries: 10,
-              spanValue: existing.span_value,
-              exitValue: existing.exit_value,
-            },
-            cards: JSON.parse(existing.cards_json) as readonly unknown[],
-            powerValueDelta: existing.power_value_delta,
-            source: 'store',
+          const body =
+            `{"seed":${JSON.stringify(existing.seed)},` +
+            `"specHash":${JSON.stringify(existing.spec_hash)},` +
+            `"powers":${existing.powers_json},` +
+            `"config":{"maxDelta":${JSON.stringify(existing.max_delta)},"maxTries":10,"spanValue":${JSON.stringify(existing.span_value)},"exitValue":${JSON.stringify(existing.exit_value)}},` +
+            `"cards":${existing.cards_json},` +
+            `"powerValueDelta":${JSON.stringify(existing.power_value_delta)},` +
+            `"source":"store"}`;
+          return rawJsonResponse(body, 200, {
+            ETag: etag,
+            'Cache-Control': IMMUTABLE_CACHE_CONTROL,
           });
         }
 
-        const generated = JSON.parse(generate_canonical_deck_json(seed)) as GeneratedDeckPayload;
-        await env.DB.prepare(
-          'INSERT OR IGNORE INTO engine_deck (seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-          .bind(
-            generated.seed,
-            generated.specHash,
-            JSON.stringify(generated.powers),
-            generated.config.maxDelta,
-            generated.config.spanValue,
-            generated.config.exitValue,
-            generated.powerValueDelta,
-            JSON.stringify(generated.cards),
-            new Date().toISOString(),
+        const generated = generate_canonical_deck(seed);
+        let responseJson: string;
+        try {
+          const generatedSeed = generated.seed;
+          const generatedSpecHash = generated.specHash;
+          const powersJson = generated.takePowersJson();
+          const cardsJson = generated.takeCardsJson();
+          responseJson = generated.takeResponseJson();
+          await env.DB.prepare(
+            'INSERT OR IGNORE INTO engine_deck (seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           )
-          .run();
-        return jsonResponse(generated);
+            .bind(
+              generatedSeed,
+              generatedSpecHash,
+              powersJson,
+              generated.maxDelta,
+              generated.spanValue,
+              generated.exitValue,
+              generated.powerValueDelta,
+              cardsJson,
+              new Date().toISOString(),
+            )
+            .run();
+        } finally {
+          generated.free();
+        }
+        return rawJsonResponse(responseJson, 200, {
+          ETag: etag,
+          'Cache-Control': IMMUTABLE_CACHE_CONTROL,
+        });
       }
 
       if (path === '/api/models') {
         if (request.method !== 'GET') return methodNotAllowed('GET');
-        return new Response(list_models_json(), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        });
+        return rawJsonResponse(list_models_json(), 200);
       }
 
       if (path.startsWith('/api/models/')) {
@@ -508,15 +533,27 @@ export default {
           return jsonResponse({ error: 'Malformed model id encoding' }, 400);
         }
         const entry = JSON.parse(resolve_model_entry_json(modelId)) as ResolvedModelEntry;
+        const etag = `"${entry.sha256}"`;
+        const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
+        if (inm === 'match') {
+          return notModifiedResponse(etag, { 'X-Model-Sha256': entry.sha256 });
+        }
+        if (inm === 'wildcard') {
+          const head = await env.MODELS_BUCKET.head(entry.r2Key);
+          if (!head) {
+            return jsonResponse({ error: `Model weights missing in R2 for '${entry.id}'` }, 404);
+          }
+          return notModifiedResponse(etag, { 'X-Model-Sha256': entry.sha256 });
+        }
         const obj = await env.MODELS_BUCKET.get(entry.r2Key);
         if (!obj) {
           return jsonResponse({ error: `Model weights missing in R2 for '${entry.id}'` }, 404);
         }
         const headers = new Headers();
         obj.writeHttpMetadata(headers);
-        headers.set('etag', `"${entry.sha256}"`);
+        headers.set('ETag', etag);
         headers.set('X-Model-Sha256', entry.sha256);
-        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
         if (!headers.has('Content-Type')) {
           headers.set('Content-Type', 'application/octet-stream');
         }
@@ -530,28 +567,34 @@ export default {
         if (rawText === null) {
           return jsonResponse({ error: `Replay exceeds maximum size of ${maxBytes} bytes` }, 413);
         }
-        const meta = JSON.parse(validate_replay_json(rawText)) as ValidatedReplayMeta;
-        await env.DB.prepare(
-          'INSERT OR REPLACE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        )
-          .bind(
-            meta.id,
-            meta.seed,
-            meta.rulesetSchemaVersion,
-            meta.playerCount,
-            meta.actionCount,
-            meta.canonicalJson,
-            new Date().toISOString(),
+        const validated = validate_replay(rawText);
+        let id: string;
+        let rulesetSchemaVersion: number;
+        let actionCount: number;
+        try {
+          id = validated.id;
+          const seed = validated.seed;
+          rulesetSchemaVersion = validated.rulesetSchemaVersion;
+          const playerCount = validated.playerCount;
+          actionCount = validated.actionCount;
+          const canonicalJson = validated.takeCanonicalJson();
+          await env.DB.prepare(
+            'INSERT OR REPLACE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
           )
-          .run();
-        return jsonResponse(
-          {
-            id: meta.id,
-            rulesetSchemaVersion: meta.rulesetSchemaVersion,
-            actionCount: meta.actionCount,
-          },
-          201,
-        );
+            .bind(
+              id,
+              seed,
+              rulesetSchemaVersion,
+              playerCount,
+              actionCount,
+              canonicalJson,
+              new Date().toISOString(),
+            )
+            .run();
+        } finally {
+          validated.free();
+        }
+        return jsonResponse({ id, rulesetSchemaVersion, actionCount }, 201);
       }
 
       if (path.startsWith('/api/replays/')) {
@@ -560,6 +603,18 @@ export default {
         if (replayId === null || !replayId || replayId.includes('/') || replayId.includes('..')) {
           return jsonResponse({ error: 'Invalid replay id' }, 400);
         }
+        const candidateEtag = replayEtag(replayId);
+        const inm = checkIfNoneMatch(request.headers.get('if-none-match'), candidateEtag);
+        if (inm === 'match' || inm === 'wildcard') {
+          const found = await env.DB.prepare('SELECT id FROM game_replay WHERE id = ? LIMIT 1')
+            .bind(replayId)
+            .first<ReplayIdRow>();
+          if (!found) {
+            return jsonResponse({ error: `Replay not found: ${replayId}` }, 404);
+          }
+          return notModifiedResponse(replayEtag(found.id));
+        }
+
         const row = await env.DB.prepare(
           'SELECT id, replay_json, created_at FROM game_replay WHERE id = ? LIMIT 1',
         )
@@ -568,15 +623,18 @@ export default {
         if (!row) {
           return jsonResponse({ error: `Replay not found: ${replayId}` }, 404);
         }
-        return jsonResponse({
-          id: row.id,
-          createdAt: row.created_at,
-          replay: JSON.parse(row.replay_json) as unknown,
+        const body =
+          `{"id":${JSON.stringify(row.id)},` +
+          `"createdAt":${JSON.stringify(row.created_at)},` +
+          `"replay":${row.replay_json}}`;
+        return rawJsonResponse(body, 200, {
+          ETag: replayEtag(row.id),
+          'Cache-Control': IMMUTABLE_CACHE_CONTROL,
         });
       }
 
       if (path.startsWith('/api/rooms/')) {
-        return await handleRoomRoute(request, env, path.slice('/api/rooms/'.length));
+        return await handleRoomRoute(request, url, env, path.slice('/api/rooms/'.length));
       }
 
       return jsonResponse({ error: `Route not found: ${path}` }, 404);

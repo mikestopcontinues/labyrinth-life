@@ -1,37 +1,266 @@
 /* @ts-self-types="./lablife_worker.d.ts" */
 
 /**
- * @param {string} state_json
+ * Zero-double-encoding output for generated decks: `powers_json` and `cards_json` are serialized
+ * once in Rust and spliced directly into `response_json` so JS never parses/re-stringifies cards.
+ */
+export class GeneratedDeckOutput {
+    static __wrap(ptr) {
+        const obj = Object.create(GeneratedDeckOutput.prototype);
+        obj.__wbg_ptr = ptr;
+        GeneratedDeckOutputFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GeneratedDeckOutputFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_generateddeckoutput_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get exitValue() {
+        const ret = wasm.generateddeckoutput_exitValue(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get maxDelta() {
+        const ret = wasm.generateddeckoutput_maxDelta(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get powerValueDelta() {
+        const ret = wasm.generateddeckoutput_powerValueDelta(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    get seed() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.generateddeckoutput_seed(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get spanValue() {
+        const ret = wasm.generateddeckoutput_spanValue(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    get specHash() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.generateddeckoutput_specHash(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    takeCardsJson() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.generateddeckoutput_takeCardsJson(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    takePowersJson() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.generateddeckoutput_takePowersJson(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    takeResponseJson() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.generateddeckoutput_takeResponseJson(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) GeneratedDeckOutput.prototype[Symbol.dispose] = GeneratedDeckOutput.prototype.free;
+
+/**
+ * Zero-double-encoding output for validated replays: returns `canonical_json` directly without
+ * wrapping and escaping it inside an outer JSON envelope.
+ */
+export class ValidatedReplayOutput {
+    static __wrap(ptr) {
+        const obj = Object.create(ValidatedReplayOutput.prototype);
+        obj.__wbg_ptr = ptr;
+        ValidatedReplayOutputFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ValidatedReplayOutputFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_validatedreplayoutput_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get actionCount() {
+        const ret = wasm.validatedreplayoutput_actionCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    get id() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.validatedreplayoutput_id(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get playerCount() {
+        const ret = wasm.validatedreplayoutput_playerCount(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get rulesetSchemaVersion() {
+        const ret = wasm.validatedreplayoutput_rulesetSchemaVersion(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    get seed() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.validatedreplayoutput_seed(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    takeCanonicalJson() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.validatedreplayoutput_takeCanonicalJson(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) ValidatedReplayOutput.prototype[Symbol.dispose] = ValidatedReplayOutput.prototype.free;
+
+/**
+ * @param {string} room_id
+ * @param {string} seed
+ * @param {number} max_players
+ * @param {string} seats_json
+ * @param {bigint} action_seq
  * @param {string} event_json
  * @returns {string}
  */
-export function apply_room_event_json(state_json, event_json) {
-    let deferred4_0;
-    let deferred4_1;
+export function apply_room_meta_event_json(room_id, seed, max_players, seats_json, action_seq, event_json) {
+    let deferred8_0;
+    let deferred8_1;
     try {
-        let ptr0, len0, ptr1, len1;
+        const val5 = +max_players;
+        const val6 = BigInt.asIntN(64, action_seq);
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
         try {
-            ptr0 = passStringToWasm0(state_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr0 = passStringToWasm0(room_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr1 = passStringToWasm0(seed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(seats_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len3 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.apply_room_event_json(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
+        const ret = wasm.apply_room_meta_event_json(ptr0, len0, ptr1, len1, val5, ptr2, len2, val6, ptr3, len3);
+        var ptr7 = ret[0];
+        var len7 = ret[1];
         if (ret[3]) {
-            ptr3 = 0; len3 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
     }
 }
 
@@ -61,12 +290,37 @@ export function compute_canonical_spec_hash(seed_raw) {
 }
 
 /**
+ * @param {string} seed_raw
+ * @returns {string}
+ */
+export function compute_deck_etag(seed_raw) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(seed_raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.compute_deck_etag(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} room_id
  * @param {string} seed_raw
  * @param {number} max_players
  * @returns {string}
  */
-export function create_room_state_json(room_id, seed_raw, max_players) {
+export function create_room_meta_json(room_id, seed_raw, max_players) {
     let deferred5_0;
     let deferred5_1;
     try {
@@ -82,7 +336,7 @@ export function create_room_state_json(room_id, seed_raw, max_players) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.create_room_state_json(ptr0, len0, ptr1, len1, val3);
+        const ret = wasm.create_room_meta_json(ptr0, len0, ptr1, len1, val3);
         var ptr4 = ret[0];
         var len4 = ret[1];
         if (ret[3]) {
@@ -99,27 +353,16 @@ export function create_room_state_json(room_id, seed_raw, max_players) {
 
 /**
  * @param {string} seed_raw
- * @returns {string}
+ * @returns {GeneratedDeckOutput}
  */
-export function generate_canonical_deck_json(seed_raw) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(seed_raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.generate_canonical_deck_json(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+export function generate_canonical_deck(seed_raw) {
+    const ptr0 = passStringToWasm0(seed_raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.generate_canonical_deck(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
+    return GeneratedDeckOutput.__wrap(ret[0]);
 }
 
 /**
@@ -170,53 +413,17 @@ export function resolve_model_entry_json(model_id) {
 }
 
 /**
- * @param {string} state_json
- * @returns {string}
- */
-export function snapshot_room_state_json(state_json) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(state_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.snapshot_room_state_json(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
  * @param {string} raw_json
- * @returns {string}
+ * @returns {ValidatedReplayOutput}
  */
-export function validate_replay_json(raw_json) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.validate_replay_json(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+export function validate_replay(raw_json) {
+    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.validate_replay(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
+    return ValidatedReplayOutput.__wrap(ret[0]);
 }
 
 /**
@@ -262,6 +469,9 @@ export function worker_ruleset_schema_version() {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
+            throw new Error(getStringFromWasm0(arg0, arg1));
+        },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
@@ -281,6 +491,13 @@ function __wbg_get_imports() {
         "./lablife_worker_bg.js": import0,
     };
 }
+
+const GeneratedDeckOutputFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_generateddeckoutput_free(ptr, 1));
+const ValidatedReplayOutputFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_validatedreplayoutput_free(ptr, 1));
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
