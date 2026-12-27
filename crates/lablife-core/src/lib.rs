@@ -12,13 +12,12 @@
 //! - First-class schema-versioned `GameReplay` (`replay`)
 //! - Canonical OKLCH/hex/icon `ThemeCatalog` & `tokens.css` emitter (`theme`)
 //! - Analytical `Card_N` geometry & static SVG path emitter (`card_geometry`)
-//! - Typed `ModelManifest` parser for `data/models/manifest.toml` (`manifest`)
+//! - Typed `ModelManifest` schema & JSON/TOML loaders for `data/models/manifest.toml` (`manifest`)
 
 pub mod axes;
 pub mod card_geometry;
 pub mod deck;
 pub mod id;
-#[cfg(feature = "manifest")]
 pub mod manifest;
 pub mod power;
 pub mod replay;
@@ -45,7 +44,6 @@ pub use id::{
     CardId, ConfigKey, EdgeIdx, EncoderHash, ExplorerState, Facing, HexCoord,
     INFINITE_PLAYMAT_RADIUS, ModelId, PlayerId, PowerId, Seed, SpecHash, TilePos,
 };
-#[cfg(feature = "manifest")]
 pub use manifest::{ManifestError, ModelEntry, ModelManifest, ModelPillar, ModelStatus};
 pub use power::{CardDef, Power, PowerSpec, default_canonical_deck, resolve_deck_cards};
 pub use replay::{GameReplay, ReplayError};

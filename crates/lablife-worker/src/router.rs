@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const BASE_ROLES_JSON: &str = include_str!("../../../data/roles/base.json");
-const MODEL_MANIFEST_TOML: &str = include_str!("../../../data/models/manifest.toml");
+const MODEL_MANIFEST_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/manifest.json"));
 
 /// Immutable HTTP cache header for strictly content-addressed or version-pinned resources.
 pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -83,7 +83,7 @@ fn deck_template_cache() -> WorkerResult<&'static DeckTemplateCache> {
 
 fn manifest_cache() -> WorkerResult<&'static ManifestCache> {
     let cached = CANONICAL_MANIFEST_CACHE.get_or_init(|| {
-        let manifest = ModelManifest::from_toml_str(MODEL_MANIFEST_TOML)
+        let manifest = ModelManifest::from_json_str(MODEL_MANIFEST_JSON)
             .map_err(|e| format!("invalid embedded model manifest: {e}"))?;
         let mut entries = Vec::with_capacity(manifest.models.len());
         let mut by_id = BTreeMap::new();

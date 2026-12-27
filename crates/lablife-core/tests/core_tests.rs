@@ -1,8 +1,8 @@
 use lablife_core::{
     AxisAssignment, AxisId, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R,
     CARD_OUTER_R, CreativityMode, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay,
-    KnowHowMode, LuckMode, MarketMode, ModelManifest, Power, RULESET_SCHEMA_VERSION, ReplayError,
-    RoleCandidate, RulesetConfig, RulesetError, RulesetSpec, Seed, allowed_tile_loops,
+    KnowHowMode, LuckMode, ManifestError, MarketMode, ModelManifest, Power, RULESET_SCHEMA_VERSION,
+    ReplayError, RoleCandidate, RulesetConfig, RulesetError, RulesetSpec, Seed, allowed_tile_loops,
     build_static_card_geometry, canonical_axis_catalog, canonical_theme_catalog, compute_spec_hash,
     generate_deck, generate_tokens_css, power_theme_meta,
 };
@@ -50,8 +50,18 @@ fn canonical_16_power_deck_balances_within_max_delta_1() {
 #[test]
 fn arbitrary_12_power_and_6_power_subsets_generate_cleanly() {
     let powers12 = [
-        "brawn", "charm", "command", "creativity", "curiosity", "deviance", "faith", "greed",
-        "gusto", "logic", "stealth", "wit",
+        "brawn",
+        "charm",
+        "command",
+        "creativity",
+        "curiosity",
+        "deviance",
+        "faith",
+        "greed",
+        "gusto",
+        "logic",
+        "stealth",
+        "wit",
     ];
     let spec12 = DeckSpec {
         seed: "subset-12".to_string(),
@@ -79,7 +89,14 @@ fn arbitrary_12_power_and_6_power_subsets_generate_cleanly() {
 #[test]
 fn split_rng_streams_preserve_identical_tile_loops_across_role_pool_changes() {
     let powers = [
-        "brawn", "charm", "command", "creativity", "curiosity", "deviance", "faith", "greed",
+        "brawn",
+        "charm",
+        "command",
+        "creativity",
+        "curiosity",
+        "deviance",
+        "faith",
+        "greed",
     ];
     let spec_a = DeckSpec {
         seed: "shared-seed-42".to_string(),
@@ -142,7 +159,10 @@ fn ruleset_spec_roundtrips_and_rejects_illegal_dual_sanctuary() {
     ));
     bad_creat.market_mode = MarketMode::Open2;
     let ok_creat = RulesetSpec::try_from_config(&bad_creat).expect("open2 + board-or-market valid");
-    assert_eq!(ok_creat.to_config().creativity_mode, CreativityMode::BoardOrMarket);
+    assert_eq!(
+        ok_creat.to_config().creativity_mode,
+        CreativityMode::BoardOrMarket
+    );
 }
 
 #[test]
@@ -225,8 +245,7 @@ fn card_geometry_and_theme_catalog_match_canonical_invariants() {
 #[test]
 fn replay_validates_schema_version_and_manifest_parses_live_toml() {
     let spec = RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("spec");
-    let mut replay: GameReplay<String> =
-        GameReplay::new(Seed::from("seed-1"), 4, 18, spec, vec![]);
+    let mut replay: GameReplay<String> = GameReplay::new(Seed::from("seed-1"), 4, 18, spec, vec![]);
     assert!(replay.validate().is_ok());
 
     replay.ruleset_schema_version = RULESET_SCHEMA_VERSION + 99;
@@ -235,10 +254,53 @@ fn replay_validates_schema_version_and_manifest_parses_live_toml() {
         Err(ReplayError::SchemaVersionMismatch { .. })
     ));
 
-    let manifest_toml =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/models/manifest.toml"))
-            .expect("read data/models/manifest.toml");
-    let manifest = ModelManifest::from_toml_str(&manifest_toml).expect("parse manifest.toml");
-    assert!(manifest.get("mp.alphazero.active").is_some());
-    assert!(manifest.get("audience.cqr.mp").is_some());
+    #[cfg(feature = "manifest")]
+    {
+        let manifest_toml = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/models/manifest.toml"
+        ))
+        .expect("read data/models/manifest.toml");
+        let manifest = ModelManifest::from_toml_str(&manifest_toml).expect("parse manifest.toml");
+        assert!(manifest.get("mp.alphazero.active").is_some());
+        assert!(manifest.get("audience.cqr.mp").is_some());
+
+        let as_json = serde_json::to_string(&manifest).expect("serialize manifest to JSON");
+        let roundtripped =
+            ModelManifest::from_json_str(&as_json).expect("parse manifest from JSON");
+        assert_eq!(roundtripped, manifest);
+    }
+}
+
+#[test]
+fn manifest_from_json_str_validates_schema_and_sha256() {
+    let valid_sha = "a".repeat(64);
+    let valid_json = format!(
+        r#"{{"schema_version":1,"models":{{"mp.test.v1":{{"pillar":"player","family":"mp-alphazero","format":"LLNN","status":"active","path":"models/test.llnn","sha256":"{valid_sha}"}}}}}}"#
+    );
+    let manifest = ModelManifest::from_json_str(&valid_json).expect("valid manifest JSON");
+    assert_eq!(manifest.get("mp.test.v1").expect("entry").sha256, valid_sha);
+    assert!(manifest.validate().is_ok());
+
+    assert!(matches!(
+        ModelManifest::from_json_str("{not valid json"),
+        Err(ManifestError::ParseJson(_))
+    ));
+
+    let bad_version = format!(
+        r#"{{"schema_version":99,"models":{{"mp.test.v1":{{"pillar":"player","family":"mp-alphazero","format":"LLNN","status":"active","path":"models/test.llnn","sha256":"{valid_sha}"}}}}}}"#
+    );
+    assert!(matches!(
+        ModelManifest::from_json_str(&bad_version),
+        Err(ManifestError::UnsupportedVersion {
+            found: 99,
+            expected: 1
+        })
+    ));
+
+    let bad_sha = r#"{"schema_version":1,"models":{"mp.test.v1":{"pillar":"player","family":"mp-alphazero","format":"LLNN","status":"active","path":"models/test.llnn","sha256":"not-64-hex"}}}"#;
+    assert!(matches!(
+        ModelManifest::from_json_str(bad_sha),
+        Err(ManifestError::InvalidSha256 { .. })
+    ));
 }

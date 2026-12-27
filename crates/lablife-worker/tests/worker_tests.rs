@@ -1,6 +1,4 @@
-use lablife_core::{
-    GameReplay, ModelManifest, RulesetConfig, RulesetSpec, Seed, RULESET_SCHEMA_VERSION,
-};
+use lablife_core::{GameReplay, RulesetConfig, RulesetSpec, Seed, RULESET_SCHEMA_VERSION};
 use lablife_worker::{
     canonical_deck_etag_for_seed, canonical_model_manifest, canonical_spec_hash,
     canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match, handle_request,
@@ -68,8 +66,9 @@ fn sample_playtest_wire_ruleset(creativity_mode: &str, market_mode: &str) -> Val
 
 #[test]
 fn health_decks_models_and_replays_roundtrip() {
-    let manifest_toml = include_str!("../../../data/models/manifest.toml");
-    let manifest = ModelManifest::from_toml_str(manifest_toml).expect("parse manifest");
+    let manifest = canonical_model_manifest()
+        .expect("canonical manifest")
+        .clone();
     let first_id = manifest
         .models
         .keys()
@@ -618,8 +617,9 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
 #[test]
 fn missing_model_object_returns_404_on_if_none_match_and_wildcard() {
-    let manifest_toml = include_str!("../../../data/models/manifest.toml");
-    let manifest = ModelManifest::from_toml_str(manifest_toml).expect("parse manifest");
+    let manifest = canonical_model_manifest()
+        .expect("canonical manifest")
+        .clone();
     let v12_entry = manifest
         .get("mp.alphazero.v12")
         .expect("mp.alphazero.v12 in manifest")
