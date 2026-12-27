@@ -12,6 +12,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./card-geometry": {
+      "types": "./src/cardGeometry.ts",
+      "default": "./src/cardGeometry.ts"
+    },
     "./tokens.css": "./src/tokens.css"
   },
   "scripts": {

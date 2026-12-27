@@ -34,6 +34,7 @@ export default defineConfig({
       '.ncurc.json',
       'labyrinth-life.code-workspace',
       'apps/lllab/solid-env.d.ts',
+      'packages/audience/scripts/**',
     ],
   },
 
@@ -192,6 +193,7 @@ export default defineConfig({
       'checkpoints',
       'lint/**',
       'apps/lllab/solid-env.d.ts',
+      'packages/audience/scripts/**',
     ],
   },
 
@@ -212,6 +214,9 @@ export default defineConfig({
       exclude: [
         '**/*.{config,test,spec,mock}.*',
         'src/commands/*.sh.ts',
+        'scripts/**',
+        'packages/audience/scripts/**',
+        'packages/jury/**',
         'packages/engine/src/cli.ts',
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',
