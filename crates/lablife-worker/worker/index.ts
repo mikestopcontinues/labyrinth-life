@@ -40,6 +40,8 @@ import {
 initSync({ module: wasmModule });
 
 const MAX_ROOM_BODY_BYTES = 16 * 1024;
+const DEFAULT_ROOM_EVENTS_LIMIT = 500;
+const MAX_ROOM_EVENTS_LIMIT = 2000;
 
 export interface RoomSeat {
   seatIndex: number;
@@ -266,24 +268,38 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
-  listEvents(afterSeq = 0): RoomEventsRpcResult {
+  listEvents(afterSeq = 0, limit = DEFAULT_ROOM_EVENTS_LIMIT): RoomEventsRpcResult {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+      return { ok: false, status: 400, error: 'afterSeq must be a non-negative integer' };
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ROOM_EVENTS_LIMIT) {
+      return {
+        ok: false,
+        status: 400,
+        error: `limit must be an integer between 1 and ${String(MAX_ROOM_EVENTS_LIMIT)}`,
+      };
+    }
     const meta = this.loadMeta();
     if (meta === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
     }
     const rows = this.ctx.storage.sql
       .exec<RoomActionRow>(
-        'SELECT seq, seat_index, action_json FROM room_actions WHERE seq > ? ORDER BY seq ASC',
+        'SELECT seq, seat_index, action_json FROM room_actions WHERE seq > ? ORDER BY seq ASC LIMIT ?',
         afterSeq,
+        limit + 1,
       )
       .toArray();
-    const parts = rows.map(
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const parts = pageRows.map(
       (row) =>
         `{"seq":${String(row.seq)},"seatIndex":${String(row.seat_index)},"action":${row.action_json}}`,
     );
     const bodyJson =
       `{"roomId":${JSON.stringify(meta.room_id)},` +
       `"actionSeq":${String(meta.action_seq)},` +
+      `"hasMore":${hasMore ? 'true' : 'false'},` +
       `"actions":[${parts.join(',')}]}`;
     return { ok: true, status: 200, bodyJson };
   }
@@ -431,7 +447,19 @@ async function handleRoomRoute(
           return jsonResponse({ error: 'afterSeq must be a non-negative integer' }, 400);
         }
       }
-      const listed = await stub.listEvents(afterSeq);
+      const limitRaw = url.searchParams.get('limit');
+      let limit = DEFAULT_ROOM_EVENTS_LIMIT;
+      if (limitRaw !== null) {
+        const trimmed = limitRaw.trim();
+        limit = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ROOM_EVENTS_LIMIT) {
+          return jsonResponse(
+            { error: `limit must be an integer between 1 and ${String(MAX_ROOM_EVENTS_LIMIT)}` },
+            400,
+          );
+        }
+      }
+      const listed = await stub.listEvents(afterSeq, limit);
       return listed.ok && listed.bodyJson !== undefined
         ? rawJsonResponse(listed.bodyJson, listed.status)
         : jsonResponse({ error: listed.error }, listed.status);

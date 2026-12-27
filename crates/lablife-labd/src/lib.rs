@@ -11,6 +11,7 @@ pub mod jobs;
 mod jobs_exec;
 pub mod manifest;
 pub mod overview;
+pub mod rater_api;
 pub mod router;
 pub mod rules;
 pub mod rules_keys;

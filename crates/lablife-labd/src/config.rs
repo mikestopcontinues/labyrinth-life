@@ -258,6 +258,32 @@ pub fn read_json_with_stat(path: &Path) -> Option<(Value, u64, String)> {
     Some((val, meta.len(), mtime_iso))
 }
 
+/// Strictly reads and deserializes an existing JSON store for write paths.
+/// Returns `Ok(None)` ONLY when the file does not exist (`ErrorKind::NotFound`).
+/// Returns `Err` on any other I/O error or corrupt JSON so write handlers refuse destructive
+/// updates and preserve both the live file and any `.bak.json` sibling untouched.
+pub fn read_optional_json_strict<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> LabdResult<Option<T>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(LabdError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+    };
+    let parsed = serde_json::from_slice::<T>(&bytes).map_err(|e| {
+        LabdError::Conflict(format!(
+            "refusing to overwrite corrupt JSON store at {}: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(parsed))
+}
+
 pub fn write_json_atomic<T: Serialize>(target: &Path, value: &T) -> LabdResult<()> {
     lablife_jury::write_json_atomically(target, value).map_err(|err| match err {
         JuryError::Io { path, source } => LabdError::Io { path, source },

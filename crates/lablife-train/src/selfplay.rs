@@ -1,24 +1,24 @@
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
-use lablife_ai::encoder::{
-    encode_state_and_actions_legal, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
-    MAX_PLAYERS, STATE_DIM,
-};
 #[cfg(test)]
 use lablife_ai::encoder::encode_state;
+use lablife_ai::encoder::{
+    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal,
+    get_candidate_actions,
+};
 use lablife_ai::fast_net::{f16_to_f32, f32_to_f16};
-use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
+use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{
-    abs_to_ego, run_mcts_with_session_async, terminal_outcome, MctsConfig, MctsSession,
+    MctsConfig, MctsSession, abs_to_ego, run_mcts_with_session_async, terminal_outcome,
 };
 use lablife_core::{
-    generate_deck, hash_seed, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate,
+    DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck, hash_seed, next_rng,
 };
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use lablife_rules::types::{
-    resolve_deck_cards, CardDef, ConnectivityMode, DeadlockMode, DeckExhaustionMode, GamePhase,
-    GameState, OverdriveMode, PlacementOverflowMode, PlayerId, Power, PowerChainMode,
-    RulesetConfig, StealthScoring, TurnOrderMode, VoidOnEmptyDeck,
+    CardDef, ConnectivityMode, DeadlockMode, DeckExhaustionMode, GamePhase, GameState,
+    OverdriveMode, PlacementOverflowMode, PlayerId, Power, PowerChainMode, RulesetConfig,
+    StealthScoring, TurnOrderMode, VoidOnEmptyDeck, resolve_deck_cards,
 };
 #[cfg(test)]
 use lablife_rules::types::{
@@ -273,11 +273,8 @@ pub fn run_self_play_batch(
     // Saturate Apple Silicon Metal FP16 in ONE unified wave across 11 CPU workers!
     let workers = 11usize.min(total_games.max(1));
     let fibers_per_bank = total_games.div_ceil(workers).clamp(16, 128);
-    let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
-        &specs,
-        workers,
-        fibers_per_bank,
-        |(g_idx, spec), eval| {
+    let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> =
+        gpu.run_jobs_batched(&specs, workers, fibers_per_bank, |(g_idx, spec), eval| {
             let g_idx = *g_idx;
             let spec = spec.clone();
             let dc = Arc::clone(&done_cnt);
@@ -292,8 +289,7 @@ pub fn run_self_play_batch(
                 }
                 res
             }
-        },
-    );
+        });
 
     let st = gpu.stats();
     let wall_s = t_run.elapsed().as_secs_f64().max(1e-6);
@@ -409,8 +405,8 @@ async fn play_one_self_play_game_gpu(
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
         let actor = get_acting_player_index(&state).expect("acting player in active phase");
-        let is_current_actor = opp_eval.is_none()
-            || lablife_rules::engine::is_teammate(&state, actor, current_seat);
+        let is_current_actor =
+            opp_eval.is_none() || lablife_rules::engine::is_teammate(&state, actor, current_seat);
 
         // KataGo Playout Cap Randomization:
         // Only record policy targets on full-search moves from the current model!
@@ -433,7 +429,11 @@ async fn play_one_self_play_game_gpu(
             c_puct: 1.45,
             fpu_reduction: 0.24,
             dirichlet_alpha: 0.35,
-            dirichlet_eps: if is_full_search && !cfg.use_gumbel { 0.25 } else { 0.0 },
+            dirichlet_eps: if is_full_search && !cfg.use_gumbel {
+                0.25
+            } else {
+                0.0
+            },
             temperature,
             use_gumbel: cfg.use_gumbel,
             gumbel_top_k: if is_full_search { cfg.gumbel_top_k } else { 8 },
@@ -586,7 +586,8 @@ async fn play_one_self_play_game_gpu(
                 ego_value_target: blended,
                 ego_rank_target: abs_to_ego(&abs_ranks, rec.actor, n),
                 ego_margin_target: abs_to_ego(&abs_margins, rec.actor, n),
-                rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0).clamp(0.0, 2.0),
+                rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0)
+                    .clamp(0.0, 2.0),
                 player_count: n,
             }
         })
@@ -758,6 +759,11 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
 // --- Compact binary replay buffer persistence for resumable Round 0 -> Round N training ---
 
 const REPLAY_MAGIC: &[u8; 4] = b"LRB4";
+const REPLAY_HEADER_BYTES: u64 = 16;
+const REPLAY_SAMPLE_FIXED_BYTES: u64 = (1 + 2 + 2 + (3 * MAX_PLAYERS + STATE_DIM) * 2 + 2) as u64;
+const REPLAY_ACTION_BYTES: u64 = (2 + ACTION_DIM * 2) as u64;
+
+static REPLAY_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Fast contiguous serialization for any slice of `TrainingSample`s (used by per-round sharded
 /// replay persistence so saving a round writes only ~20k new samples in ~30ms instead of
@@ -800,9 +806,27 @@ pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Re
             }
         }
     }
-    let tmp = path.with_extension("lrb.tmp");
-    std::fs::write(&tmp, &buf)?;
-    std::fs::rename(&tmp, path)
+    let seq = REPLAY_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tmp.{}.{seq}",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("replay"),
+        std::process::id(),
+    );
+    let tmp = path.parent().map_or_else(
+        || std::path::PathBuf::from(&tmp_name),
+        |p| p.join(&tmp_name),
+    );
+    if let Err(e) = std::fs::write(&tmp, &buf) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Loads per-round replay shards (`replay-r*.lrb`) with `round <= max_round` in ascending round
@@ -898,13 +922,15 @@ pub fn load_replay_buffer(
     path: &Path,
     capacity: usize,
 ) -> std::io::Result<VecDeque<TrainingSample>> {
-    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    let raw_file = std::fs::File::open(path)?;
+    let file_len = raw_file.metadata()?.len();
+    let mut file = std::io::BufReader::new(raw_file);
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)?;
     if &magic != REPLAY_MAGIC {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "Invalid LRB3 replay buffer header",
+            "Invalid LRB4 replay buffer header",
         ));
     }
     let s_dim = read_u32_io(&mut file)? as usize;
@@ -916,12 +942,36 @@ pub fn load_replay_buffer(
         ));
     }
     let count = read_u32_io(&mut file)? as usize;
-    let mut out = VecDeque::with_capacity(capacity.max(count));
+    let mut rem_bytes = file_len.saturating_sub(REPLAY_HEADER_BYTES);
+    let max_possible_samples = (rem_bytes / REPLAY_SAMPLE_FIXED_BYTES) as usize;
+    if count > max_possible_samples {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Corrupt replay buffer header: count={count} exceeds max {max_possible_samples} samples for {file_len}-byte file"
+            ),
+        ));
+    }
+    let mut out = VecDeque::with_capacity(capacity.min(count));
 
     for _ in 0..count {
+        rem_bytes = rem_bytes
+            .checked_sub(REPLAY_SAMPLE_FIXED_BYTES)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Truncated replay sample payload",
+                )
+            })?;
         let mut p_byte = [0u8; 1];
         file.read_exact(&mut p_byte)?;
         let player_count = p_byte[0] as usize;
+        if !(1..=MAX_PLAYERS).contains(&player_count) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Corrupt replay sample: invalid player_count={player_count}"),
+            ));
+        }
         let policy_weight = read_f16_io(&mut file)?;
         let rem_turns_target = read_f16_io(&mut file)?;
         let mut ego_value_target = [0.0f32; MAX_PLAYERS];
@@ -941,6 +991,23 @@ pub fn load_replay_buffer(
             *v = read_f16_io(&mut file)?;
         }
         let k = read_u16_io(&mut file)? as usize;
+        if k > MAX_CANDIDATE_ACTIONS {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Corrupt replay sample: action count k={k} exceeds MAX_CANDIDATE_ACTIONS={MAX_CANDIDATE_ACTIONS}"
+                ),
+            ));
+        }
+        let actions_bytes = (k as u64).saturating_mul(REPLAY_ACTION_BYTES);
+        rem_bytes = rem_bytes.checked_sub(actions_bytes).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Corrupt replay sample: action count k={k} requires {actions_bytes} bytes, only {rem_bytes} remain"
+                ),
+            )
+        })?;
         let mut visit_policy = Vec::with_capacity(k);
         for _ in 0..k {
             visit_policy.push(read_f16_io(&mut file)?);
@@ -1091,19 +1158,55 @@ mod tests {
         }
 
         // 75% Open / 12.5% PM18 / 12.5% PM9
-        assert!((3550..=3950).contains(&board_open), "Open board skew: {board_open}");
-        assert!((480..=760).contains(&board_pm18), "PM18 board skew: {board_pm18}");
-        assert!((480..=760).contains(&board_pm9), "PM9 board skew: {board_pm9}");
-        assert_eq!(incoherent_hits, 0, "0-pt void + optional-swap must be skipped");
-        assert!(market_open_hits >= 2200, "OpenMarket under-sampled: {market_open_hits}");
-        assert!(chapters_hits >= 2600, "ChaptersMode under-sampled: {chapters_hits}");
-        assert!(luck_sanc_hits >= 1600, "Luck=Sanctuary under-sampled: {luck_sanc_hits}");
-        assert!(side_hustle_hits >= 2200, "SideHustle under-sampled: {side_hustle_hits}");
-        assert!(mid_stride_hits >= 1200, "MidStride under-sampled: {mid_stride_hits}");
-        assert!(last_lap_hits >= 1800, "LastLap under-sampled: {last_lap_hits}");
+        assert!(
+            (3550..=3950).contains(&board_open),
+            "Open board skew: {board_open}"
+        );
+        assert!(
+            (480..=760).contains(&board_pm18),
+            "PM18 board skew: {board_pm18}"
+        );
+        assert!(
+            (480..=760).contains(&board_pm9),
+            "PM9 board skew: {board_pm9}"
+        );
+        assert_eq!(
+            incoherent_hits, 0,
+            "0-pt void + optional-swap must be skipped"
+        );
+        assert!(
+            market_open_hits >= 2200,
+            "OpenMarket under-sampled: {market_open_hits}"
+        );
+        assert!(
+            chapters_hits >= 2600,
+            "ChaptersMode under-sampled: {chapters_hits}"
+        );
+        assert!(
+            luck_sanc_hits >= 1600,
+            "Luck=Sanctuary under-sampled: {luck_sanc_hits}"
+        );
+        assert!(
+            side_hustle_hits >= 2200,
+            "SideHustle under-sampled: {side_hustle_hits}"
+        );
+        assert!(
+            mid_stride_hits >= 1200,
+            "MidStride under-sampled: {mid_stride_hits}"
+        );
+        assert!(
+            last_lap_hits >= 1800,
+            "LastLap under-sampled: {last_lap_hits}"
+        );
         assert!(twin_hits >= 220, "TwinExplorers under-sampled: {twin_hits}");
-        assert!(creativity_mkt_hits >= 1000, "Creativity market under-sampled: {creativity_mkt_hits}");
-        assert!(faith_fb_hits >= 1800, "Faith fallback under-sampled: {faith_fb_hits}");
+        assert!(
+            creativity_mkt_hits >= 1000,
+            "Creativity market under-sampled: {creativity_mkt_hits}"
+        );
+        assert!(
+            faith_fb_hits >= 1800,
+            "Faith fallback under-sampled: {faith_fb_hits}"
+        );
 
         let _ = (
             CommandMode::Canonical,
@@ -1129,5 +1232,92 @@ mod tests {
                 pm9_t_max[p]
             );
         }
+    }
+
+    #[test]
+    fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_temp_files() {
+        let tmp = std::env::temp_dir().join(format!("lablife-replay-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+
+        // 1. Valid round-trip with save_replay_slice + load_replay_buffer leaves zero temp files
+        let sample = TrainingSample {
+            state_feat: [0.25; STATE_DIM],
+            action_feats: vec![[0.5; ACTION_DIM]; 3],
+            visit_policy: vec![0.5, 0.3, 0.2],
+            policy_weight: 1.0,
+            ego_value_target: [0.6, 0.4, 0.0, 0.0, 0.0, 0.0],
+            ego_rank_target: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ego_margin_target: [0.2, -0.2, 0.0, 0.0, 0.0, 0.0],
+            rem_turns_target: 0.4,
+            player_count: 2,
+        };
+        let valid_path = tmp.join("replay-r00.lrb");
+        save_replay_slice(&[sample], &valid_path).expect("save valid slice");
+        let loaded = load_replay_buffer(&valid_path, 16).expect("load valid slice");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].action_feats.len(), 3);
+        assert_eq!(loaded[0].player_count, 2);
+
+        // Verify no leftover temp files exist
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&tmp)
+            .expect("readdir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "expected zero leftover temp files"
+        );
+
+        // 2. Corrupt header claiming u32::MAX samples on tiny file -> Err(InvalidData), no OOM
+        let oom_count_path = tmp.join("corrupt-count.lrb");
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(REPLAY_MAGIC);
+        hdr.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
+        hdr.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
+        hdr.extend_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&oom_count_path, &hdr).expect("write corrupt count");
+        let err_count = load_replay_buffer(&oom_count_path, 1024)
+            .err()
+            .expect("must reject huge count");
+        assert_eq!(err_count.kind(), std::io::ErrorKind::InvalidData);
+
+        // 3. Corrupt sample claiming k = MAX_CANDIDATE_ACTIONS + 1 -> Err(InvalidData) before alloc
+        let bad_k_path = tmp.join("corrupt-k.lrb");
+        let mut bad_k = std::fs::read(&valid_path).expect("read valid");
+        let k_offset = (REPLAY_HEADER_BYTES + REPLAY_SAMPLE_FIXED_BYTES - 2) as usize;
+        let bogus_k = (MAX_CANDIDATE_ACTIONS + 1) as u16;
+        bad_k[k_offset..k_offset + 2].copy_from_slice(&bogus_k.to_le_bytes());
+        std::fs::write(&bad_k_path, &bad_k).expect("write corrupt k");
+        let err_k = load_replay_buffer(&bad_k_path, 16)
+            .err()
+            .expect("must reject k > MAX_CANDIDATE_ACTIONS");
+        assert_eq!(err_k.kind(), std::io::ErrorKind::InvalidData);
+
+        // 4. Truncated sample where valid k exceeds remaining file bytes -> Err(InvalidData)
+        let trunc_path = tmp.join("trunc-k.lrb");
+        let valid_bytes = std::fs::read(&valid_path).expect("read valid");
+        std::fs::write(&trunc_path, &valid_bytes[..valid_bytes.len() - 4]).expect("write trunc");
+        let err_trunc = load_replay_buffer(&trunc_path, 16)
+            .err()
+            .expect("must reject truncated action payload");
+        assert_eq!(err_trunc.kind(), std::io::ErrorKind::InvalidData);
+
+        // 5. Rename failure (target path is a directory) cleans up its unique temp sibling
+        let dir_target = tmp.join("dir-target.lrb");
+        std::fs::create_dir_all(&dir_target).expect("mkdir target");
+        assert!(save_replay_slice(&[], &dir_target).is_err());
+        let leftover_after_err: Vec<_> = std::fs::read_dir(&tmp)
+            .expect("readdir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_after_err.is_empty(),
+            "failed save_replay_slice must clean up temp file"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
