@@ -2,7 +2,8 @@ use lablife_core::{
     GameReplay, ModelManifest, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetSpec, Seed,
 };
 use lablife_worker::{
-    GameRoomState, InMemoryStore, RoomEvent, WorkerRequest, handle_request,
+    GameRoomState, InMemoryStore, MAX_REPLAY_BYTES, RoomEvent, WorkerRequest, handle_request,
+    list_canonical_models, resolve_canonical_model, validate_room_id,
 };
 use serde_json::{Value, json};
 
@@ -15,11 +16,48 @@ fn req(method: &str, path: &str, body: Vec<u8>) -> WorkerRequest {
     }
 }
 
+fn sample_playtest_wire_ruleset(creativity_mode: &str, market_mode: &str) -> Value {
+    json!({
+        "id": "v8-kit1-double-crown",
+        "name": "Kit #1",
+        "description": "Playtest wire fixture",
+        "commandSteps": 5,
+        "matchPoints": 2,
+        "mismatchPoints": -1,
+        "deadEndPenalty": -1,
+        "allowNegativeScores": false,
+        "initialHandSize": 5,
+        "targetPointsByPlayerCount": { "2": 20, "3": 18 },
+        "connectivityMode": "touched-only",
+        "reorientMustFlip": true,
+        "powerChainMode": "no-repeat-power",
+        "maxChainDepth": null,
+        "commandCanWinOnOtherTurn": true,
+        "stealthScoring": "all-entered",
+        "stealthAllowRevisitCard": true,
+        "deckExhaustionMode": "reshuffle-then-sudden-death",
+        "voidOnEmptyDeck": "keep-goal",
+        "greedChainLimit": null,
+        "deadlockMode": "draw-tie",
+        "placementOverflowMode": "replace-to-discard",
+        "infinitePlaymat": false,
+        "boardRadiusLimit": null,
+        "disabledPowers": [],
+        "marketMode": market_mode,
+        "creativityMode": creativity_mode
+    })
+}
+
 #[test]
 fn health_decks_models_and_replays_roundtrip() {
     let manifest_toml = include_str!("../../../data/models/manifest.toml");
     let manifest = ModelManifest::from_toml_str(manifest_toml).expect("parse manifest");
-    let first_id = manifest.models.keys().next().expect("at least one model").clone();
+    let first_id = manifest
+        .models
+        .keys()
+        .next()
+        .expect("at least one model")
+        .clone();
     let first_entry = manifest.get(&first_id).expect("entry").clone();
 
     let mut store = InMemoryStore::with_manifest(manifest);
@@ -58,7 +96,22 @@ fn health_decks_models_and_replays_roundtrip() {
     let bad_seed = handle_request(&req("GET", "/api/decks/   ", Vec::new()), &mut store);
     assert_eq!(bad_seed.status, 400);
 
-    // 3. Immutable R2 model delivery with ETag
+    // 3. Model manifest listing + immutable R2 model delivery with ETag
+    let m_list = handle_request(&req("GET", "/api/models", Vec::new()), &mut store);
+    assert_eq!(m_list.status, 200);
+    let m_list_json: Value = serde_json::from_slice(&m_list.body).expect("models list");
+    assert!(
+        m_list_json["models"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
+    assert_ne!(list_canonical_models().expect("manifest models").len(), 0);
+    assert_eq!(
+        resolve_canonical_model(&first_id).expect("resolve").sha256,
+        first_entry.sha256
+    );
+    assert!(resolve_canonical_model("../escape").is_err());
+
     let m_res = handle_request(
         &req("GET", &format!("/api/models/{first_id}"), Vec::new()),
         &mut store,
@@ -76,7 +129,7 @@ fn health_decks_models_and_replays_roundtrip() {
         Some(&first_entry.sha256)
     );
 
-    // 4. Schema-versioned GameReplay POST + GET round-trip + invalid schema rejection
+    // 4. Schema-versioned GameReplay POST + GET round-trip (nested RulesetSpec)
     let replay = GameReplay::new(
         Seed::new("cf-seed-42").expect("seed"),
         3,
@@ -99,6 +152,48 @@ fn health_decks_models_and_replays_roundtrip() {
     let r_get_json: Value = serde_json::from_slice(&r_get.body).expect("get json");
     assert_eq!(r_get_json["replay"]["seed"], "cf-seed-42");
 
+    // 5. Playtest camelCase WireRulesetConfig normalization & Wave-B coherence enforcement
+    let wire_replay = json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "cf-wire-seed",
+        "playerCount": 3,
+        "targetPoints": 20,
+        "ruleset": sample_playtest_wire_ruleset("board-or-market", "open2"),
+        "actions": [{ "type": "draft-market-card", "marketIdx": 0 }]
+    });
+    let w_post = handle_request(
+        &req("POST", "/api/replays", serde_json::to_vec(&wire_replay).expect("ser")),
+        &mut store,
+    );
+    assert_eq!(w_post.status, 201);
+    let w_id = serde_json::from_slice::<Value>(&w_post.body).expect("json")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let w_get = handle_request(&req("GET", &format!("/api/replays/{w_id}"), Vec::new()), &mut store);
+    assert_eq!(w_get.status, 200);
+    let w_stored: Value = serde_json::from_slice(&w_get.body).expect("stored");
+    assert_eq!(w_stored["replay"]["ruleset"]["deck"]["market"], "open2");
+    assert_eq!(
+        w_stored["replay"]["ruleset"]["powers"]["creativity"],
+        "board-or-market"
+    );
+
+    // Reject illegal Wave-B combo (creativityMode=board-or-market with blind-deck)
+    let illegal_wire = json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "cf-illegal-seed",
+        "playerCount": 3,
+        "targetPoints": 20,
+        "ruleset": sample_playtest_wire_ruleset("board-or-market", "blind-deck"),
+        "actions": []
+    });
+    let illegal_post = handle_request(
+        &req("POST", "/api/replays", serde_json::to_vec(&illegal_wire).expect("ser")),
+        &mut store,
+    );
+    assert_eq!(illegal_post.status, 400);
+
     // Reject incompatible schema version
     let mut bad_replay = replay;
     bad_replay.ruleset_schema_version = 999;
@@ -111,10 +206,19 @@ fn health_decks_models_and_replays_roundtrip() {
         &mut store,
     );
     assert_eq!(bad_post.status, 400);
+
+    // Reject oversized replay payload with 413
+    let oversize = vec![b' '; MAX_REPLAY_BYTES + 1];
+    let too_big = handle_request(&req("POST", "/api/replays", oversize), &mut store);
+    assert_eq!(too_big.status, 413);
 }
 
 #[test]
-fn game_room_state_manages_seats_and_actions() {
+fn game_room_state_manages_seats_reconnects_and_actions() {
+    assert!(validate_room_id("room_alpha-01").is_ok());
+    assert!(validate_room_id("../bad").is_err());
+    assert!(validate_room_id("   ").is_err());
+
     let mut room = GameRoomState::new("room-1", "seed-room", 2).expect("create room");
     let s1 = room
         .apply(RoomEvent::Join {
@@ -128,15 +232,28 @@ fn game_room_state_manages_seats_and_actions() {
         })
         .expect("join 2");
     assert_eq!(s2.seats.len(), 2);
-    // Room full
-    assert!(
-        room.apply(RoomEvent::Join {
+
+    // Room full -> 409 Conflict
+    let full_err = room
+        .apply(RoomEvent::Join {
             player_name: "Extra".to_owned(),
         })
-        .is_err()
-    );
+        .expect_err("full");
+    assert_eq!(full_err.status_code(), 409);
+
+    // Leave + Reconnect + JSON roundtrip
+    let after_leave = room.apply(RoomEvent::Leave { seat_index: 1 }).expect("leave");
+    assert!(!after_leave.seats[1].connected);
+    let after_rejoin = room
+        .apply(RoomEvent::Reconnect { seat_index: 1 })
+        .expect("reconnect");
+    assert!(after_rejoin.seats[1].connected);
+
+    let persisted = room.to_json().expect("serialize room");
+    let mut restored = GameRoomState::from_json(&persisted).expect("restore room");
+
     // Action sequenced
-    let s3 = room
+    let s3 = restored
         .apply(RoomEvent::SubmitAction {
             seat_index: 0,
             action: json!({ "type": "step-move" }),

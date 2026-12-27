@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   esbuild: true
   sqlite3: false
+  workerd: true
 
 minimumReleaseAgeExclude:
   - hono@5.0.4

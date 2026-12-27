@@ -17,6 +17,15 @@
     "codegen": "cargo run -p lablife-codegen --",
     "codegen:check": "cargo run -p lablife-codegen -- --check",
     "wasm:build": "cargo build -p lablife-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/engine/dist-wasm target/wasm32-unknown-unknown/release/lablife_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz packages/engine/dist-wasm/lablife_wasm_bg.wasm -o packages/engine/dist-wasm/lablife_wasm_bg.wasm || true)",
+    "worker:wasm:build": "cargo build -p lablife-worker --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir crates/lablife-worker/pkg target/wasm32-unknown-unknown/release/lablife_worker.wasm && rm -f crates/lablife-worker/pkg/.gitignore crates/lablife-worker/pkg/package.json && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz crates/lablife-worker/pkg/lablife_worker_bg.wasm -o crates/lablife-worker/pkg/lablife_worker_bg.wasm || true)",
+    "worker:types": "wrangler types --config crates/lablife-worker/wrangler.jsonc crates/lablife-worker/worker/worker-configuration.d.ts",
+    "worker:types:check": "wrangler types --check --config crates/lablife-worker/wrangler.jsonc crates/lablife-worker/worker/worker-configuration.d.ts",
+    "worker:typecheck": "tsc --noEmit -p crates/lablife-worker/tsconfig.json",
+    "worker:build": "pnpm playtest:build && pnpm worker:wasm:build",
+    "worker:dry-run": "pnpm worker:build && wrangler deploy --config crates/lablife-worker/wrangler.jsonc --dry-run --outdir crates/lablife-worker/.wrangler/dry-run",
+    "worker:test": "tsx scripts/test-worker-local.ts",
+    "worker:d1:migrate:local": "wrangler d1 migrations apply DB --local --config crates/lablife-worker/wrangler.jsonc",
+    "worker:dev": "wrangler dev --config crates/lablife-worker/wrangler.jsonc",
     "playtest": "vp -C apps/playtest dev",
     "playtest:build": "vp -C apps/playtest build",
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
@@ -52,7 +61,8 @@
     "tsx": "4.19.3",
     "typescript": "7.1.2",
     "vite-plus": "1.11.1",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "wrangler": "^4.177.0"
   },
   "packageManager": "pnpm@11.29.1"
 }

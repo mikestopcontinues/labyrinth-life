@@ -172,6 +172,7 @@ export default defineConfig({
       'spec',
       'target',
       'checkpoints',
+      'crates/**',
       'lint/**',
       'packages/contract/src/generated/**',
     ],

@@ -10,6 +10,8 @@ pub enum WorkerError {
     NotFound(String),
     #[error("method not allowed: {0}")]
     MethodNotAllowed(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("payload too large: {0}")]
     PayloadTooLarge(String),
     #[error("storage error: {0}")]
@@ -25,6 +27,7 @@ impl WorkerError {
             Self::BadRequest(_) => 400,
             Self::NotFound(_) => 404,
             Self::MethodNotAllowed(_) => 405,
+            Self::Conflict(_) => 409,
             Self::PayloadTooLarge(_) => 413,
             Self::Storage(_) | Self::Serialization(_) => 500,
         }

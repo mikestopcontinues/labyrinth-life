@@ -1,18 +1,77 @@
 use crate::error::{WorkerError, WorkerResult};
 use crate::store::{DeckStore, ModelStore, ReplayStore, StoredReplayRecord};
 use lablife_core::{
-    DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, Power, RULESET_SCHEMA_VERSION,
-    RoleCandidate, Seed, compute_spec_hash, fnv1a_64_bytes, generate_deck,
+    DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest, ModelPillar,
+    ModelStatus, Power, RULESET_SCHEMA_VERSION, RoleCandidate, RulesetSpec, Seed,
+    WireRulesetConfig, compute_spec_hash, fnv1a_64_bytes, generate_deck,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const BASE_ROLES_JSON: &str = include_str!("../../../data/roles/base.json");
+const MODEL_MANIFEST_TOML: &str = include_str!("../../../data/models/manifest.toml");
 
 #[derive(Deserialize)]
 struct BaseRolesFile {
     roles: Vec<RoleCandidate>,
+}
+
+/// Public metadata summary returned by `GET /api/models` and `resolve_canonical_model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelManifestEntry {
+    pub id: String,
+    pub pillar: ModelPillar,
+    pub family: String,
+    pub format: String,
+    pub status: ModelStatus,
+    pub r2_key: String,
+    pub sha256: String,
+}
+
+/// Parses the compile-time embedded `data/models/manifest.toml`.
+pub fn canonical_model_manifest() -> WorkerResult<ModelManifest> {
+    ModelManifest::from_toml_str(MODEL_MANIFEST_TOML)
+        .map_err(|e| WorkerError::Storage(format!("invalid embedded model manifest: {e}")))
+}
+
+/// Lists all registered models from `data/models/manifest.toml`.
+pub fn list_canonical_models() -> WorkerResult<Vec<ModelManifestEntry>> {
+    let manifest = canonical_model_manifest()?;
+    Ok(manifest
+        .models
+        .into_iter()
+        .map(|(id, entry)| ModelManifestEntry {
+            id,
+            pillar: entry.pillar,
+            family: entry.family,
+            format: entry.format,
+            status: entry.status,
+            r2_key: entry.path,
+            sha256: entry.sha256,
+        })
+        .collect())
+}
+
+/// Resolves a single model ID against `data/models/manifest.toml` (rejecting traversal/empty IDs).
+pub fn resolve_canonical_model(model_id: &str) -> WorkerResult<ModelManifestEntry> {
+    if model_id.is_empty() || model_id.contains('/') || model_id.contains("..") {
+        return Err(WorkerError::BadRequest("invalid model id".to_owned()));
+    }
+    let manifest = canonical_model_manifest()?;
+    let entry = manifest
+        .get(model_id)
+        .ok_or_else(|| WorkerError::NotFound(format!("unknown model '{model_id}'")))?;
+    Ok(ModelManifestEntry {
+        id: model_id.to_owned(),
+        pillar: entry.pillar,
+        family: entry.family.clone(),
+        format: entry.format.clone(),
+        status: entry.status,
+        r2_key: entry.path.clone(),
+        sha256: entry.sha256.clone(),
+    })
 }
 
 /// Builds the canonical `DeckSpec` from `data/roles/base.json` and `Power::ALL`.
@@ -38,6 +97,26 @@ fn deck_with_source(deck: &GeneratedDeck, source: &str) -> WorkerResult<Value> {
 
 /// Maximum accepted replay JSON body size (256 KiB).
 pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
+
+/// Accepts either canonical nested `RulesetSpec` or Playtest's camelCase `WireRulesetConfig`,
+/// normalizing and validating both into an algebraic `RulesetSpec`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReplayRulesetWire {
+    Spec(RulesetSpec),
+    WireConfig(Box<WireRulesetConfig>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IncomingGameReplay {
+    ruleset_schema_version: u32,
+    seed: Seed,
+    player_count: u8,
+    target_points: i16,
+    ruleset: ReplayRulesetWire,
+    actions: Vec<Value>,
+}
 
 /// Pure Sans-I/O HTTP request descriptor.
 #[derive(Debug, Clone)]
@@ -81,21 +160,36 @@ pub fn build_canonical_deck_for_seed(seed_raw: &str) -> WorkerResult<GeneratedDe
     generate_deck(&spec).map_err(WorkerError::BadRequest)
 }
 
-/// Validates a serialized `GameReplay` JSON payload and returns its deterministic content ID.
-pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<(String, GameReplay<Value>)> {
+/// Validates and canonicalizes a serialized `GameReplay` JSON payload (accepting either nested
+/// `RulesetSpec` or Playtest `WireRulesetConfig`), returning `(id, canonical_replay, canonical_json)`.
+pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<(String, GameReplay<Value>, String)> {
     if body.len() > MAX_REPLAY_BYTES {
         return Err(WorkerError::PayloadTooLarge(format!(
             "replay exceeds {MAX_REPLAY_BYTES} bytes"
         )));
     }
-    let replay: GameReplay<Value> = serde_json::from_slice(body)
+    let incoming: IncomingGameReplay = serde_json::from_slice(body)
         .map_err(|e| WorkerError::BadRequest(format!("invalid GameReplay JSON: {e}")))?;
+    let ruleset = match incoming.ruleset {
+        ReplayRulesetWire::Spec(spec) => spec,
+        ReplayRulesetWire::WireConfig(wire) => RulesetSpec::try_from_config(&wire.to_core())
+            .map_err(|e| WorkerError::BadRequest(e.to_string()))?,
+    };
+    let replay = GameReplay {
+        ruleset_schema_version: incoming.ruleset_schema_version,
+        seed: incoming.seed,
+        player_count: incoming.player_count,
+        target_points: incoming.target_points,
+        ruleset,
+        actions: incoming.actions,
+    };
     replay
         .validate()
         .map_err(|e| WorkerError::BadRequest(e.to_string()))?;
-    let hash = fnv1a_64_bytes(body);
+    let canonical_json = serde_json::to_string(&replay)?;
+    let hash = fnv1a_64_bytes(canonical_json.as_bytes());
     let id = format!("rpl-{hash:016x}");
-    Ok((id, replay))
+    Ok((id, replay, canonical_json))
 }
 
 fn dispatch<S>(req: &WorkerRequest, store: &mut S) -> WorkerResult<WorkerResponse>
@@ -144,6 +238,14 @@ where
         ));
     }
 
+    if path == "/api/models" {
+        if method != "GET" {
+            return Err(WorkerError::MethodNotAllowed(method.to_owned()));
+        }
+        let models = list_canonical_models()?;
+        return Ok(WorkerResponse::json(200, &json!({ "models": models })));
+    }
+
     if let Some(model_id) = path.strip_prefix("/api/models/") {
         if method != "GET" {
             return Err(WorkerError::MethodNotAllowed(method.to_owned()));
@@ -180,7 +282,7 @@ where
         if method != "POST" {
             return Err(WorkerError::MethodNotAllowed(method.to_owned()));
         }
-        let (id, replay) = validate_replay_payload(&req.body)?;
+        let (id, replay, _canonical_json) = validate_replay_payload(&req.body)?;
         let action_count = replay.actions.len();
         let schema_version = replay.ruleset_schema_version;
         store.put_replay(StoredReplayRecord {
