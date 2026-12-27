@@ -84,7 +84,8 @@ pub fn rasterize_svg_file_to_png(svg_path: &Path, width: u32, height: u32) -> Pr
         .status()
         .ok()
         .filter(std::process::ExitStatus::success)
-        .and_then(|_| std::fs::read(&tmp_png).ok());
+        .and_then(|_| std::fs::read(&tmp_png).ok())
+        .filter(|bytes| !bytes.is_empty());
     let _ = std::fs::remove_file(&tmp_png);
     if let Some(bytes) = resvg_bytes {
         return Ok(bytes);

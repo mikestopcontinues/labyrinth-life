@@ -1096,3 +1096,194 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_retry_400() {
+    use lablife_jury::{
+        AnthropicJudgeProvider, GeminiJudgeProvider, JudgeProvider, JudgeRequest, JuryError,
+    };
+    use std::collections::VecDeque;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct MockHttpServer {
+        base_url: String,
+        attempts: Arc<AtomicUsize>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockHttpServer {
+        fn spawn(responses: Vec<(&'static str, &'static str, &'static str)>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let attempts_srv = Arc::clone(&attempts);
+            let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+            let expected = queue.lock().unwrap().len();
+
+            let handle = std::thread::spawn(move || {
+                for _ in 0..expected {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    let mut raw = Vec::with_capacity(4096);
+                    let mut buf = [0u8; 4096];
+                    let mut expected_total: Option<usize> = None;
+                    loop {
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if expected_total.is_none()
+                            && let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let header_str = String::from_utf8_lossy(&raw[..header_end]);
+                            let content_len = header_str
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(header_end + 4 + content_len);
+                        }
+                        if let Some(total) = expected_total
+                            && raw.len() >= total
+                        {
+                            break;
+                        }
+                    }
+                    attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    let (status, extra_header, body) = queue
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or(("500 Internal Server Error", "", "{}"));
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\n{extra_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+
+            Self {
+                base_url: format!("http://{addr}"),
+                attempts,
+                handle: Some(handle),
+            }
+        }
+
+        fn join(mut self) -> usize {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            self.attempts.load(Ordering::SeqCst)
+        }
+    }
+
+    let req = JudgeRequest {
+        model: "test-model".to_owned(),
+        system_prompt: "sys".to_owned(),
+        user_prompt: "usr".to_owned(),
+        json_schema: None,
+        max_tokens: 128,
+        timeout_secs: 10,
+    };
+
+    // 1. Anthropic recovers after transient 429 (Retry-After: 0) + 503 -> 200 OK.
+    let srv_anth = MockHttpServer::spawn(vec![
+        (
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            r#"{"error":"rate_limit"}"#,
+        ),
+        ("503 Service Unavailable", "", r#"{"error":"overloaded"}"#),
+        (
+            "200 OK",
+            "",
+            r#"{"content":[{"type":"text","text":"{\"score\":9,\"provider\":\"anthropic\"}"}]}"#,
+        ),
+    ]);
+    let anth = AnthropicJudgeProvider::new("test-key")
+        .with_endpoint(format!("{}/v1/messages", srv_anth.base_url))
+        .with_retry_base_delay_ms(5);
+    let anth_res = anth.judge_json(&req).await.unwrap();
+    assert_eq!(anth_res["score"], 9);
+    assert_eq!(anth_res["provider"], "anthropic");
+    assert_eq!(srv_anth.join(), 3);
+
+    // 2. Gemini recovers after transient 429 (Retry-After: 0) + 503 -> 200 OK.
+    let srv_gem = MockHttpServer::spawn(vec![
+        (
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            r#"{"error":"quota"}"#,
+        ),
+        ("503 Service Unavailable", "", r#"{"error":"unavailable"}"#),
+        (
+            "200 OK",
+            "",
+            r#"{"candidates":[{"content":{"parts":[{"text":"{\"score\":8,\"provider\":\"gemini\"}"}]}}]}"#,
+        ),
+    ]);
+    let gem = GeminiJudgeProvider::new("test-key")
+        .with_base_url(format!("{}/v1beta/models", srv_gem.base_url))
+        .with_retry_base_delay_ms(5);
+    let gem_res = gem.judge_json(&req).await.unwrap();
+    assert_eq!(gem_res["score"], 8);
+    assert_eq!(gem_res["provider"], "gemini");
+    assert_eq!(srv_gem.join(), 3);
+
+    // 3. HTTP 400 Bad Request must NOT retry (Anthropic & Gemini both stop at exactly 1 attempt).
+    let srv_anth_400 = MockHttpServer::spawn(vec![(
+        "400 Bad Request",
+        "",
+        r#"{"error":"invalid_request"}"#,
+    )]);
+    let anth_400 = AnthropicJudgeProvider::new("test-key")
+        .with_endpoint(format!("{}/v1/messages", srv_anth_400.base_url))
+        .with_retry_base_delay_ms(5);
+    let err_a400 = anth_400.judge_json(&req).await.unwrap_err();
+    assert!(
+        matches!(err_a400, JuryError::ProviderFailed { ref detail, .. } if detail.contains("400")),
+        "expected HTTP 400 error, got: {err_a400}"
+    );
+    assert_eq!(srv_anth_400.join(), 1);
+
+    let srv_gem_400 = MockHttpServer::spawn(vec![(
+        "400 Bad Request",
+        "",
+        r#"{"error":"invalid_argument"}"#,
+    )]);
+    let gem_400 = GeminiJudgeProvider::new("test-key")
+        .with_base_url(format!("{}/v1beta/models", srv_gem_400.base_url))
+        .with_retry_base_delay_ms(5);
+    let err_g400 = gem_400.judge_json(&req).await.unwrap_err();
+    assert!(
+        matches!(err_g400, JuryError::ProviderFailed { ref detail, .. } if detail.contains("400")),
+        "expected HTTP 400 error, got: {err_g400}"
+    );
+    assert_eq!(srv_gem_400.join(), 1);
+
+    // 4. Exhausted transient 503 fails cleanly after exactly 3 attempts.
+    let srv_exhaust = MockHttpServer::spawn(vec![
+        ("503 Service Unavailable", "", r#"{"error":"try1"}"#),
+        ("503 Service Unavailable", "", r#"{"error":"try2"}"#),
+        ("503 Service Unavailable", "", r#"{"error":"try3"}"#),
+    ]);
+    let gem_exhaust = GeminiJudgeProvider::new("test-key")
+        .with_base_url(format!("{}/v1beta/models", srv_exhaust.base_url))
+        .with_retry_base_delay_ms(5);
+    let err_ex = gem_exhaust.judge_json(&req).await.unwrap_err();
+    assert!(
+        matches!(err_ex, JuryError::ProviderFailed { ref detail, .. } if detail.contains("503") && detail.contains("try3")),
+        "expected final attempt 503 error, got: {err_ex}"
+    );
+    assert_eq!(srv_exhaust.join(), 3);
+}

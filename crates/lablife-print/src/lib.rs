@@ -14,6 +14,7 @@ pub mod raster;
 pub mod svg_game;
 pub mod svg_maze;
 pub mod tgc;
+mod tgc_retry;
 
 pub use error::{PrintError, PrintResult};
 pub use heap::IndexedMinHeap;
@@ -32,6 +33,6 @@ pub use svg_game::{render_game_card_svg, render_style_guide_svg};
 pub use svg_maze::{missing_maze_chips, render_maze_card_svg};
 pub use tgc::{
     DEFAULT_TGC_BASE_URL, TGC_CARD_PNG_HEIGHT, TGC_CARD_PNG_WIDTH, TgcCard, TgcClient, TgcConfig,
-    TgcDeck, TgcFile, TgcFolder, ship_deck, ship_deck_with_async_rasterizer,
+    TgcDeck, TgcFile, TgcFolder, ship_deck, ship_deck_with_async_rasterizer, ship_deck_with_client,
     ship_deck_with_rasterizer,
 };
