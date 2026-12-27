@@ -36,7 +36,7 @@ pub use gumbel::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lablife_deck::DeckGenerationConfig;
+    use lablife_core::DeckGenerationConfig;
     use lablife_rules::types::default_canonical_deck;
     use lablife_solo::config::SoloConfig;
 

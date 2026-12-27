@@ -4,7 +4,7 @@ use crate::types::{
     GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig,
     SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
 };
-use lablife_deck::DeckGenerationConfig;
+use lablife_core::DeckGenerationConfig;
 use proptest::prelude::*;
 use std::sync::{Arc, OnceLock};
 

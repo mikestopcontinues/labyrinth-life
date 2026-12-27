@@ -10,7 +10,7 @@ use crate::types::{
     FreshHexMode, GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode,
     PlayerId, PlayerState, TurnOrderMode, VoidOnEmptyDeck,
 };
-use lablife_deck::shuffle_with_rng;
+use lablife_core::shuffle_with_rng;
 
 pub(super) fn adjust_score(player: &mut PlayerState, delta: i16, turn: u32, allow_negative: bool) -> i16 {
     let raw = player.score + delta;

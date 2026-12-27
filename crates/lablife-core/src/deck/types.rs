@@ -1,11 +1,9 @@
+use crate::id::{CardId, PowerId};
 use serde::{Deserialize, Serialize};
-
-pub type CardId = u16; // 1..=N*(N-1)/2
-pub type EdgeIdx = u8; // 0..=5
-pub type PowerId = String;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[repr(u8)]
 pub enum TileType {
     Wall = 0,
@@ -17,6 +15,7 @@ pub enum TileType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[repr(u8)]
 pub enum Portal {
     Outer = 0,
@@ -27,38 +26,38 @@ pub enum Portal {
 impl TileType {
     #[inline]
     pub const fn has_outer_portal(self) -> bool {
-        matches!(self, TileType::East | TileType::West | TileType::Fork)
+        matches!(self, Self::East | Self::West | Self::Fork)
     }
 
     #[inline]
     pub const fn portals(self) -> &'static [Portal] {
         match self {
-            TileType::Wall => &[],
-            TileType::Loop => &[Portal::Ccw, Portal::Cw],
-            TileType::West => &[Portal::Outer, Portal::Ccw],
-            TileType::East => &[Portal::Outer, Portal::Cw],
-            TileType::Fork => &[Portal::Outer, Portal::Ccw, Portal::Cw],
+            Self::Wall => &[],
+            Self::Loop => &[Portal::Ccw, Portal::Cw],
+            Self::West => &[Portal::Outer, Portal::Ccw],
+            Self::East => &[Portal::Outer, Portal::Cw],
+            Self::Fork => &[Portal::Outer, Portal::Ccw, Portal::Cw],
         }
     }
 
     #[inline]
     pub const fn has_white_region(self) -> bool {
-        !matches!(self, TileType::Fork)
+        !matches!(self, Self::Fork)
     }
 
     #[inline]
     pub const fn white_touches_outer(self) -> bool {
-        matches!(self, TileType::Wall | TileType::Loop)
+        matches!(self, Self::Wall | Self::Loop)
     }
 
     #[inline]
     pub const fn white_touches_ccw(self) -> bool {
-        matches!(self, TileType::Wall | TileType::East)
+        matches!(self, Self::Wall | Self::East)
     }
 
     #[inline]
     pub const fn white_touches_cw(self) -> bool {
-        matches!(self, TileType::Wall | TileType::West)
+        matches!(self, Self::Wall | Self::West)
     }
 }
 
@@ -67,15 +66,12 @@ pub type TileLoop = [TileType; 6];
 /// Canonicalize an unordered pair of power IDs lexicographically.
 #[inline]
 pub fn canonical_pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
-    }
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeckGenerationConfig {
     pub max_delta: f64,
     pub max_tries: usize,
@@ -96,6 +92,7 @@ impl Default for DeckGenerationConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RoleCandidate {
     pub id: String,
     pub powers: [PowerId; 2],
@@ -105,15 +102,16 @@ pub struct RoleCandidate {
     pub canon: bool,
 }
 
-fn default_canon() -> bool {
+const fn default_canon() -> bool {
     true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeckSpec {
     pub seed: String,
-    /// Arbitrary list of distinct power IDs (e.g., 16 canonical powers, a 12-power subset, or custom swaps).
+    /// Arbitrary list of distinct power IDs (e.g., 16 canonical powers or custom subsets).
     pub powers: Vec<PowerId>,
     /// Candidate role pool containing >= 1 role for every unordered pair of powers in `powers`.
     pub role_pool: Vec<RoleCandidate>,
@@ -123,6 +121,7 @@ pub struct DeckSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeckCard {
     pub id: CardId,
     pub powers: [PowerId; 2],
@@ -138,6 +137,7 @@ pub struct DeckCard {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GeneratedDeck {
     pub seed: String,
     pub spec_hash: String,

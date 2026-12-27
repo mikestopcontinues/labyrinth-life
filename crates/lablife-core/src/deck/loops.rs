@@ -1,5 +1,5 @@
+use crate::deck::types::{DeckGenerationConfig, TileLoop, TileType};
 use crate::rng::next_rng;
-use crate::types::{DeckGenerationConfig, TileLoop, TileType};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -19,7 +19,7 @@ fn valid_next_tiles(t: TileType) -> &'static [TileType] {
     }
 }
 
-fn tile_freq_val(t: TileType) -> u32 {
+const fn tile_freq_val(t: TileType) -> u32 {
     match t {
         TileType::Wall => 1,
         TileType::Loop => 10,
@@ -161,7 +161,7 @@ pub fn pick_extra_loops_without_replacement(
 }
 
 #[inline]
-pub fn spin_tile_loop(tiles: TileLoop, spin: usize) -> TileLoop {
+pub const fn spin_tile_loop(tiles: TileLoop, spin: usize) -> TileLoop {
     [
         tiles[spin % 6],
         tiles[(1 + spin) % 6],

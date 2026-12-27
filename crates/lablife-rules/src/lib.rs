@@ -7,7 +7,7 @@ pub mod hex;
 mod proptest_invariants;
 pub mod types;
 
-pub use lablife_deck::{
+pub use lablife_core::{
     allowed_tile_loops, card_tile_value, generate_deck, hash_seed, next_rng, shuffle_with_rng,
     CardId, DeckCard, DeckGenerationConfig, DeckSpec, EdgeIdx, GeneratedDeck, Portal, PowerId,
     RoleCandidate, TileLoop, TileType,

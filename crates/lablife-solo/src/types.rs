@@ -1,46 +1,10 @@
+pub use lablife_core::SplitMix64;
 use crate::config::SoloConfig;
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, Portal, Power, TilePos,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-
-/// Pure-Rust wasm32-safe `SplitMix64` PRNG (zero `rand`/`getrandom` dependency).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    #[inline]
-    pub const fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    #[inline]
-    pub fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    #[inline]
-    pub fn gen_range_usize(&mut self, upper: usize) -> usize {
-        if upper <= 1 {
-            return 0;
-        }
-        (self.next_u64() as usize) % upper
-    }
-
-    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
-        for i in (1..slice.len()).rev() {
-            let j = self.gen_range_usize(i + 1);
-            slice.swap(i, j);
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SoloActor {

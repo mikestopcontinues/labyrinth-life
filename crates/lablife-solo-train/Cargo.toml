@@ -13,7 +13,7 @@ default = []
 metal-train = ["dep:burn", "dep:rand"]
 
 [dependencies]
-lablife-deck = { path = "../lablife-deck" }
+lablife-core = { path = "../lablife-core" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }
 lablife-solo-ai = { path = "../lablife-solo-ai" }

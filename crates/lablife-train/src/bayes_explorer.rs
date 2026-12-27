@@ -846,15 +846,7 @@ fn prune_fulfilled_priority_requests(
     }
 }
 
-#[inline]
-fn fnv1a_32(s: &str) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in s.as_bytes() {
-        h ^= u32::from(*b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    h
-}
+use lablife_core::fnv1a_32;
 
 fn rule_only_key(ax: &crate::v7_lab::V7Axes) -> String {
     format!(

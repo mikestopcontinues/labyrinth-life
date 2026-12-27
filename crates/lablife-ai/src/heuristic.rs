@@ -1,4 +1,4 @@
-use lablife_deck::next_rng;
+use lablife_core::next_rng;
 use lablife_rules::engine::{
     apply_action, get_acting_player_index, get_legal_actions, shares_power_with_goal,
 };
@@ -837,7 +837,7 @@ fn evaluate_outlook_and_runway_inner(
     res
 }
 
-pub fn count_board_matches_for_card(state: &GameState, goal_card_id: lablife_deck::CardId) -> u32 {
+pub fn count_board_matches_for_card(state: &GameState, goal_card_id: lablife_core::CardId) -> u32 {
     let card = state.card(goal_card_id);
     let mask = if state.ruleset.avatar_single_power_goal {
         card.powers[0].bit()
@@ -1516,7 +1516,7 @@ pub fn choose_ai_action(
 
             if difficulty == AiDifficulty::Hard && matches!(state.phase, GamePhase::PlayCard { .. })
             {
-                let mut by_card: HashMap<lablife_deck::CardId, Vec<(GameAction, GameState, f32)>> =
+                let mut by_card: HashMap<lablife_core::CardId, Vec<(GameAction, GameState, f32)>> =
                     HashMap::new();
                 for &action in &candidates {
                     if let GameAction::PlayCard { card_id, .. } = action

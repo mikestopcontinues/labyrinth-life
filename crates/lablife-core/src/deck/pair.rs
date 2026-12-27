@@ -1,12 +1,12 @@
-use crate::loops::{
-    allowed_tile_loops, card_tile_value, pick_extra_loops_without_replacement, spin_tile_loop,
-    LoopDef,
+use crate::deck::loops::{
+    LoopDef, allowed_tile_loops, card_tile_value, pick_extra_loops_without_replacement,
+    spin_tile_loop,
 };
+use crate::deck::types::{
+    DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, RoleCandidate, canonical_pair,
+};
+use crate::id::{CardId, PowerId};
 use crate::rng::{hash_seed, hash_seed_64, next_rng, shuffle_in_place};
-use crate::types::{
-    canonical_pair, CardId, DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, PowerId,
-    RoleCandidate,
-};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -292,22 +292,13 @@ fn try_balanced_pass(
     (pairs, delta)
 }
 
-/// Generates a value-balanced deck for an arbitrary set of `powers` and candidate `role_pool`.
-///
-/// Uses **two independent seeded PRNG streams**:
-/// - `"{seed}:roles"` — deterministically samples 1 role per unordered power pair from `role_pool`
-///   and assigns `role_spin`.
-/// - `"{seed}:loops"` — pairs tile loops to power pairs via `maxDelta <= config.max_delta` balancing
-///   and assigns balanced tile spins.
-///
-/// Because the streams are independent, adding candidate roles or swapping themes never perturbs
-/// the mechanical tile-loop assignments for the same `(seed, powers, config)`.
+/// Generates a value-balanced deck for an arbitrary set of `powers` and candidate `role_pool`
+/// using two independent seeded PRNG streams (`"{seed}:roles"` and `"{seed}:loops"`).
 pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
     if spec.powers.len() < 2 {
         return Err("DeckSpec requires at least 2 distinct powers".to_string());
     }
 
-    // Canonicalize power list lexicographically so ordering of input powers never perturbs seeds.
     let mut powers: Vec<PowerId> = spec.powers.clone();
     powers.sort();
     for w in powers.windows(2) {
@@ -325,7 +316,6 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
         ));
     }
 
-    // Group role candidates by canonical sorted pair (min, max) and sort deterministically by id.
     let mut pool_by_pair: HashMap<(String, String), Vec<&RoleCandidate>> = HashMap::new();
     for candidate in &spec.role_pool {
         let (a, b) = canonical_pair(&candidate.powers[0], &candidate.powers[1]);
@@ -338,7 +328,6 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
         list.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.name.cmp(&b.name)));
     }
 
-    // Build all M = N*(N-1)/2 canonical unordered pairs.
     let mut slots: Vec<PairSlot> = Vec::with_capacity(total_cards);
     let mut chosen_roles: Vec<(&RoleCandidate, u8)> = Vec::with_capacity(total_cards);
     let mut role_rng = hash_seed(&format!("{}:roles", spec.seed));
@@ -367,7 +356,6 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
         }
     }
 
-    // Independent mechanical loop pairing stream.
     let mut loop_rng = hash_seed(&format!("{}:loops", spec.seed));
     let base_loops: Vec<LoopDef> = allowed_tile_loops()
         .iter()

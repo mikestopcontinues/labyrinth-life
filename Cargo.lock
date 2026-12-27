@@ -3874,17 +3874,20 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "lablife-ai"
 version = "0.1.0"
 dependencies = [
- "lablife-deck",
+ "lablife-core",
  "lablife-nn",
  "lablife-rules",
  "serde",
 ]
 
 [[package]]
-name = "lablife-deck"
+name = "lablife-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "ts-rs",
 ]
 
 [[package]]
@@ -3898,7 +3901,7 @@ dependencies = [
 name = "lablife-rules"
 version = "0.1.0"
 dependencies = [
- "lablife-deck",
+ "lablife-core",
  "proptest",
  "serde",
 ]
@@ -3907,7 +3910,7 @@ dependencies = [
 name = "lablife-solo"
 version = "0.1.0"
 dependencies = [
- "lablife-deck",
+ "lablife-core",
  "lablife-rules",
  "proptest",
  "serde",
@@ -3917,7 +3920,7 @@ dependencies = [
 name = "lablife-solo-ai"
 version = "0.1.0"
 dependencies = [
- "lablife-deck",
+ "lablife-core",
  "lablife-nn",
  "lablife-rules",
  "lablife-solo",
@@ -3932,7 +3935,7 @@ dependencies = [
  "burn",
  "clap",
  "jiff",
- "lablife-deck",
+ "lablife-core",
  "lablife-rules",
  "lablife-solo",
  "lablife-solo-ai",
@@ -3954,7 +3957,7 @@ dependencies = [
  "clap",
  "jiff",
  "lablife-ai",
- "lablife-deck",
+ "lablife-core",
  "lablife-rules",
  "mimalloc",
  "objc2",
@@ -3976,7 +3979,7 @@ name = "lablife-wasm"
 version = "0.1.0"
 dependencies = [
  "lablife-ai",
- "lablife-deck",
+ "lablife-core",
  "lablife-rules",
  "serde",
  "serde_json",
@@ -6665,6 +6668,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eee55b64228381514ddc4ad004e631ccf45e594e428d13ce197697ce56ef1c55"
 dependencies = [
  "recasting",
+]
+
+[[package]]
+name = "ts-rs"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
+dependencies = [
+ "thiserror 2.0.21",
+ "ts-rs-macros",
+]
+
+[[package]]
+name = "ts-rs-macros"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "termcolor",
 ]
 
 [[package]]

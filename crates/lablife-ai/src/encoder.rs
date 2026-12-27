@@ -5,7 +5,7 @@ use crate::heuristic::{
     evaluate_move_outlook_and_runway_with_overlay2_memo, measure_safe_runway,
     opponent_threat_weight, prune_candidate_indices,
 };
-use lablife_deck::TileType;
+use lablife_core::TileType;
 use lablife_rules::engine::{
     active_goal_power_mask, apply_action, board_has_k_disjoint_open_frontier_pairs,
     get_acting_player_index, get_legal_actions, has_any_placement_for_hand,
@@ -958,7 +958,7 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
                 }
             }
         } else {
-            let mut by_card: Vec<(lablife_deck::CardId, Vec<usize>)> = Vec::with_capacity(6);
+            let mut by_card: Vec<(lablife_core::CardId, Vec<usize>)> = Vec::with_capacity(6);
             for (idx, &a) in raw.iter().enumerate() {
                 if let GameAction::PlayCard { card_id, .. }
                 | GameAction::SetupPlace { card_id, .. } = a
@@ -1011,8 +1011,8 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
 
     // Stack bitmask for CardId < 256 (standard deck is 1..=120)
     let mut seen_cards = [0u64; 4];
-    let mut extra_seen_cards: Vec<lablife_deck::CardId> = Vec::new();
-    let mut mark_card = |cid: lablife_deck::CardId| -> bool {
+    let mut extra_seen_cards: Vec<lablife_core::CardId> = Vec::new();
+    let mut mark_card = |cid: lablife_core::CardId| -> bool {
         let c = cid as usize;
         if c < 256 {
             let w = c >> 6;
@@ -1121,7 +1121,7 @@ fn action_kind_index(action: GameAction) -> usize {
 fn preview_playcard_powers(
     state: &GameState,
     actor_id: PlayerId,
-    card_id: lablife_deck::CardId,
+    card_id: lablife_core::CardId,
     t1_opt: Option<PlayerId>,
     hand_len_after: usize,
     board_len_after: usize,

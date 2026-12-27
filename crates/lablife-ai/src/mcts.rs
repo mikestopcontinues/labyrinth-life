@@ -7,7 +7,7 @@ use core::hash::{BuildHasherDefault, Hasher};
 use core::pin::pin;
 use std::collections::HashMap;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-use lablife_deck::{next_rng, shuffle_in_place};
+use lablife_core::{next_rng, shuffle_in_place};
 use lablife_rules::engine::{
     apply_action, apply_action_mut, get_acting_player_index, get_legal_actions,
 };
@@ -345,7 +345,7 @@ pub struct MctsSession {
     last_turn: u32,
     last_draw_len: usize,
     last_discard_len: usize,
-    last_goals: [Option<lablife_deck::CardId>; MAX_PLAYERS],
+    last_goals: [Option<lablife_core::CardId>; MAX_PLAYERS],
 }
 
 struct CachedTree {
@@ -366,11 +366,11 @@ pub struct SessionPrevMeta {
     pub turn: u32,
     pub draw_len: usize,
     pub discard_len: usize,
-    pub goals: [Option<lablife_deck::CardId>; MAX_PLAYERS],
+    pub goals: [Option<lablife_core::CardId>; MAX_PLAYERS],
 }
 
 #[inline]
-fn capture_all_goals(state: &GameState) -> [Option<lablife_deck::CardId>; MAX_PLAYERS] {
+fn capture_all_goals(state: &GameState) -> [Option<lablife_core::CardId>; MAX_PLAYERS] {
     let mut goals = [None; MAX_PLAYERS];
     for p in &state.players {
         goals[p.id as usize] = p.goal_card_id;
@@ -808,7 +808,7 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameSt
             ..
         } = next_state.phase
         {
-            let cands: Vec<lablife_deck::CardId> = match source {
+            let cands: Vec<lablife_core::CardId> = match source {
                 GoalSwapSource::Crossroads => next_state.crossroads_cards.clone(),
                 GoalSwapSource::Drawn(c) => c.clone(),
             };

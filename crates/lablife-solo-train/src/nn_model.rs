@@ -487,7 +487,7 @@ fn res_to_fast(rb: &SoloResBlock) -> SoloFastResBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lablife_deck::DeckGenerationConfig;
+    use lablife_core::DeckGenerationConfig;
     use lablife_rules::types::default_canonical_deck;
     use lablife_solo::config::SoloConfig;
     use lablife_solo_ai::encode_solo_state_and_actions;

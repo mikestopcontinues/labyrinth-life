@@ -9,7 +9,7 @@ use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use burn::prelude::*;
-use lablife_deck::DeckGenerationConfig;
+use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo_ai::{
     play_solo_game_with_net, SoloFastNet, SoloFastWorkspace, SoloGumbelConfig, ACTION_DIM,

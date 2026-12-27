@@ -2767,7 +2767,7 @@ mod tests {
                     states.push(encode_state(&st));
                     actions_owned.push(encode_actions(&st, &cands));
                 }
-                let (ns, r) = lablife_deck::next_rng(rng);
+                let (ns, r) = lablife_core::next_rng(rng);
                 rng = ns;
                 let pick = cands[((r * cands.len() as f64) as usize).min(cands.len() - 1)];
                 apply_action_mut(&mut st, pick).expect("apply f16 parity action");
@@ -2960,7 +2960,7 @@ mod tests {
         use crate::v7_lab::{
             V7Axes, az_mcts_cfg, az_mcts_cfg_skill_clinch, try_build_ruleset_from_axes,
         };
-        use lablife_deck::DeckGenerationConfig;
+        use lablife_core::DeckGenerationConfig;
         use lablife_rules::types::default_canonical_deck;
         use std::collections::HashMap;
 

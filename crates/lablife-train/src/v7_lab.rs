@@ -2277,7 +2277,7 @@ pub fn run_v8_asha(
             let seed = format!("crn-{p}p-g{g}");
             let (deck, _) = lablife_rules::types::default_canonical_deck(
                 &seed,
-                lablife_deck::DeckGenerationConfig::default(),
+                lablife_core::DeckGenerationConfig::default(),
             )
             .expect("canonical CRN deck");
             crn_decks.insert((p, g), deck);

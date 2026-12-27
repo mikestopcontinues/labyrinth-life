@@ -1,5 +1,5 @@
 use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
-use lablife_deck::{generate_deck, hash_seed, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use lablife_core::{generate_deck, hash_seed, DeckGenerationConfig, DeckSpec, RoleCandidate};
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_acting_player_index, validate_invariants,
 };
@@ -658,7 +658,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                 }
 
                 checked_states += 1;
-                let (ns, r) = lablife_deck::next_rng(rng);
+                let (ns, r) = lablife_core::next_rng(rng);
                 rng = ns;
                 let legal = get_legal_actions(&state, 360);
                 // Prefer PowerLogic if available to guarantee coverage
@@ -939,7 +939,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                 }
 
                 checked_states += 1;
-                let (ns, r) = lablife_deck::next_rng(rng);
+                let (ns, r) = lablife_core::next_rng(rng);
                 rng = ns;
                 let legal = get_legal_actions(&state, 360);
                 // Bias toward choosing overlay powers so every power path gets deep coverage!

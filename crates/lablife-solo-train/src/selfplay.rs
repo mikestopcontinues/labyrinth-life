@@ -1,7 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use anyhow::{Context, Result};
-use lablife_deck::DeckGenerationConfig;
+use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{default_canonical_deck, CardDef};
 use lablife_solo::config::{
     CharmCommandTreatment, ClockCoupling, DualCadence, ErosionRule, HunterMotion, HunterRelocation,

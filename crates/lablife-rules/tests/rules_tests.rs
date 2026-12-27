@@ -1,4 +1,4 @@
-use lablife_deck::{generate_deck, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use lablife_core::{generate_deck, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate};
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_legal_actions, validate_invariants,
 };
@@ -448,8 +448,8 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         .copied()
         .find(|&cid| {
             let c = state.card(cid);
-            c.tiles[0] == lablife_deck::TileType::Wall
-                && c.tiles[3] != lablife_deck::TileType::Wall
+            c.tiles[0] == lablife_core::TileType::Wall
+                && c.tiles[3] != lablife_core::TileType::Wall
         })
         .expect("draw pile contains card with Wall on edge 0 and open tile on edge 3");
     state.draw_pile.retain(|&c| c != card_a);
@@ -545,9 +545,9 @@ fn board_map_matches_btreemap_oracle_and_compact_placed_card() {
     let mut rng = 0x517C_C1B7u32;
 
     for step in 0..800u32 {
-        let (ns1, r1) = lablife_deck::next_rng(rng);
-        let (ns2, r2) = lablife_deck::next_rng(ns1);
-        let (ns3, r3) = lablife_deck::next_rng(ns2);
+        let (ns1, r1) = lablife_core::next_rng(rng);
+        let (ns2, r2) = lablife_core::next_rng(ns1);
+        let (ns3, r3) = lablife_core::next_rng(ns2);
         rng = ns3;
 
         // Mix in-grid (-12..12) and out-of-grid (-20..20) coords
@@ -690,7 +690,7 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
             }
             let legal = get_legal_actions(&state, 64);
             assert!(!legal.is_empty(), "case {case} deadlocked in {:?}", state.phase);
-            let (ns, r) = lablife_deck::next_rng(rng);
+            let (ns, r) = lablife_core::next_rng(rng);
             rng = ns;
             let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
             let act = legal[idx];

@@ -1,4 +1,4 @@
-use lablife_deck::{
+use lablife_core::{
     CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
 };
 use lablife_rules::types::{

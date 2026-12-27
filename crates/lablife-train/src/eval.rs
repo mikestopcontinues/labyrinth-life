@@ -6,7 +6,7 @@ use lablife_ai::mcts::{
     run_mcts_with_session, run_mcts_with_session_async, AlphaZeroTier, AsyncLeafEvaluator,
     MctsConfig, MctsSession,
 };
-use lablife_deck::hash_seed;
+use lablife_core::hash_seed;
 use lablife_rules::engine::{
     apply_action, apply_action_mut, create_game, get_acting_player_index, get_legal_actions,
 };

@@ -1,4 +1,4 @@
-use lablife_deck::hash_seed;
+use lablife_core::hash_seed;
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_acting_player_index, validate_invariants,
 };

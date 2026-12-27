@@ -4,7 +4,7 @@ use lablife_ai::encoder::{
 };
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{determinize_hidden_info, run_mcts, AlphaZeroTier, MctsConfig};
-use lablife_deck::hash_seed;
+use lablife_core::hash_seed;
 use lablife_rules::engine::create_game;
 use lablife_rules::types::RulesetConfig;
 use lablife_train::model::{LabyrinthNet, LabyrinthNetConfig};
@@ -331,7 +331,7 @@ fn bench_gpu_mcts_end_to_end() {
     rs.hazard_move_mode = lablife_rules::types::HazardMoveMode::Ricochet;
     let deck = lablife_rules::default_canonical_deck(
         "gpu-bench-deck",
-        lablife_deck::DeckGenerationConfig::default(),
+        lablife_core::DeckGenerationConfig::default(),
     )
     .expect("canonical deck")
     .0;

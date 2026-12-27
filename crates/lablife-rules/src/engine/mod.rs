@@ -16,7 +16,7 @@ use crate::types::{
     RulesetConfig, TurnOrderChoice, VoidBehavior,
 };
 use actions::{can_use_avatar_ability, validate_single_placement};
-use lablife_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
+use lablife_core::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
 use powers::apply_power_action;
 use scoring::{
     adjust_score, can_invoke_armageddon, check_victory_after_score, end_in_draw,

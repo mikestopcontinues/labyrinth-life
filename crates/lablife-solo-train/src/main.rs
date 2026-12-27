@@ -9,7 +9,7 @@ mod trainer;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
-use lablife_deck::DeckGenerationConfig;
+use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{

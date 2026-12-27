@@ -6,7 +6,7 @@ use crate::config::{
 use crate::engine::{apply_action, create_solo_game, get_all_legal_actions};
 use crate::invariants::assert_solo_invariants;
 use crate::types::{ArchetypeState, SoloActor, SoloPhase, SplitMix64};
-use lablife_deck::DeckGenerationConfig;
+use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{default_canonical_deck, CardDef};
 use proptest::prelude::*;
 use std::sync::{Arc, OnceLock};

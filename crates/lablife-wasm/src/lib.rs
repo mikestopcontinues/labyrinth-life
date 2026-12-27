@@ -11,7 +11,7 @@ use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
 use lablife_ai::mcts::{run_mcts, AlphaZeroTier};
 use lablife_ai::simulate::run_simulation_with_policy;
-use lablife_deck::{
+use lablife_core::{
     compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
     hash_seed, DeckCard, DeckGenerationConfig, DeckSpec, Portal,
 };

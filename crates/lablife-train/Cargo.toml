@@ -9,7 +9,7 @@ name = "lablife-az"
 path = "src/main.rs"
 
 [dependencies]
-lablife-deck = { path = "../lablife-deck" }
+lablife-core = { path = "../lablife-core" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-ai = { path = "../lablife-ai" }
 serde = { workspace = true }

@@ -3194,24 +3194,7 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
     }
 }
 
-pub struct Mulberry32 {
-    state: u32,
-}
-
-impl Mulberry32 {
-    #[must_use]
-    pub const fn new(seed: u32) -> Self {
-        Self { state: seed }
-    }
-
-    #[must_use]
-    pub fn next_f64(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x6d2b_79f5);
-        let mut t = (self.state ^ (self.state >> 15)).wrapping_mul(1 | self.state);
-        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(0x3d | t)) ^ t;
-        f64::from(t ^ (t >> 14)) / 4_294_967_296.0
-    }
-}
+pub use lablife_core::Mulberry32;
 
 pub struct NormalSampler {
     rng: Mulberry32,

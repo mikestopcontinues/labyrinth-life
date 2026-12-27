@@ -904,12 +904,8 @@ impl SoloConfig {
     }
 
     pub fn config_id(&self) -> String {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let canonical = format!("{:?}|{:?}", self.common, self.archetype);
-        for b in canonical.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
+        let h = lablife_core::hash_seed_64(&canonical);
         format!("{}-{h:016x}", self.archetype.key())
     }
 

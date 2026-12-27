@@ -94,13 +94,10 @@ fn fnv_mix_bytes(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-#[inline]
-fn fnv_mix_u64(h: u64, v: u64) -> u64 {
-    (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
-}
+use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix as fnv_mix_u64};
 
 fn hash_config_row(c: &SqliteConfigRow) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h: u64 = FNV1A_64_OFFSET;
     h = fnv_mix_bytes(h, c.id.as_bytes());
     h = fnv_mix_bytes(h, c.label.as_bytes());
     h = fnv_mix_bytes(h, c.source.as_bytes());

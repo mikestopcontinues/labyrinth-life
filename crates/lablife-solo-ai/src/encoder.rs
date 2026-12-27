@@ -1,4 +1,4 @@
-use lablife_deck::TileType;
+use lablife_core::TileType;
 use lablife_rules::graph::{
     card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask,
     step_explorer_with_overlay2, BoardOverlay2, BoardOverlayEntry, StepOutcome,

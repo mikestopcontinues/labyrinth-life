@@ -11,7 +11,7 @@ use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
 use lablife_ai::mcts::{
     abs_to_ego, run_mcts_with_session_async, terminal_outcome, MctsConfig, MctsSession,
 };
-use lablife_deck::{
+use lablife_core::{
     generate_deck, hash_seed, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate,
 };
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
@@ -85,7 +85,7 @@ pub struct GameSpec {
     pub power_subset: Option<Vec<Power>>,
 }
 
-/// Builds a playable deck for any subset of canonical powers via `lablife-deck`.
+/// Builds a playable deck for any subset of canonical powers via `lablife-core`.
 pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
     let power_ids: Vec<String> = powers.iter().map(|p| p.id().to_string()).collect();
     let mut role_pool = Vec::with_capacity(power_ids.len() * (power_ids.len() - 1) / 2);

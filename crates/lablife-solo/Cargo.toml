@@ -5,7 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-lablife-deck = { path = "../lablife-deck" }
+lablife-core = { path = "../lablife-core" }
 lablife-rules = { path = "../lablife-rules" }
 serde = { workspace = true }
 

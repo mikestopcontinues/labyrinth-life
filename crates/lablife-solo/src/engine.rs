@@ -20,7 +20,7 @@ use crate::types::{
     AfterSoloMove, ArchetypeState, MarketTarget, MoveKind, SoloAction, SoloActor,
     SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, SoloTelemetry, SplitMix64,
 };
-use lablife_deck::hash_seed_64;
+use lablife_core::hash_seed_64;
 use lablife_rules::graph::{
     get_candidate_placement_coords_unsorted, get_stealth_shortcuts, get_world_tile_type,
     has_any_path_connection_at, is_valid_tile_pos, resolve_outer_neighbor, BoardOverlay2,

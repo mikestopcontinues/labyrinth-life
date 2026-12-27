@@ -18,7 +18,7 @@ use crate::types::{
     KnowHowMode, LuckMode, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
     RulesetConfig, SanctuaryMode, TurnOrderChoice,
 };
-use lablife_deck::{CardId, EdgeIdx};
+use lablife_core::{CardId, EdgeIdx};
 
 pub(super) fn can_chain_into_power(
     ruleset: &RulesetConfig,
