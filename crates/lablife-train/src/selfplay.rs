@@ -389,7 +389,7 @@ async fn play_one_self_play_game_gpu(
     rng_state = ns_l;
     let use_league = num_league > 0 && r_league < cfg.league_prob;
     let seat_count = state.players.len();
-    let eff_temp_drop = 4u32.saturating_mul(seat_count as u32);
+    let eff_temp_drop = (2u32.saturating_mul(seat_count as u32)).clamp(6, 10);
     let (opp_eval, current_seat) = if use_league {
         let (ns1, r1) = next_rng(rng_state);
         let (ns2, r2) = next_rng(ns1);

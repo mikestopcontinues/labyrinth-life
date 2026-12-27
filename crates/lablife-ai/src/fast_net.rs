@@ -433,8 +433,32 @@ impl FastNet {
     }
 
     fn read_layers(cursor: &mut BinaryCursor<'_>, n_blocks: usize, a_dim: usize) -> Result<Self, String> {
-        let rule_fc = FastLinear::read_bytes_f16(cursor).map_err(|e| e.to_string())?;
-        let in_fc = FastLinear::read_bytes_f16(cursor).map_err(|e| e.to_string())?;
+        let mut rule_fc = FastLinear::read_bytes_f16(cursor).map_err(|e| e.to_string())?;
+        let mut in_fc = FastLinear::read_bytes_f16(cursor).map_err(|e| e.to_string())?;
+        if a_dim < ACTION_DIM {
+            // Zero stale weights on newly activated v12 FiLM & state-block columns so v11 -> v12
+            // warm-start is mathematically zero-shift across rule_fc, in_fc, and act_fc1!
+            const V12_RECLAIMED_RULE_COLS: [usize; 10] = [17, 19, 20, 22, 23, 38, 40, 42, 47, 63];
+            for r in 0..rule_fc.out_dim {
+                let row = r * rule_fc.in_dim;
+                for &c in &V12_RECLAIMED_RULE_COLS {
+                    if c < rule_fc.in_dim {
+                        rule_fc.w_t[row + c] = 0.0;
+                    }
+                }
+            }
+            for r in 0..in_fc.out_dim {
+                let row = r * in_fc.in_dim;
+                for &c in &V12_RECLAIMED_RULE_COLS {
+                    if c < in_fc.in_dim {
+                        in_fc.w_t[row + c] = 0.0;
+                    }
+                }
+                for c in 232..288.min(in_fc.in_dim) {
+                    in_fc.w_t[row + c] = 0.0;
+                }
+            }
+        }
         let in_ln = FastLayerNorm::read_bytes(cursor).map_err(|e| e.to_string())?;
         let mut res_blocks = Vec::with_capacity(n_blocks);
         for _ in 0..n_blocks {

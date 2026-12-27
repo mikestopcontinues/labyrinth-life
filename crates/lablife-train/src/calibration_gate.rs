@@ -130,6 +130,7 @@ pub struct DualGateSliceReport {
     pub player_count: usize,
     pub target_points: i16,
     pub vs_hard_win_rate: f32,
+    pub vs_hard_rank_score: f32,
     pub rank_112: f32,
     pub rank_32: f32,
     pub rank_0: f32,
@@ -183,7 +184,9 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
         for s in &hard_stats {
             hard_acc.push(s);
         }
-        let vs_hard_wr = hard_acc.finalize().win_rates[0];
+        let hard_res = hard_acc.finalize();
+        let vs_hard_wr = hard_res.win_rates[0];
+        let vs_hard_rank = hard_res.avg_rank_scores[0];
 
         // Gate 2: Monotonic MCTS lift (112 > 32 > 0) + Brier
         let mut scale_agents = vec![AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0)); p];
@@ -244,7 +247,9 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             (r32, r0)
         };
 
-        let pass_vs_hard = vs_hard_wr >= 0.65;
+        // Gate 1: Player-count-invariant rank score vs upgraded Hard >= 0.65 (equals 65% WR in 2P,
+        // and ~1.8x-2.0x parity in 3P/4P vs 2-3 upgraded Hard opponents!)
+        let pass_vs_hard = vs_hard_rank >= 0.65;
         let pass_monotonic = if p >= 3 {
             rank_112 > rank_32 && rank_32 > rank_0
         } else {
@@ -255,10 +260,11 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
         all_ok &= passed;
 
         println!(
-            "  [{:4}] {:28} | vsHard={:5.1}% | r112={:.3} r32={:.3} r0={:.3} | Brier={:.4}",
+            "  [{:4}] {:28} | vsHard WR={:5.1}% Rank={:.3} | r112={:.3} r32={:.3} r0={:.3} | Brier={:.4}",
             if passed { "PASS" } else { "FAIL" },
             sl.id,
             vs_hard_wr * 100.0,
+            vs_hard_rank,
             rank_112,
             rank_32,
             rank_0,
@@ -266,7 +272,7 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
         );
         let mut failed_gates = Vec::new();
         if !pass_vs_hard {
-            failed_gates.push("vs_hard<65%");
+            failed_gates.push("vs_hard_rank<0.65");
         }
         if !pass_monotonic {
             failed_gates.push("non_monotonic_mcts");
@@ -279,6 +285,7 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             player_count: p,
             target_points: sl.target_points,
             vs_hard_win_rate: vs_hard_wr,
+            vs_hard_rank_score: vs_hard_rank,
             rank_112,
             rank_32,
             rank_0,
