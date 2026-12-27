@@ -206,7 +206,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
             `<div style="font-size:10.5px;color:#5a605e;">${powLine}</div>`,
             `</div>`,
             tOpt
-              ? `Targets (2P–6P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
+              ? `Targets (2P–5P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',
             `AI (2–6P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
             rec.audience.cqr80 !== undefined

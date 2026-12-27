@@ -24,17 +24,13 @@ use lablife_lab::surrogate::{
     PROBE_TOTAL_BUDGET, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis,
     adjust_cell_with_crn_cv, bivariate_margin_cokriging, build_pooled_design_matrix,
     cell_to_metrics, cholesky_5x5, cokriging_update_5p, compute_hypervolume,
-    condition_target_curve_1d, effective_chapters_mode, effective_creativity_mode,
-    effective_deck_exhaustion, effective_faith_mode, effective_fresh_hex, effective_goal_swap,
-    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
-    effective_market_mode, effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, empirical_bayes_block_se,
-    eval_feature_sparse_avg, eval_feature_sparse_for_cell, eval_feature_sparse_from_base, fit_crn_control_variates,
-    fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse, format_decoupled_label,
-    pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix, precompute_rule_base,
-    predict_ridge_sparse, predict_ridge_target_curve_exact, quad_form_sparse, quantile,
-    resolve_auto_targets, sampling_se_for_metric, score_cell_ai, semantic_cell_key,
-    sherman_morrison_update, solve_monotonic_targets,
+    condition_target_curve_1d, effective_deck_exhaustion, empirical_bayes_block_se,
+    eval_feature_sparse_avg, eval_feature_sparse_for_cell, eval_feature_sparse_from_base,
+    fit_crn_control_variates, fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse,
+    format_decoupled_label, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
+    precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact, quad_form_sparse,
+    quantile, resolve_auto_targets, rule_only_key, sampling_se_for_metric, score_cell_ai,
+    semantic_cell_key, sherman_morrison_update, solve_monotonic_targets,
 };
 use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
@@ -609,10 +605,9 @@ fn evaluate_config_target_opt<'a>(
                 + g_p.voids * (post_m[21] - ref_m[21])
                 + g_p.skill_lift * d_lift
                 + g_p.scoring_rate * (post_m[13] - ref_m[13]);
-            // `g_p` is `d(Coalition)/d(x_p)` (already containing the 1/5 slice weight).
-            // Global `Joint5` is `0.55 * (1/5 sum pm_p) + 0.45 * 20 * (base_bgg - 3 + sum bgg_delta_p)`,
-            // so `5 * d(Joint5)/d(T_p) = 0.55 * d(pm_p) + 0.45 * 20 * (5 * bgg_delta_p)`!
-            let bgg_local = (base_bgg + 5.0 * bgg_delta).clamp(3.0, 9.5);
+            // `g_p` carries its `1/4` slice weight across `PRIMARY_PLAYERS` (`2P..=5P`), so
+            // `4 * d(Joint)/d(T_p) = 0.55 * d(pm_p) + 0.45 * 20 * (4 * bgg_delta_p)`.
+            let bgg_local = (base_bgg + (PRIMARY_PLAYERS.len() as f64) * bgg_delta).clamp(3.0, 9.5);
             let bgg_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
             let joint_p = 0.55 * pm_mean + 0.45 * bgg_norm;
 
@@ -758,6 +753,11 @@ fn load_priority_requests(path: &Path) -> Vec<PriorityRequest> {
     serde_json::from_str::<PriorityRequestFile>(&text).map_or_default(|f| f.requests)
 }
 
+fn is_valid_priority_request(req: &PriorityRequest) -> bool {
+    PRIMARY_PLAYERS.contains(&req.players)
+        && lablife_audience::try_build_ruleset_from_axes(&req.axes).is_ok()
+}
+
 fn has_pending_priority_requests(
     path: &Path,
     measured: &BTreeMap<String, CellOutput>,
@@ -765,9 +765,11 @@ fn has_pending_priority_requests(
 ) -> bool {
     let prio_cap = max_cap.clamp(120, 360);
     load_priority_requests(path).into_iter().any(|req| {
-        let p = req.players.clamp(2, 6);
+        if !is_valid_priority_request(&req) {
+            return false;
+        }
         let target = req.target.clamp(3, 50);
-        let sk = semantic_cell_key(&req.axes, p, target);
+        let sk = semantic_cell_key(&req.axes, req.players, target);
         let (_, cur_ec, _) = measured.get(&sk).map_or((0, 0, 0), cell_match_counts);
         cur_ec < req.min_games.clamp(4, prio_cap)
     })
@@ -790,9 +792,11 @@ fn prune_fulfilled_priority_requests(
     let prio_cap = max_cap.clamp(120, 360);
     let before = file.requests.len();
     file.requests.retain(|req| {
-        let p = req.players.clamp(2, 6);
+        if !is_valid_priority_request(req) {
+            return false;
+        }
         let target = req.target.clamp(3, 50);
-        let sk = semantic_cell_key(&req.axes, p, target);
+        let sk = semantic_cell_key(&req.axes, req.players, target);
         let (_, cur_ec, _) = measured.get(&sk).map_or((0, 0, 0), cell_match_counts);
         cur_ec < req.min_games.clamp(4, prio_cap)
     });
@@ -804,26 +808,6 @@ fn prune_fulfilled_priority_requests(
 }
 
 use lablife_core::fnv1a_32;
-
-fn rule_only_key(ax: &crate::v7_lab::V7Axes) -> String {
-    let eff_mkt = effective_market_mode(&ax.market_mode);
-    [
-        ax.board.as_str(), &ax.turn_order, &ax.hazards, &ax.void_rule, &ax.hazard_move,
-        &ax.luck, &ax.sanctuary_slot, &ax.sanctuary_mode, &ax.command,
-        effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
-        effective_deck_exhaustion(&ax.deck_exhaustion), effective_move_steps(&ax.move_steps),
-        effective_power_use(&ax.power_use), effective_fresh_hex(&ax.fresh_hex),
-        effective_goal_swap(&ax.void_rule, &ax.goal_swap), eff_mkt,
-        effective_chapters_mode(&ax.chapters_mode),
-        effective_side_hustle_mode(&ax.side_hustle_mode),
-        effective_greed_reinvention(&ax.greed_reinvention),
-        effective_last_lap_finale(&ax.last_lap_finale),
-        effective_mid_stride_play(&ax.mid_stride_play),
-        effective_creativity_mode(eff_mkt, &ax.creativity_mode),
-        effective_faith_mode(&ax.faith_mode), effective_two_player_mode(&ax.two_player_mode),
-    ]
-    .join("|")
-}
 
 struct CfgStat {
     ci: usize,
@@ -2066,7 +2050,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         .map(|&x| (x - pm_mean) * (x - pm_mean))
                         .sum::<f64>()
                         / ((s_draws.saturating_sub(1).max(1)) as f64);
-                    slices.push(to_telemetry_slice(p, &post_means[pi]));
+                    if pi < PRIMARY_PLAYERS.len() {
+                        slices.push(to_telemetry_slice(p, &post_means[pi]));
+                    }
                     cells_vec.push(PosteriorCell {
                         n,
                         ec_n,
@@ -4148,7 +4134,10 @@ fn build_batch_from_plan(
 
     // 0. Drain any on-demand "Test on GPU" priority requests from LLLab (`priority-requests.json`)
     for req in priority_requests.iter().take(24) {
-        let p = req.players.clamp(2, 6);
+        if !is_valid_priority_request(req) {
+            continue;
+        }
+        let p = req.players;
         let target = req.target.clamp(3, 50);
         let sk = semantic_cell_key(&req.axes, p, target);
         if in_flight_sem_keys.contains(&sk) || !seen_sem.insert(sk.clone()) {
@@ -4178,7 +4167,7 @@ fn build_batch_from_plan(
         let bd = BoardId::from_str_opt(&req.axes.board).unwrap_or(BoardId::Open);
         tasks.push(BayesTaskInput {
             id: existing.map_or_else(
-                || format!("v9-prio-{}-{p}p-t{target}-{}", req.axes.board, fnv1a_32(&sk)),
+                || format!("mp-prio-{}-{p}p-t{target}-{}", req.axes.board, fnv1a_32(&sk)),
                 |e| e.row.id.clone(),
             ),
             label: existing.map_or_else(
@@ -4581,7 +4570,9 @@ fn reconcile_target_curve_with_opt(
             pt.fairness = (pt.fairness + w * d_fr).clamp(0.0, 100.0);
             pt.loss_pct = (pt.loss_pct + w * d_loss).clamp(0.0, 100.0);
             pt.p_ok = (pt.p_ok + w * d_pok).clamp(0.0, 1.0);
-            let bgg_local = (exact_base_bgg + 5.0 * (pt.bgg_delta - opt_bgg_delta)).clamp(3.0, 9.5);
+            let bgg_local = (exact_base_bgg
+                + (PRIMARY_PLAYERS.len() as f64) * (pt.bgg_delta - opt_bgg_delta))
+                .clamp(3.0, 9.5);
             let bgg_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
             pt.joint_p = 0.55 * pt.pm + 0.45 * bgg_norm;
         }

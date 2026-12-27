@@ -74,13 +74,13 @@ const WAVE_TAIL = 'blind-deck|off|off|off|off|off|board-only|own-goal-only|stand
 export const FIXTURE_KEYS = {
   globalBest: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
   bestAi: `pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|${WAVE_TAIL}`,
-  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|mandatory|off|draw2-pick1|${WAVE_TAIL}`,
+  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3|||5|mandatory|off|draw2-pick1|${WAVE_TAIL}`,
   neighborMoveFirst: `open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
   neighborPowerMandatory: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|${WAVE_TAIL}`,
   neighborStopHit: `open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
   pm9Secondary: `pm9|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|${WAVE_TAIL}`,
   highSampleOpen: `open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  unmeasuredV10: `pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3||reshuffle|5|optional|exclude-turn-start|crossroads3|${WAVE_TAIL}`,
+  unmeasuredV10: `pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3|remove-only||5|optional|exclude-turn-start|crossroads3|${WAVE_TAIL}`,
 } as const;
 
 const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
@@ -173,7 +173,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     sanctuaryMode: 'self-and-perim',
     command: 'canon3',
     knowHowOverride: '',
-    deckExhaustion: 'reshuffle',
+    deckExhaustion: '',
     moveSteps: '5',
     powerUse: 'mandatory',
     freshHex: 'off',
@@ -510,8 +510,8 @@ function buildFixtureSqlite(dbPath: string): void {
   const insertMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
   insertMeta.run('publishSeq', '42');
   insertMeta.run('schemaVersion', '4');
-  insertMeta.run('epoch', 'v9-bayesian');
-  insertMeta.run('model', 'alphazero-generalist-v10.laz');
+  insertMeta.run('epoch', 'mp-bayesian');
+  insertMeta.run('model', 'alphazero-generalist-v12.llnn');
   insertMeta.run('generatedAt', nowIso);
   insertMeta.run('totalCartesianConfigs', '3965760');
   insertMeta.run('standardPlayCoherentPassing', String(FIXTURE_CONFIGS.length));
@@ -628,11 +628,11 @@ function buildFixtureSqlite(dbPath: string): void {
       nextTargetP: 2,
       minCellN: cfg.avgN,
       maxCellN: cfg.avgN,
-      totalGames: cfg.avgN * 5,
+      totalGames: cfg.avgN * 4,
       targetOpt,
     };
 
-    const players = [2, 3, 4, 5, 6] as const;
+    const players = [2, 3, 4, 5] as const;
     const cells = players.map((p, idx) => ({
       p,
       t: cfg.optimalTargets[idx] ?? 20,
@@ -767,7 +767,7 @@ function buildFixtureSqlite(dbPath: string): void {
     }
   }
   const covBlob = packF32(diagCov.slice(0, upperLen));
-  for (const p of [2, 3, 4, 5, 6]) {
+  for (const p of [2, 3, 4, 5]) {
     for (const m of SURROGATE_METRICS) {
       insertSurrogate.run(p, m.metric, dim, 120, m.tau2, m.grandMean, zeroBeta, covBlob);
     }

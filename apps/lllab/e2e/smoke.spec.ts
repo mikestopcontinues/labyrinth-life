@@ -50,7 +50,7 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   ).toHaveCount(0);
 
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
-  await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
+  await expect(page.getByText('Player Count Breakdown (2P–5P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
 
@@ -89,7 +89,7 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   // Canonical 5-category selector bar in exact order, pure value names (no selector prefixes)
   const controlsSection = page.getByLabel('Active ruleset controls');
   const categoryLabels = await controlsSection.locator('.eyebrow').allTextContents();
-  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void', 'Powers', 'Endgame']);
+  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void & Market', 'Powers', 'Endgame']);
 
   // Canonical multi-line formatting: 3 lines per trade-off row, zero raw slugs or selector prefixes
   const firstTradeOffLink = page.locator('table tbody tr a').first();
@@ -184,20 +184,20 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   });
 
   const gpuButtons = page.getByRole('button', { name: 'Test on GPU (16g)' });
-  await expect(gpuButtons).toHaveCount(5, { timeout: 15_000 });
+  await expect(gpuButtons).toHaveCount(4, { timeout: 15_000 });
 
   await gpuButtons.first().click();
   await expect(page.getByText('Queued for GPU ✓')).toHaveCount(1);
-  await expect(page.getByText('1/5 queued for GPU')).toBeVisible();
+  await expect(page.getByText('1/4 queued for GPU')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Test all 4 on GPU (16g)' }).click();
-  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(5);
-  await expect(page.getByText('5/5 queued for GPU')).toBeVisible();
+  await page.getByRole('button', { name: 'Test all 3 on GPU (16g)' }).click();
+  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(4);
+  await expect(page.getByText('4/4 queued for GPU')).toBeVisible();
 
   expect(existsSync(prioPath)).toBe(true);
   const diskData = v.parse(PriorityRequestsFileSchema, JSON.parse(readFileSync(prioPath, 'utf8')));
   expect(diskData.version).toBe(1);
-  expect(diskData.requests).toHaveLength(5);
+  expect(diskData.requests).toHaveLength(4);
   for (const req of diskData.requests) {
     expect(req.axes.board).toBe('pm18');
     expect(req.axes.move_steps).toBe('5');
@@ -208,8 +208,8 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   }
 
   await page.reload();
-  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(5, { timeout: 15_000 });
-  await expect(page.getByText('5/5 queued for GPU')).toBeVisible();
+  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(4, { timeout: 15_000 });
+  await expect(page.getByText('4/4 queued for GPU')).toBeVisible();
 
   inv.assertClean();
 });
@@ -231,7 +231,7 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   expect(progressHeadings.filter((h) => h !== 'Search Convergence')).toEqual([
     'Board & Turn',
     'Hazards',
-    'Void',
+    'Void & Market',
     'Powers',
     'Endgame',
     'Sampler & GPU Budget',

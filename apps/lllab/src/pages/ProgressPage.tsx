@@ -425,7 +425,9 @@ export default function ProgressPage() {
     const isDimmed = () =>
       (meta.key === 'sanctuary_mode' && !stats().usesSanctuaryMode) ||
       (meta.key === 'know_how_override' && !stats().usesKnowHow) ||
-      (meta.key === 'goal_swap' && !stats().usesGoalSwap);
+      (meta.key === 'goal_swap' && !stats().usesGoalSwap) ||
+      (meta.key === 'luck' && !stats().usesLuck) ||
+      (meta.key === 'creativity_mode' && !stats().usesCreativityMode);
 
     return (
       <Plate class={cx(styles.axisCard, isDimmed() && styles.isDimmed)}>
@@ -436,10 +438,14 @@ export default function ProgressPage() {
         <Show when={isDimmed()}>
           <div class={styles.dimBanner}>
             {meta.key === 'sanctuary_mode'
-              ? 'Applies when Sanctuary replaces Know-How or Deviance.'
+              ? 'Applies when Sanctuary replaces Know-How, Luck, or Deviance.'
               : meta.key === 'goal_swap'
                 ? 'Applies when Void = Optional goal swap.'
-                : 'Applies when Know-How remains in the deck.'}
+                : meta.key === 'luck'
+                  ? 'Applies when Sanctuary does not replace Luck.'
+                  : meta.key === 'creativity_mode'
+                    ? 'Applies when Open Market (2 or 3) is active.'
+                    : 'Applies when Know-How remains in the deck.'}
           </div>
         </Show>
 

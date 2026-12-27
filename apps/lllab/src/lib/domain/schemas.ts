@@ -125,7 +125,7 @@ export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
 export const PriorityRequestSchema = v.object({
   id: v.string(),
   axes: AxesSchema,
-  players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
+  players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(5)),
   target: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(50)),
   minGames: v.pipe(v.number(), v.integer(), v.minValue(4), v.maxValue(360)),
   requestedAt: v.string(),

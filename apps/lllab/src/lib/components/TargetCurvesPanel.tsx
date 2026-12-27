@@ -33,7 +33,7 @@ export interface TargetCurvesPanelProps {
   plateNumber?: string;
 }
 
-const PLAYERS = [2, 3, 4, 5, 6] as const;
+const PLAYERS = [2, 3, 4, 5] as const;
 
 const CURVE_COLORS: Record<number, string> = {
   2: '#1b5e7a',

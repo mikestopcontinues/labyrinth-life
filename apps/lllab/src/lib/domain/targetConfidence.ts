@@ -1,6 +1,6 @@
 import type { TargetCurvePoint } from './schemas';
 
-const PLAYERS = [2, 3, 4, 5, 6] as const;
+const PLAYERS = [2, 3, 4, 5] as const;
 const CANON_TARGET_BY_P: Readonly<Record<number, number>> = {
   2: 24,
   3: 20,

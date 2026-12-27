@@ -509,7 +509,7 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?
     case 'know_how_override':
       return axes.know_how_override || 'default';
     case 'deck_exhaustion':
-      return axes.deck_exhaustion ?? 'reshuffle';
+      return axes.deck_exhaustion || 'reshuffle';
     case 'market_mode':
       return axes.market_mode || 'blind-deck';
     case 'chapters_mode':
@@ -563,7 +563,7 @@ export function compareTargetAxisValues(a: string, b: string): number {
 
 export function formatAxisValue(key: EditableAxisKey, raw: string): string {
   if (key === 'target_offset') {
-    if (raw === 'opt') return 'Auto-optimized (2P–6P)';
+    if (raw === 'opt') return 'Auto-optimized (2P–5P)';
     if (NUMERIC_OFFSET_RE.test(raw)) {
       const n = Number(raw);
       return n === 0 ? 'T+0 (base)' : n > 0 ? `T+${n}` : `T${n}`;

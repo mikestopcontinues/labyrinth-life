@@ -181,21 +181,22 @@ pub fn is_zero_void_hazard(hazards: &str) -> bool {
 }
 
 #[must_use]
-pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> String {
+pub fn rule_only_key(axes: &RulesetAxes) -> String {
     let eff_mkt = effective_market_mode(&axes.market_mode);
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        axes.board,
-        axes.turn_order,
-        axes.hazards,
-        axes.void_rule,
-        axes.hazard_move,
-        axes.luck,
-        axes.sanctuary_slot,
-        axes.sanctuary_mode,
-        axes.command,
-        effective_know_how(&axes.sanctuary_slot, &axes.know_how_override),
-        effective_deck_exhaustion(&axes.deck_exhaustion),
+    let eff_kh = effective_know_how(&axes.sanctuary_slot, &axes.know_how_override);
+    let eff_deck = effective_deck_exhaustion(&axes.deck_exhaustion);
+    [
+        axes.board.as_str(),
+        &axes.turn_order,
+        &axes.hazards,
+        &axes.void_rule,
+        &axes.hazard_move,
+        &axes.luck,
+        &axes.sanctuary_slot,
+        &axes.sanctuary_mode,
+        &axes.command,
+        eff_kh,
+        eff_deck,
         effective_move_steps(&axes.move_steps),
         effective_power_use(&axes.power_use),
         effective_fresh_hex(&axes.fresh_hex),
@@ -209,9 +210,13 @@ pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> Str
         effective_creativity_mode(eff_mkt, &axes.creativity_mode),
         effective_faith_mode(&axes.faith_mode),
         effective_two_player_mode(&axes.two_player_mode),
-        players,
-        target
-    )
+    ]
+    .join("|")
+}
+
+#[must_use]
+pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> String {
+    format!("{}|{players}|{target}", rule_only_key(axes))
 }
 
 #[must_use]
@@ -268,10 +273,16 @@ pub fn target_segment_for(ladder: &TargetLadderOption) -> String {
     }
 }
 
-/// Formats the canonical 25-segment `|`-delimited config key (24 ruleset axes + `target_seg`).
+/// Formats the canonical 25-segment `|`-delimited config key (24 normalized ruleset axes + `target_seg`).
 #[must_use]
 pub fn full_key(ax: &RulesetAxes, target_seg: &str) -> String {
     let eff_mkt = effective_market_mode(&ax.market_mode);
+    let eff_kh = effective_know_how(&ax.sanctuary_slot, &ax.know_how_override);
+    let eff_deck = if effective_deck_exhaustion(&ax.deck_exhaustion) == "no-reshuffle-sd" {
+        "no-reshuffle-sd"
+    } else {
+        ""
+    };
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         ax.board,
@@ -283,8 +294,8 @@ pub fn full_key(ax: &RulesetAxes, target_seg: &str) -> String {
         ax.sanctuary_slot,
         ax.sanctuary_mode,
         ax.command,
-        ax.know_how_override,
-        ax.deck_exhaustion,
+        eff_kh,
+        eff_deck,
         effective_move_steps(&ax.move_steps),
         effective_power_use(&ax.power_use),
         effective_fresh_hex(&ax.fresh_hex),
@@ -307,7 +318,7 @@ pub fn format_opt_config_key(ax: &RulesetAxes) -> String {
     full_key(ax, "opt")
 }
 
-/// Parses a canonical 25-segment `|`-delimited config key into `RulesetAxes`.
+/// Parses a canonical 25-segment `|`-delimited config key into normalized `RulesetAxes`.
 #[must_use]
 pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
     let p: Vec<&str> = key.split('|').collect();
@@ -315,6 +326,12 @@ pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
         return None;
     }
     let eff_mkt = effective_market_mode(p[15]);
+    let eff_kh = effective_know_how(p[6], p[9]);
+    let eff_deck = if effective_deck_exhaustion(p[10]) == "no-reshuffle-sd" {
+        "no-reshuffle-sd"
+    } else {
+        ""
+    };
     let mut axes = RulesetAxes {
         board: p[0].to_owned(),
         turn_order: p[1].to_owned(),
@@ -326,8 +343,8 @@ pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
         sanctuary_mode: p[7].to_owned(),
         command: p[8].to_owned(),
         rules_weight: 0,
-        know_how_override: p[9].to_owned(),
-        deck_exhaustion: p[10].to_owned(),
+        know_how_override: eff_kh.to_owned(),
+        deck_exhaustion: eff_deck.to_owned(),
         target_offset: 0,
         move_steps: effective_move_steps(p[11]).to_owned(),
         power_use: effective_power_use(p[12]).to_owned(),

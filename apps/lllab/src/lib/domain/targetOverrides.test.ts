@@ -44,19 +44,20 @@ function makePoint(
 
 describe('targetOverrides live recomputation & helpers', () => {
   it('parses and serializes shareable ?targets= URL params cleanly', () => {
-    expect(parseTargetsParam('22,20,18,16,15')).toEqual({ 2: 22, 3: 20, 4: 18, 5: 16, 6: 15 });
+    expect(parseTargetsParam('22,20,18,16')).toEqual({ 2: 22, 3: 20, 4: 18, 5: 16 });
+    expect(parseTargetsParam('22,20,18,16,15')).toEqual({ 2: 22, 3: 20, 4: 18, 5: 16 });
     expect(parseTargetsParam('bad')).toEqual({});
-    expect(parseTargetsParam('2,20,18,16,15')).toEqual({});
-    expect(serializeTargetsParam({}, [24, 20, 18, 16, 15])).toBeUndefined();
-    expect(serializeTargetsParam({ 2: 22 }, [24, 20, 18, 16, 15])).toBe('22,20,18,16,15');
+    expect(parseTargetsParam('2,20,18,16')).toEqual({});
+    expect(serializeTargetsParam({}, [24, 20, 18, 16, 16])).toBeUndefined();
+    expect(serializeTargetsParam({ 2: 22 }, [24, 20, 18, 16, 16])).toBe('22,20,18,16');
   });
 
   it('formats target shifts, monotonic direction labels, and strips trailing target suffixes from labels', () => {
-    const shift = formatTargetShift([24, 20, 18, 16, 15], [21, 20, 17, 16, 16]);
+    const shift = formatTargetShift([24, 20, 18, 16, 16], [21, 20, 17, 16, 16]);
     expect(shift.changed).toBe(true);
-    expect(shift.compactDelta).toBe('−3/0/−1/0/+1');
-    expect(monotonicDirectionLabel([24, 20, 18, 16, 15])).toBe('T₂ ≥ … ≥ T₆');
-    expect(monotonicDirectionLabel([14, 16, 18, 20, 24])).toBe('T₂ ≤ … ≤ T₆');
+    expect(shift.compactDelta).toBe('−3/0/−1/0');
+    expect(monotonicDirectionLabel([24, 20, 18, 16, 16])).toBe('T₂ ≥ … ≥ T₅');
+    expect(monotonicDirectionLabel([14, 16, 18, 20, 20])).toBe('T₂ ≤ … ≤ T₅');
     expect(monotonicDirectionLabel([18, 18, 18, 18, 18])).toBe('flat');
     expect(stripTrailingTargetsFromLabel('open · choice · physical-only · T* 24/20/18/16/15')).toBe(
       'open · choice · physical-only',
@@ -135,13 +136,13 @@ describe('targetOverrides live recomputation & helpers', () => {
       jointScore: 89.05,
       jointScore5p: 89.05,
       cells: [],
-      cellCount: 5,
+      cellCount: 4,
       jointParetoStd: true,
     };
 
-    const optVec = [24, 20, 18, 16, 15] as const;
+    const optVec = [24, 20, 18, 16] as const;
     const curves: TargetCurvePoint[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       const p = i + 2;
       const tOpt = optVec[i]!;
       curves.push(makePoint(p, tOpt, true, 85, 40, 0.05));
@@ -157,12 +158,11 @@ describe('targetOverrides live recomputation & helpers', () => {
         { p: 3, min: 30, waitSec: 45, best: 45, rec: 45, notRec: 10, verdict: 'best' },
         { p: 4, min: 30, waitSec: 65, best: 48, rec: 42, notRec: 10, verdict: 'best' },
         { p: 5, min: 30, waitSec: 85, best: 35, rec: 50, notRec: 15, verdict: 'recommended' },
-        { p: 6, min: 30, waitSec: 105, best: 25, rec: 50, notRec: 25, verdict: 'recommended' },
       ],
       frictions: [],
       targetOpt: {
-        optimal: [24, 20, 18, 16, 15],
-        monotonic: [24, 20, 18, 16, 15],
+        optimal: [24, 20, 18, 16, 16],
+        monotonic: [24, 20, 18, 16, 16],
         atBounds: [false, false, false, false, false],
         range: [10, 30],
       },
@@ -174,24 +174,23 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(unchanged.isOverridden).toBe(false);
     expect(unchanged.record).toBe(rec);
 
-    // Override 2P from 24 -> 22: pm drops by 5 on 1/5 counts => -1.0 AI5; bggDelta is already
-    // 1/5-weighted per player count so moving 2P from +0.05 to -0.05 shifts total BGG by -0.10.
-    // `bggNorm100` must anchor to `cqrBgg` (7.45 -> 7.35 => 87.00), NOT legacy `coalition`!
+    // Override 2P from 24 -> 22: pm drops by 5 on 1/4 primary counts => -1.25 AI5; bggDelta shifts
+    // total BGG by -0.10. `bggNorm100` must anchor to `cqrBgg` (7.45 -> 7.35 => 87.00).
     const applied = applyTargetOverrides(rec, detail, { 2: 22 });
     expect(applied.isOverridden).toBe(true);
-    expect(applied.activeTargets).toEqual([22, 20, 18, 16, 15]);
-    expect(applied.record.ai.eb5).toBeCloseTo(84.0, 2);
+    expect(applied.activeTargets).toEqual([22, 20, 18, 16, 16]);
+    expect(applied.record.ai.eb5).toBeCloseTo(83.75, 2);
     expect(applied.record.audience.coalition).toBeCloseTo(7.6, 3);
     expect(applied.record.audience.cqrBgg).toBeCloseTo(7.35, 3);
     expect(applied.record.audience.bggNorm100).toBeCloseTo(87.0, 2);
     expect(applied.record.audience.probBgg750).toBeDefined();
     expect(applied.record.audience.probBgg750!).toBeLessThan(0.45);
     expect(applied.record.audience.probBgg785!).toBeLessThan(0.1);
-    expect(applied.record.jointScore5p).toBeCloseTo(0.55 * 84.0 + 0.45 * 87.0, 2);
+    expect(applied.record.jointScore5p).toBeCloseTo(0.55 * 83.75 + 0.45 * 87.0, 2);
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);
     expect(semanticPriorityCellKey(rec.axes, 2, 22)).toBe(
-      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only|reshuffle|5|mandatory|off|blind-top|2|22',
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only|reshuffle|5|mandatory|off|blind-top|blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|2|22',
     );
     const canon = canonicalizeAxesForPriorityQueue({
       ...rec.axes,
@@ -201,10 +200,19 @@ describe('targetOverrides live recomputation & helpers', () => {
       power_use: 'optional',
       fresh_hex: 'once-per-turn',
       goal_swap: 'draw2-pick1',
+      market_mode: 'open-3',
+      chapters_mode: 'three-act-33-66',
+      side_hustle_mode: 'luck-only',
+      greed_reinvention: 'on',
+      last_lap_finale: 'on',
+      mid_stride_play: 'on',
+      creativity_mode: 'board-or-market',
+      faith_mode: 'table-goal-fallback',
+      two_player_mode: 'twin-explorers-sum',
     });
     expect(Object.values(canon).every((val) => val !== undefined)).toBe(true);
     expect(semanticPriorityCellKey(canon, 2, 22)).toBe(
-      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-and-draw|reshuffle|5|optional|once-per-turn|draw2-pick1|2|22',
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-and-draw|reshuffle|5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|2|22',
     );
   });
 });

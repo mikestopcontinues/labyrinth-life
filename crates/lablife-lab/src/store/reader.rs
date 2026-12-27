@@ -16,7 +16,7 @@ pub struct LoadedSurrogateModel {
     pub grand_mean: f64,
 }
 
-/// Read-only WAL reader for sweep SQLite databases (`v9-sweep.sqlite`, etc.).
+/// Read-only WAL reader for sweep SQLite databases (`mp-sweep.sqlite`, etc.).
 pub struct SweepSqliteReader {
     pool: SqlitePool,
 }

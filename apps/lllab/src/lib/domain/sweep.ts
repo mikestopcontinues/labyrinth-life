@@ -123,7 +123,7 @@ export const SweepAxesSchema = v.object({
   hazards: v.pipe(v.array(v.picklist(SWEEP_HAZARD_VALUES)), v.minLength(1)),
   void_rule: v.pipe(v.array(v.picklist(SWEEP_VOID_RULE_VALUES)), v.minLength(1)),
   hazard_move: v.pipe(v.array(v.picklist(SWEEP_HAZARD_MOVE_VALUES)), v.minLength(1)),
-  luck: v.pipe(v.array(v.picklist(SWEEP_LUCK_VALUES)), v.minLength(1)),
+  luck: v.array(v.picklist(SWEEP_LUCK_VALUES)),
   sanctuary_slot: v.pipe(v.array(v.picklist(SWEEP_SANCTUARY_SLOT_VALUES)), v.minLength(1)),
   sanctuary_mode: v.array(v.picklist(SWEEP_SANCTUARY_MODE_VALUES)),
   know_how_override: v.array(v.picklist(SWEEP_KNOW_HOW_VALUES)),
@@ -858,6 +858,8 @@ export interface SweepStats {
   readonly usesSanctuaryMode: boolean;
   readonly usesKnowHow: boolean;
   readonly usesGoalSwap: boolean;
+  readonly usesLuck: boolean;
+  readonly usesCreativityMode: boolean;
   readonly guardrail: GuardrailLevel;
   readonly validationErrors: readonly string[];
 }
@@ -905,8 +907,9 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   if (freshHex.length === 0) errors.push('Select at least 1 Fresh-hex scoring mode.');
   if (axes.hazard_move.length === 0) errors.push('Select at least 1 hazard movement rule.');
   const nonSancLucks = axes.luck.filter((l) => l !== 'sanctuary');
-  const needsNonSancLuck = axes.sanctuary_slot.some((s) => s !== 'luck');
-  if (needsNonSancLuck && nonSancLucks.length === 0) {
+  const usesLuck = axes.sanctuary_slot.some((s) => s !== 'luck');
+  const usesCreativityMode = marketMode.some((m) => m !== 'blind-deck');
+  if (usesLuck && nonSancLucks.length === 0) {
     errors.push('Select at least 1 non-Sanctuary Luck rework.');
   }
   if (axes.sanctuary_slot.length === 0) errors.push('Select at least 1 Sanctuary slot.');
@@ -1037,6 +1040,8 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     usesSanctuaryMode,
     usesKnowHow,
     usesGoalSwap,
+    usesLuck,
+    usesCreativityMode,
     guardrail,
     validationErrors: errors,
   };
@@ -1072,7 +1077,7 @@ export function estimateCoverageTimeline(
     Number.isFinite(liveGamesPerSec) &&
     liveGamesPerSec > 0.2;
   const rate = validLive ? liveGamesPerSec : DEFAULT_GAMES_PER_SEC;
-  const totalCells = totalConfigs * 5;
+  const totalCells = totalConfigs * 4;
   return {
     gamesPerSec: rate,
     usingFallbackRate: !validLive,

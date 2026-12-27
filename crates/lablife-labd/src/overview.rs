@@ -10,7 +10,7 @@ use crate::manifest::load_manifest;
 use crate::rules::load_rules_payload;
 use jiff::Timestamp;
 use lablife_audience::BggCqrModelV3;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub const PRIORITY_REQUESTS_FILENAME: &str = "priority-requests.json";
@@ -141,77 +141,63 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
     }))
 }
 
-fn canonicalize_priority_axes(axes: &Value) -> Value {
-    let mut m = axes.as_object().cloned().unwrap_or_default();
-    let get_s = |map: &Map<String, Value>, k: &str, def: &str| -> String {
-        map.get(k)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(def)
-            .to_owned()
-    };
-    let slot = get_s(&m, "sanctuary_slot", "none");
-    if slot == "none" {
-        m.insert("sanctuary_mode".to_owned(), json!("none"));
-    } else if slot == "luck" {
-        m.insert("luck".to_owned(), json!("sanctuary"));
+fn canonicalize_and_validate_priority_axes(
+    axes_raw: &Value,
+) -> LabdResult<(lablife_audience::RulesetAxes, Value)> {
+    let mut axes: lablife_audience::RulesetAxes = serde_json::from_value(axes_raw.clone())
+        .map_err(|e| LabdError::BadRequest(format!("invalid priority axes schema: {e}")))?;
+    if axes.sanctuary_slot == "none" {
+        "none".clone_into(&mut axes.sanctuary_mode);
+    } else if axes.sanctuary_slot == "luck" {
+        "sanctuary".clone_into(&mut axes.luck);
     }
-    if m.get("know_how_override").is_none() {
-        m.insert("know_how_override".to_owned(), json!(""));
+    if axes.sanctuary_slot != "luck" && axes.luck == "sanctuary" {
+        return Err(LabdError::BadRequest(
+            "luck=sanctuary requires sanctuary_slot=luck".to_owned(),
+        ));
     }
-    if m.get("deck_exhaustion").is_none() {
-        m.insert("deck_exhaustion".to_owned(), json!(""));
-    }
-    for (k, def) in [
-        ("move_steps", "5"),
-        ("power_use", "mandatory"),
-        ("fresh_hex", "off"),
-        ("goal_swap", "blind-top"),
-        ("market_mode", "blind-deck"),
-        ("chapters_mode", "off"),
-        ("side_hustle_mode", "off"),
-        ("greed_reinvention", "off"),
-        ("last_lap_finale", "off"),
-        ("mid_stride_play", "off"),
-        ("creativity_mode", "board-only"),
-        ("faith_mode", "own-goal-only"),
-        ("two_player_mode", "standard"),
-    ] {
-        let v = get_s(&m, k, def);
-        m.insert(k.to_owned(), json!(v));
-    }
-    Value::Object(m)
+    lablife_lab::surrogate::effective_know_how(&axes.sanctuary_slot, &axes.know_how_override)
+        .clone_into(&mut axes.know_how_override);
+    lablife_lab::surrogate::effective_deck_exhaustion(&axes.deck_exhaustion)
+        .clone_into(&mut axes.deck_exhaustion);
+    lablife_lab::surrogate::effective_move_steps(&axes.move_steps)
+        .clone_into(&mut axes.move_steps);
+    lablife_lab::surrogate::effective_power_use(&axes.power_use).clone_into(&mut axes.power_use);
+    lablife_lab::surrogate::effective_fresh_hex(&axes.fresh_hex).clone_into(&mut axes.fresh_hex);
+    lablife_lab::surrogate::effective_goal_swap(&axes.void_rule, &axes.goal_swap)
+        .clone_into(&mut axes.goal_swap);
+    let eff_mkt = lablife_lab::surrogate::effective_market_mode(&axes.market_mode);
+    eff_mkt.clone_into(&mut axes.market_mode);
+    lablife_lab::surrogate::effective_chapters_mode(&axes.chapters_mode)
+        .clone_into(&mut axes.chapters_mode);
+    lablife_lab::surrogate::effective_side_hustle_mode(&axes.side_hustle_mode)
+        .clone_into(&mut axes.side_hustle_mode);
+    lablife_lab::surrogate::effective_greed_reinvention(&axes.greed_reinvention)
+        .clone_into(&mut axes.greed_reinvention);
+    lablife_lab::surrogate::effective_last_lap_finale(&axes.last_lap_finale)
+        .clone_into(&mut axes.last_lap_finale);
+    lablife_lab::surrogate::effective_mid_stride_play(&axes.mid_stride_play)
+        .clone_into(&mut axes.mid_stride_play);
+    lablife_lab::surrogate::effective_creativity_mode(eff_mkt, &axes.creativity_mode)
+        .clone_into(&mut axes.creativity_mode);
+    lablife_lab::surrogate::effective_faith_mode(&axes.faith_mode)
+        .clone_into(&mut axes.faith_mode);
+    lablife_lab::surrogate::effective_two_player_mode(&axes.two_player_mode)
+        .clone_into(&mut axes.two_player_mode);
+    axes.rules_weight = lablife_audience::count_rules_weight(&axes);
+    lablife_audience::try_build_ruleset_from_axes(&axes)
+        .map_err(|e| LabdError::BadRequest(format!("incoherent priority axes: {e}")))?;
+    let val = serde_json::to_value(&axes)?;
+    Ok((axes, val))
 }
 
-fn semantic_priority_cell_key(axes: &Value, players: i64, target: i64) -> String {
-    let g = |k: &str| axes.get(k).and_then(Value::as_str).unwrap_or("");
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|p{players}|t{target}",
-        g("board"),
-        g("turn_order"),
-        g("hazards"),
-        g("void_rule"),
-        g("hazard_move"),
-        g("luck"),
-        g("sanctuary_slot"),
-        g("sanctuary_mode"),
-        g("command"),
-        g("know_how_override"),
-        g("deck_exhaustion"),
-        g("move_steps"),
-        g("power_use"),
-        g("fresh_hex"),
-        g("goal_swap"),
-        g("market_mode"),
-        g("chapters_mode"),
-        g("side_hustle_mode"),
-        g("greed_reinvention"),
-        g("last_lap_finale"),
-        g("mid_stride_play"),
-        g("creativity_mode"),
-        g("faith_mode"),
-        g("two_player_mode"),
-    )
+fn semantic_priority_cell_key_from_value(axes: &Value, players: i64, target: i64) -> Option<String> {
+    let parsed: lablife_audience::RulesetAxes = serde_json::from_value(axes.clone()).ok()?;
+    Some(lablife_lab::surrogate::semantic_cell_key(
+        &parsed,
+        players as usize,
+        target as i16,
+    ))
 }
 
 /// `GET /api/priority`
@@ -247,8 +233,8 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
         let players = item
             .get("players")
             .and_then(Value::as_i64)
-            .filter(|p| (2..=6).contains(p))
-            .ok_or_else(|| LabdError::BadRequest("players must be in 2..=6".to_owned()))?;
+            .filter(|p| (2..=5).contains(p))
+            .ok_or_else(|| LabdError::BadRequest("players must be in 2..=5".to_owned()))?;
         let target = item
             .get("target")
             .and_then(Value::as_i64)
@@ -260,14 +246,18 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
             .unwrap_or(16)
             .clamp(4, 360);
 
-        let axes = canonicalize_priority_axes(axes_raw);
-        let cell_key = semantic_priority_cell_key(&axes, players, target);
+        let (parsed_axes, axes) = canonicalize_and_validate_priority_axes(axes_raw)?;
+        let cell_key = lablife_lab::surrogate::semantic_cell_key(
+            &parsed_axes,
+            players as usize,
+            target as i16,
+        );
 
         if let Some(pos) = existing.iter().position(|r| {
             let ra = r.get("axes").unwrap_or(&Value::Null);
             let rp = r.get("players").and_then(Value::as_i64).unwrap_or(0);
             let rt = r.get("target").and_then(Value::as_i64).unwrap_or(0);
-            semantic_priority_cell_key(ra, rp, rt) == cell_key
+            semantic_priority_cell_key_from_value(ra, rp, rt).as_deref() == Some(cell_key.as_str())
         }) {
             let prev_mg = existing[pos]
                 .get("minGames")

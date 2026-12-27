@@ -117,6 +117,35 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
     assert_eq!(dedup["deduplicated"], true);
     assert_eq!(dedup["pendingCount"], 1);
 
+    // Reject 6P and incoherent rulesets (e.g. OpenMarket + Crossroads3) with HTTP 400
+    let bad_6p = client
+        .post(format!("{base}/api/priority"))
+        .json(&json!({
+            "axes": prio_item["axes"],
+            "players": 6,
+            "target": 18,
+            "minGames": 16
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_6p.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let mut bad_axes = prio_item["axes"].clone();
+    bad_axes["market_mode"] = json!("open-3");
+    let bad_combo = client
+        .post(format!("{base}/api/priority"))
+        .json(&json!({
+            "axes": bad_axes,
+            "players": 4,
+            "target": 18,
+            "minGames": 16
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_combo.status(), reqwest::StatusCode::BAD_REQUEST);
+
     // 4. Sweep config atomic save
     let sweep_get: Value = client
         .get(format!("{base}/api/sweep"))

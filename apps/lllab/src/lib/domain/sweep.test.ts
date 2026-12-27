@@ -109,8 +109,8 @@ describe('sweep domain math & schemas', () => {
 
     const timeline = estimateCoverageTimeline(2160, 180, 10);
     expect(timeline.usingFallbackRate).toBe(false);
-    expect(timeline.roughMap).toBe('3.6h');
-    expect(timeline.solidConf).toBe('10.8h');
+    expect(timeline.roughMap).toBe('2.9h');
+    expect(timeline.solidConf).toBe('8.6h');
   });
 
   it('expands v10 optional axes accurately and collapses goal_swap under auto-replace', () => {
@@ -269,5 +269,20 @@ describe('sweep domain math & schemas', () => {
     // 2 boards x 1 turn x 4 hv x 2 hm x 2 luckSanc x 1 cmd x 1 deck x 1 ms x 1 pu x 1 fh x 2^6 = 2048
     expect(stats.totalConfigs).toBe(2048);
     expect(stats.totalCells).toBe(2048 * 4);
+    expect(stats.usesLuck).toBe(true);
+    expect(stats.usesCreativityMode).toBe(true);
+
+    const luckSancOnly = computeSweepStats({
+      ...waveB,
+      axes: {
+        ...waveB.axes,
+        sanctuary_slot: ['luck'],
+        luck: [],
+        market_mode: ['blind-deck'],
+      },
+    });
+    expect(luckSancOnly.validationErrors).toEqual([]);
+    expect(luckSancOnly.usesLuck).toBe(false);
+    expect(luckSancOnly.usesCreativityMode).toBe(false);
   });
 });

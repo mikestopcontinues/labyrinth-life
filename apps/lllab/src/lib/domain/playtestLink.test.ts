@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import { decodeRulesetOverridesParam } from '../../../../../packages/engine/src/rulesetCatalog';
+import { buildPlaytestHref } from './playtestLink';
+import type { ConfigAxes } from './schemas';
+
+const BASE_AXES: ConfigAxes = {
+  board: 'open',
+  turn_order: 'choice',
+  hazards: 'physical-only',
+  void_rule: 'optional-swap',
+  hazard_move: 'stop',
+  luck: 'draw2-keep3',
+  sanctuary_slot: 'know-how',
+  sanctuary_mode: 'self-or-perim',
+  command: 'hijack3',
+  rules_weight: 5,
+  know_how_override: 'remove-only',
+  deck_exhaustion: 'reshuffle',
+  move_steps: '5',
+  power_use: 'optional',
+  fresh_hex: 'once-per-turn',
+  goal_swap: 'draw2-pick1',
+  market_mode: 'blind-deck',
+  chapters_mode: 'off',
+  side_hustle_mode: 'off',
+  greed_reinvention: 'off',
+  last_lap_finale: 'off',
+  mid_stride_play: 'off',
+  creativity_mode: 'board-only',
+  faith_mode: 'own-goal-only',
+  two_player_mode: 'standard',
+};
+
+function decodeHref(href: string) {
+  const url = new URL(href);
+  const rulesParam = url.searchParams.get('rules') ?? undefined;
+  return {
+    url,
+    ...decodeRulesetOverridesParam(rulesParam),
+  };
+}
+
+describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () => {
+  it('emits zero invalidTokens across all board, sanctuary, luck, command, and Wave-A/B options', () => {
+    const cases: readonly { readonly name: string; readonly patch: Partial<ConfigAxes> }[] = [
+      { name: 'base Open + Know-How Sanctuary', patch: {} },
+      {
+        name: 'PM9 + Luck=Sanctuary + OpenMarket-3 + Wave-B',
+        patch: {
+          board: 'pm9',
+          turn_order: 'move-first',
+          hazards: 'all-three',
+          void_rule: 'auto-replace',
+          hazard_move: 'ricochet',
+          luck: 'sanctuary',
+          sanctuary_slot: 'luck',
+          sanctuary_mode: 'self-and-perim',
+          know_how_override: 'remove-only',
+          command: 'canon3',
+          deck_exhaustion: 'no-reshuffle-sd',
+          power_use: 'mandatory',
+          fresh_hex: 'exclude-turn-start',
+          goal_swap: 'blind-top',
+          market_mode: 'open-3',
+          chapters_mode: 'three-act-33-66',
+          side_hustle_mode: 'luck-only',
+          greed_reinvention: 'on',
+          last_lap_finale: 'on',
+          mid_stride_play: 'on',
+          creativity_mode: 'board-or-market',
+          faith_mode: 'table-goal-fallback',
+          two_player_mode: 'twin-explorers-sum',
+        },
+      },
+      {
+        name: 'PM18 + Deviance Sanctuary + Replace Hand + Positional Command',
+        patch: {
+          board: 'pm18',
+          turn_order: 'play-then-move',
+          hazards: 'canonical',
+          hazard_move: 'ricochet-walls-stop-void',
+          luck: 'replace-hand',
+          sanctuary_slot: 'deviance',
+          sanctuary_mode: 'perim-inhab',
+          know_how_override: 'remove-and-draw',
+          command: 'pos5',
+          market_mode: 'open-2',
+          chapters_mode: 'midlife-50',
+          side_hustle_mode: 'greed-only',
+        },
+      },
+      {
+        name: 'No Sanctuary + Mismatch-Only + Top-Deck Power',
+        patch: {
+          hazards: 'mismatch-only',
+          luck: 'top-deck-power',
+          sanctuary_slot: 'none',
+          sanctuary_mode: 'none',
+          command: 'pos3',
+          goal_swap: 'crossroads3',
+          side_hustle_mode: 'know-how-only',
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const axes: ConfigAxes = { ...BASE_AXES, ...c.patch };
+      const href = buildPlaytestHref(axes, [28, 22, 19, 17, 17], 'http://localhost:4173');
+      const { ruleset, invalidTokens } = decodeHref(href);
+      expect(invalidTokens, `case "${c.name}" emitted invalid tokens`).toEqual([]);
+
+      // Verify zero duplicate keys in `rules` param
+      const keys = (new URL(href).searchParams.get('rules') ?? '')
+        .split(',')
+        .map((tok) => tok.split(':')[0]);
+      expect(new Set(keys).size, `case "${c.name}" emitted duplicate keys`).toBe(keys.length);
+
+      // Verify single-Sanctuary invariant (never accidental double-Sanctuary)
+      const sanctuaryCount =
+        Number(ruleset.devianceMode === 'sanctuary') +
+        Number(ruleset.knowHowMode === 'sanctuary') +
+        Number(ruleset.luckMode === 'sanctuary');
+      expect(sanctuaryCount).toBe(axes.sanctuary_slot === 'none' ? 0 : 1);
+    }
+  });
+
+  it('sets players=2 and uses 2P target for Twin Explorers, and 3P target otherwise', () => {
+    const stdHref = buildPlaytestHref(BASE_AXES, [28, 22, 19, 17, 17], 'http://localhost:4173');
+    const std = decodeHref(stdHref);
+    expect(std.url.searchParams.get('players')).toBeNull();
+    expect(std.url.searchParams.get('target')).toBe('22');
+    expect(std.ruleset.boardRadiusLimit).toBeNull();
+    expect(std.ruleset.devianceMode).toBe('swap-cards');
+    expect(std.ruleset.knowHowMode).toBe('sanctuary');
+
+    const twinHref = buildPlaytestHref(
+      { ...BASE_AXES, two_player_mode: 'twin-explorers-sum', market_mode: 'open-2' },
+      [28, 22, 19, 17, 17],
+      'http://localhost:4173',
+    );
+    const twin = decodeHref(twinHref);
+    expect(twin.invalidTokens).toEqual([]);
+    expect(twin.url.searchParams.get('players')).toBe('2');
+    expect(twin.url.searchParams.get('target')).toBe('28');
+    expect(twin.ruleset.twoPlayerMode).toBe('twin-explorers-sum');
+    expect(twin.ruleset.marketMode).toBe('open2');
+  });
+});

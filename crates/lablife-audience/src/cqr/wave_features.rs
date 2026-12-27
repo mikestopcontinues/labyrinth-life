@@ -18,6 +18,42 @@ pub(super) struct WaveCqrDeltas {
 pub(super) fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<WaveCqrDeltas> {
     let mut d = WaveCqrDeltas::default();
 
+    // Validate sanctuary_mode & coupled coherence invariants so direct CQR calls fail loud.
+    let valid_sm = matches!(
+        axes.sanctuary_mode.as_str(),
+        "" | "none" | "perim-only" | "perim-inhab" | "self-and-perim" | "self-only" | "self-or-perim"
+    );
+    if !valid_sm {
+        return Err(AudienceError::InvalidAxisValue {
+            axis: "sanctuary_mode",
+            value: axes.sanctuary_mode.clone(),
+        });
+    }
+    if (axes.sanctuary_slot == "luck") != (axes.luck == "sanctuary") {
+        return Err(AudienceError::InvalidAxisCombination(format!(
+            "luck={} requires matching sanctuary_slot=luck (got {})",
+            axes.luck, axes.sanctuary_slot
+        )));
+    }
+    if axes.sanctuary_slot == "know-how"
+        && !axes.know_how_override.is_empty()
+        && axes.know_how_override != "default"
+    {
+        return Err(AudienceError::InvalidAxisCombination(format!(
+            "sanctuary_slot=know-how cannot set know_how_override={}",
+            axes.know_how_override
+        )));
+    }
+    if axes.sanctuary_slot == "none"
+        && !axes.sanctuary_mode.is_empty()
+        && axes.sanctuary_mode != "none"
+    {
+        return Err(AudienceError::InvalidAxisCombination(format!(
+            "sanctuary_slot=none requires sanctuary_mode=none, got {}",
+            axes.sanctuary_mode
+        )));
+    }
+
     // 1. Wave-B OpenMarket (`m:Open Drafting`, +0.0426 BGG)
     match axes.market_mode.as_str() {
         "" | "blind-deck" => {}
@@ -45,6 +81,16 @@ pub(super) fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<Wave
                 value: other.to_owned(),
             });
         }
+    }
+    if d.has_open_drafting && axes.goal_swap == "crossroads3" {
+        return Err(AudienceError::InvalidAxisCombination(
+            "OpenMarket (open2/open3) cannot be combined with goal_swap=crossroads3".to_owned(),
+        ));
+    }
+    if !d.has_open_drafting && axes.creativity_mode == "board-or-market" {
+        return Err(AudienceError::InvalidAxisCombination(
+            "creativity_mode=board-or-market requires an active OpenMarket".to_owned(),
+        ));
     }
 
     // 2. Luck=Sanctuary removes TrimHand clicks (-1.2s/turn at 4P)

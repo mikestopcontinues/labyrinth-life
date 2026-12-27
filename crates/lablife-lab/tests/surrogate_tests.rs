@@ -250,12 +250,13 @@ use lablife_lab::surrogate::*;
                 .collect()
         });
         let inc = solve_monotonic_targets(&inc_curves);
-        for (pi, &p) in PLAYERS.iter().enumerate() {
+        for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             assert_eq!(inc[p], inc_peaks[pi], "failed to recover non-decreasing {p}P");
         }
+        assert_eq!(inc[6], inc[5]);
         // Guard against mismatched/empty curve lengths without panicking
         let bad: [Vec<(i16, f64)>; 5] = [vec![(10, 1.0)], vec![], vec![], vec![], vec![]];
-        assert_eq!(solve_monotonic_targets(&bad), [0, 0, 24, 20, 18, 16, 15]);
+        assert_eq!(solve_monotonic_targets(&bad), [0, 0, 24, 20, 18, 16, 16]);
     }
 
     #[test]
@@ -526,11 +527,11 @@ use lablife_lab::surrogate::*;
                     .collect()
             });
             let sched = solve_monotonic_targets(&curves);
-            for &p in &PLAYERS {
+            for &p in &PRIMARY_PLAYERS {
                 proptest::prop_assert!(sched[p] >= 12 && sched[p] <= 21);
             }
-            let non_inc = (0..4).all(|i| sched[PLAYERS[i]] >= sched[PLAYERS[i + 1]]);
-            let non_dec = (0..4).all(|i| sched[PLAYERS[i]] <= sched[PLAYERS[i + 1]]);
+            let non_inc = (0..3).all(|i| sched[PRIMARY_PLAYERS[i]] >= sched[PRIMARY_PLAYERS[i + 1]]);
+            let non_dec = (0..3).all(|i| sched[PRIMARY_PLAYERS[i]] <= sched[PRIMARY_PLAYERS[i + 1]]);
             proptest::prop_assert!(
                 non_inc || non_dec,
                 "schedule {sched:?} violated global monotonicity"

@@ -629,10 +629,21 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         Err(AudienceError::InvalidAxisCombination(_))
     ));
 
-    let mut bad_creat = base_axes;
+    let mut bad_creat = base_axes.clone();
     bad_creat.creativity_mode = "board-or-market".into();
     assert!(matches!(
         try_build_ruleset_from_axes(&bad_creat),
         Err(AudienceError::InvalidAxisCombination(_))
+    ));
+    // Direct CQR evaluation must also fail loud on incoherent combinations and unknown sanctuary_mode
+    assert!(matches!(
+        evaluate_cqr_ruleset(&model, &bad_creat, &ai, &aud, None),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
+    let mut bad_sanc_mode = base_axes;
+    bad_sanc_mode.sanctuary_mode = "bogus-mode".into();
+    assert!(matches!(
+        evaluate_cqr_ruleset(&model, &bad_sanc_mode, &ai, &aud, None),
+        Err(AudienceError::InvalidAxisValue { axis: "sanctuary_mode", .. })
     ));
 }

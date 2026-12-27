@@ -2,37 +2,39 @@ use super::features::{
     CANON_TARGET_BY_P, RuleBaseFeatures, eval_feature_sparse_from_base, standardized_target_z,
 };
 use super::ridge::{cholesky_invert, predict_ridge_sparse};
-use super::types::{FeaturePlanSpec, PLAYERS, RidgeFit};
+use super::types::{FeaturePlanSpec, PLAYERS, PRIMARY_PLAYERS, RidgeFit};
 
 const MAX_STACK_RBF_KNOTS: usize = 8;
 
 
-/// Exact 5-step dynamic program finding the highest-scoring monotonic target schedule
-/// in EITHER direction: non-increasing (`T_2 >= T_3 >= T_4 >= T_5 >= T_6`) OR
-/// non-decreasing (`T_2 <= T_3 <= T_4 <= T_5 <= T_6`), returning whichever yields the higher
-/// sum of per-player-count utilities (non-increasing wins exact ties).
+/// Exact 4-step dynamic program finding the highest-scoring monotonic target schedule
+/// across active box player counts (`2P..=5P`) in EITHER direction: non-increasing
+/// (`T_2 >= T_3 >= T_4 >= T_5`) OR non-decreasing (`T_2 <= T_3 <= T_4 <= T_5`), returning
+/// whichever yields the higher sum of per-player-count utilities (non-increasing wins ties),
+/// with `out[6]` mirrored cleanly from `out[5]` so unobserved `6P` never biases `2P–5P`.
 #[must_use]
 pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
-    if curves.iter().any(|c| c.is_empty() || c.len() != curves[0].len()) {
-        return [0, 0, 24, 20, 18, 16, 15];
+    const N_P: usize = PRIMARY_PLAYERS.len();
+    if curves[..N_P]
+        .iter()
+        .any(|c| c.is_empty() || c.len() != curves[0].len())
+    {
+        return [0, 0, 24, 20, 18, 16, 16];
     }
     let n = curves[0].len();
-    // Tiny deterministic tie-breaker toward `CANON_TARGET_BY_P` so flat/cold-start plateaus never slam
-    // to extreme `[30, 30, 30, 30, 10]` boundaries while never overriding any real >1e-5 utility delta.
     let tie_score = |pi: usize, j: usize| -> f64 {
-        let ref_t = CANON_TARGET_BY_P[PLAYERS[pi]];
+        let ref_t = CANON_TARGET_BY_P[PRIMARY_PLAYERS[pi]];
         let dist = (f64::from(curves[pi][j].0) - ref_t).abs();
         curves[pi][j].1 - 1e-7 * dist
     };
     let solve_dir = |non_increasing: bool| -> ([i16; 7], f64) {
-        let mut dp = vec![vec![f64::NEG_INFINITY; n]; 5];
-        let mut parent = vec![vec![0usize; n]; 5];
+        let mut dp = vec![vec![f64::NEG_INFINITY; n]; N_P];
+        let mut parent = vec![vec![0usize; n]; N_P];
         for (j, slot) in dp[0].iter_mut().enumerate().take(n) {
             *slot = tie_score(0, j);
         }
-        for pi in 1..5 {
+        for pi in 1..N_P {
             if non_increasing {
-                // `T[pi - 1] >= T[pi]`: suffix max over `prev_j >= j`
                 let mut best_val = f64::NEG_INFINITY;
                 let mut best_idx = n - 1;
                 for j in (0..n).rev() {
@@ -44,7 +46,6 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
                     parent[pi][j] = best_idx;
                 }
             } else {
-                // `T[pi - 1] <= T[pi]`: prefix max over `prev_j <= j`
                 let mut best_val = f64::NEG_INFINITY;
                 let mut best_idx = 0usize;
                 for j in 0..n {
@@ -59,7 +60,7 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
         }
         let mut cur_j = 0usize;
         let mut best_final = f64::NEG_INFINITY;
-        for (j, &v) in dp[4].iter().enumerate() {
+        for (j, &v) in dp[N_P - 1].iter().enumerate() {
             if v > best_final {
                 best_final = v;
                 cur_j = j;
@@ -67,13 +68,14 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
         }
         let mut out = [0i16; 7];
         let mut raw_sum = 0.0;
-        for pi in (0..5).rev() {
-            out[PLAYERS[pi]] = curves[pi][cur_j].0;
+        for pi in (0..N_P).rev() {
+            out[PRIMARY_PLAYERS[pi]] = curves[pi][cur_j].0;
             raw_sum += curves[pi][cur_j].1;
             if pi > 0 {
                 cur_j = parent[pi][cur_j];
             }
         }
+        out[6] = out[5];
         (out, raw_sum)
     };
 

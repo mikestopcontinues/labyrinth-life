@@ -27,7 +27,7 @@ import {
 import { Badge, Button, LowConfMark, Plate, PowerSwatch } from '~/ui';
 import styles from './RulesetSentence.module.css';
 
-const PLAYERS = [2, 3, 4, 5, 6] as const;
+const PLAYERS = [2, 3, 4, 5] as const;
 
 export interface JumpTargetMeta {
   readonly key: string | null;
@@ -129,7 +129,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <Popover.Trigger
           class={cx(styles.clauseBtn, isOverridden() && styles.clauseBtnOverridden)}
           aria-label={`Point targets: ${formatTargetVector(activeVec())}`}
-          title="Per-player-count point targets (2P–6P) — click to inspect or override independently"
+          title="Per-player-count point targets (2P–5P) — click to inspect or override independently"
         >
           <span class="mono">{formatTargetVector(activeVec())}</span>
           <Show when={anyAtBound()}>
@@ -143,7 +143,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <Popover.Portal>
           <Popover.Content class="ll-popover">
             <div class={styles.popHead}>
-              <span class="eyebrow">Point Targets (2P–6P Independent)</span>
+              <span class="eyebrow">Point Targets (2P–5P Independent)</span>
               <span class={styles.popDesc}>
                 {targetOpt()
                   ? `Continuous optimization over ${targetOpt()!.range[0]}–${targetOpt()!.range[1]} pts. Step any player count to preview live dossier impact.`
@@ -359,6 +359,8 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             <ClauseEditor axis="turn_order" />
             <ClauseEditor axis="power_use" />
             <ClauseEditor axis="fresh_hex" />
+            <ClauseEditor axis="mid_stride_play" />
+            <ClauseEditor axis="two_player_mode" />
           </div>
         </div>
 
@@ -371,19 +373,22 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         </div>
 
         <div class={styles.catGroup}>
-          <span class={`eyebrow ${styles.catLabel}`}>Void</span>
+          <span class={`eyebrow ${styles.catLabel}`}>Void &amp; Market</span>
           <div class={styles.catChips}>
             <ClauseEditor axis="void_rule" />
             <Show when={props.record.axes.void_rule === 'optional-swap'}>
               <ClauseEditor axis="goal_swap" />
             </Show>
+            <ClauseEditor axis="market_mode" />
           </div>
         </div>
 
         <div class={styles.catGroup}>
           <span class={`eyebrow ${styles.catLabel}`}>Powers</span>
           <div class={styles.catChips}>
-            <ClauseEditor axis="luck" />
+            <Show when={props.record.axes.sanctuary_slot !== 'luck'}>
+              <ClauseEditor axis="luck" />
+            </Show>
             <ClauseEditor axis="command" />
             <ClauseEditor axis="sanctuary_slot" />
             <Show when={props.record.axes.sanctuary_slot !== 'none'}>
@@ -392,6 +397,14 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             <Show when={props.record.axes.sanctuary_slot !== 'know-how'}>
               <ClauseEditor axis="know_how_override" />
             </Show>
+            <ClauseEditor axis="side_hustle_mode" />
+            <ClauseEditor axis="greed_reinvention" />
+            <Show
+              when={props.record.axes.market_mode && props.record.axes.market_mode !== 'blind-deck'}
+            >
+              <ClauseEditor axis="creativity_mode" />
+            </Show>
+            <ClauseEditor axis="faith_mode" />
           </div>
         </div>
 
@@ -399,6 +412,8 @@ export function RulesetSentence(props: RulesetSentenceProps) {
           <span class={`eyebrow ${styles.catLabel}`}>Endgame</span>
           <div class={styles.catChips}>
             <ClauseEditor axis="deck_exhaustion" />
+            <ClauseEditor axis="chapters_mode" />
+            <ClauseEditor axis="last_lap_finale" />
             <Show
               when={decoupledTargets()}
               fallback={<ClauseEditor axis="target_offset" compact />}
@@ -452,9 +467,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             aria-pressed={props.bestTradeoffTarget?.key === props.record.key ? 'true' : 'false'}
             title={
               props.bestTradeoffTarget?.key === props.record.key
-                ? 'Already viewing the best combined (2P–6P) trade-off in active filters'
+                ? 'Already viewing the best combined (2P–5P) trade-off in active filters'
                 : (props.bestTradeoffTarget?.title ??
-                  'Jump to best combined (2P–6P) AI + player appeal trade-off in active filters')
+                  'Jump to best combined (2P–5P) AI + player appeal trade-off in active filters')
             }
             onClick={props.onJumpPareto}
           >

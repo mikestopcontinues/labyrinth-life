@@ -279,7 +279,7 @@ export default function OverviewPage() {
                       note={
                         bayes()
                           ? `90% CI [${bayes()!.joint5Ci90[0].toFixed(1)}, ${bayes()!.joint5Ci90[1].toFixed(1)}]`
-                          : '2P–6P combined'
+                          : '2P–5P combined'
                       }
                     />
                     <MetricTile
@@ -303,7 +303,7 @@ export default function OverviewPage() {
                       }
                     />
                     <MetricTile
-                      label="Optimal Targets (2P–6P)"
+                      label="Optimal Targets (2P–5P)"
                       value={targetOpt() ? formatTargetVector(targetOpt()!.optimal) : '—'}
                       note={monotonicNote()}
                     />

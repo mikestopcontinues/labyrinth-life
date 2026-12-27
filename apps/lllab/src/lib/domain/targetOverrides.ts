@@ -7,7 +7,7 @@ import type {
   TargetOpt,
 } from './schemas';
 
-const PLAYERS = [2, 3, 4, 5, 6] as const;
+const PLAYERS = [2, 3, 4, 5] as const;
 
 const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
 const round2 = (x: number): number => Math.round(x * 100) / 100;
@@ -89,21 +89,23 @@ export function isDecoupledTargetRecord(
 }
 
 export function formatTargetVector(targets: readonly number[], sep = '/'): string {
-  return targets.join(sep);
+  return targets.slice(0, PLAYERS.length).join(sep);
 }
 
 export function monotonicDirectionLabel(targets: readonly number[]): string {
-  if (targets.length < 2) return 'monotonic';
-  const first = targets[0]!;
-  const last = targets.at(-1)!;
-  if (first > last) return 'T₂ ≥ … ≥ T₆';
-  if (first < last) return 'T₂ ≤ … ≤ T₆';
+  const active = targets.slice(0, PLAYERS.length);
+  if (active.length < 2) return 'monotonic';
+  const first = active[0]!;
+  const last = active.at(-1)!;
+  if (first > last) return 'T₂ ≥ … ≥ T₅';
+  if (first < last) return 'T₂ ≤ … ≤ T₅';
   return 'flat';
 }
 
 export function targetsEqual(a: readonly number[], b: readonly number[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
+  const n = Math.min(PLAYERS.length, a.length, b.length);
+  if (n === 0) return a.length === b.length;
+  for (let i = 0; i < n; i++) {
     if (a[i] !== b[i]) return false;
   }
   return true;
@@ -119,7 +121,7 @@ export function formatTargetShift(
 } {
   const deltas: number[] = [];
   let changed = false;
-  for (let i = 0; i < Math.min(base.length, cand.length); i++) {
+  for (let i = 0; i < Math.min(PLAYERS.length, base.length, cand.length); i++) {
     const d = cand[i]! - base[i]!;
     if (d !== 0) changed = true;
     deltas.push(d);
@@ -131,20 +133,20 @@ export function formatTargetShift(
 }
 
 /**
- * Strips trailing target summary suffix (`· T* 24/20/18/16/15` or `[2p24-...]`)
+ * Strips trailing target summary suffix (`· T*:24/20/18/16` or `[2p24-...]`)
  * when a table already renders a dedicated Targets column.
  */
 export function stripTrailingTargetsFromLabel(label: string): string {
   return label
-    .replace(/\s*·\s*T\*:?\s*\d+(?:\/\d+){4}\s*$/i, '')
-    .replace(/\s*\[2p\d+-3p\d+-4p\d+-5p\d+-6p\d+\]\s*$/i, '')
+    .replace(/\s*·\s*T\*:?\s*\d+(?:\/\d+){3,4}\s*$/i, '')
+    .replace(/\s*\[2p\d+-3p\d+-4p\d+-5p\d+(?:-6p\d+)?\]\s*$/i, '')
     .trim();
 }
 
 export function parseTargetsParam(raw: string | undefined): TargetOverrideMap {
   if (!raw) return {};
   const parts = raw.split(',').map((s) => Number(s.trim()));
-  if (parts.length !== 5) return {};
+  if (parts.length !== 4 && parts.length !== 5) return {};
   const out: TargetOverrideMap = {};
   for (let i = 0; i < PLAYERS.length; i++) {
     const val = parts[i]!;
@@ -158,7 +160,7 @@ export function serializeTargetsParam(
   overrides: TargetOverrideMap,
   optTargets: readonly number[] | null | undefined,
 ): string | undefined {
-  if (!optTargets || optTargets.length !== 5) return undefined;
+  if (!optTargets || optTargets.length < PLAYERS.length) return undefined;
   let anyDiff = false;
   const nums: number[] = [];
   for (let i = 0; i < PLAYERS.length; i++) {
@@ -208,52 +210,127 @@ export function effectiveGoalSwap(
   return 'blind-top';
 }
 
+export function effectiveMarketMode(m?: string): 'blind-deck' | 'open-2' | 'open-3' {
+  if (m === 'open-2') return 'open-2';
+  if (m === 'open-3') return 'open-3';
+  return 'blind-deck';
+}
+
+export function effectiveChaptersMode(
+  c?: string,
+): 'off' | 'midlife-50' | 'late-twist-66' | 'three-act-33-66' {
+  if (c === 'midlife-50' || c === 'late-twist-66' || c === 'three-act-33-66') return c;
+  return 'off';
+}
+
+export function effectiveSideHustleMode(
+  s?: string,
+): 'off' | 'luck-only' | 'know-how-only' | 'greed-only' {
+  if (s === 'luck-only' || s === 'know-how-only' || s === 'greed-only') return s;
+  return 'off';
+}
+
+export function effectiveGreedReinvention(g?: string): 'off' | 'on' {
+  return g === 'on' ? 'on' : 'off';
+}
+
+export function effectiveLastLapFinale(l?: string): 'off' | 'on' {
+  return l === 'on' ? 'on' : 'off';
+}
+
+export function effectiveMidStridePlay(m?: string): 'off' | 'on' {
+  return m === 'on' ? 'on' : 'off';
+}
+
+export function effectiveCreativityMode(
+  marketMode: string,
+  c?: string,
+): 'board-only' | 'board-or-market' {
+  return marketMode !== 'blind-deck' && c === 'board-or-market' ? 'board-or-market' : 'board-only';
+}
+
+export function effectiveFaithMode(f?: string): 'own-goal-only' | 'table-goal-fallback' {
+  return f === 'table-goal-fallback' ? 'table-goal-fallback' : 'own-goal-only';
+}
+
+export function effectiveTwoPlayerMode(
+  tp?: string,
+): 'standard' | 'twin-explorers-min' | 'twin-explorers-sum' {
+  if (tp === 'twin-explorers-min' || tp === 'twin-explorers-sum') return tp;
+  return 'standard';
+}
+
 /**
  * Normalizes a `ConfigAxes` object into a plain JSON-safe object (zero `undefined` fields)
- * containing every canonical legacy + v10 axis expected by Rust's `V7Axes` & `priority-requests.json`.
+ * containing every canonical axis expected by Rust `RulesetAxes` & `priority-requests.json`.
  */
 export function canonicalizeAxesForPriorityQueue(axes: ConfigAxes): ConfigAxes {
+  const effMkt = effectiveMarketMode(axes.market_mode);
+  const rawGs = effectiveGoalSwap(axes.void_rule, axes.goal_swap);
+  const effGs = effMkt !== 'blind-deck' && rawGs === 'crossroads3' ? 'draw2-pick1' : rawGs;
+  const effSlot = axes.sanctuary_slot;
+  const effLuck =
+    effSlot === 'luck' ? 'sanctuary' : axes.luck === 'sanctuary' ? 'draw2-keep3' : axes.luck;
+  const effSm = effSlot === 'none' ? 'none' : axes.sanctuary_mode;
   return {
     board: axes.board,
     turn_order: axes.turn_order,
     hazards: axes.hazards,
     void_rule: axes.void_rule,
     hazard_move: axes.hazard_move,
-    luck: axes.luck,
-    sanctuary_slot: axes.sanctuary_slot,
-    sanctuary_mode: axes.sanctuary_mode,
+    luck: effLuck,
+    sanctuary_slot: effSlot,
+    sanctuary_mode: effSm,
     command: axes.command,
     rules_weight: axes.rules_weight,
-    know_how_override: effectiveKnowHow(axes.sanctuary_slot, axes.know_how_override),
+    know_how_override: effectiveKnowHow(effSlot, axes.know_how_override),
     deck_exhaustion: effectiveDeckExhaustion(axes.deck_exhaustion),
     move_steps: effectiveMoveSteps(axes.move_steps),
     power_use: effectivePowerUse(axes.power_use),
     fresh_hex: effectiveFreshHex(axes.fresh_hex),
-    goal_swap: effectiveGoalSwap(axes.void_rule, axes.goal_swap),
+    goal_swap: effGs,
+    market_mode: effMkt,
+    chapters_mode: effectiveChaptersMode(axes.chapters_mode),
+    side_hustle_mode: effectiveSideHustleMode(axes.side_hustle_mode),
+    greed_reinvention: effectiveGreedReinvention(axes.greed_reinvention),
+    last_lap_finale: effectiveLastLapFinale(axes.last_lap_finale),
+    mid_stride_play: effectiveMidStridePlay(axes.mid_stride_play),
+    creativity_mode: effectiveCreativityMode(effMkt, axes.creativity_mode),
+    faith_mode: effectiveFaithMode(axes.faith_mode),
+    two_player_mode: effectiveTwoPlayerMode(axes.two_player_mode),
   };
 }
 
 /**
- * Canonical 17-segment deduplication key matching Rust's `bayes_surrogate::semantic_cell_key`
- * and Rules' `priority-requests.json` contract across legacy and v10 axes.
+ * Canonical 26-segment deduplication key matching Rust's `lablife_lab::surrogate::semantic_cell_key`.
  */
 export function semanticPriorityCellKey(axes: ConfigAxes, players: number, target: number): string {
+  const c = canonicalizeAxesForPriorityQueue(axes);
   return [
-    axes.board,
-    axes.turn_order,
-    axes.hazards,
-    axes.void_rule,
-    axes.hazard_move,
-    axes.luck,
-    axes.sanctuary_slot,
-    axes.sanctuary_mode,
-    axes.command,
-    effectiveKnowHow(axes.sanctuary_slot, axes.know_how_override),
-    effectiveDeckExhaustion(axes.deck_exhaustion),
-    effectiveMoveSteps(axes.move_steps),
-    effectivePowerUse(axes.power_use),
-    effectiveFreshHex(axes.fresh_hex),
-    effectiveGoalSwap(axes.void_rule, axes.goal_swap),
+    c.board,
+    c.turn_order,
+    c.hazards,
+    c.void_rule,
+    c.hazard_move,
+    c.luck,
+    c.sanctuary_slot,
+    c.sanctuary_mode,
+    c.command,
+    c.know_how_override ?? '',
+    c.deck_exhaustion ?? 'reshuffle',
+    c.move_steps ?? '5',
+    c.power_use ?? 'mandatory',
+    c.fresh_hex ?? 'off',
+    c.goal_swap ?? 'blind-top',
+    c.market_mode ?? 'blind-deck',
+    c.chapters_mode ?? 'off',
+    c.side_hustle_mode ?? 'off',
+    c.greed_reinvention ?? 'off',
+    c.last_lap_finale ?? 'off',
+    c.mid_stride_play ?? 'off',
+    c.creativity_mode ?? 'board-only',
+    c.faith_mode ?? 'own-goal-only',
+    c.two_player_mode ?? 'standard',
     String(players),
     String(target),
   ].join('|');
@@ -343,7 +420,7 @@ export function applyTargetOverrides(
     curPts[1]!.target,
     curPts[2]!.target,
     curPts[3]!.target,
-    curPts[4]!.target,
+    curPts[3]!.target,
   ];
 
   if (!anyDiff) {
@@ -386,12 +463,12 @@ export function applyTargetOverrides(
   const curPmAvg = avg(curPts.map((pt) => pt.pm));
   const dAi5 = curPmAvg - optPmAvg;
 
-  const optPm246 = (optPts[0]!.pm + optPts[2]!.pm + optPts[4]!.pm) / 3;
-  const curPm246 = (curPts[0]!.pm + curPts[2]!.pm + curPts[4]!.pm) / 3;
+  const optPm246 = (optPts[0]!.pm + optPts[2]!.pm) / 2;
+  const curPm246 = (curPts[0]!.pm + curPts[2]!.pm) / 2;
   const dAi246 = curPm246 - optPm246;
 
-  // Each curve point's `bggDelta` (`g_p · Δx_p`) already carries its 1/5 player-count slice weight
-  // from Rust/on-demand CQR gradients, so total BGG shift across 2P..6P is the SUM (not average).
+  // Each curve point's `bggDelta` (`g_p · Δx_p`) carries its 1/4 player-count slice weight
+  // across `2P..=5P`, so total BGG shift across 2P..5P is the SUM (not average).
   const dBgg = curPts.reduce(
     (acc, pt, i) => acc + (pointBggDelta(pt) - pointBggDelta(optPts[i]!)),
     0,

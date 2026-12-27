@@ -19,9 +19,25 @@ function mapHazardMove(val: ConfigAxes['hazard_move']): string {
     case 'stop':
       return 'stop-on-hazard';
     case 'ricochet':
-      return 'ricochet-all';
+      return 'ricochet';
     case 'ricochet-walls-stop-void':
       return 'ricochet-walls-stop-void';
+  }
+  return val satisfies never;
+}
+
+function mapLuckMode(val: ConfigAxes['luck']): string {
+  switch (val) {
+    case 'replace-hand':
+      return 'discard-and-draw';
+    case 'draw2-keep3':
+      return 'draw2-keep3';
+    case 'draw3-keep3':
+      return 'draw3-keep3';
+    case 'top-deck-power':
+      return 'top-deck-power';
+    case 'sanctuary':
+      return 'sanctuary';
   }
   return val satisfies never;
 }
@@ -29,7 +45,7 @@ function mapHazardMove(val: ConfigAxes['hazard_move']): string {
 function mapSanctuaryMode(val: ConfigAxes['sanctuary_mode']): string {
   switch (val) {
     case 'none':
-      return 'none';
+      return 'perimeter-only';
     case 'perim-only':
       return 'perimeter-only';
     case 'self-only':
@@ -51,18 +67,29 @@ function mapCommand(val: ConfigAxes['command']): readonly [mode: string, steps: 
     case 'canon3':
       return ['canonical', 3];
     case 'pos5':
-      return ['position-only', 5];
+      return ['positional-only', 5];
     case 'pos3':
-      return ['position-only', 3];
+      return ['positional-only', 3];
     case 'hijack3':
-      return ['hijack', 3];
+      return ['hijack-score', 3];
   }
   return val satisfies never;
 }
 
+function mapMarketMode(val: ConfigAxes['market_mode']): string {
+  switch (val) {
+    case 'open-2':
+      return 'open2';
+    case 'open-3':
+      return 'open3';
+    default:
+      return 'blind-deck';
+  }
+}
+
 /**
- * Builds a deep link into `apps/playtest` (`/play`) preloaded with the active ruleset axes
- * and optional 3P target points so Mike can immediately playtest any candidate from LLLab.
+ * Builds a deep link into `apps/playtest` (`/play`) preloaded with validated `rulesetCatalog`
+ * override tokens and target points so Mike can immediately playtest any candidate from LLLab.
  */
 export function buildPlaytestHref(
   axes: ConfigAxes,
@@ -77,11 +104,11 @@ export function buildPlaytestHref(
   const rules: string[] = [];
 
   if (axes.board === 'pm18') {
-    rules.push('infinitePlaymat:true', 'playmatRimMode:full18-loops');
+    rules.push('infinitePlaymat:true', 'boardRadiusLimit:3', 'playmatRimMode:full18-loops');
   } else if (axes.board === 'pm9') {
-    rules.push('infinitePlaymat:true', 'playmatRimMode:half9-loops');
+    rules.push('infinitePlaymat:true', 'boardRadiusLimit:3', 'playmatRimMode:half9-loops');
   } else {
-    rules.push('infinitePlaymat:false');
+    rules.push('infinitePlaymat:false', 'boardRadiusLimit:null');
   }
 
   rules.push(`turnOrderMode:${mapTurnOrder(axes.turn_order)}`);
@@ -98,30 +125,32 @@ export function buildPlaytestHref(
   }
 
   rules.push(
-    `voidBehavior:${axes.void_rule === 'optional-swap' ? 'optional-swap' : 'auto-replace'}`,
+    `voidBehavior:${axes.void_rule === 'optional-swap' ? 'optional-swap' : 'replace-goal'}`,
   );
-  if (axes.goal_swap) rules.push(`goalSwapMode:${axes.goal_swap}`);
-  if (axes.fresh_hex) rules.push(`freshHexMode:${axes.fresh_hex}`);
+  rules.push(`goalSwapMode:${axes.goal_swap || 'blind-top'}`);
+  rules.push(`freshHexMode:${axes.fresh_hex || 'off'}`);
   rules.push(`hazardMoveMode:${mapHazardMove(axes.hazard_move)}`);
-  rules.push(`luckMode:${axes.luck}`);
 
   if (axes.sanctuary_slot === 'deviance') {
+    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
     rules.push('devianceMode:sanctuary');
     rules.push(
       `knowHowMode:${axes.know_how_override === 'remove-only' ? 'remove-only' : 'remove-and-draw'}`,
     );
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else if (axes.sanctuary_slot === 'know-how') {
-    rules.push('devianceMode:canonical', 'knowHowMode:sanctuary');
+    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
+    rules.push('devianceMode:swap-cards', 'knowHowMode:sanctuary');
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else if (axes.sanctuary_slot === 'luck') {
-    rules.push('devianceMode:canonical', 'luckMode:sanctuary');
+    rules.push('luckMode:sanctuary', 'devianceMode:swap-cards');
     rules.push(
       `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,
     );
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else {
-    rules.push('devianceMode:canonical');
+    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
+    rules.push('devianceMode:swap-cards');
     rules.push(
       `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,
     );
@@ -131,43 +160,35 @@ export function buildPlaytestHref(
   rules.push(`commandMode:${cmdMode}`, `commandSteps:${String(cmdSteps)}`);
 
   if (axes.deck_exhaustion === 'no-reshuffle-sd') {
-    rules.push('deckExhaustionMode:no-reshuffle-sudden-death');
-  } else if (axes.deck_exhaustion === 'reshuffle') {
+    rules.push('deckExhaustionMode:sudden-death-only');
+  } else {
     rules.push('deckExhaustionMode:reshuffle-then-sudden-death');
   }
 
-  if (axes.market_mode && axes.market_mode !== 'blind-deck') {
-    rules.push(`marketMode:${axes.market_mode}`);
-  }
-  if (axes.chapters_mode && axes.chapters_mode !== 'off') {
-    rules.push(`chaptersMode:${axes.chapters_mode}`);
-  }
-  if (axes.side_hustle_mode && axes.side_hustle_mode !== 'off') {
-    rules.push(`sideHustleMode:${axes.side_hustle_mode}`);
-  }
-  if (axes.greed_reinvention === 'on') {
-    rules.push('greedReinvention:true');
-  }
-  if (axes.last_lap_finale === 'on') {
-    rules.push('lastLapFinale:true');
-  }
-  if (axes.mid_stride_play === 'on') {
-    rules.push('midStridePlay:true');
-  }
-  if (axes.creativity_mode === 'board-or-market') {
-    rules.push('creativityMode:board-or-market');
-  }
-  if (axes.faith_mode === 'table-goal-fallback') {
-    rules.push('faithMode:table-goal-fallback');
-  }
-  if (axes.two_player_mode && axes.two_player_mode !== 'standard') {
-    rules.push(`twoPlayerMode:${axes.two_player_mode}`);
-  }
+  rules.push(`marketMode:${mapMarketMode(axes.market_mode)}`);
+  rules.push(`chaptersMode:${axes.chapters_mode || 'off'}`);
+  rules.push(`sideHustleMode:${axes.side_hustle_mode || 'off'}`);
+  rules.push(`greedReinvention:${axes.greed_reinvention === 'on' ? 'true' : 'false'}`);
+  rules.push(`lastLapFinale:${axes.last_lap_finale === 'on' ? 'true' : 'false'}`);
+  rules.push(`midStridePlay:${axes.mid_stride_play === 'on' ? 'true' : 'false'}`);
+  rules.push(
+    `creativityMode:${axes.creativity_mode === 'board-or-market' && axes.market_mode && axes.market_mode !== 'blind-deck' ? 'board-or-market' : 'board-only'}`,
+  );
+  rules.push(
+    `faithMode:${axes.faith_mode === 'table-goal-fallback' ? 'table-goal-fallback' : 'own-goal-only'}`,
+  );
+  const twoPlayerMode = axes.two_player_mode || 'standard';
+  rules.push(`twoPlayerMode:${twoPlayerMode}`);
 
   const params = new URLSearchParams();
   params.set('rules', rules.join(','));
-  if (activeTargets && activeTargets[1] >= 3 && activeTargets[1] <= 100) {
-    params.set('target', String(activeTargets[1]));
+  const isTwin2p = twoPlayerMode !== 'standard';
+  if (isTwin2p) {
+    params.set('players', '2');
+  }
+  const targetSlot = isTwin2p ? activeTargets?.[0] : activeTargets?.[1];
+  if (targetSlot !== undefined && targetSlot >= 3 && targetSlot <= 100) {
+    params.set('target', String(targetSlot));
   }
   return `${base.replace(/\/$/, '')}/play?${params.toString()}`;
 }

@@ -18,8 +18,10 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
   const baseCells = createMemo(() => props.baselineDetail?.cells ?? props.baseline?.cells ?? []);
   const pollRows = createMemo(() => props.detail?.poll ?? props.record.audience.poll);
   const pollByP = createMemo(() => new Map(pollRows().map((r) => [r.p, r])));
-  const playerCounts = createMemo(() => pollRows().map((r) => r.p));
   const cellByP = createMemo(() => new Map(cells().map((c) => [c.p, c])));
+  const playerCounts = createMemo(() =>
+    ([2, 3, 4, 5] as const).filter((p) => cellByP().has(p) || pollByP().has(p)),
+  );
   const baseCellByP = createMemo(() => new Map(baseCells().map((c) => [c.p, c])));
   const targetOpt = createMemo(() => getRecordTargetOpt(props.record, props.detail));
   const baseTargetOpt = createMemo(() =>
@@ -68,48 +70,48 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
             return c && b ? c.pm - b.pm : null;
           };
           return (
-            <Show when={row()}>
-              {(r) => (
-                <div class={styles.pstripRow}>
-                  <div class={styles.pId}>
-                    <i
-                      class={styles.pSwatch}
-                      style={{ background: PLAYER_COUNT_COLORS[p] ?? 'var(--ink-muted)' }}
-                    />
-                    <span class="mono">{p}P</span>
-                    <span class={styles.verdict}>{verdictLabel(r().verdict)}</span>
-                  </div>
+            <div class={styles.pstripRow}>
+              <div class={styles.pId}>
+                <i
+                  class={styles.pSwatch}
+                  style={{ background: PLAYER_COUNT_COLORS[p] ?? 'var(--ink-muted)' }}
+                />
+                <span class="mono">{p}P</span>
+                <Show when={row()}>
+                  {(r) => <span class={styles.verdict}>{verdictLabel(r().verdict)}</span>}
+                </Show>
+              </div>
 
-                  <span
-                    class={`num mono ${styles.small} ${isOverridden() ? styles.targetOverridden : ''}`}
-                    title={
-                      isOverridden()
-                        ? `Custom override target for ${p}P`
-                        : isAtBound()
-                          ? `Optimal target for ${p}P hit search range edge`
-                          : `Point target for ${p}P`
-                    }
-                  >
-                    <Show
-                      when={targetPts() !== undefined}
-                      fallback={<span class={styles.muted}>—</span>}
-                    >
-                      {targetPts()}
-                      <Show when={isAtBound()}>
-                        <span class={styles.boundFlag} aria-label="At search bound">
-                          !
-                        </span>
-                      </Show>
-                      <Show when={targetDelta() !== null}>
-                        <span class={styles.tDelta}>
-                          {targetDelta()! > 0
-                            ? `+${targetDelta()!}`
-                            : `−${Math.abs(targetDelta()!)}`}
-                        </span>
-                      </Show>
-                    </Show>
-                  </span>
+              <span
+                class={`num mono ${styles.small} ${isOverridden() ? styles.targetOverridden : ''}`}
+                title={
+                  isOverridden()
+                    ? `Custom override target for ${p}P`
+                    : isAtBound()
+                      ? `Optimal target for ${p}P hit search range edge`
+                      : `Point target for ${p}P`
+                }
+              >
+                <Show
+                  when={targetPts() !== undefined}
+                  fallback={<span class={styles.muted}>—</span>}
+                >
+                  {targetPts()}
+                  <Show when={isAtBound()}>
+                    <span class={styles.boundFlag} aria-label="At search bound">
+                      !
+                    </span>
+                  </Show>
+                  <Show when={targetDelta() !== null}>
+                    <span class={styles.tDelta}>
+                      {targetDelta()! > 0 ? `+${targetDelta()!}` : `−${Math.abs(targetDelta()!)}`}
+                    </span>
+                  </Show>
+                </Show>
+              </span>
 
+              <Show when={row()} fallback={<span class={`mono ${styles.muted}`}>Surrogate</span>}>
+                {(r) => (
                   <div
                     class={styles.pollBar}
                     role="img"
@@ -129,28 +131,36 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
                       style={{ width: `${r().notRec}%` }}
                     />
                   </div>
+                )}
+              </Show>
 
-                  <span class={`num mono ${styles.small}`}>{r().min}m</span>
-                  <span class={`num mono ${styles.small}`}>{r().waitSec}s</span>
-                  <span class={`num mono ${styles.small}`}>
-                    <Show when={cell()} fallback={<span class={styles.muted}>—</span>}>
-                      {(c) => (
-                        <>
-                          {c().pm.toFixed(1)}
-                          <Show when={delta() !== null && Math.abs(delta()!) >= 0.1}>
-                            {' '}
-                            <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
-                              ({delta()! > 0 ? '+' : '−'}
-                              {Math.abs(delta()!).toFixed(1)})
-                            </span>
-                          </Show>
-                        </>
-                      )}
-                    </Show>
-                  </span>
-                </div>
-              )}
-            </Show>
+              <span class={`num mono ${styles.small}`}>
+                <Show when={row()} fallback={<span class={styles.muted}>—</span>}>
+                  {(r) => `${r().min}m`}
+                </Show>
+              </span>
+              <span class={`num mono ${styles.small}`}>
+                <Show when={row()} fallback={<span class={styles.muted}>—</span>}>
+                  {(r) => `${r().waitSec}s`}
+                </Show>
+              </span>
+              <span class={`num mono ${styles.small}`}>
+                <Show when={cell()} fallback={<span class={styles.muted}>—</span>}>
+                  {(c) => (
+                    <>
+                      {c().pm.toFixed(1)}
+                      <Show when={delta() !== null && Math.abs(delta()!) >= 0.1}>
+                        {' '}
+                        <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
+                          ({delta()! > 0 ? '+' : '−'}
+                          {Math.abs(delta()!).toFixed(1)})
+                        </span>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </span>
+            </div>
           );
         }}
       </For>

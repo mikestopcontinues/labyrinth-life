@@ -6,7 +6,7 @@ use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
     evaluate_cqr_ruleset,
 };
-use lablife_lab::surrogate::{FeaturePlanSpec, MetricId, PRIMARY_PLAYERS};
+use lablife_lab::surrogate::{FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard};
 use lablife_lab::{OnDemandCellPrediction, OnDemandSurrogateEngine};
 use serde_json::{Map, Value, json};
 
@@ -274,13 +274,14 @@ pub fn synthesize_unmaterialized_config(
     let mean_m = |f: fn(&OnDemandCellPrediction) -> f64| -> f64 {
         eval.cells.iter().map(f).sum::<f64>() / (eval.cells.len().max(1) as f64)
     };
+    let coherent = !(axes.void_rule == "optional-swap" && is_zero_void_hazard(&axes.hazards));
     let record = json!({
         "key": key,
         "id": format!("synth-{}", key.len()),
         "label": label,
         "tags": ["surrogate"],
         "axes": axes,
-        "coherent": true,
+        "coherent": coherent,
         "okAll": eval.ok_all,
         "ai": {
             "raw": round2(eval.ai_eb5),

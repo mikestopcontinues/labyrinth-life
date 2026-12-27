@@ -3,7 +3,8 @@ use super::keys::{
     effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
     effective_know_how, effective_last_lap_finale, effective_market_mode,
     effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, full_key, parse_config_key_axes,
+    effective_side_hustle_mode, effective_two_player_mode, full_key, is_zero_void_hazard,
+    parse_config_key_axes,
 };
 use super::space_core::CartesianSpace;
 use super::space_index::GridConfigChoices;
@@ -112,8 +113,8 @@ impl CartesianSpace {
         for sk in &self.sk_combos {
             let same_luck = sk.luck == base.sk.luck;
             let same_sk = sk.sk_key == base.sk.sk_key;
-            let switching_luck_sanc =
-                (sk.slot == "luck") != (base.sk.slot == "luck") && sk.mode == base.sk.mode;
+            let switching_luck_sanc = (sk.slot == "luck") != (base.sk.slot == "luck")
+                && (sk.mode == base.sk.mode || sk.slot == "none" || base.sk.slot == "none");
             if (same_luck && !same_sk) || (!same_luck && same_sk) || switching_luck_sanc {
                 push(GridConfigChoices { sk, ..base });
             }
@@ -278,7 +279,18 @@ pub fn enumerate_active_one_edit_keys(
     };
     let suffix = focus_key.rsplit('|').next().unwrap_or("opt");
     let mut out = BTreeSet::new();
+    let require_coherent = active_sweep
+        .and_then(|s| s.get("constraints"))
+        .and_then(|c| c.get("requireCoherent"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let mut try_push = |a: RulesetAxes| {
+        if require_coherent
+            && a.void_rule == "optional-swap"
+            && is_zero_void_hazard(&a.hazards)
+        {
+            return;
+        }
         if try_build_ruleset_from_axes(&a).is_ok() {
             out.insert(full_key(&a, suffix));
         }
@@ -353,16 +365,41 @@ pub fn enumerate_active_one_edit_keys(
         }
         try_push(a);
     }
+    let goal_swap_list = sweep_axis_list(
+        active_sweep,
+        "goal_swap",
+        &["blind-top", "draw2-pick1", "crossroads3"],
+    );
+    let fallback_mkt_gs = goal_swap_list
+        .iter()
+        .find(|s| s.as_str() != "crossroads3")
+        .map_or("blind-top", String::as_str);
     for v in sweep_axis_list(active_sweep, "market_mode", &["blind-deck", "open-2", "open-3"]) {
         let mut a = base.clone();
         let eff = effective_market_mode(&v);
         if eff == "blind-deck" {
             "board-only".clone_into(&mut a.creativity_mode);
         } else if a.goal_swap == "crossroads3" {
-            "draw2-pick1".clone_into(&mut a.goal_swap);
+            fallback_mkt_gs.clone_into(&mut a.goal_swap);
         }
         eff.clone_into(&mut a.market_mode);
         try_push(a);
+    }
+
+    let kh_list = sweep_axis_list(
+        active_sweep,
+        "know_how_override",
+        &["remove-only", "remove-and-draw"],
+    );
+    let default_kh = kh_list
+        .first()
+        .map_or("remove-only", String::as_str);
+    if base.sanctuary_slot != "know-how" {
+        for kh in &kh_list {
+            let mut a = base.clone();
+            effective_know_how(&a.sanctuary_slot, kh).clone_into(&mut a.know_how_override);
+            try_push(a);
+        }
     }
 
     let luck_list = sweep_axis_list(
@@ -400,8 +437,12 @@ pub fn enumerate_active_one_edit_keys(
             if a.luck == "sanctuary" {
                 default_luck.clone_into(&mut a.luck);
             }
-            effective_know_how("none", &a.know_how_override)
-                .clone_into(&mut a.know_how_override);
+            let raw_kh = if a.know_how_override.is_empty() {
+                default_kh
+            } else {
+                &a.know_how_override
+            };
+            effective_know_how("none", raw_kh).clone_into(&mut a.know_how_override);
             try_push(a);
         } else {
             for mode in &modes {
@@ -416,8 +457,12 @@ pub fn enumerate_active_one_edit_keys(
                 } else if a.luck == "sanctuary" {
                     default_luck.clone_into(&mut a.luck);
                 }
-                effective_know_how(slot, &a.know_how_override)
-                    .clone_into(&mut a.know_how_override);
+                let raw_kh = if slot != "know-how" && a.know_how_override.is_empty() {
+                    default_kh
+                } else {
+                    &a.know_how_override
+                };
+                effective_know_how(slot, raw_kh).clone_into(&mut a.know_how_override);
                 try_push(a);
             }
         }

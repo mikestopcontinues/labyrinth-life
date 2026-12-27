@@ -77,7 +77,7 @@ function cqrWidthPct(lo: number, hi: number): string {
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
   // Retain the last loaded detail while the newly selected config's detail fetches so the
-  // 2P-6P breakdown and cohort sections never collapse the page height mid-click.
+  // 2P-5P breakdown and cohort sections never collapse the page height mid-click.
   const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
     if (props.detail) return props.detail;
     return prev ?? null;
@@ -164,7 +164,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 <Badge tone="accent">Top Trade-Off</Badge>
               </Show>
               <Show when={has5p()}>
-                <Badge tone="accent">2P–6P</Badge>
+                <Badge tone="accent">2P–5P</Badge>
               </Show>
               <Show when={props.record.bayes}>
                 {(b) => <Badge>{bucketLabel(b().acquisitionBucket)}</Badge>}
@@ -272,7 +272,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                   </span>
                   <span
                     class="mono"
-                    title={`Per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
+                    title={`Per-player-count point targets (2P–5P) over ${opt().range[0]}–${opt().range[1]} pts`}
                   >
                     {props.targetOverrideSummary
                       ? `Custom T ${formatTargetVector(props.targetOverrideSummary.activeTargets)}`
@@ -311,7 +311,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <section class={styles.dosSection}>
             <div class={styles.metricTable}>
               <div class={styles.mtRow}>
-                <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
+                <span title="Sample-size-adjusted AI balance across all four box player counts (2P–5P)">
                   AI Score (2–6P){' '}
                   <em class={styles.mtSub}>
                     {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
@@ -335,8 +335,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 </span>
               </div>
               <div class={styles.mtRow}>
-                <span title="Single headline score blending 2P–6P AI balance and expected player rating">
-                  Combined Score <em class={styles.mtSub}>2P–6P joint</em>
+                <span title="Single headline score blending 2P–5P AI balance and expected player rating">
+                  Combined Score <em class={styles.mtSub}>2P–5P joint</em>
                 </span>
                 <span class="num mono">
                   <strong>{jointScoreValue(props.record).toFixed(2)}</strong>
@@ -569,7 +569,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 <Show when={targetScheduleDiff()}>
                   {(td) => (
                     <li>
-                      <span class={styles.diffAxis}>Targets (2P–6P)</span>
+                      <span class={styles.diffAxis}>Targets (2P–5P)</span>
                       <span class={`mono ${styles.diffVals}`}>
                         {td().baseStr} → <strong>{td().candStr}</strong>
                       </span>
@@ -585,7 +585,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
             aria-busy={isDetailPending() ? 'true' : undefined}
           >
             <div class={styles.secHead}>
-              <span class="eyebrow">Player Count Breakdown (2P–6P)</span>
+              <span class="eyebrow">Player Count Breakdown (2P–5P)</span>
               <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
             </div>
             <PlayerCountStrip

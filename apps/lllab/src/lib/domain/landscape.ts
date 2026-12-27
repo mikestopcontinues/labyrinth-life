@@ -27,7 +27,7 @@ export type DeltaMetricKey = 'eb5' | 'cqrBgg' | 'lossPct' | 'teachMin' | 'jointS
 
 export function hasFull5PlayerCounts(rec: JointRecord): boolean {
   const count = rec.cellCount ?? rec.cells.length;
-  return count >= 5 && rec.ai.eb5 !== undefined;
+  return count >= 4 && rec.ai.eb5 !== undefined;
 }
 
 /** Canonical 2–6P sample-size-adjusted AI playability score (falls back to 2·4·6P only on older 3-count archives). */
@@ -343,6 +343,25 @@ export function buildLandscapeIndex(
   return { byKey, axisDomain, byAxisRest, excludedSigsByKey };
 }
 
+const COUPLED_EXCLUDED: Partial<Record<EditableAxisKey, ReadonlySet<EditableAxisKey>>> = {
+  sanctuary_slot: new Set(['sanctuary_slot', 'sanctuary_mode', 'luck', 'know_how_override']),
+  void_rule: new Set(['void_rule', 'goal_swap']),
+  market_mode: new Set(['market_mode', 'creativity_mode', 'goal_swap']),
+};
+
+function matchesCoupledRest(
+  origin: JointRecord,
+  cand: JointRecord,
+  excluded: ReadonlySet<EditableAxisKey>,
+): boolean {
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    const k = EDITABLE_AXES[i]!.key;
+    if (excluded.has(k)) continue;
+    if (readRecordAxisValue(origin, k) !== readRecordAxisValue(cand, k)) return false;
+  }
+  return true;
+}
+
 export function getOneEditNeighbors(
   index: LandscapeIndex,
   origin: JointRecord,
@@ -353,11 +372,11 @@ export function getOneEditNeighbors(
     const axis = EDITABLE_AXES[i]!;
     const fromVal = readRecordAxisValue(origin, axis.key);
     const restSig = cachedSigs ? cachedSigs[i]! : axisSignatureExcluding(origin, axis.key);
-    const candidates = index.byAxisRest.get(axis.key)?.get(restSig) ?? [];
-    for (const target of candidates) {
-      if (target.key === origin.key) continue;
-      const toVal = readRecordAxisValue(target, axis.key);
-      if (toVal === fromVal) continue;
+    const exactCandidates = index.byAxisRest.get(axis.key)?.get(restSig) ?? [];
+    const seenToVals = new Set<string>();
+
+    const pushEdge = (target: JointRecord, toVal: string) => {
+      seenToVals.add(toVal);
       edges.push({
         axis: axis.key,
         axisLabel: axis.label,
@@ -371,6 +390,41 @@ export function getOneEditNeighbors(
         dJoint: jointScoreValue(target) - jointScoreValue(origin),
         dDed: target.ai.ded - origin.ai.ded,
       });
+    };
+
+    for (const target of exactCandidates) {
+      if (target.key === origin.key) continue;
+      const toVal = readRecordAxisValue(target, axis.key);
+      if (toVal === fromVal || seenToVals.has(toVal)) continue;
+      pushEdge(target, toVal);
+    }
+
+    // Fallback for coupled axes (Luck=Sanctuary, Void×GoalSwap, OpenMarket×Creativity/Crossroads3)
+    // where a 1-edit transition necessarily updates a dependent axis simultaneously.
+    const coupledExcl = COUPLED_EXCLUDED[axis.key];
+    if (coupledExcl) {
+      const bestByVal = new Map<string, JointRecord>();
+      for (const cand of index.byKey.values()) {
+        if (cand.key === origin.key) continue;
+        const toVal = readRecordAxisValue(cand, axis.key);
+        if (toVal === fromVal || seenToVals.has(toVal)) continue;
+        if (!matchesCoupledRest(origin, cand, coupledExcl)) continue;
+        if (
+          axis.key === 'sanctuary_slot' &&
+          toVal !== 'none' &&
+          origin.axes.sanctuary_slot !== 'none' &&
+          cand.axes.sanctuary_mode !== origin.axes.sanctuary_mode
+        ) {
+          continue;
+        }
+        const prev = bestByVal.get(toVal);
+        if (!prev || jointScoreValue(cand) > jointScoreValue(prev)) {
+          bestByVal.set(toVal, cand);
+        }
+      }
+      for (const [toVal, target] of bestByVal) {
+        pushEdge(target, toVal);
+      }
     }
   }
   return edges;

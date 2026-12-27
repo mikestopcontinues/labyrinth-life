@@ -57,17 +57,16 @@ describe('targetConfidence Bayesian bell-curve posterior', () => {
     expect(flat.ci90[1] - flat.ci90[0]).toBeGreaterThan(sharp.ci90[1] - sharp.ci90[0]);
   });
 
-  it('computes normalized bell curves across all 5 player counts whose probabilities sum to 1', () => {
+  it('computes normalized bell curves across all 4 box player counts whose probabilities sum to 1', () => {
     const all = [
       ...makeCurve(2, 25, 1.2, 24),
       ...makeCurve(3, 21, 0.8, 36),
       ...makeCurve(4, 18, 0.5, 48),
       ...makeCurve(5, 16, 0.9, 36),
-      ...makeCurve(6, 14, 1.4, 18),
     ];
     const map = computeAllPlayerTargetPosteriors(all, 'cfg-5p');
-    expect(map.size).toBe(5);
-    for (const p of [2, 3, 4, 5, 6]) {
+    expect(map.size).toBe(4);
+    for (const p of [2, 3, 4, 5]) {
       const post = map.get(p)!;
       const sum = [...post.probByTarget.values()].reduce((a, b) => a + b, 0);
       expect(sum).toBeCloseTo(1.0, 5);

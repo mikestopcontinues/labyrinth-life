@@ -13,7 +13,21 @@ export interface DialLadderProps {
   onHover?: (key: string | null) => void;
 }
 
-const V10_OPTIONAL_AXES = new Set(['move_steps', 'power_use', 'fresh_hex', 'goal_swap']);
+const V10_OPTIONAL_AXES = new Set([
+  'move_steps',
+  'power_use',
+  'fresh_hex',
+  'goal_swap',
+  'market_mode',
+  'chapters_mode',
+  'side_hustle_mode',
+  'greed_reinvention',
+  'last_lap_finale',
+  'mid_stride_play',
+  'creativity_mode',
+  'faith_mode',
+  'two_player_mode',
+]);
 
 export function DialLadder(props: DialLadderProps) {
   const higherIsBetter = createMemo(

@@ -11,7 +11,7 @@ pub fn predict_bgg_player_count_poll(
     let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 }
         + if ruleset.infinite_playmat { -1.5 } else { 0.0 };
 
-    (2usize..=6usize)
+    (2usize..=5usize)
         .map(|p_count| {
             let found = slices.iter().find(|s| s.player_count == p_count);
             let avg_turns = found.map_or(24.0 + (p_count as f64) * 2.5, |s| s.avg_turns);

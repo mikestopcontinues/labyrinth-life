@@ -209,15 +209,27 @@ export default function RulesPage() {
     return {
       board: cfg.axes.board,
       turn_order: cfg.axes.turn_order,
+      power_use: cfg.axes.power_use,
+      fresh_hex: cfg.axes.fresh_hex,
+      mid_stride_play: cfg.axes.mid_stride_play,
+      two_player_mode: cfg.axes.two_player_mode,
       hazards: cfg.axes.hazards,
-      void_rule: cfg.axes.void_rule,
       hazard_move: cfg.axes.hazard_move,
+      void_rule: cfg.axes.void_rule,
+      goal_swap: cfg.axes.goal_swap,
+      market_mode: cfg.axes.market_mode,
       luck: cfg.axes.luck,
       sanctuary_slot: cfg.axes.sanctuary_slot,
       sanctuary_mode: cfg.axes.sanctuary_mode,
       know_how_override: cfg.axes.know_how_override,
       command: cfg.axes.command,
+      side_hustle_mode: cfg.axes.side_hustle_mode,
+      greed_reinvention: cfg.axes.greed_reinvention,
+      creativity_mode: cfg.axes.creativity_mode,
+      faith_mode: cfg.axes.faith_mode,
       deck_exhaustion: cfg.axes.deck_exhaustion,
+      chapters_mode: cfg.axes.chapters_mode,
+      last_lap_finale: cfg.axes.last_lap_finale,
       target_offset: targetVals,
     };
   });
@@ -458,7 +470,7 @@ export default function RulesPage() {
     const opt = getRecordTargetOpt(rec, rec ? detailFor(rec.key) : null);
     if (!opt) return;
     const next: TargetOverrideMap = {};
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       const p = i + 2;
       const monoT = opt.monotonic[i]!;
       if (monoT !== opt.optimal[i]) next[p] = monoT;
@@ -540,7 +552,7 @@ export default function RulesPage() {
       key: best.key,
       label: 'Best overall trade-off',
       scoreText: score,
-      title: `Highest 2P–6P combined score (${score}): ${formatRulesetRowLabel(best.axes)}`,
+      title: `Highest 2P–5P combined score (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
@@ -800,9 +812,9 @@ export default function RulesPage() {
                     <Show when={hasDecoupledTargets()}>
                       <th
                         class="num"
-                        title="Independently optimized 2P–6P point targets for each ruleset"
+                        title="Independently optimized 2P–5P point targets for each ruleset"
                       >
-                        Targets (2P–6P)
+                        Targets (2P–5P)
                       </th>
                     </Show>
                     <th class="num">AI (2–6P)</th>
