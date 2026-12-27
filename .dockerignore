@@ -13,11 +13,7 @@ sqlite.db*
 docs
 spec
 crates
-packages/audience/*
-!packages/audience/package.json
 apps/lllab/*
 !apps/lllab/package.json
 apps/playtest/test-results
 apps/playtest/playwright-report
-apps/playtest/public/models/alphazero-generalist-v9.laz
-apps/playtest/public/models/alphazero-generalist-v10.laz

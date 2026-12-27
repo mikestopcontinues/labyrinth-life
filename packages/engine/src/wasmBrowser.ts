@@ -20,9 +20,15 @@ export const initEngine = async (options?: {
 }): Promise<void> => {
   if (!initialized) {
     if (!initPromise) {
-      initPromise = wasm.default({ module_or_path: wasmUrl }).then(() => {
-        initialized = true;
-      });
+      initPromise = wasm
+        .default({ module_or_path: wasmUrl })
+        .then(() => {
+          initialized = true;
+        })
+        .catch((err: unknown) => {
+          initPromise = null;
+          throw err;
+        });
     }
     await initPromise;
   }

@@ -124,6 +124,7 @@ export const playSearchSchema = v.object({
   players: optionalIntInRange(2, 6),
   ai: v.fallback(v.optional(aiTierSchema), undefined),
   seats: optionalTrimmedString(256),
+  names: optionalTrimmedString(384),
   target: optionalIntInRange(3, 100),
   speed: v.fallback(v.optional(aiSpeedSchema), undefined),
   goals: optionalBool,
@@ -228,13 +229,49 @@ export const buildPlayersForOpponentMode = (
   });
 };
 
+const MAX_PLAYER_NAME_LENGTH = 32;
+
+const safeDecodeNameSegment = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+export const parseNamesParam = (raw?: string): readonly (string | null)[] => {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .slice(0, 6)
+    .map((part) => {
+      const cleaned = safeDecodeNameSegment(part).trim().slice(0, MAX_PLAYER_NAME_LENGTH);
+      return cleaned.length > 0 ? cleaned : null;
+    });
+};
+
+export const encodeNamesParam = (players: readonly PlayerConfig[]): string | undefined => {
+  const slots = players.slice(0, 6).map((p, idx) => {
+    const cleaned = p.name.trim().slice(0, MAX_PLAYER_NAME_LENGTH);
+    if (!cleaned || cleaned === defaultNameForSeat(idx, p.control)) return '';
+    return encodeURIComponent(cleaned);
+  });
+  let end = slots.length;
+  while (end > 0 && slots[end - 1] === '') {
+    end -= 1;
+  }
+  if (end === 0) return undefined;
+  return slots.slice(0, end).join(',');
+};
+
 export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfig[] => {
   const parsedSeats = parseSeatsParam(search.seats);
+  const parsedNames = parseNamesParam(search.names);
   const count = search.players ?? parsedSeats?.length ?? 3;
 
   if (parsedSeats && parsedSeats.length === count) {
     return parsedSeats.map((control, idx) => ({
-      name: defaultNameForSeat(idx, control),
+      name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
       color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
     }));
@@ -244,7 +281,7 @@ export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfi
   return Array.from({ length: count }, (_, idx) => {
     const control: PlayerControl = idx === 0 ? 'human' : aiTier;
     return {
-      name: defaultNameForSeat(idx, control),
+      name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
       color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
     };
@@ -311,6 +348,7 @@ export const serializePlaySearch = (params: {
     seats: isStandardHumanPlusUniformAi
       ? undefined
       : params.players.map((p) => p.control).join(','),
+    names: encodeNamesParam(params.players),
     target: params.targetPoints !== defaultTarget ? params.targetPoints : undefined,
     speed: params.speed && params.speed !== 'normal' ? params.speed : undefined,
     goals: params.goals === false ? false : undefined,
@@ -329,6 +367,7 @@ export const getPlayConfigKey = (params: {
     encodeRulesetOverridesParam(params.ruleset, DEFAULT_RULESET) ?? 'canonical',
     String(params.targetPoints),
     params.players.map((p) => p.control).join(','),
+    encodeNamesParam(params.players) ?? '',
   ].join('|');
 
 export const toEdgeIdx = (n: number): EdgeIdx => {

@@ -29,7 +29,7 @@ export const chooseAiAction = (
   state: GameState,
   difficulty: AiDifficulty,
   rng?: AiRng,
-  alphazeroSims = 64,
+  alphazeroSims = 0,
 ): GameAction => {
   const seedStr = rng
     ? `${state.seed}:${state.turn}:${state.events.length}:${Math.floor(rng() * 1e9)}`

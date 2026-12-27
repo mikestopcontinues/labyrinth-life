@@ -7,7 +7,6 @@ import {
   getEffectiveRulesetValue,
   getOptionDisabledReason,
   getVariationDisabledReason,
-  INFINITE_PLAYMAT_RADIUS,
   isVariationEnabledOnline,
   ONLINE_RULESET_POLICY,
   PLAYER_COLORS,
@@ -17,6 +16,7 @@ import {
   RULESET_VARIATION_CATALOG,
   RULESET_VARIATION_GROUPS,
   validateOnlineRuleset,
+  validateRulesetCoherence,
   type PlayerConfig,
   type PowerName,
   type RulesetConfig,
@@ -27,9 +27,11 @@ import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Lock, Play, RotateCcw } from '@lucide/solid';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
 import {
   buildPlayersFromSearch,
+  defaultNameForSeat,
   parsePlayerControl,
   resolveRulesetFromSearch,
   serializePlaySearch,
@@ -105,11 +107,14 @@ export function SettingsPage() {
   const [seed, setSeed] = createSignal(initial.seed);
   const [copied, setCopied] = createSignal(false);
   const [slots, setSlots] = createSignal<PlayerConfig[]>(
-    Array.from({ length: 6 }, (_, i) => ({
-      name: initial.players[i]?.name ?? (i === 0 ? 'You' : `Seat ${i + 1}`),
-      control: initial.players[i]?.control ?? (i === 0 ? 'human' : 'az-casual'),
-      color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
-    })),
+    Array.from({ length: 6 }, (_, i) => {
+      const control = initial.players[i]?.control ?? (i === 0 ? 'human' : 'az-casual');
+      return {
+        name: initial.players[i]?.name ?? defaultNameForSeat(i, control),
+        control,
+        color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
+      };
+    }),
   );
 
   const presets = createMemo(() =>
@@ -126,10 +131,16 @@ export function SettingsPage() {
   );
   const diffKeySet = createMemo(() => new Set(diffsFromCanonical().map((d) => d.key)));
   const policyCheck = createMemo(() => validateOnlineRuleset(ruleset(), ONLINE_RULESET_POLICY));
+  const coherenceCheck = createMemo(() => validateRulesetCoherence(ruleset()));
   const policyViolations = createMemo(() => {
     const check = policyCheck();
     return check.ok ? [] : check.violations;
   });
+  const coherenceViolations = createMemo(() => {
+    const check = coherenceCheck();
+    return check.ok ? [] : check.violations;
+  });
+  const canStartGame = createMemo(() => policyCheck().ok && coherenceCheck().ok);
 
   const disabledSpecs = createMemo(() =>
     ALL_TUNABLE_RULESET_KEYS.filter((k) => !isVariationEnabledOnline(k, ONLINE_RULESET_POLICY)).map(
@@ -142,24 +153,7 @@ export function SettingsPage() {
 
   const updateRuleKey = (key: TunableRulesetKey, value: unknown) => {
     const curr = ruleset();
-    let patch: Partial<RulesetConfig> = { [key]: value };
-
-    // Keep bounded Play Mat defaults coherent when toggled on/off
-    if (key === 'infinitePlaymat') {
-      const enabled = Boolean(value);
-      patch = enabled
-        ? {
-            infinitePlaymat: true,
-            playmatRimMode: curr.playmatRimMode ?? 'half9-loops',
-            boardRadiusLimit: curr.boardRadiusLimit ?? INFINITE_PLAYMAT_RADIUS,
-            placementOverflowMode: 'replace-to-discard',
-          }
-        : {
-            infinitePlaymat: false,
-            boardRadiusLimit:
-              curr.boardRadiusLimit === INFINITE_PLAYMAT_RADIUS ? null : curr.boardRadiusLimit,
-          };
-    }
+    const patch = resolveCoherentRulePatch(curr, key, value);
 
     setRuleset(
       createRuleset({
@@ -215,7 +209,7 @@ export function SettingsPage() {
   });
 
   const handleStartGame = () => {
-    if (!policyCheck().ok) return;
+    if (!canStartGame()) return;
     navigate(playHref());
   };
 
@@ -392,20 +386,28 @@ export function SettingsPage() {
       </header>
 
       <main class={styles.content}>
-        {/* Policy violation notice if opened via a gated shared link */}
-        <Show when={policyViolations().length > 0}>
+        {/* Policy or coherence violation notice if opened via an invalid shared link */}
+        <Show when={policyViolations().length > 0 || coherenceViolations().length > 0}>
           <div class={styles.policyBanner} role="alert">
             <div>
-              <strong>Some variations in this link are disabled online:</strong>
-              <ul>
-                <For each={policyViolations()}>
-                  {(v) => (
-                    <li>
-                      <strong>{v.label}:</strong> {v.reason}
-                    </li>
-                  )}
-                </For>
-              </ul>
+              <Show when={policyViolations().length > 0}>
+                <strong>Some variations in this link are disabled online:</strong>
+                <ul>
+                  <For each={policyViolations()}>
+                    {(v) => (
+                      <li>
+                        <strong>{v.label}:</strong> {v.reason}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={coherenceViolations().length > 0}>
+                <strong>Conflicting ruleset options selected:</strong>
+                <ul>
+                  <For each={coherenceViolations()}>{(v) => <li>{v.message}</li>}</For>
+                </ul>
+              </Show>
             </div>
             <button type="button" class={styles.secondaryBtn} onClick={resetAllToCanonical}>
               Reset to Canonical
@@ -521,11 +523,16 @@ export function SettingsPage() {
                     <select
                       aria-label={`Player ${idx + 1} control`}
                       value={slot().control}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const prev = slot();
+                        const nextControl = parsePlayerControl(e.currentTarget.value, prev.control);
+                        const wasDefault =
+                          prev.name.trim() === defaultNameForSeat(idx, prev.control);
                         updateSlot(idx, {
-                          control: parsePlayerControl(e.currentTarget.value, slot().control),
-                        })
-                      }
+                          control: nextControl,
+                          ...(wasDefault ? { name: defaultNameForSeat(idx, nextControl) } : {}),
+                        });
+                      }}
                     >
                       <option value="human">Human</option>
                       <option value="az-novice">AZ · Relaxed</option>
@@ -660,7 +667,7 @@ export function SettingsPage() {
             <button
               type="button"
               class={styles.primaryBtn}
-              disabled={!policyCheck().ok}
+              disabled={!canStartGame()}
               onClick={handleStartGame}
             >
               <Play size={15} />

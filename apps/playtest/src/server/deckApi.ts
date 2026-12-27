@@ -3,9 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
+import { rulesetSchema, validateRulesetCoherence } from '@lablife/engine';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
+
+const MAX_REPLAY_BYTES = 256 * 1024;
 
 const replayBodySchema = v.object({
   rulesetSchemaVersion: v.literal(RULESET_SCHEMA_VERSION),
@@ -15,6 +18,68 @@ const replayBodySchema = v.object({
   ruleset: v.record(v.string(), v.unknown()),
   actions: v.array(v.unknown()),
 });
+
+const rulesetCoherenceFieldsSchema = v.object({
+  devianceMode: v.optional(v.picklist(['swap-cards', 'sanctuary'])),
+  knowHowMode: v.optional(v.picklist(['remove-only', 'remove-and-draw', 'sanctuary'])),
+  luckMode: v.optional(
+    v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3', 'top-deck-power', 'sanctuary']),
+  ),
+  marketMode: v.optional(v.picklist(['blind-deck', 'open2', 'open3'])),
+  goalSwapMode: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
+  creativityMode: v.optional(v.picklist(['board-only', 'board-or-market'])),
+});
+
+const COHERENCE_FIELD_KEYS = [
+  'devianceMode',
+  'knowHowMode',
+  'luckMode',
+  'marketMode',
+  'goalSwapMode',
+  'creativityMode',
+] as const;
+
+const readBoundedBodyText = async (request: Request, maxBytes: number): Promise<string | null> => {
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  if (!request.body) {
+    return '';
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  const pump = async (): Promise<boolean> => {
+    const { done, value } = await reader.read();
+    if (done) return true;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return false;
+    }
+    chunks.push(value);
+    return pump();
+  };
+
+  try {
+    const withinLimit = await pump();
+    if (!withinLimit) return null;
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+};
 
 const seedParamSchema = v.pipe(
   v.string(),
@@ -59,12 +124,49 @@ export const createDeckApiApp = (
   });
 
   app.post('/api/replays', async (c) => {
-    const raw: unknown = await c.req.json();
+    const rawText = await readBoundedBodyText(c.req.raw, MAX_REPLAY_BYTES);
+    if (rawText === null) {
+      return c.json({ error: `Replay exceeds maximum size of ${MAX_REPLAY_BYTES} bytes.` }, 413);
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return c.json({ error: 'Invalid JSON body for replay payload.' }, 400);
+    }
     const parsed = v.safeParse(replayBodySchema, raw);
     if (!parsed.success) {
       return c.json({ error: parsed.issues[0]?.message ?? 'Invalid replay payload.' }, 400);
     }
     const data = parsed.output;
+    const rs = data.ruleset;
+    const isFullWireConfig =
+      'commandSteps' in rs || 'connectivityMode' in rs || 'deckExhaustionMode' in rs;
+    if (isFullWireConfig) {
+      const parsedRuleset = v.safeParse(rulesetSchema, rs);
+      if (!parsedRuleset.success) {
+        return c.json(
+          { error: parsedRuleset.issues[0]?.message ?? 'Invalid replay ruleset config.' },
+          400,
+        );
+      }
+      const coherence = validateRulesetCoherence(parsedRuleset.output);
+      if (!coherence.ok) {
+        return c.json({ error: coherence.violations[0]!.message }, 400);
+      }
+    } else if (COHERENCE_FIELD_KEYS.some((k) => k in rs)) {
+      const parsedFields = v.safeParse(rulesetCoherenceFieldsSchema, rs);
+      if (!parsedFields.success) {
+        return c.json(
+          { error: parsedFields.issues[0]?.message ?? 'Invalid replay ruleset fields.' },
+          400,
+        );
+      }
+      const coherence = validateRulesetCoherence(parsedFields.output);
+      if (!coherence.ok) {
+        return c.json({ error: coherence.violations[0]!.message }, 400);
+      }
+    }
     const digest = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     const id = `rpl-${digest}`;
     await repo.saveReplay({

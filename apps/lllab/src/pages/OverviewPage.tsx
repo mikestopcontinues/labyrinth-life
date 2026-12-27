@@ -6,6 +6,11 @@ import { useConfigDetails } from '~/lib/client/configDetails';
 import { readStorage } from '~/lib/client/persisted';
 import { getOverviewQuery } from '~/lib/client/queries';
 import { PlayerCountStrip } from '~/lib/components/PlayerCountStrip';
+import {
+  formatIconPresetLabel,
+  normalizeIconPresetId,
+  normalizeOverviewTierCounts,
+} from '~/lib/domain/iconPresets';
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
@@ -141,7 +146,7 @@ export default function OverviewPage() {
       totalCards: srv.totalCards,
       meanScore: srv.meanScore,
       workingBaselineObjective: srv.workingBaselineObjective,
-      tierCounts: srv.tierCounts,
+      tierCounts: normalizeOverviewTierCounts(srv.tierCounts),
       editedCount: locEdited !== null ? locEdited : srv.backupEditedCount,
       customCount: locCustom !== null ? locCustom : srv.backupCustomCount,
       queuedCount: locQueued !== null ? locQueued : srv.backupQueuedCount,
@@ -157,19 +162,23 @@ export default function OverviewPage() {
     const byId = new Map(candidates.map((c) => [c.id, c]));
 
     const loc = savedIcons();
-    const activeSetId = loc?.activeSetId ?? 'mike-working';
-    const setObj = rankedSets.find((s) => s.setId === activeSetId);
-    const activeSetName =
-      activeSetId === 'mike-working'
-        ? 'Production Default'
-        : activeSetId === 'custom'
-          ? 'Custom Mix'
-          : (setObj?.name ?? activeSetId);
+    const activeSetId = normalizeIconPresetId(loc?.activeSetId);
+    const setObj = rankedSets.find(
+      (s) => s.setId === activeSetId || s.setId.toLowerCase() === activeSetId.toLowerCase(),
+    );
+    const activeSetName = formatIconPresetLabel(activeSetId, rankedSets);
 
-    const selectedByPower: Record<string, string> = {
-      ...working,
-      ...loc?.selectedByPower,
-    };
+    const hasExplicitSelection = Boolean(
+      loc?.selectedByPower && Object.keys(loc.selectedByPower).length > 0,
+    );
+    const useLockedCanonicalDefaults = activeSetId === 'LOCKED_CANONICAL' && !hasExplicitSelection;
+    const selectedByPower: Record<string, string> = useLockedCanonicalDefaults
+      ? { ...working, deviance: 'deviance__carbon_baseline__00' }
+      : {
+          ...working,
+          ...setObj?.iconsByPower,
+          ...loc?.selectedByPower,
+        };
 
     const customOverrides: Record<string, string> = {};
     let scoreSum = 0;
@@ -178,10 +187,14 @@ export default function OverviewPage() {
 
     for (const p of HUE_PAIRED_ORDER) {
       const id = selectedByPower[p];
-      if (id && working[p] && id !== working[p]) changedFromWorking += 1;
+      if (!useLockedCanonicalDefaults && id && working[p] && id !== working[p]) {
+        changedFromWorking += 1;
+      }
       const cand = id ? byId.get(id) : undefined;
       if (cand) {
-        customOverrides[p] = cand.balancedSvgPathD ?? cand.svgPathD;
+        if (!useLockedCanonicalDefaults) {
+          customOverrides[p] = cand.balancedSvgPathD ?? cand.svgPathD;
+        }
         scoreSum += cand.totalScore100;
         scoreCount += 1;
       }

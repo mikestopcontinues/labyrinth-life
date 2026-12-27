@@ -1370,7 +1370,15 @@ export default function RolesPage() {
             <div class={styles.headTitleWrap}>
               <h1 class={styles.pageTitle}>Role Cards (120)</h1>
               <Show
-                when={workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckScore()}
+                when={
+                  workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckScore()
+                    ? {
+                        beforeScore:
+                          workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100,
+                        live: liveDeckScore()!,
+                      }
+                    : null
+                }
                 fallback={
                   <Show when={baselineSummary().upgradedCount > 0}>
                     <Badge>
@@ -1380,21 +1388,18 @@ export default function RolesPage() {
                   </Show>
                 }
               >
-                {(() => {
-                  const beforeScore =
-                    workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100;
-                  const live = liveDeckScore()!;
-                  const lift = live.totalObjective100 - beforeScore;
+                {(score) => {
+                  const lift = () => score().live.totalObjective100 - score().beforeScore;
                   return (
                     <a href={paths.roles.health()} title="Open Deck Health breakdown">
                       <Badge tone="accent">
-                        Deck Score {beforeScore.toFixed(1)} → {live.totalObjective100.toFixed(1)} (
-                        {lift >= 0 ? '+' : ''}
-                        {lift.toFixed(1)}) · {live.modifiedCount} edited
+                        Deck Score {score().beforeScore.toFixed(1)} →{' '}
+                        {score().live.totalObjective100.toFixed(1)} ({lift() >= 0 ? '+' : ''}
+                        {lift().toFixed(1)}) · {score().live.modifiedCount} edited
                       </Badge>
                     </a>
                   );
-                })()}
+                }}
               </Show>
             </div>
             <div class={styles.headActions}>
@@ -1911,6 +1916,8 @@ export default function RolesPage() {
                         const activeAppeal = () => currentOpt()?.meanAppeal10 ?? r().meanAppeal10;
                         const activeComp = () => currentOpt()?.composite100 ?? r().deckComposite100;
                         const activeClr = () => currentOpt()?.minClearanceMm ?? r().minClearanceMm;
+                        const activePlayability = () =>
+                          currentOpt()?.inhabitableAgency10 ?? r().inhabitableAgency10;
                         const activeDelta = () => {
                           const opt = currentOpt();
                           return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
@@ -1991,10 +1998,9 @@ export default function RolesPage() {
                                   <span title="Minimum text clearance from card edges">
                                     Margin <strong>{activeClr().toFixed(2)}mm</strong>
                                   </span>
-                                  <Show when={r().inhabitableAgency10 !== undefined}>
+                                  <Show when={activePlayability() !== undefined}>
                                     <span title="How fun and natural this character is to play as (out of 10)">
-                                      Playability{' '}
-                                      <strong>{r().inhabitableAgency10!.toFixed(1)}</strong>
+                                      Playability <strong>{activePlayability()!.toFixed(1)}</strong>
                                     </span>
                                   </Show>
                                   <span title="Overall blended role quality score (out of 100)">

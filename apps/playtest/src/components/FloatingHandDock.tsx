@@ -2,6 +2,7 @@ import type { GameState, PlayerState } from '@lablife/engine';
 import { CardSvg } from '@lablife/ui';
 import { Eye } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
+import { getCardRolePrintText } from '../rulesetCardCopy';
 import styles from './FloatingHandDock.module.css';
 
 export type FloatingHandDockProps = {
@@ -40,7 +41,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
           >
             <span class={styles.goalLabel}>Goal</span>
             <CardSvg
-              roleText={goal().roleName}
+              roleText={getCardRolePrintText(goal())}
               powers={goal().powers}
               corridors={goal().tiles}
               roleSpin={goal().roleSpin}
@@ -90,7 +91,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                   }}
                 >
                   <CardSvg
-                    roleText={card().roleName}
+                    roleText={getCardRolePrintText(card())}
                     powers={card().powers}
                     corridors={card().tiles}
                     roleSpin={card().roleSpin}

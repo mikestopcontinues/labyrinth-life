@@ -56,6 +56,16 @@ import { HowToPlayModal } from '../components/HowToPlayModal';
 import { InspectCardModal } from '../components/InspectCardModal';
 import { TableMenuBar } from '../components/TableMenuBar';
 import { TurnPromptPill } from '../components/TurnPromptPill';
+import {
+  appendHistoryEntry,
+  appendHistorySequence,
+  findLegalDevianceAction,
+  getDevianceTargetableKeys,
+  getLogicalPlayerCount,
+  shouldIgnoreGlobalShortcut,
+  sliceHistoryAndActions,
+  type HistoryEntry,
+} from '../playHelpers';
 import { clearResumeSummary, writeResumeSummary } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -76,7 +86,6 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   fast: 45,
 };
 
-const MAX_HISTORY_STEPS = 160;
 const EMPTY_COORD_KEYS: ReadonlySet<CoordKey> = new Set();
 
 const rollRandomSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
@@ -105,9 +114,12 @@ const deckResponseSchema = v.object({
   ),
 });
 
-const fetchOrStoreDeck = async (seedValue: string): Promise<readonly CardDef[] | undefined> => {
+const fetchOrStoreDeck = async (
+  seedValue: string,
+  signal?: AbortSignal,
+): Promise<readonly CardDef[] | undefined> => {
   try {
-    const res = await fetch(`/api/decks/${encodeURIComponent(seedValue)}`);
+    const res = await fetch(`/api/decks/${encodeURIComponent(seedValue)}`, { signal });
     if (!res.ok) return undefined;
     const raw: unknown = await res.json();
     const parsed = v.safeParse(deckResponseSchema, raw);
@@ -180,7 +192,7 @@ export function PlayPage() {
     }),
   );
 
-  const [history, setHistory] = createSignal<GameState[]>([]);
+  const [history, setHistory] = createSignal<HistoryEntry[]>([]);
   const [recordedActions, setRecordedActions] = createSignal<GameAction[]>([]);
   const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
   const [replayIndex, setReplayIndex] = createSignal<number | null>(null);
@@ -213,7 +225,9 @@ export function PlayPage() {
 
   let aiTurnSeq = 0;
   let aiReqSeq = 0;
+  let configReqSeq = 0;
   let activeAiController: AbortController | null = null;
+  let activeConfigController: AbortController | null = null;
   let disposed = false;
 
   const abortInFlightAi = () => {
@@ -231,13 +245,17 @@ export function PlayPage() {
   onCleanup(() => {
     disposed = true;
     abortInFlightAi();
+    if (activeConfigController) {
+      activeConfigController.abort();
+      activeConfigController = null;
+    }
   });
 
   const isReplayMode = createMemo(() => replayIndex() !== null);
   const displayedState = createMemo<GameState>(() => {
     const idx = replayIndex();
     if (idx === null) return state();
-    return history()[idx] ?? state();
+    return history()[idx]?.state ?? state();
   });
 
   const currentPlayHref = createMemo(() =>
@@ -322,10 +340,19 @@ export function PlayPage() {
     readonly players: readonly PlayerConfig[];
     readonly targetPoints: number;
   }) => {
+    const reqSeq = ++configReqSeq;
+    if (activeConfigController) {
+      activeConfigController.abort();
+    }
+    const controller = new AbortController();
+    activeConfigController = controller;
     cancelInFlightAi();
     setReplayIndex(null);
-    const deck = await fetchOrStoreDeck(cfg.seed);
-    if (disposed) return;
+    const deck = await fetchOrStoreDeck(cfg.seed, controller.signal);
+    if (disposed || reqSeq !== configReqSeq || controller.signal.aborted) return;
+    if (activeConfigController === controller) {
+      activeConfigController = null;
+    }
 
     const nextKey = getPlayConfigKey({
       seed: cfg.seed,
@@ -365,6 +392,7 @@ export function PlayPage() {
       urlPlayers: search.players,
       urlAi: search.ai,
       urlSeats: search.seats,
+      urlNames: search.names,
       urlTarget: search.target,
       urlSpeed: search.speed,
       urlGoals: search.goals,
@@ -377,15 +405,18 @@ export function PlayPage() {
       urlPlayers,
       urlAi,
       urlSeats,
+      urlNames,
       urlTarget,
       urlSpeed,
       urlGoals,
     }) => {
-      if (urlSpeed && urlSpeed !== aiSpeed()) {
-        setAiSpeed(urlSpeed);
+      const nextSpeed: AiSpeed = urlSpeed ?? 'normal';
+      if (nextSpeed !== untrack(aiSpeed)) {
+        setAiSpeed(nextSpeed);
       }
-      if (urlGoals !== undefined && urlGoals !== highlightGoalMatches()) {
-        setHighlightGoalMatches(urlGoals);
+      const nextGoals = urlGoals ?? true;
+      if (nextGoals !== untrack(highlightGoalMatches)) {
+        setHighlightGoalMatches(nextGoals);
       }
       if (!urlSeed) return;
 
@@ -401,6 +432,7 @@ export function PlayPage() {
         players: urlPlayers,
         ai: urlAi,
         seats: urlSeats,
+        names: urlNames,
         target: urlTarget,
         speed: urlSpeed,
         goals: urlGoals,
@@ -442,7 +474,7 @@ export function PlayPage() {
         writeResumeSummary({
           href,
           turn: s.turn,
-          playerCount: s.players.length,
+          playerCount: getLogicalPlayerCount(s),
           boardCount,
           rulesetName: s.ruleset.name,
           updatedAt: Date.now(),
@@ -496,8 +528,9 @@ export function PlayPage() {
       setErrorMsg(res.error.message);
       return null;
     }
+    const prevActionCount = recordedActions().length;
     setReplayIndex(null);
-    setHistory((h) => [...h.slice(-(MAX_HISTORY_STEPS - 1)), curr]);
+    setHistory((h) => appendHistoryEntry(h, curr, prevActionCount));
     setRecordedActions((acts) => [...acts, action]);
     setSavedReplayId(null);
     setState(res.value);
@@ -507,18 +540,20 @@ export function PlayPage() {
 
   const dispatchSequence = (actions: readonly GameAction[]): GameState | null => {
     let curr = state();
-    const snapshots: GameState[] = [];
-    for (const act of actions) {
+    const baseActionCount = recordedActions().length;
+    const snapshots: HistoryEntry[] = [];
+    for (let i = 0; i < actions.length; i += 1) {
+      const act = actions[i]!;
       const res = applyAction(curr, act);
       if (!res.ok) {
         setErrorMsg(res.error.message);
         return null;
       }
-      snapshots.push(curr);
+      snapshots.push({ state: curr, actionCount: baseActionCount + i });
       curr = res.value;
     }
     setReplayIndex(null);
-    setHistory((h) => [...h, ...snapshots].slice(-MAX_HISTORY_STEPS));
+    setHistory((h) => appendHistorySequence(h, snapshots));
     setRecordedActions((acts) => [...acts, ...actions]);
     setSavedReplayId(null);
     setState(curr);
@@ -531,7 +566,7 @@ export function PlayPage() {
     const payload = {
       rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
       seed: seed(),
-      playerCount: curr.players.length,
+      playerCount: getLogicalPlayerCount(curr),
       targetPoints: curr.targetPoints,
       ruleset: curr.ruleset,
       actions: recordedActions(),
@@ -573,16 +608,19 @@ export function PlayPage() {
     if (hasHumans && aiSpeed() !== 'paused') {
       let idx = h.length - 1;
       while (idx > 0) {
-        const snap = h[idx]!;
+        const snap = h[idx]!.state;
         const actorIdx = getActingPlayerIndex(snap);
         if (actorIdx >= 0 && snap.players[actorIdx]?.control === 'human') {
           break;
         }
         idx -= 1;
       }
-      const target = h[idx]!;
-      setHistory(h.slice(0, idx));
-      setState(target);
+      const sliced = sliceHistoryAndActions(h, recordedActions(), idx);
+      if (!sliced) return;
+      setHistory(sliced.nextHistory);
+      setRecordedActions(sliced.nextActions);
+      setSavedReplayId(null);
+      setState(sliced.targetState);
       clearDrafts();
       return;
     }
@@ -590,28 +628,32 @@ export function PlayPage() {
     if (aiSpeed() !== 'paused') {
       setAiSpeed('paused');
     }
-    const prev = h[h.length - 1]!;
-    setHistory(h.slice(0, -1));
-    setState(prev);
+    const sliced = sliceHistoryAndActions(h, recordedActions(), h.length - 1);
+    if (!sliced) return;
+    setHistory(sliced.nextHistory);
+    setRecordedActions(sliced.nextActions);
+    setSavedReplayId(null);
+    setState(sliced.targetState);
     clearDrafts();
   };
 
   const handleBranchFromReplay = () => {
     const idx = replayIndex();
     if (idx === null) return;
-    const h = history();
-    const target = h[idx];
-    if (!target) {
+    const sliced = sliceHistoryAndActions(history(), recordedActions(), idx);
+    if (!sliced) {
       setReplayIndex(null);
       return;
     }
     cancelInFlightAi();
-    setHistory(h.slice(0, idx));
-    setState(target);
+    setHistory(sliced.nextHistory);
+    setRecordedActions(sliced.nextActions);
+    setSavedReplayId(null);
+    setState(sliced.targetState);
     setReplayIndex(null);
     clearDrafts();
-    const actorIdx = getActingPlayerIndex(target);
-    const actor = actorIdx >= 0 ? target.players[actorIdx] : null;
+    const actorIdx = getActingPlayerIndex(sliced.targetState);
+    const actor = actorIdx >= 0 ? sliced.targetState.players[actorIdx] : null;
     if (actor && actor.control !== 'human' && aiSpeed() !== 'paused') {
       setAiSpeed('paused');
     }
@@ -903,13 +945,13 @@ export function PlayPage() {
     const s = state();
     const keys = new Set<CoordKey>();
     if (isReplayMode() || !isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
+    if (s.phase.pending.power === 'deviance') {
+      return getDevianceTargetableKeys(legalActions(), selectedBoardKey1());
+    }
     for (const a of legalActions()) {
       if (a.type === 'power-logic') keys.add(a.cardKey);
       else if (a.type === 'power-brawn') keys.add(a.fromKey);
-      else if (a.type === 'power-deviance') {
-        keys.add(a.keyA);
-        keys.add(a.keyB);
-      } else if (a.type === 'power-creativity') {
+      else if (a.type === 'power-creativity') {
         if (selectedHandCardId() === null || a.handCardId === selectedHandCardId()) {
           keys.add(a.targetKey);
         }
@@ -1126,7 +1168,7 @@ export function PlayPage() {
         const kB = selectedBoardKey2();
         const cardA = kA ? s.board[kA] : undefined;
         const cardB = kB ? s.board[kB] : undefined;
-        if (!cardA || !cardB) return [];
+        if (!cardA || !cardB || stagedDeviancePairs().length === 0) return [];
         return [
           { cardId: cardB.cardId, coord: cardA.coord, rotation: selectedRotation() },
           { cardId: cardA.cardId, coord: cardB.coord, rotation: rotation2() },
@@ -1239,21 +1281,16 @@ export function PlayPage() {
       return;
     }
     if (power === 'deviance') {
-      if (!selectedBoardKey1() || selectedBoardKey1() === key) {
+      const kA = selectedBoardKey1();
+      if (!kA || kA === key) {
         setSelectedBoardKey1(key);
         setSelectedBoardKey2(null);
       } else {
+        const match = findLegalDevianceAction(legalActions(), kA, key);
+        if (!match) return;
         setSelectedBoardKey2(key);
-        const kA = selectedBoardKey1()!;
-        const match = legalActions().find(
-          (a): a is Extract<GameAction, { type: 'power-deviance' }> =>
-            a.type === 'power-deviance' &&
-            ((a.keyA === kA && a.keyB === key) || (a.keyA === key && a.keyB === kA)),
-        );
-        if (match) {
-          setSelectedRotation(match.keyA === kA ? match.rotationA : match.rotationB);
-          setRotation2(match.keyA === kA ? match.rotationB : match.rotationA);
-        }
+        setSelectedRotation(match.keyA === kA ? match.rotationA : match.rotationB);
+        setRotation2(match.keyA === kA ? match.rotationB : match.rotationA);
       }
     }
   };
@@ -1467,7 +1504,12 @@ export function PlayPage() {
           onCancel: clearDrafts,
         };
       }
-      if (power === 'deviance' && selectedBoardKey1() && selectedBoardKey2()) {
+      if (
+        power === 'deviance' &&
+        selectedBoardKey1() &&
+        selectedBoardKey2() &&
+        stagedDeviancePairs().length > 0
+      ) {
         const cardB = s.board[selectedBoardKey2()!];
         if (!cardB) return null;
         return {
@@ -1506,7 +1548,7 @@ export function PlayPage() {
       return;
     }
 
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (shouldIgnoreGlobalShortcut(e)) return;
 
     if ((e.key === 'h' || e.key === 'H') && inspectedCard() === null && !showHowToPlay()) {
       e.preventDefault();

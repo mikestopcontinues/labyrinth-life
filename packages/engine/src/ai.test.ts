@@ -1,16 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
+  ensureWasmReady,
   hasAlphaZeroWeights,
   hasModelSlot,
   initEngine,
   lastWeightLoadError,
   loadModelSlot,
 } from '#wasm-runtime';
+import { chooseAiAction, createAiRng } from './ai';
+import { createGame, getLegalActions } from './engine';
 import { RULESET_PRESETS } from './ruleset';
-import { runSimulation } from './simulate';
+import { createDefaultPlayers, runSimulation } from './simulate';
 
 describe('AI difficulty levels and headless simulation', () => {
   test('runs complete games cleanly across easy, medium, and hard AI with 0 invariant errors', () => {
@@ -98,5 +101,20 @@ describe('AI difficulty levels and headless simulation', () => {
     });
     expect(report.gamesCompleted).toBe(4);
     expect(report.invariantFailures).toBe(0);
+
+    // Default alphazeroSims in chooseAiAction must be 0 so calibrated Rust tier mcts_config() applies
+    const state = createGame({
+      seed: 'az-default-sims-check',
+      players: createDefaultPlayers(2, ['az-novice', 'az-novice']),
+      ruleset: kit1!,
+    });
+    const spy = vi.spyOn(ensureWasmReady(), 'wasm_choose_ai_action');
+    try {
+      const act = chooseAiAction(state, 'az-novice', createAiRng('seed-1'));
+      expect(getLegalActions(state)).toContainEqual(act);
+      expect(spy).toHaveBeenCalledWith(expect.any(String), 'az-novice', expect.any(String), 0);
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 });

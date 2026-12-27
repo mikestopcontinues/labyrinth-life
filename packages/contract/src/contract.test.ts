@@ -63,29 +63,81 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     expect(AXIS_CATALOG.axes.length).toBeGreaterThanOrEqual(19);
     expect(AXIS_BY_ID['chapters']?.shortKey).toBe('ch');
 
-    const encoded = encodeCompactRulesetParams({
-      kit: 'pm9',
+    // Default kit ('kit1') elides overrides that match global catalog defaults
+    const defaultKitEncoded = encodeCompactRulesetParams({
+      kit: 'kit1',
       overrides: {
-        board: 'open', // matches default -> omitted
+        board: 'open', // matches kit1 / global default -> omitted
         chapters: 'midlife-50',
         'side-hustle': 'luck-only',
       },
     });
-    expect(encoded.get('kit')).toBe('pm9');
-    expect(encoded.get('bd')).toBeNull();
-    expect(encoded.get('ch')).toBe('midlife-50');
-    expect(encoded.get('sh')).toBe('luck-only');
+    expect(defaultKitEncoded.get('kit')).toBe('kit1');
+    expect(defaultKitEncoded.get('bd')).toBeNull();
+    expect(defaultKitEncoded.get('ch')).toBe('midlife-50');
+    expect(defaultKitEncoded.get('sh')).toBe('luck-only');
 
-    const decoded = decodeCompactRulesetParams(encoded);
-    expect(decoded).toEqual({
-      kit: 'pm9',
+    expect(decodeCompactRulesetParams(defaultKitEncoded)).toEqual({
+      kit: 'kit1',
       overrides: {
         chapters: 'midlife-50',
         'side-hustle': 'luck-only',
       },
     });
 
-    // Rejects invalid kit & unknown/invalid override values cleanly without throwing
+    // Non-default kit ('pm9') preserves overrides that happen to equal a global catalog default
+    const pm9Encoded = encodeCompactRulesetParams({
+      kit: 'pm9',
+      overrides: {
+        board: 'open', // must NOT be dropped even though 'open' is global default!
+        chapters: 'midlife-50',
+        'side-hustle': 'luck-only',
+      },
+    });
+    expect(pm9Encoded.get('kit')).toBe('pm9');
+    expect(pm9Encoded.get('bd')).toBe('open');
+    expect(pm9Encoded.get('ch')).toBe('midlife-50');
+    expect(pm9Encoded.get('sh')).toBe('luck-only');
+
+    expect(decodeCompactRulesetParams(pm9Encoded)).toEqual({
+      kit: 'pm9',
+      overrides: {
+        board: 'open',
+        chapters: 'midlife-50',
+        'side-hustle': 'luck-only',
+      },
+    });
+
+    // Explicit baselineDefaults elides only overrides matching the kit's own baseline
+    const withBaseline = encodeCompactRulesetParams(
+      {
+        kit: 'pm9',
+        overrides: {
+          board: 'pm9',
+          chapters: 'off',
+          'side-hustle': 'luck-only',
+        },
+      },
+      {
+        baselineDefaults: {
+          board: 'pm9',
+          chapters: 'midlife-50',
+        },
+      },
+    );
+    expect(withBaseline.get('bd')).toBeNull();
+    expect(withBaseline.get('ch')).toBe('off');
+    expect(withBaseline.get('sh')).toBe('luck-only');
+
+    // Invalid override values are skipped during encode and rejected cleanly during decode
+    const withInvalid = encodeCompactRulesetParams({
+      kit: 'pm9',
+      overrides: {
+        board: 'not-a-valid-board',
+      },
+    });
+    expect(withInvalid.get('bd')).toBeNull();
+
     const dirty = new URLSearchParams('kit=bad%20kit!&ch=bogus&unknown=1&last-lap=earliest-tie');
     const clean = decodeCompactRulesetParams(dirty, 'kit1');
     expect(clean).toEqual({
