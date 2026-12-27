@@ -246,6 +246,7 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
             power_use: vec!["mandatory".to_owned(), "optional".to_owned()],
             fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
             goal_swap: vec!["blind-top".to_owned(), "crossroads3".to_owned()],
+            ..Default::default()
         },
         target_ladders: Vec::new(),
         target_range: TargetRangeConfig {
@@ -425,7 +426,7 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
     let eval = engine
         .evaluate(&ax, [24, 20, 18, 16, 15], Some(&cqr_model))
         .expect("evaluate on-demand");
-    assert_eq!(eval.cells.len(), 5);
+    assert_eq!(eval.cells.len(), 4);
     assert!(eval.cqr_bgg.is_some_and(|v| v > 5.0 && v < 9.0));
     assert!(eval.joint_score_5p.is_some());
 

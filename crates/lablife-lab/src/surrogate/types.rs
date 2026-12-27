@@ -11,6 +11,8 @@ pub const NEIGHBOR_CAP_PER_BOARD: usize = 300;
 pub const PROBE_TOTAL_BUDGET: usize = 2_000;
 pub const TOP_K_KITS: usize = 4;
 pub const PLAYERS: [usize; 5] = [2, 3, 4, 5, 6];
+/// Active box player counts (`2P..=5P` multiplayer, paired with `1P` solo on the `1-5P + 8 Minis` box).
+pub const PRIMARY_PLAYERS: [usize; 4] = [2, 3, 4, 5];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,7 +97,7 @@ pub struct TargetLadderOption {
     pub auto_offset: Option<i16>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SweepAxesConfig {
     pub board: Vec<String>,
     pub turn_order: Vec<String>,
@@ -118,6 +120,24 @@ pub struct SweepAxesConfig {
     pub fresh_hex: Vec<String>,
     #[serde(default)]
     pub goal_swap: Vec<String>,
+    #[serde(default)]
+    pub market_mode: Vec<String>,
+    #[serde(default)]
+    pub chapters_mode: Vec<String>,
+    #[serde(default)]
+    pub side_hustle_mode: Vec<String>,
+    #[serde(default)]
+    pub greed_reinvention: Vec<String>,
+    #[serde(default)]
+    pub last_lap_finale: Vec<String>,
+    #[serde(default)]
+    pub mid_stride_play: Vec<String>,
+    #[serde(default)]
+    pub creativity_mode: Vec<String>,
+    #[serde(default)]
+    pub faith_mode: Vec<String>,
+    #[serde(default)]
+    pub two_player_mode: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +215,24 @@ pub struct FeaturePlanSpec {
     pub fresh_hexes: Vec<String>,
     #[serde(default)]
     pub goal_swaps: Vec<String>,
+    #[serde(default)]
+    pub market_modes: Vec<String>,
+    #[serde(default)]
+    pub chapters_modes: Vec<String>,
+    #[serde(default)]
+    pub side_hustle_modes: Vec<String>,
+    #[serde(default)]
+    pub greed_reinventions: Vec<String>,
+    #[serde(default)]
+    pub last_lap_finales: Vec<String>,
+    #[serde(default)]
+    pub mid_stride_plays: Vec<String>,
+    #[serde(default)]
+    pub creativity_modes: Vec<String>,
+    #[serde(default)]
+    pub faith_modes: Vec<String>,
+    #[serde(default)]
+    pub two_player_modes: Vec<String>,
     pub use_cont_target: bool,
     pub cont_target_center: f64,
     pub cont_target_scale: f64,
@@ -238,11 +276,13 @@ pub struct RidgeFit {
 
 #[derive(Debug, Clone)]
 pub struct SkCombo {
+    pub luck: String,
     pub slot: String,
     pub mode: String,
     pub kh_ov: String,
     pub slug: String,
     pub sk_key: String,
+    pub combo_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -250,7 +290,37 @@ pub struct HazardVoidPair {
     pub hazards: String,
     pub void_rule: String,
     pub goal_swap: String,
+    pub market_mode: String,
+    pub creativity_mode: String,
     pub coherent: bool,
+}
+
+/// Non-reference categorical domains passed into `build_feature_plan_spec`.
+#[derive(Debug, Clone, Default)]
+pub struct FeaturePlanDomains<'a> {
+    pub boards: &'a [String],
+    pub turns: &'a [String],
+    pub hazards: &'a [String],
+    pub voids: &'a [String],
+    pub hmoves: &'a [String],
+    pub lucks: &'a [String],
+    pub sks: &'a [String],
+    pub cmds: &'a [String],
+    pub decks: &'a [String],
+    pub move_steps: &'a [String],
+    pub power_uses: &'a [String],
+    pub fresh_hexes: &'a [String],
+    pub goal_swaps: &'a [String],
+    pub slots: &'a [String],
+    pub market_modes: &'a [String],
+    pub chapters_modes: &'a [String],
+    pub side_hustle_modes: &'a [String],
+    pub greed_reinventions: &'a [String],
+    pub last_lap_finales: &'a [String],
+    pub mid_stride_plays: &'a [String],
+    pub creativity_modes: &'a [String],
+    pub faith_modes: &'a [String],
+    pub two_player_modes: &'a [String],
 }
 
 #[derive(Debug, Clone)]

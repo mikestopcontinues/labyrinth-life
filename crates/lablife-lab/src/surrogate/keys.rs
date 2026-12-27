@@ -1,6 +1,7 @@
 use super::types::{BoardId, TargetLadderOption};
-use lablife_audience::RulesetAxes;
+use lablife_audience::{RulesetAxes, count_rules_weight};
 use lablife_core::TurnOrderMode;
+use std::fmt::Write as _;
 
 const fn baseline_target_points(
     player_count: usize,
@@ -37,7 +38,6 @@ const fn baseline_target_points(
         total
     }
 }
-
 
 #[must_use]
 pub fn effective_know_how(slot: &str, kh_ov: &str) -> &'static str {
@@ -101,14 +101,90 @@ pub fn effective_goal_swap(void_rule: &str, gs: &str) -> &'static str {
 }
 
 #[must_use]
+pub fn effective_market_mode(m: &str) -> &'static str {
+    match m {
+        "open2" | "open-2" => "open-2",
+        "open3" | "open-3" => "open-3",
+        _ => "blind-deck",
+    }
+}
+
+#[must_use]
+pub fn effective_chapters_mode(c: &str) -> &'static str {
+    match c {
+        "midlife-50" => "midlife-50",
+        "late-twist-66" => "late-twist-66",
+        "three-act-33-66" => "three-act-33-66",
+        _ => "off",
+    }
+}
+
+#[must_use]
+pub fn effective_side_hustle_mode(s: &str) -> &'static str {
+    match s {
+        "luck-only" => "luck-only",
+        "know-how-only" => "know-how-only",
+        "greed-only" => "greed-only",
+        _ => "off",
+    }
+}
+
+#[must_use]
+pub fn effective_greed_reinvention(g: &str) -> &'static str {
+    if g == "on" { "on" } else { "off" }
+}
+
+#[must_use]
+pub fn effective_last_lap_finale(l: &str) -> &'static str {
+    if matches!(l, "on" | "earliest-tie") {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+#[must_use]
+pub fn effective_mid_stride_play(m: &str) -> &'static str {
+    if m == "on" { "on" } else { "off" }
+}
+
+#[must_use]
+pub fn effective_creativity_mode(market_mode: &str, c: &str) -> &'static str {
+    if effective_market_mode(market_mode) != "blind-deck" && c == "board-or-market" {
+        "board-or-market"
+    } else {
+        "board-only"
+    }
+}
+
+#[must_use]
+pub fn effective_faith_mode(f: &str) -> &'static str {
+    if f == "table-goal-fallback" {
+        "table-goal-fallback"
+    } else {
+        "own-goal-only"
+    }
+}
+
+#[must_use]
+pub fn effective_two_player_mode(tp: &str) -> &'static str {
+    match tp {
+        "twin-explorers-min" => "twin-explorers-min",
+        "twin-explorers-sum" => "twin-explorers-sum",
+        _ => "standard",
+    }
+}
+
+#[must_use]
 pub fn is_zero_void_hazard(hazards: &str) -> bool {
     matches!(hazards, "canonical" | "mismatch-only")
 }
 
 #[must_use]
 pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> String {
+    let eff_mkt = effective_market_mode(&axes.market_mode);
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         axes.board,
         axes.turn_order,
         axes.hazards,
@@ -124,6 +200,15 @@ pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> Str
         effective_power_use(&axes.power_use),
         effective_fresh_hex(&axes.fresh_hex),
         effective_goal_swap(&axes.void_rule, &axes.goal_swap),
+        eff_mkt,
+        effective_chapters_mode(&axes.chapters_mode),
+        effective_side_hustle_mode(&axes.side_hustle_mode),
+        effective_greed_reinvention(&axes.greed_reinvention),
+        effective_last_lap_finale(&axes.last_lap_finale),
+        effective_mid_stride_play(&axes.mid_stride_play),
+        effective_creativity_mode(eff_mkt, &axes.creativity_mode),
+        effective_faith_mode(&axes.faith_mode),
+        effective_two_player_mode(&axes.two_player_mode),
         players,
         target
     )
@@ -183,10 +268,12 @@ pub fn target_segment_for(ladder: &TargetLadderOption) -> String {
     }
 }
 
+/// Formats the canonical 25-segment `|`-delimited config key (24 ruleset axes + `target_seg`).
 #[must_use]
 pub fn full_key(ax: &RulesetAxes, target_seg: &str) -> String {
+    let eff_mkt = effective_market_mode(&ax.market_mode);
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         ax.board,
         ax.turn_order,
         ax.hazards,
@@ -202,8 +289,62 @@ pub fn full_key(ax: &RulesetAxes, target_seg: &str) -> String {
         effective_power_use(&ax.power_use),
         effective_fresh_hex(&ax.fresh_hex),
         effective_goal_swap(&ax.void_rule, &ax.goal_swap),
+        eff_mkt,
+        effective_chapters_mode(&ax.chapters_mode),
+        effective_side_hustle_mode(&ax.side_hustle_mode),
+        effective_greed_reinvention(&ax.greed_reinvention),
+        effective_last_lap_finale(&ax.last_lap_finale),
+        effective_mid_stride_play(&ax.mid_stride_play),
+        effective_creativity_mode(eff_mkt, &ax.creativity_mode),
+        effective_faith_mode(&ax.faith_mode),
+        effective_two_player_mode(&ax.two_player_mode),
         target_seg
     )
+}
+
+#[must_use]
+pub fn format_opt_config_key(ax: &RulesetAxes) -> String {
+    full_key(ax, "opt")
+}
+
+/// Parses a canonical 25-segment `|`-delimited config key into `RulesetAxes`.
+#[must_use]
+pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
+    let p: Vec<&str> = key.split('|').collect();
+    if p.len() != 25 {
+        return None;
+    }
+    let eff_mkt = effective_market_mode(p[15]);
+    let mut axes = RulesetAxes {
+        board: p[0].to_owned(),
+        turn_order: p[1].to_owned(),
+        hazards: p[2].to_owned(),
+        void_rule: p[3].to_owned(),
+        hazard_move: p[4].to_owned(),
+        luck: p[5].to_owned(),
+        sanctuary_slot: p[6].to_owned(),
+        sanctuary_mode: p[7].to_owned(),
+        command: p[8].to_owned(),
+        rules_weight: 0,
+        know_how_override: p[9].to_owned(),
+        deck_exhaustion: p[10].to_owned(),
+        target_offset: 0,
+        move_steps: effective_move_steps(p[11]).to_owned(),
+        power_use: effective_power_use(p[12]).to_owned(),
+        fresh_hex: effective_fresh_hex(p[13]).to_owned(),
+        goal_swap: effective_goal_swap(p[3], p[14]).to_owned(),
+        market_mode: eff_mkt.to_owned(),
+        chapters_mode: effective_chapters_mode(p[16]).to_owned(),
+        side_hustle_mode: effective_side_hustle_mode(p[17]).to_owned(),
+        greed_reinvention: effective_greed_reinvention(p[18]).to_owned(),
+        last_lap_finale: effective_last_lap_finale(p[19]).to_owned(),
+        mid_stride_play: effective_mid_stride_play(p[20]).to_owned(),
+        creativity_mode: effective_creativity_mode(eff_mkt, p[21]).to_owned(),
+        faith_mode: effective_faith_mode(p[22]).to_owned(),
+        two_player_mode: effective_two_player_mode(p[23]).to_owned(),
+    };
+    axes.rules_weight = count_rules_weight(&axes);
+    Some(axes)
 }
 
 pub(super) fn read_axis_for_interaction<'a>(ax: &'a RulesetAxes, axis: &str) -> &'a str {
@@ -223,6 +364,15 @@ pub(super) fn read_axis_for_interaction<'a>(ax: &'a RulesetAxes, axis: &str) -> 
         "power_use" => effective_power_use(&ax.power_use),
         "fresh_hex" => effective_fresh_hex(&ax.fresh_hex),
         "goal_swap" => effective_goal_swap(&ax.void_rule, &ax.goal_swap),
+        "market_mode" => effective_market_mode(&ax.market_mode),
+        "chapters_mode" => effective_chapters_mode(&ax.chapters_mode),
+        "side_hustle_mode" => effective_side_hustle_mode(&ax.side_hustle_mode),
+        "greed_reinvention" => effective_greed_reinvention(&ax.greed_reinvention),
+        "last_lap_finale" => effective_last_lap_finale(&ax.last_lap_finale),
+        "mid_stride_play" => effective_mid_stride_play(&ax.mid_stride_play),
+        "creativity_mode" => effective_creativity_mode(&ax.market_mode, &ax.creativity_mode),
+        "faith_mode" => effective_faith_mode(&ax.faith_mode),
+        "two_player_mode" => effective_two_player_mode(&ax.two_player_mode),
         _ => "",
     }
 }
@@ -230,38 +380,65 @@ pub(super) fn read_axis_for_interaction<'a>(ax: &'a RulesetAxes, axis: &str) -> 
 #[must_use]
 pub fn format_decoupled_label(ax: &RulesetAxes, board: BoardId, targets_by_p: &[i16; 7]) -> String {
     let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
-    let eff_ms = effective_move_steps(&ax.move_steps);
     let eff_pu = effective_power_use(&ax.power_use);
     let eff_fh = effective_fresh_hex(&ax.fresh_hex);
     let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
+    let eff_mkt = effective_market_mode(&ax.market_mode);
+    let eff_ch = effective_chapters_mode(&ax.chapters_mode);
+    let eff_sh = effective_side_hustle_mode(&ax.side_hustle_mode);
+    let eff_gr = effective_greed_reinvention(&ax.greed_reinvention);
+    let eff_ll = effective_last_lap_finale(&ax.last_lap_finale);
+    let eff_ms = effective_mid_stride_play(&ax.mid_stride_play);
+    let eff_cr = effective_creativity_mode(eff_mkt, &ax.creativity_mode);
+    let eff_fa = effective_faith_mode(&ax.faith_mode);
+    let eff_tp = effective_two_player_mode(&ax.two_player_mode);
+    let mut extras = String::new();
+    if eff_deck == "no-reshuffle-sd" {
+        extras.push_str(" · no-reshuffle");
+    }
+    if eff_pu == "optional" {
+        extras.push_str(" · opt-pwr");
+    }
+    if eff_fh != "off" {
+        let _ = write!(extras, " · fh:{eff_fh}");
+    }
+    if eff_gs != "blind-top" {
+        let _ = write!(extras, " · gs:{eff_gs}");
+    }
+    if eff_mkt != "blind-deck" {
+        let _ = write!(extras, " · mkt:{eff_mkt}");
+    }
+    if eff_ch != "off" {
+        let _ = write!(extras, " · ch:{eff_ch}");
+    }
+    if eff_sh != "off" {
+        let _ = write!(extras, " · sh:{eff_sh}");
+    }
+    if eff_gr == "on" {
+        extras.push_str(" · greed+");
+    }
+    if eff_ll == "on" {
+        extras.push_str(" · last-lap");
+    }
+    if eff_ms == "on" {
+        extras.push_str(" · mid-stride");
+    }
+    if eff_cr != "board-only" {
+        extras.push_str(" · creat:mkt");
+    }
+    if eff_fa != "own-goal-only" {
+        extras.push_str(" · faith:tbl");
+    }
+    if eff_tp != "standard" {
+        let _ = write!(extras, " · 2p:{eff_tp}");
+    }
     let kh_part = if ax.know_how_override.is_empty() {
         String::new()
     } else {
         format!("({})", ax.know_how_override)
     };
-    let deck_part = if eff_deck == "no-reshuffle-sd" {
-        " · no-reshuffle"
-    } else {
-        ""
-    };
-    let steps_part = if eff_ms == "5" {
-        String::new()
-    } else {
-        format!(" · {eff_ms}step")
-    };
-    let pu_part = if eff_pu == "optional" { " · opt-pwr" } else { "" };
-    let fh_part = if eff_fh == "off" {
-        String::new()
-    } else {
-        format!(" · fh:{eff_fh}")
-    };
-    let gs_part = if eff_gs == "blind-top" {
-        String::new()
-    } else {
-        format!(" · gs:{eff_gs}")
-    };
     format!(
-        "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{deck_part}{steps_part}{pu_part}{fh_part}{gs_part} · T*:{}/{}/{}/{}/{}",
+        "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{extras} · T*:{}/{}/{}/{}",
         board.label(),
         ax.turn_order,
         ax.hazards,
@@ -275,6 +452,5 @@ pub fn format_decoupled_label(ax: &RulesetAxes, board: BoardId, targets_by_p: &[
         targets_by_p[3],
         targets_by_p[4],
         targets_by_p[5],
-        targets_by_p[6],
     )
 }

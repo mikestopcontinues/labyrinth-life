@@ -5,8 +5,9 @@
 
 use crate::store::{LoadedSurrogateModel, SweepSqliteReader};
 use crate::surrogate::{
-    AiCellScore, FeaturePlanSpec, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, NUM_METRICS,
-    PLAYERS, RidgeFit, eval_feature_sparse_for_cell, predict_ridge_sparse, score_cell_ai,
+    AiCellScore, FeaturePlanSpec, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId,
+    NUM_METRICS, PRIMARY_PLAYERS, RidgeFit, eval_feature_sparse_for_cell, predict_ridge_sparse,
+    score_cell_ai,
 };
 use anyhow::{Context, Result};
 use lablife_audience::{
@@ -128,40 +129,69 @@ impl OnDemandSurrogateEngine {
         }
     }
 
-    /// Evaluates an arbitrary ruleset + `[2P..6P]` target vector on demand across all 5 player counts,
-    /// failing loud if a `BggCqrModelV3` is supplied and rejects the ruleset/axes.
+    /// Evaluates an arbitrary ruleset + `[2P..6P]` target vector on demand across active box
+    /// player counts (`2P..=5P`), failing loud if a `BggCqrModelV3` rejects the ruleset/axes.
     pub fn evaluate(
         &self,
         axes: &RulesetAxes,
         targets_by_p: [i16; 5],
         cqr_model: Option<&BggCqrModelV3>,
     ) -> Result<OnDemandEvaluation> {
-        let mut cells = Vec::with_capacity(5);
-        for (pi, &p) in PLAYERS.iter().enumerate() {
+        let mut cells = Vec::with_capacity(PRIMARY_PLAYERS.len());
+        for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             cells.push(self.evaluate_cell(axes, p, targets_by_p[pi]));
         }
 
-        let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / 5.0;
-        let ai_eb246 = (cells[0].ai.pm + cells[2].ai.pm + cells[4].ai.pm) / 3.0;
+        let n_p = PRIMARY_PLAYERS.len() as f64;
+        let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / n_p;
+        let ai_eb246 = f64::midpoint(cells[0].ai.pm, cells[2].ai.pm);
         let ok_all = cells.iter().all(|c| c.ai.ok);
 
         let cqr_out: Option<CqrEvaluationOutput> = if let Some(model) = cqr_model {
             let ai_in = CqrTelemetryInput {
-                skill: cells.iter().map(|c| c.ai.sk).sum::<f64>() / 5.0,
-                pacing: cells.iter().map(|c| c.ai.pc).sum::<f64>() / 5.0,
-                arc: cells.iter().map(|c| c.ai.ar).sum::<f64>() / 5.0,
-                fairness: cells.iter().map(|c| c.ai.fr).sum::<f64>() / 5.0,
-                turns: cells.iter().map(|c| c.metrics[4]).sum::<f64>() / 5.0,
+                skill: cells.iter().map(|c| c.ai.sk).sum::<f64>() / n_p,
+                pacing: cells.iter().map(|c| c.ai.pc).sum::<f64>() / n_p,
+                arc: cells.iter().map(|c| c.ai.ar).sum::<f64>() / n_p,
+                fairness: cells.iter().map(|c| c.ai.fr).sum::<f64>() / n_p,
+                turns: cells
+                    .iter()
+                    .map(|c| c.metrics[MetricId::Turns.index()])
+                    .sum::<f64>()
+                    / n_p,
                 p95: cells
                     .iter()
-                    .map(|c| c.metrics[5])
+                    .map(|c| c.metrics[MetricId::P95.index()])
                     .fold(0.0f64, f64::max),
-                sd_pct: (cells.iter().map(|c| c.metrics[6]).sum::<f64>() / 5.0) * 100.0,
-                loss_pct: (cells.iter().map(|c| c.metrics[12]).sum::<f64>() / 5.0) * 100.0,
-                ded: cells.iter().map(|c| c.metrics[15]).sum::<f64>() / 5.0,
-                vl: cells.iter().map(|c| c.metrics[14]).sum::<f64>() / 5.0,
+                sd_pct: (cells
+                    .iter()
+                    .map(|c| c.metrics[MetricId::SdPlusDraw.index()])
+                    .sum::<f64>()
+                    / n_p)
+                    * 100.0,
+                loss_pct: (cells
+                    .iter()
+                    .map(|c| c.metrics[MetricId::UnclampLoss.index()])
+                    .sum::<f64>()
+                    / n_p)
+                    * 100.0,
+                ded: cells
+                    .iter()
+                    .map(|c| c.metrics[MetricId::Ded.index()])
+                    .sum::<f64>()
+                    / n_p,
+                vl: cells
+                    .iter()
+                    .map(|c| c.metrics[MetricId::VoidLive.index()])
+                    .sum::<f64>()
+                    / n_p,
                 avg_n: 0.0,
-                scoring_rate: Some(cells.iter().map(|c| c.metrics[21]).sum::<f64>() / 5.0),
+                scoring_rate: Some(
+                    cells
+                        .iter()
+                        .map(|c| c.metrics[MetricId::ScoringRate.index()])
+                        .sum::<f64>()
+                        / n_p,
+                ),
             };
             let aud_in = CqrAudienceSummaryInput {
                 loss_aversion: 0.12,

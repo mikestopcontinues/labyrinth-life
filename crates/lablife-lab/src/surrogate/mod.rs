@@ -31,10 +31,13 @@ pub use hierarchical::{
 };
 pub use hierarchical_proj::fit_hierarchical_ridge_and_project;
 pub use keys::{
-    effective_deck_exhaustion, effective_fresh_hex, effective_goal_swap, effective_know_how,
-    effective_move_steps, effective_power_use, format_decoupled_label, full_key,
-    is_zero_void_hazard, resolve_auto_targets, resolve_targets, semantic_cell_key,
-    target_segment_for,
+    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
+    effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
+    effective_know_how, effective_last_lap_finale, effective_market_mode,
+    effective_mid_stride_play, effective_move_steps, effective_power_use,
+    effective_side_hustle_mode, effective_two_player_mode, format_decoupled_label,
+    format_opt_config_key, full_key, is_zero_void_hazard, parse_config_key_axes,
+    resolve_auto_targets, resolve_targets, semantic_cell_key, target_segment_for,
 };
 pub use metrics::{
     METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,
@@ -47,14 +50,16 @@ pub use ridge::{
 };
 pub use scoring::{AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai};
 pub use space_core::CartesianSpace;
+pub use space_index::GridConfigChoices;
+pub use space_sampling::enumerate_active_one_edit_keys;
 pub use target_opt::{
     TargetCurveBasis, condition_target_curve_1d, predict_ridge_target_curve_exact,
     solve_monotonic_targets,
 };
 pub use types::{
     BoardId, CARRY_OVER_PER_BOARD, CsrMatrix, EXACT_ENUM_THRESHOLD, FeatureInteractionSpec,
-    FeaturePlanSpec, GridConfig, HazardVoidPair, MAX_PERSISTED_SURROGATES, NEIGHBOR_CAP_PER_BOARD,
-    NEIGHBOR_LEADERS_PER_BOARD, PLAYERS, PROBE_TOTAL_BUDGET, RidgeFit, SkCombo, SparseRow,
-    SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TOP_K_KITS,
-    TargetLadderOption, TargetRangeConfig,
+    FeaturePlanDomains, FeaturePlanSpec, GridConfig, HazardVoidPair, MAX_PERSISTED_SURROGATES,
+    NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD, PLAYERS, PRIMARY_PLAYERS,
+    PROBE_TOTAL_BUDGET, RidgeFit, SkCombo, SparseRow, SweepAxesConfig, SweepConfig,
+    SweepConstraints, SweepSamplerConfig, TOP_K_KITS, TargetLadderOption, TargetRangeConfig,
 };
