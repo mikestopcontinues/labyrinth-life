@@ -279,6 +279,7 @@ fn default_hazard_move_mode() -> HazardMoveMode {
     HazardMoveMode::StopOnHazard
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireRulesetConfig {
@@ -723,6 +724,7 @@ pub struct WireGameEvent {
     pub points_delta: Option<i16>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireGameState {

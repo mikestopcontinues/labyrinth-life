@@ -1,5 +1,11 @@
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
 
+const HARDCODED_PATH_PATTERNS = [
+  { re: /\/Users\/[A-Za-z0-9._-]+\//, label: 'machine-local /Users/ path' },
+  { re: /\.gemini\/antigravity\/brain/, label: 'agent brain directory path' },
+  { re: /\.\.\/labyrinth-life-/, label: 'sibling worktree path' },
+];
+
 const noThrowInPure = defineRule({
   meta: {
     type: 'problem',
@@ -85,11 +91,130 @@ const pureAudienceBoundary = defineRule({
   },
 });
 
+const enforceWorkspaceDag = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Enforce strictly acyclic workspace package/app boundaries across apps/* and packages/*.',
+    },
+    messages: {
+      crossApp: 'App "{{app}}" cannot import from sibling app via "{{source}}".',
+      pkgToApp: 'Workspace package "{{pkg}}" cannot depend on app module "{{source}}".',
+      contractLeaf:
+        '@lablife/contract is a strict leaf contract package and cannot import "{{source}}".',
+      uiBoundary:
+        '@lablife/ui can only depend on @lablife/contract (not "{{source}}") to stay zero-WASM and portable.',
+    },
+  },
+  create(context) {
+    const filename = (context.filename ?? '').replaceAll('\\', '/');
+    const isPlaytest = filename.includes('/apps/playtest/');
+    const isLllab = filename.includes('/apps/lllab/');
+    const pkgMatch = filename.match(/\/packages\/([^/]+)\//);
+    const pkgName = pkgMatch?.[1] ?? null;
+
+    if (!isPlaytest && !isLllab && !pkgName) return {};
+
+    const checkSource = (node) => {
+      if (!node || typeof node.value !== 'string') return;
+      const source = node.value;
+
+      if (isPlaytest && (source.includes('/apps/lllab') || source.startsWith('@lablife/lllab'))) {
+        context.report({ node, messageId: 'crossApp', data: { app: 'playtest', source } });
+        return;
+      }
+      if (
+        isLllab &&
+        (source.includes('/apps/playtest') || source.startsWith('@lablife/playtest'))
+      ) {
+        context.report({ node, messageId: 'crossApp', data: { app: 'lllab', source } });
+        return;
+      }
+      if (pkgName) {
+        if (
+          source.includes('/apps/') ||
+          source.startsWith('@lablife/playtest') ||
+          source.startsWith('@lablife/lllab')
+        ) {
+          context.report({ node, messageId: 'pkgToApp', data: { pkg: pkgName, source } });
+          return;
+        }
+        if (pkgName === 'contract' && source.startsWith('@lablife/')) {
+          context.report({ node, messageId: 'contractLeaf', data: { source } });
+          return;
+        }
+        if (
+          pkgName === 'ui' &&
+          (source === '@lablife/engine' ||
+            source.startsWith('@lablife/engine/') ||
+            source === '@lablife/audience' ||
+            source.startsWith('@lablife/audience/') ||
+            source === '@lablife/jury' ||
+            source.startsWith('@lablife/jury/'))
+        ) {
+          context.report({ node, messageId: 'uiBoundary', data: { source } });
+        }
+      }
+    };
+
+    return {
+      ImportDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportAllDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        checkSource(node.source);
+      },
+    };
+  },
+});
+
+const noHardcodedPaths = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow hardcoded developer machine paths, brain scratch paths, or sibling worktree paths.',
+    },
+    messages: {
+      hardcodedPath:
+        'Do not hardcode {{label}} in source code; resolve relative to repo root or environment config.',
+    },
+  },
+  create(context) {
+    const checkValue = (node, text) => {
+      if (typeof text !== 'string' || text.length === 0) return;
+      for (const { re, label } of HARDCODED_PATH_PATTERNS) {
+        if (re.test(text)) {
+          context.report({ node, messageId: 'hardcodedPath', data: { label } });
+          return;
+        }
+      }
+    };
+
+    return {
+      Literal(node) {
+        if (typeof node.value === 'string') {
+          checkValue(node, node.value);
+        }
+      },
+      TemplateElement(node) {
+        checkValue(node, node.value?.raw ?? '');
+      },
+    };
+  },
+});
+
 export default definePlugin({
   meta: { name: 'labyrinth' },
   rules: {
     'no-throw-in-pure': noThrowInPure,
     'no-import-time-side-effects': noImportTimeSideEffects,
     'pure-audience-boundary': pureAudienceBoundary,
+    'enforce-workspace-dag': enforceWorkspaceDag,
+    'no-hardcoded-paths': noHardcodedPaths,
   },
 });

@@ -1,0 +1,5 @@
+# Workspace-wide Clippy anti-rot guardrails.
+disallowed-methods = [
+  { path = "rand::rng", allow-invalid = true, reason = "Use an explicit seeded RNG (lablife_core::rng::SplitMix64/Mulberry32 or a seeded StdRng) so games and simulations stay deterministic." },
+  { path = "rand::thread_rng", allow-invalid = true, reason = "Use an explicit seeded RNG (lablife_core::rng::SplitMix64/Mulberry32 or a seeded StdRng) so games and simulations stay deterministic." },
+]

@@ -2005,6 +2005,7 @@ pub(crate) fn quick_overlay_action_score_with_ctx(
     Some(s)
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 pub(crate) struct LookaheadOutlook {
     pub(crate) max_safe_steps: u8,

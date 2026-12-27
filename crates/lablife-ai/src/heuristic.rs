@@ -143,6 +143,7 @@ fn measure_safe_runway_inner(
 
 /// Precomputed invariant parameters for a single `evaluate_move_outlook` traversal so recursive
 /// nodes never recompute ward/shield/playmat/scoring flags.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 struct OutlookCtx {
     player_id: PlayerId,

@@ -298,6 +298,7 @@ pub enum SoloAction {
     },
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherYouState {
     pub partner: ExplorerState,
@@ -327,6 +328,7 @@ pub struct OtherYouState {
     pub mentor_triggers: u32,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HunterPawn {
     pub pos: ExplorerState,
@@ -345,6 +347,7 @@ pub struct HunterPawn {
     pub stunned: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShadowHuntState {
     pub hunters: Vec<HunterPawn>,
@@ -387,6 +390,7 @@ pub struct DevilsArithmeticState {
     pub pending_dividend_cards: Vec<CardId>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoHonorState {
     pub goal: Option<CardId>,
@@ -412,6 +416,7 @@ pub struct NoHonorState {
     pub stashed_this_turn: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsurpersWakeState {
     pub slots: Vec<Option<CardId>>,

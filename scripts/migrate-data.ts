@@ -37,12 +37,12 @@ const legacySoloScratchDir = path.join(
   'scratch',
 );
 const legacySoloWorktreeDataDir = path.resolve(
-  import.meta.dirname,
-  '../../labyrinth-life-solo/lllab-data',
+  process.env.LABLIFE_LEGACY_SOLO_DATA_DIR?.trim() ||
+    path.join(import.meta.dirname, '..', '..', 'labyrinth-life-solo', 'lllab-data'),
 );
 const legacyAudienceWorktreeDir = path.resolve(
-  import.meta.dirname,
-  '../../labyrinth-life-audience',
+  process.env.LABLIFE_LEGACY_AUDIENCE_DIR?.trim() ||
+    path.join(import.meta.dirname, '..', '..', 'labyrinth-life-audience'),
 );
 
 interface CopyStats {

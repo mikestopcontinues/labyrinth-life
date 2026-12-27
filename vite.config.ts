@@ -83,8 +83,9 @@ export default defineConfig({
           allow: ['**/*.css', 'server-only', 'client-only'],
         },
       ],
-      'lllab/no-sveltekit-alias': 'error',
       'lllab/no-client-server-import': 'error',
+      'labyrinth/enforce-workspace-dag': 'error',
+      'labyrinth/no-hardcoded-paths': 'error',
     },
     overrides: [
       {
@@ -121,39 +122,36 @@ export default defineConfig({
         files: [
           'src/utils/grid.ts',
           'src/utils/weighted.ts',
-          'packages/audience/src/axes.ts',
-          'packages/audience/src/features.ts',
-          'packages/audience/src/model.ts',
-          'packages/audience/src/study.ts',
-          'packages/audience/src/catalog.ts',
-          'packages/audience/src/train.ts',
-          'packages/audience/src/index.ts',
+          'packages/audience/src/**/*.ts',
+          'packages/contract/src/**/*.ts',
           'packages/engine/src/result.ts',
           'packages/engine/src/rulesetCatalog.ts',
-          'packages/contract/src/axes.ts',
-          'packages/contract/src/cardGeometry.ts',
-          'packages/contract/src/theme.ts',
           'apps/playtest/src/search.ts',
           'apps/playtest/src/rulesetCardCopy.ts',
           'apps/playtest/src/shieldVisuals.ts',
           'apps/playtest/src/worker/protocol.ts',
+          'apps/lllab/src/lib/domain/**/*.ts',
         ],
         rules: {
           'labyrinth/no-throw-in-pure': 'error',
         },
       },
       {
-        files: [
-          'packages/audience/src/axes.ts',
-          'packages/audience/src/features.ts',
-          'packages/audience/src/model.ts',
-          'packages/audience/src/study.ts',
-          'packages/audience/src/catalog.ts',
-          'packages/audience/src/train.ts',
-          'packages/audience/src/index.ts',
-        ],
+        files: ['packages/audience/src/**/*.ts'],
         rules: {
           'labyrinth/pure-audience-boundary': 'error',
+        },
+      },
+      {
+        files: [
+          '**/*.test.ts',
+          '**/*.test.tsx',
+          '**/*.mock.ts',
+          'apps/lllab/src/lib/domain/humanRoleRater.ts',
+        ],
+        rules: {
+          'labyrinth/no-throw-in-pure': 'off',
+          'labyrinth/pure-audience-boundary': 'off',
         },
       },
       {

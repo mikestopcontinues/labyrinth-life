@@ -434,6 +434,7 @@ pub struct GameTelemetry {
     pub mid_stride_pauses: u32,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct GameState {
     pub rng_state: u32,
