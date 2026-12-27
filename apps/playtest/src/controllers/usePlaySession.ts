@@ -1,17 +1,10 @@
-import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import {
   applyAction,
   CANONICAL_ONLINE_RULESET,
   createGame,
-  diffRulesetFromBase,
   getActingPlayerIndex,
   getDefaultTargetPoints,
   getLegalActions,
-  ONLINE_RULESET_POLICY,
-  POWER_NAMES,
-  serializeCanonicalReplay,
-  TILE_TYPES,
-  type CardDef,
   type GameAction,
   type GameState,
   type OnlinePolicyViolation,
@@ -20,7 +13,6 @@ import {
 } from '@lablife/engine';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
-import * as v from 'valibot';
 import {
   appendHistoryEntry,
   appendHistorySequence,
@@ -30,59 +22,20 @@ import {
   type HistoryEntry,
 } from '../playHelpers';
 import { clearResumeSummary, writeResumeSummary } from '../prefs';
-import { paths } from '../router';
+import { paths } from '../routes';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
-import {
-  buildPlayersFromSearch,
-  collectResolvedViolations,
-  getPlayConfigKey,
-  resolveRulesetFromSearch,
-  serializePlaySearch,
-  type AiSpeed,
-} from '../search';
+import { serializePlaySearch, type AiSpeed } from '../search';
 import { getAiWorkerClient } from '../worker/aiWorkerClient';
-import { isAlphaZeroDifficulty } from '../worker/protocol';
-
-const rollRandomSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
-
-const deckResponseSchema = v.object({
-  cards: v.pipe(
-    v.array(
-      v.object({
-        id: v.number(),
-        roleId: v.optional(v.string()),
-        roleName: v.string(),
-        rolePrintName: v.optional(v.string()),
-        powers: v.tuple([v.picklist(POWER_NAMES), v.picklist(POWER_NAMES)]),
-        tiles: v.tuple([
-          v.picklist(TILE_TYPES),
-          v.picklist(TILE_TYPES),
-          v.picklist(TILE_TYPES),
-          v.picklist(TILE_TYPES),
-          v.picklist(TILE_TYPES),
-          v.picklist(TILE_TYPES),
-        ]),
-        roleSpin: v.picklist([0, 1]),
-      }),
-    ),
-    v.length(120),
-  ),
-});
-
-const fetchOrStoreDeck = async (
-  seedValue: string,
-  signal?: AbortSignal,
-): Promise<readonly CardDef[] | undefined> => {
-  try {
-    const res = await fetch(`/api/decks/${encodeURIComponent(seedValue)}`, { signal });
-    if (!res.ok) return undefined;
-    const raw: unknown = await res.json();
-    const parsed = v.safeParse(deckResponseSchema, raw);
-    return parsed.success ? parsed.output.cards : undefined;
-  } catch {
-    return undefined;
-  }
-};
+import {
+  fetchOrStoreDeck,
+  findHumanUndoIndex,
+  formatActiveRulesSummary,
+  hasAlphaZeroSeat,
+  resolvePlaySessionConfig,
+  rollRandomSeed,
+  saveOrDownloadReplay,
+  type ResolvedPlaySessionConfig,
+} from './playSessionHelpers';
 
 export interface PlaySessionHooks {
   readonly onCancelAi: () => void;
@@ -95,30 +48,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const [search, setSearch] = useSearchParams(paths.play);
   const navigate = useNavigate();
 
-  const initialConfig = untrack(() => {
-    const initialSeed = search.seed ?? rollRandomSeed();
-    const resolved = resolveRulesetFromSearch(search, ONLINE_RULESET_POLICY);
-    const initialPlayers = buildPlayersFromSearch(search);
-    const initialTarget =
-      search.target ?? getDefaultTargetPoints(initialPlayers.length, resolved.ruleset);
-    const initialSpeed: AiSpeed = search.speed ?? 'normal';
-    const initialGoals = search.goals ?? true;
-    const violations = collectResolvedViolations(resolved);
-
-    return {
-      seed: initialSeed,
-      basePreset: resolved.basePreset,
-      ruleset: resolved.ruleset,
-      safeEngineRuleset: resolved.coherenceValidation.ok
-        ? resolved.ruleset
-        : CANONICAL_ONLINE_RULESET,
-      policyViolations: violations,
-      players: initialPlayers,
-      targetPoints: initialTarget,
-      speed: initialSpeed,
-      goals: initialGoals,
-    };
-  });
+  const initialConfig = untrack(() =>
+    resolvePlaySessionConfig(search, search.seed ?? rollRandomSeed()),
+  );
 
   const [seed, setSeed] = createSignal(initialConfig.seed);
   const [basePreset, setBasePreset] = createSignal<RulesetConfig>(initialConfig.basePreset);
@@ -137,14 +69,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       ruleset: initialConfig.safeEngineRuleset,
     }),
   );
-  const [activeConfigKey, setActiveConfigKey] = createSignal(
-    getPlayConfigKey({
-      seed: initialConfig.seed,
-      ruleset: initialConfig.ruleset,
-      players: initialConfig.players,
-      targetPoints: initialConfig.targetPoints,
-    }),
-  );
+  const [activeConfigKey, setActiveConfigKey] = createSignal(initialConfig.configKey);
 
   const [history, setHistory] = createSignal<HistoryEntry[]>([]);
   const [recordedActions, setRecordedActions] = createSignal<GameAction[]>([]);
@@ -201,16 +126,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     ),
   );
 
-  const activeRulesSummary = createMemo(() => {
-    const rs = ruleset();
-    const diffsFromCanonical = diffRulesetFromBase(rs, CANONICAL_ONLINE_RULESET);
-    if (diffsFromCanonical.length === 0) return 'Canonical rules';
-    const bp = basePreset();
-    const diffsFromBase = diffRulesetFromBase(rs, bp);
-    if (diffsFromBase.length === 0) return bp.name;
-    return `${bp.name} · ${diffsFromCanonical.length} custom`;
-  });
-
+  const activeRulesSummary = createMemo(() => formatActiveRulesSummary(ruleset(), basePreset()));
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
   // Pre-warm the AlphaZero worker + weights ONLY when the active game has an `az-*` seat.
@@ -220,11 +136,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       gated: policyViolations().length > 0,
     }),
     ({ players, gated }) => {
-      if (gated) return;
-      const hasAlphaZeroSeat = players.some(
-        (p) => p.control !== 'human' && isAlphaZeroDifficulty(p.control),
-      );
-      if (hasAlphaZeroSeat) {
+      if (!gated && hasAlphaZeroSeat(players)) {
         getAiWorkerClient().warmUp();
       }
     },
@@ -254,15 +166,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     },
   );
 
-  const applyUrlConfig = async (cfg: {
-    readonly seed: string;
-    readonly basePreset: RulesetConfig;
-    readonly ruleset: RulesetConfig;
-    readonly safeEngineRuleset: RulesetConfig;
-    readonly policyViolations: readonly OnlinePolicyViolation[];
-    readonly players: readonly PlayerConfig[];
-    readonly targetPoints: number;
-  }) => {
+  const applyUrlConfig = async (cfg: ResolvedPlaySessionConfig) => {
     const reqSeq = ++configReqSeq;
     if (activeConfigController) {
       activeConfigController.abort();
@@ -277,13 +181,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       activeConfigController = null;
     }
 
-    const nextKey = getPlayConfigKey({
-      seed: cfg.seed,
-      ruleset: cfg.ruleset,
-      players: cfg.players,
-      targetPoints: cfg.targetPoints,
-    });
-    setActiveConfigKey(nextKey);
+    setActiveConfigKey(cfg.configKey);
     setSeed(cfg.seed);
     setBasePreset(cfg.basePreset);
     setPlayerConfigs(cfg.players);
@@ -308,79 +206,32 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   createEffect(
     () => ({
-      urlSeed: search.seed,
-      urlKit: search.kit,
-      urlRules: search.rules,
-      urlPlaymat: search.playmat,
-      urlPlayers: search.players,
-      urlAi: search.ai,
-      urlSeats: search.seats,
-      urlNames: search.names,
-      urlTarget: search.target,
-      urlSpeed: search.speed,
-      urlGoals: search.goals,
+      seed: search.seed,
+      kit: search.kit,
+      rules: search.rules,
+      playmat: search.playmat,
+      players: search.players,
+      ai: search.ai,
+      seats: search.seats,
+      names: search.names,
+      target: search.target,
+      speed: search.speed,
+      goals: search.goals,
     }),
-    ({
-      urlSeed,
-      urlKit,
-      urlRules,
-      urlPlaymat,
-      urlPlayers,
-      urlAi,
-      urlSeats,
-      urlNames,
-      urlTarget,
-      urlSpeed,
-      urlGoals,
-    }) => {
-      const nextSpeed: AiSpeed = urlSpeed ?? 'normal';
+    (urlSearch) => {
+      const nextSpeed: AiSpeed = urlSearch.speed ?? 'normal';
       if (nextSpeed !== untrack(aiSpeed)) {
         setAiSpeed(nextSpeed);
       }
-      const nextGoals = urlGoals ?? true;
+      const nextGoals = urlSearch.goals ?? true;
       if (nextGoals !== untrack(highlightGoalMatches)) {
         setHighlightGoalMatches(nextGoals);
       }
-      if (!urlSeed) return;
+      if (!urlSearch.seed) return;
 
-      const resolved = resolveRulesetFromSearch(
-        { kit: urlKit, rules: urlRules, playmat: urlPlaymat },
-        ONLINE_RULESET_POLICY,
-      );
-      const resolvedPlayers = buildPlayersFromSearch({
-        seed: urlSeed,
-        kit: urlKit,
-        rules: urlRules,
-        playmat: urlPlaymat,
-        players: urlPlayers,
-        ai: urlAi,
-        seats: urlSeats,
-        names: urlNames,
-        target: urlTarget,
-        speed: urlSpeed,
-        goals: urlGoals,
-      });
-      const resolvedTarget =
-        urlTarget ?? getDefaultTargetPoints(resolvedPlayers.length, resolved.ruleset);
-      const urlKey = getPlayConfigKey({
-        seed: urlSeed,
-        ruleset: resolved.ruleset,
-        players: resolvedPlayers,
-        targetPoints: resolvedTarget,
-      });
-
-      if (urlKey !== untrack(activeConfigKey)) {
-        void applyUrlConfig({
-          seed: urlSeed,
-          basePreset: resolved.basePreset,
-          ruleset: resolved.ruleset,
-          safeEngineRuleset: resolved.coherenceValidation.ok
-            ? resolved.ruleset
-            : CANONICAL_ONLINE_RULESET,
-          policyViolations: collectResolvedViolations(resolved),
-          players: resolvedPlayers,
-          targetPoints: resolvedTarget,
-        });
+      const resolved = resolvePlaySessionConfig(urlSearch, urlSearch.seed);
+      if (resolved.configKey !== untrack(activeConfigKey)) {
+        void applyUrlConfig(resolved);
       }
     },
   );
@@ -470,48 +321,18 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const handleSaveReplay = async () => {
-    const curr = state();
-    const wirePayload = {
-      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+    const outcome = await saveOrDownloadReplay({
+      state: state(),
       seed: seed(),
-      playerCount: getLogicalPlayerCount(curr),
-      targetPoints: curr.targetPoints,
-      ruleset: curr.ruleset,
-      actions: recordedActions(),
-    };
-    let canonicalJson: string;
-    try {
-      canonicalJson = serializeCanonicalReplay(wirePayload);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      recordedActions: recordedActions(),
+    });
+    if (!outcome.ok) {
+      setErrorMsg(outcome.error);
       return;
     }
-    try {
-      const res = await fetch('/api/replays', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: canonicalJson,
-      });
-      if (res.ok) {
-        const body: unknown = await res.json();
-        if (body && typeof body === 'object' && 'id' in body && typeof body.id === 'string') {
-          setSavedReplayId(body.id);
-          return;
-        }
-      }
-    } catch {
-      // Fall back to direct JSON download when running offline
+    if (outcome.savedId !== null) {
+      setSavedReplayId(outcome.savedId);
     }
-    const prettyJson = `${JSON.stringify(JSON.parse(canonicalJson) as unknown, null, 2)}\n`;
-    const blob = new Blob([prettyJson], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `lablife-replay-${seed()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   const persistPausedSpeed = () => {
@@ -527,16 +348,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
     const hasHumans = state().players.some((p) => p.control === 'human');
     if (hasHumans && aiSpeed() !== 'paused') {
-      let idx = h.length - 1;
-      while (idx > 0) {
-        const snap = h[idx]!.state;
-        const actorIdx = getActingPlayerIndex(snap);
-        if (actorIdx >= 0 && snap.players[actorIdx]?.control === 'human') {
-          break;
-        }
-        idx -= 1;
-      }
-      const sliced = sliceHistoryAndActions(h, recordedActions(), idx);
+      const sliced = sliceHistoryAndActions(h, recordedActions(), findHumanUndoIndex(h));
       if (!sliced) return;
       setHistory(sliced.nextHistory);
       setRecordedActions(sliced.nextActions);
