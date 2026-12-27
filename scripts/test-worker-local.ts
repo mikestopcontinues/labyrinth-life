@@ -53,6 +53,8 @@ const replayMetaSchema = v.object({
 });
 
 const replayRecordSchema = v.object({
+  id: v.string(),
+  createdAt: v.string(),
   replay: v.object({
     ruleset: v.object({
       deck: v.object({ market: v.string() }),
@@ -67,6 +69,18 @@ const roomSnapshotSchema = v.object({
   maxPlayers: v.number(),
   seats: v.array(v.unknown()),
   actionSeq: v.number(),
+});
+
+const roomEventsListSchema = v.object({
+  roomId: v.string(),
+  actionSeq: v.number(),
+  actions: v.array(
+    v.object({
+      seq: v.number(),
+      seatIndex: v.number(),
+      action: v.record(v.string(), v.unknown()),
+    }),
+  ),
 });
 
 const wsFrameSchema = v.object({
@@ -156,6 +170,27 @@ function nextWsMessage(ws: WebSocket, timeoutMs = 5_000): Promise<string> {
   });
 }
 
+function closeWsAndWait(ws: WebSocket, code?: number, reason?: string): Promise<void> {
+  if (ws.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ws.removeEventListener('close', onClose);
+      resolve();
+    }, 2_000);
+    const onClose = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('close', onClose);
+      resolve();
+    };
+    ws.addEventListener('close', onClose);
+    if (code === undefined) {
+      ws.close();
+    } else {
+      ws.close(code, reason);
+    }
+  });
+}
+
 async function main() {
   const expectedSchemaVersion = readContractRulesetSchemaVersion();
   const distIndex = path.join(repoRoot, 'apps/playtest/dist/index.html');
@@ -191,12 +226,27 @@ async function main() {
       workerConfig,
     ]);
 
-    // 2. Seed local R2 bucket with mp.alphazero.active object key
+    // 2. Seed local R2 bucket with mp.alphazero.active (mutable alias) and mp.alphazero.v12 (version-pinned immutable)
     runWrangler([
       'r2',
       'object',
       'put',
       'lablife-models/apps/playtest/public/models/alphazero-generalist-v11.laz',
+      '--local',
+      '--persist-to',
+      persistDir,
+      '--file',
+      fixtureFile,
+      '--content-type',
+      'application/octet-stream',
+      '--config',
+      workerConfig,
+    ]);
+    runWrangler([
+      'r2',
+      'object',
+      'put',
+      'lablife-models/checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn',
       '--local',
       '--persist-to',
       persistDir,
@@ -256,9 +306,12 @@ async function main() {
     assert.equal(badMethod.status, 405);
     assert.equal(badMethod.headers.get('allow'), 'GET');
 
-    // 6. Decks: Rust WASM generation + D1 cache hit + listing + 400 validation
+    // 6. Decks: Rust WASM generation + D1 cache hit + 304 Not Modified + trimmed seed parity + listing + 400 validation
     const deck1Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`);
     assert.equal(deck1Res.status, 200);
+    const deck1Etag = deck1Res.headers.get('etag');
+    assert.ok(deck1Etag, 'Expected ETag header on /api/decks/:seed');
+    assert.equal(deck1Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
     const deck1 = v.parse(deckSchema, await deck1Res.json());
     assert.equal(deck1.seed, 'workerd-seed-42');
     assert.equal(deck1.source, 'generated');
@@ -266,11 +319,27 @@ async function main() {
 
     const deck2Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`);
     assert.equal(deck2Res.status, 200);
+    assert.equal(deck2Res.headers.get('etag'), deck1Etag);
     const deck2 = v.parse(deckSchema, await deck2Res.json());
     assert.equal(deck2.source, 'store');
     assert.equal(deck2.specHash, deck1.specHash);
     assert.deepEqual(deck2.config, deck1.config);
     assert.equal(deck2.config.maxTries, 10);
+
+    const deck304Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`, {
+      headers: { 'If-None-Match': deck1Etag },
+    });
+    assert.equal(deck304Res.status, 304);
+    assert.equal(await deck304Res.text(), '');
+    assert.equal(deck304Res.headers.get('etag'), deck1Etag);
+    assert.equal(deck304Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+
+    const paddedDeck304Res = await fetch(`${baseUrl}/api/decks/%20workerd-seed-42%20`, {
+      headers: { 'If-None-Match': deck1Etag },
+    });
+    assert.equal(paddedDeck304Res.status, 304);
+    assert.equal(await paddedDeck304Res.text(), '');
+    assert.equal(paddedDeck304Res.headers.get('etag'), deck1Etag);
 
     const listRes = await fetch(`${baseUrl}/api/decks`);
     assert.equal(listRes.status, 200);
@@ -281,7 +350,7 @@ async function main() {
     const blankSeed = await fetch(`${baseUrl}/api/decks/%20%20`);
     assert.equal(blankSeed.status, 400);
 
-    // 7. Models: embedded manifest list + R2 immutable streaming
+    // 7. Models: embedded manifest list + R2 streaming + 304 Not Modified + missing R2 object 404
     const modelsRes = await fetch(`${baseUrl}/api/models`);
     assert.equal(modelsRes.status, 200);
     const modelsBody = v.parse(modelsListSchema, await modelsRes.json());
@@ -290,16 +359,56 @@ async function main() {
 
     const modelBinRes = await fetch(`${baseUrl}/api/models/mp.alphazero.active`);
     assert.equal(modelBinRes.status, 200);
-    assert.ok(modelBinRes.headers.get('cache-control')?.includes('must-revalidate'));
+    assert.equal(modelBinRes.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
     assert.equal(modelBinRes.headers.get('x-model-sha256'), activeModel.sha256);
     assert.equal(modelBinRes.headers.get('etag'), `"${activeModel.sha256}"`);
     const modelBytes = Buffer.from(await modelBinRes.arrayBuffer());
     assert.deepEqual(modelBytes, fixtureBytes);
 
+    const model304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.active`, {
+      headers: { 'If-None-Match': `"${activeModel.sha256}"` },
+    });
+    assert.equal(model304Res.status, 304);
+    assert.equal(await model304Res.text(), '');
+    assert.equal(model304Res.headers.get('etag'), `"${activeModel.sha256}"`);
+    assert.equal(model304Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+    assert.equal(model304Res.headers.get('x-model-sha256'), activeModel.sha256);
+
     const missingModel = await fetch(`${baseUrl}/api/models/does-not-exist`);
     assert.equal(missingModel.status, 404);
 
-    // 8. Replays: Playtest WireRulesetConfig normalization + Wave-B rejection + 413 cap
+    const missingModelWildcard = await fetch(`${baseUrl}/api/models/does-not-exist`, {
+      headers: { 'If-None-Match': '*' },
+    });
+    assert.equal(missingModelWildcard.status, 404);
+
+    // Version-pinned model returns immutable Cache-Control on both 200 and 304
+    const v12Model = modelsBody.models.find((m) => m.id === 'mp.alphazero.v12');
+    assert.ok(v12Model, 'Expected mp.alphazero.v12 in /api/models');
+    const v12Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`);
+    assert.equal(v12Res.status, 200);
+    assert.equal(v12Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal(v12Res.headers.get('etag'), `"${v12Model.sha256}"`);
+    const v12304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`, {
+      headers: { 'If-None-Match': `"${v12Model.sha256}"` },
+    });
+    assert.equal(v12304Res.status, 304);
+    assert.equal(await v12304Res.text(), '');
+    assert.equal(v12304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+    // Manifest-registered model absent from R2 must return 404 on BOTH exact ETag and wildcard
+    const unseededModel = modelsBody.models.find((m) => m.id === 'solo.alphazero.active');
+    assert.ok(unseededModel, 'Expected solo.alphazero.active in /api/models');
+    const unseededMatchRes = await fetch(`${baseUrl}/api/models/solo.alphazero.active`, {
+      headers: { 'If-None-Match': `"${unseededModel.sha256}"` },
+    });
+    assert.equal(unseededMatchRes.status, 404);
+    const unseededWildcardRes = await fetch(`${baseUrl}/api/models/solo.alphazero.active`, {
+      headers: { 'If-None-Match': '*' },
+    });
+    assert.equal(unseededWildcardRes.status, 404);
+
+    // 8. Replays: Playtest WireRulesetConfig normalization + 304 + duplicate INSERT OR IGNORE + Wave-B rejection + 413 cap
     const baseWireRuleset = {
       id: 'v8-kit1-double-crown',
       name: 'Kit #1',
@@ -330,17 +439,19 @@ async function main() {
       creativityMode: 'board-or-market',
     };
 
+    const replayPayloadBody = JSON.stringify({
+      rulesetSchemaVersion: expectedSchemaVersion,
+      seed: 'workerd-seed-42',
+      playerCount: 3,
+      targetPoints: 18,
+      ruleset: baseWireRuleset,
+      actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+    });
+
     const replayPost = await fetch(`${baseUrl}/api/replays`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        rulesetSchemaVersion: expectedSchemaVersion,
-        seed: 'workerd-seed-42',
-        playerCount: 3,
-        targetPoints: 18,
-        ruleset: baseWireRuleset,
-        actions: [{ type: 'draft-market-card', marketIdx: 0 }],
-      }),
+      body: replayPayloadBody,
     });
     assert.equal(replayPost.status, 201);
     const replayMeta = v.parse(replayMetaSchema, await replayPost.json());
@@ -350,9 +461,43 @@ async function main() {
 
     const replayGet = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`);
     assert.equal(replayGet.status, 200);
+    const replayEtag = replayGet.headers.get('etag');
+    assert.equal(replayEtag, `"${replayMeta.id}"`);
+    assert.equal(replayGet.headers.get('cache-control'), 'public, max-age=31536000, immutable');
     const replayRecord = v.parse(replayRecordSchema, await replayGet.json());
+    assert.equal(replayRecord.id, replayMeta.id);
     assert.equal(replayRecord.replay.ruleset.deck.market, 'open2');
     assert.equal(replayRecord.replay.ruleset.powers.creativity, 'board-or-market');
+    const originalCreatedAt = replayRecord.createdAt;
+
+    const replay304Res = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`, {
+      headers: { 'If-None-Match': replayEtag },
+    });
+    assert.equal(replay304Res.status, 304);
+    assert.equal(await replay304Res.text(), '');
+    assert.equal(replay304Res.headers.get('etag'), replayEtag);
+    assert.equal(replay304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+    const missingReplayWildcard = await fetch(`${baseUrl}/api/replays/rpl-0000000000000000`, {
+      headers: { 'If-None-Match': '*' },
+    });
+    assert.equal(missingReplayWildcard.status, 404);
+
+    // Duplicate POST /api/replays returns identical ID and preserves original createdAt in D1
+    await new Promise((r) => setTimeout(r, 20));
+    const dupReplayPost = await fetch(`${baseUrl}/api/replays`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: replayPayloadBody,
+    });
+    assert.equal(dupReplayPost.status, 201);
+    const dupReplayMeta = v.parse(replayMetaSchema, await dupReplayPost.json());
+    assert.equal(dupReplayMeta.id, replayMeta.id);
+
+    const dupReplayGet = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`);
+    assert.equal(dupReplayGet.status, 200);
+    const dupReplayRecord = v.parse(replayRecordSchema, await dupReplayGet.json());
+    assert.equal(dupReplayRecord.createdAt, originalCreatedAt);
 
     const illegalReplay = await fetch(`${baseUrl}/api/replays`, {
       method: 'POST',
@@ -375,7 +520,7 @@ async function main() {
     });
     assert.equal(oversizeReplay.status, 413);
 
-    // 9. Durable Object GameRoom: SQLite RPC lifecycle + real WebSocket Hibernation broadcast
+    // 9. Durable Object GameRoom: SQLite RPC lifecycle + 2 concurrent WebSockets + pagination + bounds
     const missingRoom = await fetch(`${baseUrl}/api/rooms/smoke-room`);
     assert.equal(missingRoom.status, 404);
 
@@ -403,6 +548,20 @@ async function main() {
     });
     assert.equal(join1.status, 200);
 
+    const dupJoin = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'join', playerName: '  Mike  ' }),
+    });
+    assert.equal(dupJoin.status, 409);
+
+    const longNameJoin = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'join', playerName: 'A'.repeat(65) }),
+    });
+    assert.equal(longNameJoin.status, 400);
+
     const join2 = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -417,35 +576,138 @@ async function main() {
     });
     assert.equal(joinFull.status, 409);
 
-    const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/smoke-room/ws`);
-    const firstFrame = parseJsonString(wsFrameSchema, await nextWsMessage(ws));
-    assert.equal(firstFrame.type, 'room-snapshot');
-    assert.equal(firstFrame.snapshot.seats.length, 2);
-    assert.equal(firstFrame.snapshot.actionSeq, 0);
+    // Attach 2 concurrent WebSocket clients to the same GameRoom
+    const ws1 = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/smoke-room/ws`);
+    const ws1InitPromise = nextWsMessage(ws1);
+    const ws2 = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/smoke-room/ws`);
+    const ws2InitPromise = nextWsMessage(ws2);
+    const [ws1InitRaw, ws2InitRaw] = await Promise.all([ws1InitPromise, ws2InitPromise]);
 
-    const nextBroadcastPromise = nextWsMessage(ws);
-    ws.send(
+    const firstFrame1 = parseJsonString(wsFrameSchema, ws1InitRaw);
+    const firstFrame2 = parseJsonString(wsFrameSchema, ws2InitRaw);
+    assert.equal(firstFrame1.type, 'room-snapshot');
+    assert.equal(firstFrame1.snapshot.seats.length, 2);
+    assert.equal(firstFrame1.snapshot.actionSeq, 0);
+    assert.equal(firstFrame2.type, 'room-snapshot');
+    assert.equal(firstFrame2.snapshot.seats.length, 2);
+    assert.equal(firstFrame2.snapshot.actionSeq, 0);
+
+    // Event #1 submitted via socket 1 must broadcast in real time to BOTH ws1 and ws2
+    const ws1Broadcast1 = nextWsMessage(ws1);
+    const ws2Broadcast1 = nextWsMessage(ws2);
+    ws1.send(
       JSON.stringify({
         type: 'submit-action',
         seatIndex: 0,
         action: { type: 'step-move' },
       }),
     );
-    const broadcastFrame = parseJsonString(wsFrameSchema, await nextBroadcastPromise);
-    assert.equal(broadcastFrame.type, 'room-snapshot');
-    assert.equal(broadcastFrame.snapshot.actionSeq, 1);
+    const [b1Raw, b2Raw] = await Promise.all([ws1Broadcast1, ws2Broadcast1]);
+    const broadcastFrame1 = parseJsonString(wsFrameSchema, b1Raw);
+    const broadcastFrame2 = parseJsonString(wsFrameSchema, b2Raw);
+    assert.equal(broadcastFrame1.type, 'room-snapshot');
+    assert.equal(broadcastFrame1.snapshot.actionSeq, 1);
+    assert.equal(broadcastFrame2.type, 'room-snapshot');
+    assert.equal(broadcastFrame2.snapshot.actionSeq, 1);
+
+    const persistedAfter1Res = await fetch(`${baseUrl}/api/rooms/smoke-room`);
+    assert.equal(persistedAfter1Res.status, 200);
+    const persistedAfter1 = v.parse(roomSnapshotSchema, await persistedAfter1Res.json());
+    assert.equal(persistedAfter1.actionSeq, 1);
+
+    // Event #2 submitted via HTTP POST /api/rooms/:id/events must ALSO broadcast to BOTH ws1 and ws2
+    const ws1Broadcast2 = nextWsMessage(ws1);
+    const ws2Broadcast2 = nextWsMessage(ws2);
+    const httpActionRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 1,
+        action: { type: 'end-turn', turn: 2 },
+      }),
+    });
+    assert.equal(httpActionRes.status, 200);
+    const httpActionSnap = v.parse(roomSnapshotSchema, await httpActionRes.json());
+    assert.equal(httpActionSnap.actionSeq, 2);
+
+    const [httpB1Raw, httpB2Raw] = await Promise.all([ws1Broadcast2, ws2Broadcast2]);
+    const httpBroadcast1 = parseJsonString(wsFrameSchema, httpB1Raw);
+    const httpBroadcast2 = parseJsonString(wsFrameSchema, httpB2Raw);
+    assert.equal(httpBroadcast1.type, 'room-snapshot');
+    assert.equal(httpBroadcast1.snapshot.actionSeq, 2);
+    assert.equal(httpBroadcast2.type, 'room-snapshot');
+    assert.equal(httpBroadcast2.snapshot.actionSeq, 2);
 
     // Oversized WebSocket frame (>16 KiB) must be rejected with status 413 before WASM/SQLite
-    const oversizeWsPromise = nextWsMessage(ws);
-    ws.send('x'.repeat(16 * 1024 + 64));
+    const oversizeWsPromise = nextWsMessage(ws1);
+    ws1.send('x'.repeat(16 * 1024 + 64));
     const oversizeWsFrame = parseJsonString(wsErrorFrameSchema, await oversizeWsPromise);
     assert.equal(oversizeWsFrame.status, 413);
-    ws.close();
+
+    // Close ws1 with no close code (1005) and ws2 with 1000; webSocketClose must not throw TypeError
+    await Promise.all([closeWsAndWait(ws1), closeWsAndWait(ws2, 1000, 'done')]);
+    await new Promise((r) => setTimeout(r, 100));
+    const combinedLogs = logs.join('');
+    assert.ok(
+      !combinedLogs.includes('Invalid WebSocket close code'),
+      `Unexpected WebSocket close error in workerd logs:\n${combinedLogs}`,
+    );
+
+    // Room events pagination, blank afterSeq validation, unknown seat, and oversized HTTP bodies
+    const blankAfterSeqRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=`);
+    assert.equal(blankAfterSeqRes.status, 400);
+
+    const negativeAfterSeqRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=-1`);
+    assert.equal(negativeAfterSeqRes.status, 400);
+
+    const allEventsRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`);
+    assert.equal(allEventsRes.status, 200);
+    const allEvents = v.parse(roomEventsListSchema, await allEventsRes.json());
+    assert.equal(allEvents.roomId, 'smoke-room');
+    assert.equal(allEvents.actionSeq, 2);
+    assert.equal(allEvents.actions.length, 2);
+    assert.equal(allEvents.actions[0]?.seq, 1);
+    assert.equal(allEvents.actions[1]?.seq, 2);
+
+    const pagedEventsRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=1`);
+    assert.equal(pagedEventsRes.status, 200);
+    const pagedEvents = v.parse(roomEventsListSchema, await pagedEventsRes.json());
+    assert.equal(pagedEvents.actionSeq, 2);
+    assert.equal(pagedEvents.actions.length, 1);
+    assert.equal(pagedEvents.actions[0]?.seq, 2);
+    assert.equal(pagedEvents.actions[0]?.seatIndex, 1);
+    assert.deepEqual(pagedEvents.actions[0]?.action, { type: 'end-turn', turn: 2 });
+
+    const unknownSeatRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 9,
+        action: { type: 'step-move' },
+      }),
+    });
+    assert.equal(unknownSeatRes.status, 404);
+
+    const oversizeRoomEventRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'x'.repeat(16 * 1024 + 64),
+    });
+    assert.equal(oversizeRoomEventRes.status, 413);
+
+    const oversizeRoomInitRes = await fetch(`${baseUrl}/api/rooms/oversize-room`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'x'.repeat(16 * 1024 + 64),
+    });
+    assert.equal(oversizeRoomInitRes.status, 413);
 
     const persistedSnapRes = await fetch(`${baseUrl}/api/rooms/smoke-room`);
     assert.equal(persistedSnapRes.status, 200);
     const persistedSnap = v.parse(roomSnapshotSchema, await persistedSnapRes.json());
-    assert.equal(persistedSnap.actionSeq, 1);
+    assert.equal(persistedSnap.actionSeq, 2);
 
     const unknownApi = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(unknownApi.status, 404);

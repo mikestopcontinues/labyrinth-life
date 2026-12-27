@@ -1,12 +1,13 @@
 //! `wasm32` bindings invoked by the thin Cloudflare Workers entrypoint (`worker/index.ts`).
 
 use crate::error::WorkerError;
-use crate::room::{RoomEvent, RoomMeta, validate_room_id};
+use crate::room::{validate_room_id, RoomEvent, RoomMeta};
 use crate::router::{
-    MAX_REPLAY_BYTES, build_canonical_deck_for_seed, canonical_spec_hash_for_seed, deck_etag,
+    build_canonical_deck_for_seed, canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag,
     list_canonical_models_json, resolve_canonical_model_json, validate_replay_payload,
+    MAX_REPLAY_BYTES,
 };
-use lablife_core::RULESET_SCHEMA_VERSION;
+use lablife_core::{Seed, RULESET_SCHEMA_VERSION};
 use serde_json::json;
 use std::fmt::Write as _;
 use wasm_bindgen::prelude::*;
@@ -43,8 +44,10 @@ pub fn compute_canonical_spec_hash(seed_raw: &str) -> Result<String, JsValue> {
 
 #[wasm_bindgen]
 pub fn compute_deck_etag(seed_raw: &str) -> Result<String, JsValue> {
-    let spec_hash = canonical_spec_hash_for_seed(seed_raw).map_err(to_js_err)?;
-    Ok(deck_etag(seed_raw, spec_hash))
+    let seed = Seed::new(seed_raw.trim())
+        .map_err(|e| to_js_err(WorkerError::BadRequest(e.to_string())))?;
+    let spec_hash = canonical_spec_hash().map_err(to_js_err)?;
+    Ok(deck_etag(seed.as_str(), spec_hash))
 }
 
 /// Zero-double-encoding output for generated decks: `powers_json` and `cards_json` are serialized

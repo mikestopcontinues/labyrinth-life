@@ -9,9 +9,23 @@ export const REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 
 export function isImmutableModelId(modelId: string): boolean {
   const idx = modelId.lastIndexOf('.v');
-  if (idx < 0) return false;
+  if (idx <= 0) return false;
+  if (modelId.slice(0, idx).trim().length === 0) return false;
   const suffix = modelId.slice(idx + 2);
-  return suffix.length > 0 && /^\d+$/.test(suffix);
+  return /^[1-9]\d*$/.test(suffix);
+}
+
+/**
+ * Returns `true` only when `code` may legally be passed to `WebSocket.close(code, reason)`
+ * without throwing `TypeError` (excluding RFC 6455 reserved/abnormal codes 1004, 1005, 1006,
+ * 1015, unassigned 1016..=2999, and out-of-range values `< 1000 || >= 5000`).
+ */
+export function isSendableWebSocketCloseCode(code: number): boolean {
+  if (!Number.isInteger(code)) return false;
+  if (code < 1000 || code >= 5000) return false;
+  if (code === 1004 || code === 1005 || code === 1006 || code === 1015) return false;
+  if (code >= 1016 && code <= 2999) return false;
+  return true;
 }
 
 export interface StructuredError {

@@ -11,6 +11,8 @@ use serde_json::Value;
 
 /// Maximum accepted room identifier length.
 pub const MAX_ROOM_ID_LEN: usize = 64;
+/// Maximum accepted player display name length (in Unicode scalar values).
+pub const MAX_PLAYER_NAME_LEN: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,7 +106,8 @@ impl RoomMeta {
                 "max_players must be in 2..=6".to_owned(),
             ));
         }
-        let seed = Seed::new(seed_raw).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
+        let seed =
+            Seed::new(seed_raw.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
         Ok(Self {
             room_id: valid_room_id.to_owned(),
             seed,
@@ -153,6 +156,16 @@ impl RoomMeta {
                     return Err(WorkerError::BadRequest(
                         "player_name must not be empty".to_owned(),
                     ));
+                }
+                if trimmed.chars().count() > MAX_PLAYER_NAME_LEN {
+                    return Err(WorkerError::BadRequest(format!(
+                        "player_name must be at most {MAX_PLAYER_NAME_LEN} characters"
+                    )));
+                }
+                if self.seats.iter().any(|s| s.player_name.trim() == trimmed) {
+                    return Err(WorkerError::Conflict(format!(
+                        "player '{trimmed}' has already joined this room"
+                    )));
                 }
                 if self.seats.len() >= usize::from(self.max_players) {
                     return Err(WorkerError::Conflict("room is full".to_owned()));

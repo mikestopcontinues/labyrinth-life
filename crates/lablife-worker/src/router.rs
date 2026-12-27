@@ -19,13 +19,18 @@ pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 pub const REVALIDATE_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
 
 /// Returns `true` only for explicitly version-pinned model IDs (e.g. `mp.alphazero.v12`),
-/// excluding mutable aliases such as `mp.alphazero.active` or `audience.cqr.mp`.
+/// requiring a non-empty prefix before `.v` and a positive non-zero version without leading
+/// zeros, excluding mutable aliases such as `mp.alphazero.active` or `audience.cqr.mp`.
 #[must_use]
 pub fn is_immutable_model_id(model_id: &str) -> bool {
-    let Some((_, suffix)) = model_id.rsplit_once(".v") else {
+    let Some((prefix, suffix)) = model_id.rsplit_once(".v") else {
         return false;
     };
-    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+    if prefix.trim().is_empty() {
+        return false;
+    }
+    let bytes = suffix.as_bytes();
+    matches!(bytes.first(), Some(b'1'..=b'9')) && bytes.iter().all(u8::is_ascii_digit)
 }
 
 #[derive(Deserialize)]
@@ -175,15 +180,22 @@ pub fn canonical_spec_hash() -> WorkerResult<&'static str> {
 
 /// Validates `seed_raw` and returns the cached constant canonical `DeckSpec` hash in $O(1)$.
 pub fn canonical_spec_hash_for_seed(seed_raw: &str) -> WorkerResult<&'static str> {
-    let _seed = Seed::new(seed_raw).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
+    let _seed = Seed::new(seed_raw.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
     canonical_spec_hash()
 }
 
 /// Computes a deterministic strong HTTP `ETag` for a canonical deck `(seed, spec_hash)`.
 #[must_use]
 pub fn deck_etag(seed: &str, spec_hash: &str) -> String {
-    let seed_hash = fnv1a_64_bytes(seed.as_bytes());
+    let seed_hash = fnv1a_64_bytes(seed.trim().as_bytes());
     format!("\"deck-{spec_hash}-{seed_hash:016x}\"")
+}
+
+/// Validates and trims `seed_raw`, returning its deterministic canonical deck HTTP `ETag`.
+pub fn canonical_deck_etag_for_seed(seed_raw: &str) -> WorkerResult<String> {
+    let seed = Seed::new(seed_raw.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
+    let spec_hash = canonical_spec_hash()?;
+    Ok(deck_etag(seed.as_str(), spec_hash))
 }
 
 /// Computes a strong HTTP `ETag` for an immutable content-addressed replay record.
@@ -231,7 +243,7 @@ pub fn evaluate_if_none_match(header: Option<&str>, etag: &str) -> IfNoneMatch {
 
 /// Builds the canonical `DeckSpec` for `seed_raw` from the `OnceLock`-cached role template.
 pub fn canonical_deck_spec(seed_raw: &str) -> WorkerResult<DeckSpec> {
-    let seed = Seed::new(seed_raw).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
+    let seed = Seed::new(seed_raw.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
     let template = deck_template_cache()?;
     Ok(DeckSpec {
         seed: seed.into_inner(),
@@ -438,7 +450,8 @@ where
         if method != "GET" {
             return Err(WorkerError::MethodNotAllowed(method.to_owned()));
         }
-        let seed = Seed::new(raw_seed).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
+        let seed =
+            Seed::new(raw_seed.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
         let spec_hash = canonical_spec_hash()?;
         let etag = deck_etag(seed.as_str(), spec_hash);
         if matches!(
@@ -493,16 +506,13 @@ where
         } else {
             REVALIDATE_CACHE_CONTROL
         };
-        let inm = evaluate_if_none_match(req.header("if-none-match"), &etag);
-        if inm == IfNoneMatch::Match {
-            let mut extra = BTreeMap::new();
-            extra.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
-            return Ok(WorkerResponse::not_modified(etag, cache_control, extra));
-        }
         let bytes = store.get_model_bytes(&entry.path)?.ok_or_else(|| {
             WorkerError::NotFound(format!("model weights missing for '{model_id}'"))
         })?;
-        if inm == IfNoneMatch::Wildcard {
+        if matches!(
+            evaluate_if_none_match(req.header("if-none-match"), &etag),
+            IfNoneMatch::Match | IfNoneMatch::Wildcard
+        ) {
             let mut extra = BTreeMap::new();
             extra.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
             return Ok(WorkerResponse::not_modified(etag, cache_control, extra));
