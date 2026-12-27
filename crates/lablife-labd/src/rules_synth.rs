@@ -87,35 +87,35 @@ pub fn enrich_record_with_cqr(
 
 struct SolvedTargetCurves {
     opt_targets: [i16; 5],
+    opt_cells: Vec<OnDemandCellPrediction>,
     target_opt: TargetOptWire,
     per_player_curves: Vec<Vec<OnDemandCellPrediction>>,
 }
 
-fn solve_target_curves(engine: &OnDemandSurrogateEngine, axes: &RulesetAxes) -> SolvedTargetCurves {
+fn solve_target_curves(
+    engine: &OnDemandSurrogateEngine,
+    axes: &RulesetAxes,
+    need_curve_mc: bool,
+) -> SolvedTargetCurves {
     let fp: &FeaturePlanSpec = engine.feature_plan();
     let t_min = fp.target_min;
     let t_max = fp.target_max.max(t_min);
+    let base = engine.precompute_base(axes);
 
     let mut opt_targets: [i16; 5] = [24, 20, 18, 16, 16];
     let mut at_bounds = [false; 5];
     let mut dp_curves: [Vec<(i16, f64)>; 5] = Default::default();
     let mut per_player_curves = Vec::with_capacity(PRIMARY_PLAYERS.len());
+    let mut opt_cells = Vec::with_capacity(PRIMARY_PLAYERS.len());
 
-    for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
-        let mut best_t = opt_targets[pi].clamp(t_min, t_max);
-        let mut best_pm = f64::NEG_INFINITY;
-        let mut pts = Vec::new();
-        for t in t_min..=t_max {
-            let cell = engine.evaluate_cell(axes, p, t);
-            dp_curves[pi].push((t, cell.ai.pm));
-            if cell.ai.pm > best_pm {
-                best_pm = cell.ai.pm;
-                best_t = t;
-            }
-            pts.push(cell);
-        }
+    for pi in 0..PRIMARY_PLAYERS.len() {
+        let (pts, best_ti) = engine.evaluate_target_curve_exact(&base, pi, need_curve_mc);
+        dp_curves[pi] = pts.iter().map(|c| (c.target, c.ai.pm)).collect();
+        let best_cell = &pts[best_ti];
+        let best_t = best_cell.target;
         opt_targets[pi] = best_t;
         at_bounds[pi] = best_t == t_min || best_t == t_max;
+        opt_cells.push(best_cell.clone());
         per_player_curves.push(pts);
     }
     opt_targets[4] = opt_targets[3];
@@ -131,6 +131,7 @@ fn solve_target_curves(engine: &OnDemandSurrogateEngine, axes: &RulesetAxes) -> 
     ];
     SolvedTargetCurves {
         opt_targets,
+        opt_cells,
         target_opt: TargetOptWire {
             optimal: opt_targets,
             monotonic,
@@ -309,25 +310,27 @@ fn build_synthesized_ai_and_bayes(
     (ai, bayes)
 }
 
-/// Typed synthesis of an unmaterialized config's summary and detail records.
+/// Typed synthesis of an unmaterialized config's summary and optional detail records.
+/// When `need_detail` is `false`, skips building `target_curves` and running MC uncertainty
+/// draws on non-optimal target curve cells while producing a bit-exact `JointSummaryRecord`.
 #[must_use]
 pub(crate) fn synthesize_unmaterialized_config_typed(
     key: &str,
     engine: &OnDemandSurrogateEngine,
     cqr_model: Option<&BggCqrModelV3>,
-) -> Option<(JointSummaryRecord, JointConfigDetailRecord)> {
+    need_detail: bool,
+) -> Option<(JointSummaryRecord, Option<JointConfigDetailRecord>)> {
     let axes = parse_config_key_axes_strict(key).ok()?;
-    let solved = solve_target_curves(engine, &axes);
-    let eval = engine.evaluate(&axes, solved.opt_targets, cqr_model).ok()?;
+    let solved = solve_target_curves(engine, &axes, need_detail);
+    let eval = engine
+        .evaluate_from_cells(&axes, solved.opt_targets, solved.opt_cells, cqr_model)
+        .ok()?;
     let cqr_bgg = eval.cqr_bgg.unwrap_or(7.25);
     let bgg_norm = eval.bgg_norm_100.unwrap_or(75.0);
     let j5 = eval
         .joint_score_5p
         .unwrap_or(0.55 * eval.ai_eb5 + 0.45 * bgg_norm);
 
-    let target_curves =
-        build_target_curve_points(&solved.per_player_curves, solved.opt_targets, bgg_norm);
-    let cells = build_player_cells(&eval, solved.opt_targets);
     let audience = build_synthesized_audience(&eval, cqr_bgg, bgg_norm);
     let (ai, bayes) = build_synthesized_ai_and_bayes(&eval, j5, cqr_bgg, solved.target_opt.clone());
 
@@ -356,15 +359,22 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
         bayes: Some(bayes),
         extra: Map::new(),
     };
-    let detail = JointConfigDetailRecord {
-        key: key.to_owned(),
-        cells,
-        cohorts: Vec::new(),
-        poll: Vec::new(),
-        frictions: Vec::new(),
-        target_opt: Some(solved.target_opt),
-        target_curves: Some(target_curves),
-        extra: Map::new(),
+    let detail = if need_detail {
+        let target_curves =
+            build_target_curve_points(&solved.per_player_curves, solved.opt_targets, bgg_norm);
+        let cells = build_player_cells(&eval, solved.opt_targets);
+        Some(JointConfigDetailRecord {
+            key: key.to_owned(),
+            cells,
+            cohorts: Vec::new(),
+            poll: Vec::new(),
+            frictions: Vec::new(),
+            target_opt: Some(solved.target_opt),
+            target_curves: Some(target_curves),
+            extra: Map::new(),
+        })
+    } else {
+        None
     };
     Some((record, detail))
 }
@@ -377,9 +387,9 @@ pub fn synthesize_unmaterialized_config(
     engine: &OnDemandSurrogateEngine,
     cqr_model: Option<&BggCqrModelV3>,
 ) -> Option<(Value, Value)> {
-    let (rec, det) = synthesize_unmaterialized_config_typed(key, engine, cqr_model)?;
+    let (rec, det) = synthesize_unmaterialized_config_typed(key, engine, cqr_model, true)?;
     Some((
         serde_json::to_value(rec).ok()?,
-        serde_json::to_value(det).ok()?,
+        serde_json::to_value(det?).ok()?,
     ))
 }

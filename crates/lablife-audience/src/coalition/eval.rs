@@ -469,6 +469,47 @@ pub fn evaluate_single_permutation(
     }
 }
 
+/// Exact 4-objective Pareto frontier check (maximizing `core_bgg`, `addr_bgg`, `buyer_bgg`
+/// and minimizing `churn_pct`) in `O(N log N + N * F)` time, preserving exact tie semantics
+/// where identical 4-tuples are equally non-dominated.
+fn compute_4d_pareto_flags(points: &[(f64, f64, f64, f64)]) -> Vec<bool> {
+    let n = points.len();
+    let mut flags = vec![false; n];
+    if n == 0 {
+        return flags;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by(|&ia, &ib| {
+        let a = points[ia];
+        let b = points[ib];
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.3.total_cmp(&b.3))
+    });
+
+    let mut frontier: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for idx in order {
+        let c = points[idx];
+        if frontier.last() == Some(&c) {
+            flags[idx] = true;
+            continue;
+        }
+        let dominated = frontier.iter().any(|&o| {
+            o.0 >= c.0
+                && o.1 >= c.1
+                && o.2 >= c.2
+                && o.3 <= c.3
+                && (o.0 > c.0 || o.1 > c.1 || o.2 > c.2 || o.3 < c.3)
+        });
+        if !dominated {
+            flags[idx] = true;
+            frontier.push(c);
+        }
+    }
+    flags
+}
+
 /// Parallel evaluation + exact 4-objective audience Pareto dominance check.
 pub fn rank_permutations_on_audience_pareto_frontier(
     inputs: &[AudienceInput<'_>],
@@ -479,31 +520,76 @@ pub fn rank_permutations_on_audience_pareto_frontier(
         .map(|inp| evaluate_single_permutation(inp, deck))
         .collect();
 
-    let pareto_flags: Vec<bool> = (0..evaluated.len())
-        .into_par_iter()
-        .map(|idx| {
-            let c = &evaluated[idx];
-            let dominated = evaluated.iter().enumerate().any(|(jdx, o)| {
-                if idx == jdx {
-                    return false;
-                }
-                let ge_all = o.core_bgg >= c.core_bgg
-                    && o.addr_bgg >= c.addr_bgg
-                    && o.buyer_bgg >= c.buyer_bgg
-                    && o.churn_pct <= c.churn_pct;
-                let gt_one = o.core_bgg > c.core_bgg
-                    || o.addr_bgg > c.addr_bgg
-                    || o.buyer_bgg > c.buyer_bgg
-                    || o.churn_pct < c.churn_pct;
-                ge_all && gt_one
-            });
-            !dominated
-        })
+    let points: Vec<(f64, f64, f64, f64)> = evaluated
+        .iter()
+        .map(|c| (c.core_bgg, c.addr_bgg, c.buyer_bgg, c.churn_pct))
         .collect();
+    let pareto_flags = compute_4d_pareto_flags(&points);
 
     for (item, is_p) in evaluated.iter_mut().zip(pareto_flags) {
         item.pareto_audience = is_p;
     }
     evaluated.sort_by(|a, b| b.coalition.total_cmp(&a.coalition));
     evaluated
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_4d_pareto_flags;
+
+    fn naive_4d_pareto_flags(points: &[(f64, f64, f64, f64)]) -> Vec<bool> {
+        (0..points.len())
+            .map(|idx| {
+                let c = points[idx];
+                !points.iter().enumerate().any(|(jdx, &o)| {
+                    if idx == jdx {
+                        return false;
+                    }
+                    let ge_all = o.0 >= c.0 && o.1 >= c.1 && o.2 >= c.2 && o.3 <= c.3;
+                    let gt_one = o.0 > c.0 || o.1 > c.1 || o.2 > c.2 || o.3 < c.3;
+                    ge_all && gt_one
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fast_4d_pareto_matches_naive_on_random_and_tied_tuples() {
+        let mut rng: u64 = 0x5eed_cafe_1234_5678;
+        let mut next_u32 = || -> u32 {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 32) as u32
+        };
+
+        // 1. Dense random points + explicit duplicate/partial ties
+        let mut pts = Vec::with_capacity(600);
+        for _ in 0..450 {
+            let a = f64::from(next_u32() % 25) * 0.1 + 6.0;
+            let b = f64::from(next_u32() % 25) * 0.1 + 6.0;
+            let c = f64::from(next_u32() % 25) * 0.1 + 6.0;
+            let d = f64::from(next_u32() % 25) * 0.2 + 0.5;
+            pts.push((a, b, c, d));
+        }
+        // Inject exact ties for both frontier and dominated points
+        for i in 0..50 {
+            pts.push(pts[i]);
+            pts.push(pts[i]);
+        }
+        pts.extend_from_slice(&[
+            (8.5, 8.5, 8.5, 0.5),
+            (8.5, 8.5, 8.5, 0.5),
+            (8.5, 8.5, 8.5, 0.6),
+            (8.4, 8.6, 8.5, 0.5),
+            (8.4, 8.6, 8.5, 0.5),
+        ]);
+
+        let fast = compute_4d_pareto_flags(&pts);
+        let naive = naive_4d_pareto_flags(&pts);
+        assert_eq!(fast, naive);
+
+        // 2. All-identical tuples must all be non-dominated
+        let all_tied = vec![(7.5, 7.4, 7.3, 1.2); 12];
+        assert_eq!(compute_4d_pareto_flags(&all_tied), vec![true; 12]);
+        assert_eq!(compute_4d_pareto_flags(&[]), Vec::<bool>::new());
+    }
 }

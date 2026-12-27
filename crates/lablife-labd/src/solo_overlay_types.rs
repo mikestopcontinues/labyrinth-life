@@ -2,7 +2,35 @@
 //! `solo-cqr-v2-calibration.json`, and legacy Phase 1 / 1.5 Solo audience studies.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+
+/// Cached per-archetype summary for one solo wave SQLite database (independent of overlay JSON).
+#[derive(Debug, Clone)]
+pub struct WaveArchRaw {
+    pub eval_family: &'static str,
+    pub games_per_tier: i64,
+    pub config_count: usize,
+    pub best_config_label: String,
+    pub best_total: f64,
+    pub sk: f64,
+    pub dr: f64,
+    pub tn: f64,
+    pub ae: f64,
+    pub sf: f64,
+    pub mn: f64,
+    pub primary_win_rate: Option<f64>,
+    pub victory_lap_frac: Option<f64>,
+}
+
+/// Cached SQLite tables extracted from one selected solo dataset database.
+#[derive(Debug, Clone)]
+pub struct SoloDatasetDbSnap {
+    pub updated_at: Option<String>,
+    pub run: Option<Value>,
+    pub configs: Vec<Value>,
+    pub ablations: Vec<Value>,
+}
 
 /// Wire-exact per-cohort score entry embedded in `SoloVariantOverlay`.
 #[derive(Debug, Clone, Serialize)]

@@ -1,17 +1,19 @@
 //! Overview aggregator, discovery loops, ablations, sweep config editor, and priority queue
 //! endpoints matching `apps/lllab` contracts verbatim.
 
-use crate::audience_api::{load_human_role_rater_bundle, load_overview_audience_summary};
+use crate::audience_api::{load_overview_audience_summary_cached, load_rater_overview_stats_cached};
+use crate::cache::LabdCache;
 use crate::config::{
     LabdConfig, format_bytes, read_json_with_stat, safe_resolve, write_json_atomic,
 };
 use crate::error::{LabdError, LabdResult};
-use crate::manifest::load_manifest;
-use crate::rules::load_rules_payload;
+use crate::manifest::{load_manifest, load_manifest_cached};
+use crate::rules::load_rules_snapshot_cached;
+use axum::body::Bytes;
 use jiff::Timestamp;
 use lablife_audience::BggCqrModelV3;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
 
 pub const PRIORITY_REQUESTS_FILENAME: &str = "priority-requests.json";
 const MAX_PENDING_PRIORITY: usize = 24;
@@ -264,12 +266,9 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
     }))
 }
 
-/// `GET /api/loops`
-#[must_use]
-pub fn load_loops_data(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
+fn assemble_loops_data(cfg: &LabdConfig, manifest: &Value) -> Value {
     let loops_hit =
         safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
-    let manifest = load_manifest(cfg, has_cqr_model);
     let datasets: Vec<Value> = manifest
         .get("datasets")
         .and_then(Value::as_array)
@@ -293,6 +292,23 @@ pub fn load_loops_data(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
         "datasets": datasets,
         "dataDir": cfg.data_dir.display().to_string(),
     })
+}
+
+/// `GET /api/loops` backed by `LabdCache`.
+pub async fn load_loops_data_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    has_cqr_model: bool,
+) -> Value {
+    let manifest = load_manifest_cached(cfg, cache, has_cqr_model).await;
+    assemble_loops_data(cfg, &manifest)
+}
+
+/// `GET /api/loops`
+#[must_use]
+pub fn load_loops_data(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
+    let manifest = load_manifest(cfg, has_cqr_model);
+    assemble_loops_data(cfg, &manifest)
 }
 
 /// `GET /api/ablations`
@@ -329,28 +345,32 @@ pub fn load_ablations_data(cfg: &LabdConfig) -> Value {
     })
 }
 
-/// `GET /api/overview`
-pub async fn load_overview_data(
-    cfg: &LabdConfig,
-    cqr_model: Option<&BggCqrModelV3>,
-) -> LabdResult<Value> {
-    let prio_count = load_priority_requests(cfg).len();
-    let rules = load_rules_payload(cfg, cqr_model).await?;
-    let sweep = load_sweep_data(cfg);
-    let audience = load_overview_audience_summary(cfg);
-    let rater_bundle = load_human_role_rater_bundle(cfg);
-    let manifest = load_manifest(cfg, cqr_model.is_some());
+#[derive(Serialize)]
+struct OverviewWire<'a> {
+    ruleset: &'a Value,
+    sweep: Value,
+    audience: Value,
+    rater: Value,
+    reports: Value,
+}
 
-    let candidates: Vec<Value> = rules
-        .get("records")
-        .and_then(Value::as_array)
-        .map_or_default(|arr| arr.iter().take(240).cloned().collect());
+/// `GET /api/overview` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
+pub async fn load_overview_bytes_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Bytes> {
+    let prio_count = load_priority_requests(cfg).len();
+    let rules_snap = load_rules_snapshot_cached(cfg, cache, cqr_model).await?;
+    let sweep = load_sweep_data(cfg);
+    let audience = load_overview_audience_summary_cached(cfg, cache).await;
+    let rater = load_rater_overview_stats_cached(cfg, cache).await;
+    let manifest = load_manifest_cached(cfg, cache, cqr_model.is_some()).await;
 
     let pages = manifest
         .get("pages")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
     let rules_count = pages
         .iter()
         .filter(|p| p.get("section").and_then(Value::as_str) == Some("rules"))
@@ -360,47 +380,37 @@ pub async fn load_overview_data(
         .filter(|p| p.get("section").and_then(Value::as_str) == Some("audience"))
         .count();
 
-    let ratings = rater_bundle
-        .get("store")
-        .and_then(|s| s.get("ratings"))
-        .and_then(Value::as_array);
-    let raters_set: HashSet<&str> = ratings
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.get("raterSlug").and_then(Value::as_str))
-        .collect();
-    let pool_size = rater_bundle
-        .get("pool")
-        .and_then(|p| p.get("roles"))
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-
-    Ok(json!({
-        "ruleset": {
-            "ready": rules.get("ready").and_then(Value::as_bool).unwrap_or(false),
-            "epoch": rules.get("epoch").cloned().unwrap_or_else(|| json!("mp")),
-            "model": rules.get("model").cloned(),
-            "generatedAt": rules.get("generatedAt").cloned(),
-            "bayesianRun": rules.get("bayesianRun").cloned(),
-            "defaultKey": rules.get("topPeakKey").cloned(),
-            "candidates": candidates,
-            "initialDetails": rules.get("initialDetails").cloned().unwrap_or_else(|| json!({})),
-        },
-        "sweep": {
-            "config": sweep.get("config").cloned(),
-            "status": sweep.get("status").cloned(),
+    let wire = OverviewWire {
+        ruleset: &rules_snap.overview_ruleset,
+        sweep: json!({
+            "config": sweep.get("config"),
+            "status": sweep.get("status"),
             "pendingPriorityCount": prio_count,
-        },
-        "audience": audience,
-        "rater": {
-            "poolSize": pool_size,
-            "totalRatings": ratings.map_or(0, Vec::len),
-            "ratersCount": raters_set.len(),
-            "updatedAt": rater_bundle.get("store").and_then(|s| s.get("updatedAt")).cloned(),
-        },
-        "reports": {
+        }),
+        audience,
+        rater,
+        reports: json!({
             "rulesCount": rules_count,
             "audienceCount": audience_count,
-        },
-    }))
+        }),
+    };
+    Ok(Bytes::from(serde_json::to_vec(&wire)?))
+}
+
+/// `GET /api/overview` backed by cached `RulesSnapshot`, `IconIndex`, and `StatFileCache`.
+pub async fn load_overview_data_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Value> {
+    let bytes = load_overview_bytes_cached(cfg, cache, cqr_model).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// `GET /api/overview`
+pub async fn load_overview_data(
+    cfg: &LabdConfig,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Value> {
+    load_overview_data_cached(cfg, &LabdCache::new(), cqr_model).await
 }

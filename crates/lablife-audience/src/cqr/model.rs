@@ -103,6 +103,8 @@ pub struct BggCqrModelV3 {
     pub residual_q95_head: SerializedResidualQuantileHead,
     pub full_stddev_ridge: SerializedRidgeWeights,
     pub full_churn_ridge: SerializedRidgeWeights,
+    #[serde(skip)]
+    pub(super) tag_cache: std::sync::OnceLock<super::CqrTagRidgeCache>,
 }
 
 impl BggCqrModelV3 {
@@ -113,6 +115,12 @@ impl BggCqrModelV3 {
             "{}@{}:{}:{}",
             self.feature_spec_hash, self.generated_at, self.cqr_pad_lo10_pts, self.cqr_pad_hi90_pts
         )
+    }
+
+    #[inline]
+    pub(super) fn tag_cache(&self) -> &super::CqrTagRidgeCache {
+        self.tag_cache
+            .get_or_init(|| super::CqrTagRidgeCache::build(self))
     }
 }
 
@@ -280,6 +288,7 @@ pub fn validate_flat_gbdt_block(
 pub fn parse_and_validate_cqr_model_v3(raw_json: &str) -> AudienceResult<BggCqrModelV3> {
     let model: BggCqrModelV3 = serde_json::from_str(raw_json)?;
     validate_cqr_model_v3(&model)?;
+    let _ = model.tag_cache();
     Ok(model)
 }
 

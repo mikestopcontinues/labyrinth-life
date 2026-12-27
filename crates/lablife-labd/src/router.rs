@@ -1,24 +1,27 @@
 //! Axum HTTP router mounting all `/api/*` `LLLab` endpoints + optional SPA static assets.
 
 use crate::audience_api::{
-    delete_human_role_rating, load_human_role_rater_bundle, load_role_studio_data,
-    load_rules_calibration_data, save_human_role_rating, save_role_browser_state,
+    delete_human_role_rating, load_human_role_rater_bundle_cached, load_role_studio_bytes_cached,
+    load_rules_calibration_data_cached, save_human_role_rating, save_role_browser_state,
 };
+use crate::cache::LabdCache;
 use crate::config::{FileLockMap, LabdConfig};
 use crate::error::{LabdError, LabdResult};
-use crate::icon_api::{load_icon_candidates_for_power, load_icon_studio_data};
+use crate::icon_api::{load_icon_candidates_bytes_cached, load_icon_studio_data_cached};
 use crate::jobs::RoleJobManager;
-use crate::manifest::{load_dynamic_page, load_manifest};
+use crate::manifest::{load_dynamic_page_cached, load_manifest_cached};
 use crate::overview::{
-    enqueue_priority_batch, load_ablations_data, load_loops_data, load_overview_data,
-    load_priority_requests, load_sweep_data, save_sweep_config,
+    enqueue_priority_batch, load_ablations_data, load_loops_data_cached,
+    load_overview_bytes_cached, load_priority_requests, load_sweep_data, save_sweep_config,
 };
 use crate::rules::{
-    load_config_details, load_rules_meta_header, load_rules_payload, load_tuner_neighborhood,
+    load_config_details_cached, load_rules_meta_header_cached, load_rules_snapshot_cached,
+    load_tuner_neighborhood_cached,
 };
-use crate::solo::{load_solo_dataset, load_solo_rules_report};
+use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderValue, Method, header};
+use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
@@ -33,6 +36,7 @@ pub struct LabdState {
     pub cqr_model: Option<BggCqrModelV3>,
     pub jobs: Arc<RoleJobManager>,
     pub file_locks: FileLockMap,
+    pub cache: Arc<LabdCache>,
 }
 
 impl LabdState {
@@ -45,6 +49,7 @@ impl LabdState {
             cqr_model,
             jobs,
             file_locks: FileLockMap::new(),
+            cache: Arc::new(LabdCache::new()),
         }))
     }
 }
@@ -58,6 +63,15 @@ fn load_cqr_model(cfg: &LabdConfig) -> Option<BggCqrModelV3> {
         }
     }
     None
+}
+
+type JsonBytesResponse = ([(HeaderName, HeaderValue); 1], Bytes);
+
+fn json_bytes_response(bytes: Bytes) -> JsonBytesResponse {
+    (
+        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        bytes,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,25 +105,31 @@ async fn health() -> Json<Value> {
 }
 
 async fn get_manifest(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_manifest(&st.cfg, st.cqr_model.is_some()))
+    Json(load_manifest_cached(&st.cfg, &st.cache, st.cqr_model.is_some()).await)
 }
 
-async fn get_overview(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
-    Ok(Json(load_overview_data(&st.cfg, st.cqr_model.as_ref()).await?))
+async fn get_overview(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
+    let bytes = load_overview_bytes_cached(&st.cfg, &st.cache, st.cqr_model.as_ref()).await?;
+    Ok(json_bytes_response(bytes))
 }
 
-async fn get_rules(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
-    Ok(Json(load_rules_payload(&st.cfg, st.cqr_model.as_ref()).await?))
+async fn get_rules(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
+    let snap = load_rules_snapshot_cached(&st.cfg, &st.cache, st.cqr_model.as_ref()).await?;
+    Ok(json_bytes_response(snap.raw_json.clone()))
 }
 
 async fn get_rules_calibration(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
-    let header = load_rules_meta_header(&st.cfg).await?;
-    Ok(Json(load_rules_calibration_data(
-        &st.cfg,
-        st.cqr_model.as_ref(),
-        header.model.as_deref(),
-        header.generated_at,
-    )))
+    let header = load_rules_meta_header_cached(&st.cfg, &st.cache).await?;
+    Ok(Json(
+        load_rules_calibration_data_cached(
+            &st.cfg,
+            &st.cache,
+            st.cqr_model.as_ref(),
+            header.model.as_deref(),
+            header.generated_at,
+        )
+        .await,
+    ))
 }
 
 async fn post_rules_details(
@@ -117,7 +137,7 @@ async fn post_rules_details(
     Json(req): Json<KeysReq>,
 ) -> LabdResult<Json<Value>> {
     Ok(Json(
-        load_config_details(&st.cfg, &req.keys, st.cqr_model.as_ref()).await?,
+        load_config_details_cached(&st.cfg, &st.cache, &req.keys, st.cqr_model.as_ref()).await?,
     ))
 }
 
@@ -126,7 +146,8 @@ async fn post_rules_tuner(
     Json(req): Json<FocusKeysReq>,
 ) -> LabdResult<Json<Value>> {
     Ok(Json(
-        load_tuner_neighborhood(&st.cfg, &req.focus_keys, st.cqr_model.as_ref()).await?,
+        load_tuner_neighborhood_cached(&st.cfg, &st.cache, &req.focus_keys, st.cqr_model.as_ref())
+            .await?,
     ))
 }
 
@@ -169,7 +190,7 @@ async fn post_priority_batch(
 }
 
 async fn get_loops(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_loops_data(&st.cfg, st.cqr_model.is_some()))
+    Json(load_loops_data_cached(&st.cfg, &st.cache, st.cqr_model.is_some()).await)
 }
 
 async fn get_ablations(State(st): State<Arc<LabdState>>) -> Json<Value> {
@@ -189,8 +210,8 @@ async fn post_sweep(
     Ok(Json(save_sweep_config(&st.cfg, input)?))
 }
 
-async fn get_roles_studio(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_role_studio_data(&st.cfg))
+async fn get_roles_studio(State(st): State<Arc<LabdState>>) -> JsonBytesResponse {
+    json_bytes_response(load_role_studio_bytes_cached(&st.cfg, &st.cache).await)
 }
 
 async fn post_roles_browser_state(
@@ -203,7 +224,7 @@ async fn post_roles_browser_state(
 }
 
 async fn get_roles_rater(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_human_role_rater_bundle(&st.cfg))
+    Json(load_human_role_rater_bundle_cached(&st.cfg, &st.cache).await)
 }
 
 async fn post_roles_rater(
@@ -256,33 +277,38 @@ async fn get_icons_studio(
     State(st): State<Arc<LabdState>>,
     Query(q): Query<PowerQuery>,
 ) -> Json<Value> {
-    Json(load_icon_studio_data(&st.cfg, q.power.as_deref()))
+    Json(load_icon_studio_data_cached(&st.cfg, &st.cache, q.power.as_deref()).await)
 }
 
 async fn get_icons_candidates(
     State(st): State<Arc<LabdState>>,
     AxumPath(power): AxumPath<String>,
-) -> Json<Value> {
-    Json(load_icon_candidates_for_power(&st.cfg, &power))
+) -> JsonBytesResponse {
+    json_bytes_response(load_icon_candidates_bytes_cached(&st.cfg, &st.cache, &power).await)
 }
 
 async fn get_page(
     State(st): State<Arc<LabdState>>,
     AxumPath(slug): AxumPath<String>,
 ) -> Json<Value> {
-    let spec = load_dynamic_page(&st.cfg, &slug, st.cqr_model.is_some());
+    let spec = load_dynamic_page_cached(&st.cfg, &st.cache, &slug, st.cqr_model.is_some()).await;
     Json(json!({ "spec": spec }))
 }
 
 async fn get_solo(
     State(st): State<Arc<LabdState>>,
     Query(q): Query<SoloQuery>,
-) -> LabdResult<Json<Value>> {
-    Ok(Json(load_solo_dataset(&st.cfg, q.dataset.as_deref()).await?))
+) -> LabdResult<JsonBytesResponse> {
+    let bytes = load_solo_dataset_bytes_cached(&st.cfg, &st.cache, q.dataset.as_deref()).await?;
+    Ok(json_bytes_response(bytes))
 }
 
 async fn get_solo_rules_report(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_solo_rules_report(&st.cfg).unwrap_or(Value::Null))
+    Json(
+        load_solo_rules_report_cached(&st.cfg, &st.cache)
+            .await
+            .unwrap_or(Value::Null),
+    )
 }
 
 async fn api_not_found() -> LabdError {

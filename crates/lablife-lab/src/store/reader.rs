@@ -42,6 +42,12 @@ impl SweepSqliteReader {
         Ok(Self { pool })
     }
 
+    /// Wraps an already-opened read-only `SqlitePool` (e.g. from a daemon `PoolCache`).
+    #[must_use]
+    pub const fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
     #[must_use]
     pub const fn pool(&self) -> &SqlitePool {
         &self.pool

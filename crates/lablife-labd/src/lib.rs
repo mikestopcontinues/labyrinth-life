@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audience_api;
+pub mod cache;
 pub mod config;
 pub mod error;
 pub mod icon_api;

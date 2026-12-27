@@ -1,14 +1,16 @@
 //! Typed `serde` parser for real Solo audience calibration studies (`solo-cqr-v3-calibration.json`,
 //! `solo-cqr-v2-calibration.json`, legacy Phase 1/1.5 studies) plus `commonAxes` chip extraction.
 
-use crate::config::{LabdConfig, read_json_with_stat};
+use crate::cache::LabdCache;
+use crate::config::LabdConfig;
 use crate::solo_overlay_types::{
     LegacyAudienceStudyFile, SoloCohortOverlay, SoloCqrCalibrationFile, SoloVariantOverlay,
     SoloWave2Overlay,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub struct SoloAudienceOverlay {
     pub study_label: Option<String>,
@@ -379,19 +381,49 @@ pub fn solo_calibration_candidate_paths(cfg: &LabdConfig) -> Vec<(&'static str, 
     out
 }
 
+fn parse_solo_overlay_from_path(path: &Path) -> Option<SoloAudienceOverlay> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    if let Ok(doc) = serde_json::from_str::<SoloCqrCalibrationFile>(&text) {
+        return Some(build_cqr_overlay(doc));
+    }
+    if let Ok(legacy) = serde_json::from_str::<LegacyAudienceStudyFile>(&text)
+        && let Some(overlay) = build_legacy_overlay(legacy)
+    {
+        return Some(overlay);
+    }
+    None
+}
+
+/// Cached, `spawn_blocking`-parsed Solo audience calibration overlay with candidate-priority
+/// and file-stat invalidation.
+pub async fn load_solo_audience_overlay_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+) -> Arc<SoloAudienceOverlay> {
+    let candidates = solo_calibration_candidate_paths(cfg);
+    if let Some((overlay, _, _)) = cache
+        .solo_overlay
+        .get_or_load_candidates(
+            "solo-audience-overlay",
+            &candidates,
+            parse_solo_overlay_from_path,
+        )
+        .await
+    {
+        return overlay;
+    }
+    Arc::new(SoloAudienceOverlay::empty())
+}
+
 /// Loads and parses the highest-priority Solo audience calibration study into exact `LLLab` shapes.
 #[must_use]
 pub fn load_solo_audience_overlay(cfg: &LabdConfig) -> SoloAudienceOverlay {
     for (_, path) in solo_calibration_candidate_paths(cfg) {
-        let Some((val, _, _)) = read_json_with_stat(&path) else {
-            continue;
-        };
-        if let Ok(doc) = serde_json::from_value::<SoloCqrCalibrationFile>(val.clone()) {
-            return build_cqr_overlay(doc);
-        }
-        if let Ok(legacy) = serde_json::from_value::<LegacyAudienceStudyFile>(val)
-            && let Some(overlay) = build_legacy_overlay(legacy)
-        {
+        if let Some(overlay) = parse_solo_overlay_from_path(&path) {
             return overlay;
         }
     }

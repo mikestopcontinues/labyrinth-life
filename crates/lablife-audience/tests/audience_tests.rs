@@ -257,6 +257,38 @@ fn cqr_v3_matches_20_case_golden_parity_fixture() {
         assert!((out.prob_bgg750 - c.expected.prob_bgg750).abs() <= 1e-3);
         assert!((out.prob_bgg785 - c.expected.prob_bgg785).abs() <= 1e-3);
         assert!((out.bgg_norm_100 - c.expected.bgg_norm100).abs() <= 1e-2);
+
+        // Verify zero-alloc fast path matches debug path within < 1e-12 across every golden case.
+        let fast = evaluate_cqr_ruleset(
+            &model,
+            &axes,
+            &ai_in,
+            &aud_in,
+            Some(CqrUncertaintyOptions {
+                is_surrogate: c.is_surrogate,
+                avg_n: Some(c.avg_n),
+                surrogate_bgg_ci90: None,
+                include_bridge_epistemic_sd: true,
+            }),
+        )
+        .unwrap_or_else(|e| panic!("fast path case {} failed: {e}", c.case_id));
+        assert!(
+            (fast.raw_mean_bgg - out.raw_mean_bgg).abs() < 1e-12,
+            "case {} raw_mean_bgg drift: {} vs {}",
+            c.case_id,
+            fast.raw_mean_bgg,
+            out.raw_mean_bgg
+        );
+        assert_eq!(fast.cqr_bgg, out.cqr_bgg);
+        assert_eq!(fast.cqr_median_bgg, out.cqr_median_bgg);
+        assert_eq!(fast.cqr_catalog_bgg, out.cqr_catalog_bgg);
+        assert_eq!(fast.cqr_ridge_bgg, out.cqr_ridge_bgg);
+        assert_eq!(fast.cqr_exec_delta, out.cqr_exec_delta);
+        assert_eq!(fast.cqr80, out.cqr80);
+        assert_eq!(fast.cqr90, out.cqr90);
+        assert_eq!(fast.prob_bgg750, out.prob_bgg750);
+        assert_eq!(fast.prob_bgg785, out.prob_bgg785);
+        assert_eq!(fast.bgg_norm_100, out.bgg_norm_100);
     }
 }
 

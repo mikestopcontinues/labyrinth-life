@@ -7,7 +7,8 @@ use crate::store::{LoadedSurrogateModel, SweepSqliteReader};
 use crate::surrogate::{
     AiCellScore, FeaturePlanSpec, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS,
     METRIC_NAMES, MetricId, NUM_METRICS, NormalSampler, PRIMARY_PLAYERS, RidgeFit,
-    eval_feature_sparse_avg, eval_feature_sparse_for_cell, predict_ridge_sparse, quantile,
+    RuleBaseFeatures, TargetCurveBasis, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
+    precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact, quantile,
     score_cell_ai,
 };
 use anyhow::{Context, Result};
@@ -56,8 +57,65 @@ pub struct OnDemandEvaluation {
 /// and packed `f32` `surrogate_models` BLOBs.
 pub struct OnDemandSurrogateEngine {
     feature_plan: FeaturePlanSpec,
-    models_by_p: [HashMap<String, RidgeFit>; 5],
+    target_basis: TargetCurveBasis,
+    models_by_p: [[Option<RidgeFit>; NUM_METRICS]; 5],
     audience_models: HashMap<String, RidgeFit>,
+}
+
+fn finish_cell_prediction(
+    players: usize,
+    target: i16,
+    raw_m: [f64; NUM_METRICS],
+    raw_sd: [f64; NUM_METRICS],
+    turns_se: f64,
+    ai: AiCellScore,
+) -> OnDemandCellPrediction {
+    let seed = (players as u32)
+        .wrapping_mul(0x9e37_79b1)
+        .wrapping_add((i32::from(target) as u32).wrapping_mul(0x85eb_ca77))
+        ^ 0x243f_6a88;
+    let mut sampler = NormalSampler::new(seed);
+    let mut pm_draws = [0.0f64; ON_DEMAND_PM_MC_DRAWS];
+    let mut sample_m = [0.0f64; NUM_METRICS];
+    let mut ok_count = 0usize;
+    for slot in &mut pm_draws {
+        for mi in 0..NUM_METRICS {
+            let (lo, hi) = METRIC_BOUNDS[mi];
+            sample_m[mi] = (raw_m[mi] + raw_sd[mi] * sampler.sample()).clamp(lo, hi);
+        }
+        let sc = score_cell_ai(&sample_m, players);
+        *slot = sc.pm;
+        if sc.ok {
+            ok_count += 1;
+        }
+    }
+    let pm_mean = pm_draws.iter().sum::<f64>() / (ON_DEMAND_PM_MC_DRAWS as f64);
+    let pm_var = pm_draws
+        .iter()
+        .map(|&v| {
+            let d = v - pm_mean;
+            d * d
+        })
+        .sum::<f64>()
+        / ((ON_DEMAND_PM_MC_DRAWS - 1) as f64);
+    let pm_se = pm_var.max(0.0).sqrt();
+    pm_draws.sort_by(f64::total_cmp);
+    let pm_ci90 = [
+        quantile(&pm_draws, 0.05).min(ai.pm).clamp(0.0, 100.0),
+        quantile(&pm_draws, 0.95).max(ai.pm).clamp(0.0, 100.0),
+    ];
+    let p_ok = (ok_count as f64) / (ON_DEMAND_PM_MC_DRAWS as f64);
+
+    OnDemandCellPrediction {
+        players,
+        target,
+        metrics: raw_m,
+        turns_se,
+        pm_se,
+        pm_ci90,
+        p_ok,
+        ai,
+    }
 }
 
 impl OnDemandSurrogateEngine {
@@ -81,7 +139,8 @@ impl OnDemandSurrogateEngine {
         feature_plan: FeaturePlanSpec,
         models: Vec<LoadedSurrogateModel>,
     ) -> Result<Self> {
-        let mut models_by_p: [HashMap<String, RidgeFit>; 5] = Default::default();
+        let mut models_by_p: [[Option<RidgeFit>; NUM_METRICS]; 5] =
+            std::array::from_fn(|_| std::array::from_fn(|_| None));
         let mut audience_models = HashMap::new();
         for m in models {
             if m.fit.dim != feature_plan.dim || m.fit.beta.len() != feature_plan.dim {
@@ -95,13 +154,19 @@ impl OnDemandSurrogateEngine {
             }
             if m.players == 0 {
                 audience_models.insert(m.metric, m.fit);
-            } else if (2..=6).contains(&m.players) {
+            } else if (2..=6).contains(&m.players)
+                && let Some(mi) = METRIC_NAMES.iter().position(|&n| n == m.metric)
+            {
                 let pi = (m.players - 2) as usize;
-                models_by_p[pi].insert(m.metric, m.fit);
+                models_by_p[pi][mi] = Some(m.fit);
             }
         }
+        let t_min = feature_plan.target_min;
+        let t_max = feature_plan.target_max.max(t_min);
+        let target_basis = TargetCurveBasis::new(&feature_plan, t_min, t_max);
         Ok(Self {
             feature_plan,
+            target_basis,
             models_by_p,
             audience_models,
         })
@@ -113,8 +178,19 @@ impl OnDemandSurrogateEngine {
     }
 
     #[must_use]
+    pub const fn target_basis(&self) -> &TargetCurveBasis {
+        &self.target_basis
+    }
+
+    #[must_use]
     pub fn has_audience_model(&self, metric: &str) -> bool {
         self.audience_models.contains_key(metric)
+    }
+
+    /// Precomputes target-independent rule features once for evaluating an entire target curve.
+    #[must_use]
+    pub fn precompute_base(&self, axes: &RulesetAxes) -> RuleBaseFeatures {
+        precompute_rule_base(&self.feature_plan, axes)
     }
 
     /// Evaluates a single `(players, target)` cell using the loaded Ridge surrogate models,
@@ -132,9 +208,8 @@ impl OnDemandSurrogateEngine {
         let mut raw_sd = [0.0f64; NUM_METRICS];
         let mut turns_se = 0.0;
         for mi in 0..NUM_METRICS {
-            let name = METRIC_NAMES[mi];
             let (lo, hi) = METRIC_BOUNDS[mi];
-            if let Some(fit) = self.models_by_p[pi].get(name) {
+            if let Some(fit) = &self.models_by_p[pi][mi] {
                 let (mean, var) = predict_ridge_sparse(fit, &sp);
                 let sd = var.max(0.0).sqrt();
                 raw_m[mi] = mean.clamp(lo, hi);
@@ -148,53 +223,99 @@ impl OnDemandSurrogateEngine {
             }
         }
         let ai = score_cell_ai(&raw_m, players);
+        finish_cell_prediction(players, target, raw_m, raw_sd, turns_se, ai)
+    }
 
-        let seed = (players as u32)
-            .wrapping_mul(0x9e37_79b1)
-            .wrapping_add((i32::from(target) as u32).wrapping_mul(0x85eb_ca77))
-            ^ 0x243f_6a88;
-        let mut sampler = NormalSampler::new(seed);
-        let mut pm_draws = [0.0f64; ON_DEMAND_PM_MC_DRAWS];
-        let mut sample_m = [0.0f64; NUM_METRICS];
-        let mut ok_count = 0usize;
-        for slot in &mut pm_draws {
-            for mi in 0..NUM_METRICS {
+    /// Evaluates the full `target_min..=target_max` curve for player index `pi` (`0..4` => `2P..=5P`)
+    /// using the bit-exact `predict_ridge_target_curve_exact` factorization + precomputed
+    /// `TargetCurveBasis`. Returns `(curve_cells, best_idx)`.
+    ///
+    /// When `compute_mc_all` is `false`, Monte Carlo uncertainty propagation (`pm_se`, `pm_ci90`,
+    /// `p_ok`) is computed ONLY for `best_idx` (identical optimal cell and monotonic curve points,
+    /// skipping ~95% of MC work for summary-only neighbors that discard `target_curves`).
+    #[must_use]
+    pub fn evaluate_target_curve_exact(
+        &self,
+        base: &RuleBaseFeatures,
+        pi: usize,
+        compute_mc_all: bool,
+    ) -> (Vec<OnDemandCellPrediction>, usize) {
+        let players = PRIMARY_PLAYERS[pi];
+        let basis = &self.target_basis;
+        let n_t = basis.n_t;
+        let t_min = basis.t_min;
+
+        let mut raw_m_by_t = vec![METRIC_DEFAULTS; n_t];
+        let mut raw_sd_by_t = vec![METRIC_BASE_PRIOR_SD; n_t];
+        let mut turns_se_by_t = vec![0.0f64; n_t];
+        let mut mean_buf = Vec::with_capacity(n_t);
+        let mut var_buf = Vec::with_capacity(n_t);
+
+        for mi in 0..NUM_METRICS {
+            if let Some(fit) = &self.models_by_p[pi][mi] {
                 let (lo, hi) = METRIC_BOUNDS[mi];
-                sample_m[mi] = (raw_m[mi] + raw_sd[mi] * sampler.sample()).clamp(lo, hi);
-            }
-            let sc = score_cell_ai(&sample_m, players);
-            *slot = sc.pm;
-            if sc.ok {
-                ok_count += 1;
+                predict_ridge_target_curve_exact(
+                    fit,
+                    base,
+                    &self.feature_plan,
+                    pi,
+                    basis,
+                    lo,
+                    hi,
+                    &mut mean_buf,
+                    &mut var_buf,
+                );
+                let is_turns = mi == MetricId::Turns.index();
+                for ti in 0..n_t {
+                    let sd = var_buf[ti].max(0.0).sqrt();
+                    raw_m_by_t[ti][mi] = mean_buf[ti];
+                    raw_sd_by_t[ti][mi] = sd;
+                    if is_turns {
+                        turns_se_by_t[ti] = sd;
+                    }
+                }
             }
         }
-        let pm_mean = pm_draws.iter().sum::<f64>() / (ON_DEMAND_PM_MC_DRAWS as f64);
-        let pm_var = pm_draws
-            .iter()
-            .map(|&v| {
-                let d = v - pm_mean;
-                d * d
-            })
-            .sum::<f64>()
-            / ((ON_DEMAND_PM_MC_DRAWS - 1) as f64);
-        let pm_se = pm_var.max(0.0).sqrt();
-        pm_draws.sort_by(f64::total_cmp);
-        let pm_ci90 = [
-            quantile(&pm_draws, 0.05).min(ai.pm).clamp(0.0, 100.0),
-            quantile(&pm_draws, 0.95).max(ai.pm).clamp(0.0, 100.0),
-        ];
-        let p_ok = (ok_count as f64) / (ON_DEMAND_PM_MC_DRAWS as f64);
 
-        OnDemandCellPrediction {
-            players,
-            target,
-            metrics: raw_m,
-            turns_se,
-            pm_se,
-            pm_ci90,
-            p_ok,
-            ai,
+        let mut best_ti = 0usize;
+        let mut best_pm = f64::NEG_INFINITY;
+        let mut ai_by_t = Vec::with_capacity(n_t);
+        for (ti, raw_m) in raw_m_by_t.iter().enumerate() {
+            let ai = score_cell_ai(raw_m, players);
+            if ai.pm > best_pm {
+                best_pm = ai.pm;
+                best_ti = ti;
+            }
+            ai_by_t.push(ai);
         }
+
+        let mut cells = Vec::with_capacity(n_t);
+        for ti in 0..n_t {
+            let target = t_min + (ti as i16);
+            if compute_mc_all || ti == best_ti {
+                cells.push(finish_cell_prediction(
+                    players,
+                    target,
+                    raw_m_by_t[ti],
+                    raw_sd_by_t[ti],
+                    turns_se_by_t[ti],
+                    ai_by_t[ti],
+                ));
+            } else {
+                let ai = ai_by_t[ti];
+                cells.push(OnDemandCellPrediction {
+                    players,
+                    target,
+                    metrics: raw_m_by_t[ti],
+                    turns_se: turns_se_by_t[ti],
+                    pm_se: 0.0,
+                    pm_ci90: [ai.pm, ai.pm],
+                    p_ok: if ai.ok { 1.0 } else { 0.0 },
+                    ai,
+                });
+            }
+        }
+        (cells, best_ti)
     }
 
     /// Evaluates an arbitrary ruleset + `[2P..6P]` target vector on demand across active box
@@ -209,7 +330,18 @@ impl OnDemandSurrogateEngine {
         for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             cells.push(self.evaluate_cell(axes, p, targets_by_p[pi]));
         }
+        self.evaluate_from_cells(axes, targets_by_p, cells, cqr_model)
+    }
 
+    /// Completes an `OnDemandEvaluation` from already-computed `2P..=5P` optimal cells,
+    /// avoiding redundant Ridge evaluations when called right after `evaluate_target_curve_exact`.
+    pub fn evaluate_from_cells(
+        &self,
+        axes: &RulesetAxes,
+        targets_by_p: [i16; 5],
+        cells: Vec<OnDemandCellPrediction>,
+        cqr_model: Option<&BggCqrModelV3>,
+    ) -> Result<OnDemandEvaluation> {
         let n_p = PRIMARY_PLAYERS.len() as f64;
         let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / n_p;
         let ai_eb246 = f64::midpoint(cells[0].ai.pm, cells[2].ai.pm);

@@ -1,17 +1,21 @@
-//! Solo (1P) SQLite dataset loader (`solo-*.sqlite`), cross-wave convergence builder,
-//! rules report loader, and fingerprint helper.
+//! Solo (1P) SQLite dataset loader (`solo-*.sqlite`), batched cross-wave convergence builder,
+//! rules report loader, and stat-validated caching.
 
+use crate::cache::{LabdCache, read_json_value_blocking, stat_sqlite_wal};
 use crate::config::{
     LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
 };
-use crate::error::{LabdError, LabdResult};
+use crate::error::LabdResult;
 use crate::solo_overlay::{
-    extract_common_solo_chips, load_solo_audience_overlay, solo_calibration_candidate_paths,
+    extract_common_solo_chips, load_solo_audience_overlay_cached, solo_calibration_candidate_paths,
 };
+use axum::body::Bytes;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::{Row, SqlitePool};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use sqlx::Row;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
 
@@ -52,6 +56,15 @@ const TIER_ORDER: &[&str] = &[
     "rnd", "grd", "clb32", "exp128", "pol", "az", "orc128", "orc384", "az_orc",
 ];
 
+pub use crate::solo_overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
+
+fn parse_json_col(r: &sqlx::sqlite::SqliteRow, col: &str, fallback: Value) -> Value {
+    r.try_get::<String, _>(col)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(fallback)
+}
+
 fn is_oracle_tier(tier: &str) -> bool {
     matches!(tier, "az_orc" | "orc128" | "orc384")
 }
@@ -89,6 +102,24 @@ pub fn load_solo_rules_report(cfg: &LabdConfig) -> Option<Value> {
     read_json_with_stat(&p).map(|(v, _, _)| v)
 }
 
+pub async fn load_solo_rules_report_arc_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+) -> Option<Arc<Value>> {
+    let p = safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)?;
+    cache
+        .json_files
+        .get_or_load_path(&p, read_json_value_blocking)
+        .await
+        .map(|(v, _)| v)
+}
+
+pub async fn load_solo_rules_report_cached(cfg: &LabdConfig, cache: &LabdCache) -> Option<Value> {
+    load_solo_rules_report_arc_cached(cfg, cache)
+        .await
+        .map(|v| (*v).clone())
+}
+
 #[must_use]
 pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     let mut parts = Vec::new();
@@ -120,12 +151,6 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     }
 }
 
-async fn open_ro(db_path: &Path) -> LabdResult<SqlitePool> {
-    lablife_lab::open_sqlite_read_only(db_path, 2)
-        .await
-        .map_err(LabdError::Internal)
-}
-
 struct BestArchRow {
     config_id: String,
     label: String,
@@ -138,17 +163,23 @@ struct BestArchRow {
     mn: f64,
 }
 
-async fn load_single_wave_convergence(
-    wave_key: &str,
-    wave_label: &str,
+async fn load_single_wave_convergence_raw(
     db_path: &Path,
-    wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
-) -> LabdResult<HashMap<String, Value>> {
-    let pool = open_ro(db_path).await?;
+    cache: &LabdCache,
+) -> LabdResult<Arc<HashMap<String, WaveArchRaw>>> {
+    let Some((wal_stamp, _)) = stat_sqlite_wal(db_path) else {
+        return Ok(Arc::new(HashMap::new()));
+    };
+    if let Some(hit) = cache.get_solo_wave(db_path, wal_stamp) {
+        return Ok(hit);
+    }
+
+    let cached_pool = cache.pools.get_or_open(db_path, 2).await?;
+    let pool = &cached_pool.pool;
     let run_row = sqlx::query(
         "SELECT run_id, games_per_tier FROM solo_runs ORDER BY started_at DESC LIMIT 1",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await?;
 
     let (run_id, games_per_tier) = match run_row {
@@ -174,7 +205,7 @@ async fn load_single_wave_convergence(
     if let Some(ref rid) = run_id {
         sq = sq.bind(rid);
     }
-    let score_rows = sq.fetch_all(&pool).await?;
+    let score_rows = sq.fetch_all(pool).await?;
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut best_by_arch: HashMap<String, BestArchRow> = HashMap::new();
@@ -210,85 +241,78 @@ async fn load_single_wave_convergence(
         }
     }
 
-    let mut out = HashMap::new();
-    for (arch, best) in best_by_arch {
+    // Batched single query replacing the N+1 per-archetype `solo_evaluations` queries.
+    let best_ids: Vec<&str> = best_by_arch
+        .values()
+        .map(|b| b.config_id.as_str())
+        .collect();
+    let mut evals_by_cfg: HashMap<String, Vec<(String, f64, Value)>> = HashMap::new();
+    if !best_ids.is_empty() {
+        let placeholders = vec!["?"; best_ids.len()].join(",");
         let eval_sql = if run_id.is_some() {
-            "SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE run_id = ? AND config_id = ?"
+            format!(
+                "SELECT config_id, agent_tier, win_rate, mode_metrics_json \
+                 FROM solo_evaluations WHERE run_id = ? AND config_id IN ({placeholders})"
+            )
         } else {
-            "SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE config_id = ?"
+            format!(
+                "SELECT config_id, agent_tier, win_rate, mode_metrics_json \
+                 FROM solo_evaluations WHERE config_id IN ({placeholders})"
+            )
         };
-        let mut eq = sqlx::query(eval_sql);
+        let mut eq = sqlx::query(&eval_sql);
         if let Some(ref rid) = run_id {
             eq = eq.bind(rid);
         }
-        eq = eq.bind(&best.config_id);
-        let eval_rows = eq.fetch_all(&pool).await.unwrap_or_default();
-
-        let mut tiers: Vec<(String, f64, Value)> = Vec::new();
-        let mut has_neural = false;
+        for cid in &best_ids {
+            eq = eq.bind(*cid);
+        }
+        let eval_rows = eq.fetch_all(pool).await.unwrap_or_default();
         for er in &eval_rows {
+            let Ok(cid) = er.try_get::<String, _>("config_id") else {
+                continue;
+            };
             let Ok(tier) = er.try_get::<String, _>("agent_tier") else {
                 continue;
             };
             let Ok(win_rate) = er.try_get::<f64, _>("win_rate") else {
                 continue;
             };
-            if tier == "az" || tier == "pol" {
-                has_neural = true;
-            }
-            let mm: Value = er
-                .try_get::<String, _>("mode_metrics_json")
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| json!({}));
-            tiers.push((tier, win_rate, mm));
+            let mm = parse_json_col(er, "mode_metrics_json", json!({}));
+            evals_by_cfg.entry(cid).or_default().push((tier, win_rate, mm));
         }
-        tiers.sort_by_key(|(t, _, _)| {
-            TIER_ORDER
-                .iter()
-                .position(|&x| x == t)
-                .unwrap_or(TIER_ORDER.len())
-        });
-        let primary = pick_primary_tier(&tiers);
-        let primary_win = primary.map(|(_, wr, _)| *wr);
-        let vlap = primary.and_then(|(_, _, mm)| {
-            mm.get("victory_lap_frac").and_then(Value::as_f64)
-        });
-        let best_bgg = wave_best_bgg
-            .get(&arch)
-            .and_then(|m| m.get(wave_key))
-            .copied();
+    }
 
+    let mut out = HashMap::with_capacity(best_by_arch.len());
+    for (arch, best) in best_by_arch {
+        let mut tiers = evals_by_cfg.remove(&best.config_id).unwrap_or_default();
+        let has_neural = tiers.iter().any(|(t, _, _)| t == "az" || t == "pol");
+        tiers.sort_by_key(|(t, _, _)| TIER_ORDER.iter().position(|&x| x == t).unwrap_or(TIER_ORDER.len()));
+        let primary = pick_primary_tier(&tiers);
         out.insert(
             arch.clone(),
-            json!({
-                "waveKey": wave_key,
-                "waveLabel": wave_label,
-                "evalFamily": if has_neural { "neural" } else { "cpu" },
-                "gamesPerTier": games_per_tier,
-                "configCount": counts.get(&arch).copied().unwrap_or(0),
-                "bestConfigLabel": best.label,
-                "bestTotal": best.total,
-                "bestBgg": best_bgg,
-                "sk": best.sk,
-                "dr": best.dr,
-                "tn": best.tn,
-                "ae": best.ae,
-                "sf": best.sf,
-                "mn": best.mn,
-                "primaryWinRate": primary_win,
-                "victoryLapFrac": vlap,
-            }),
+            WaveArchRaw {
+                eval_family: if has_neural { "neural" } else { "cpu" },
+                games_per_tier,
+                config_count: counts.get(&arch).copied().unwrap_or(0),
+                best_config_label: best.label,
+                best_total: best.total,
+                sk: best.sk, dr: best.dr, tn: best.tn, ae: best.ae, sf: best.sf, mn: best.mn,
+                primary_win_rate: primary.map(|(_, wr, _)| *wr),
+                victory_lap_frac: primary.and_then(|(_, _, mm)| mm.get("victory_lap_frac").and_then(Value::as_f64)),
+            },
         );
     }
 
-    pool.close().await;
-    Ok(out)
+    let arc = Arc::new(out);
+    cache.set_solo_wave(db_path.to_path_buf(), wal_stamp, Arc::clone(&arc));
+    Ok(arc)
 }
 
 async fn load_convergence_by_archetype(
     found: &[(&'static str, &'static str, &'static str, PathBuf)],
     wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
+    cache: &LabdCache,
 ) -> Value {
     let by_key: HashMap<&str, &Path> = found.iter().map(|(k, _, _, p)| (*k, p.as_path())).collect();
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -296,10 +320,31 @@ async fn load_convergence_by_archetype(
         let Some(&db_path) = by_key.get(wave_key) else {
             continue;
         };
-        match load_single_wave_convergence(wave_key, wave_label, db_path, wave_best_bgg).await {
+        match load_single_wave_convergence_raw(db_path, cache).await {
             Ok(wave_map) => {
-                for (arch, pt) in wave_map {
-                    grouped.entry(arch).or_default().push(pt);
+                for (arch, pt) in wave_map.iter() {
+                    let best_bgg = wave_best_bgg
+                        .get(arch)
+                        .and_then(|m| m.get(wave_key))
+                        .copied();
+                    grouped.entry(arch.clone()).or_default().push(json!({
+                        "waveKey": wave_key,
+                        "waveLabel": wave_label,
+                        "evalFamily": pt.eval_family,
+                        "gamesPerTier": pt.games_per_tier,
+                        "configCount": pt.config_count,
+                        "bestConfigLabel": pt.best_config_label,
+                        "bestTotal": pt.best_total,
+                        "bestBgg": best_bgg,
+                        "sk": pt.sk,
+                        "dr": pt.dr,
+                        "tn": pt.tn,
+                        "ae": pt.ae,
+                        "sf": pt.sf,
+                        "mn": pt.mn,
+                        "primaryWinRate": pt.primary_win_rate,
+                        "victoryLapFrac": pt.victory_lap_frac,
+                    }));
                 }
             }
             Err(err) => {
@@ -319,50 +364,30 @@ async fn load_convergence_by_archetype(
     Value::Object(out)
 }
 
-/// `GET /api/solo?dataset=<key>`
-pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> LabdResult<Value> {
-    let found = resolve_solo_dbs(cfg);
-    let available: Vec<&str> = found.iter().map(|(k, _, _, _)| *k).collect();
-    let mut labels = Map::new();
-    for &(k, _, l, _) in &found {
-        labels.insert(k.to_owned(), Value::from(l));
-    }
-    let rules_report = load_solo_rules_report(cfg);
-    let overlay = load_solo_audience_overlay(cfg);
-    let convergence = load_convergence_by_archetype(&found, &overlay.wave_best_bgg).await;
-
-    let chosen = requested
-        .and_then(|req| found.iter().find(|(k, _, _, _)| *k == req))
-        .or_else(|| found.first());
-
-    let Some(&(ds_key, filename, _, ref db_path)) = chosen else {
-        return Ok(json!({
-            "ready": false,
-            "dataset": requested.unwrap_or("phase2"),
-            "availableDatasets": available,
-            "datasetLabels": Value::Object(labels),
-            "sourceFile": "solo-phase2.sqlite",
-            "updatedAt": null,
-            "run": null,
-            "configs": [],
-            "ablations": [],
-            "audienceStudyLabel": overlay.study_label,
-            "audienceByArchetype": overlay.by_archetype,
-            "audienceByVariant": overlay.by_variant,
-            "audienceCalibration": overlay.calibration,
-            "convergenceByArchetype": convergence,
-            "rulesReport": rules_report,
+async fn load_solo_dataset_db_snap(
+    db_path: &Path,
+    cache: &LabdCache,
+) -> LabdResult<Arc<SoloDatasetDbSnap>> {
+    let Some((wal_stamp, mtime_iso)) = stat_sqlite_wal(db_path) else {
+        return Ok(Arc::new(SoloDatasetDbSnap {
+            updated_at: None,
+            run: None,
+            configs: Vec::new(),
+            ablations: Vec::new(),
         }));
     };
+    if let Some(hit) = cache.get_solo_dataset(db_path, wal_stamp) {
+        return Ok(hit);
+    }
 
-    let updated_at = stat_sqlite_with_wal(db_path).map(|(_, _, iso)| iso);
-    let pool = open_ro(db_path).await?;
+    let cached_pool = cache.pools.get_or_open(db_path, 2).await?;
+    let pool = &cached_pool.pool;
 
     let run_row = sqlx::query(
         "SELECT run_id, started_at, git_sha, host, games_per_tier, notes \
          FROM solo_runs ORDER BY started_at DESC LIMIT 1",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await?;
 
     let (run_json, target_run_id) = if let Some(r) = run_row {
@@ -380,18 +405,12 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
         (None, None)
     };
 
-    let eval_cols: HashSet<String> = sqlx::query("PRAGMA table_info(solo_evaluations)")
-        .fetch_all(&pool)
-        .await?
-        .iter()
-        .filter_map(|r| r.try_get::<String, _>("name").ok())
-        .collect();
-    let rotary_sel = if eval_cols.contains("pure_rotary_rate") {
+    let rotary_sel = if cached_pool.caps.has_pure_rotary_rate() {
         "pure_rotary_rate"
     } else {
         "0.0 AS pure_rotary_rate"
     };
-    let stall_sel = if eval_cols.contains("stall_rotary_rate") {
+    let stall_sel = if cached_pool.caps.has_stall_rotary_rate() {
         "stall_rotary_rate"
     } else {
         "NULL AS stall_rotary_rate"
@@ -404,40 +423,16 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
          clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress, \
          min_power_pick_rate, defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json \
          FROM solo_evaluations{}",
-        if target_run_id.is_some() {
-            " WHERE run_id = ?"
-        } else {
-            ""
-        }
+        if target_run_id.is_some() { " WHERE run_id = ?" } else { "" }
     );
     let mut eq = sqlx::query(&eval_sql);
     if let Some(ref rid) = target_run_id {
         eq = eq.bind(rid);
     }
-    let eval_rows = eq.fetch_all(&pool).await?;
+    let eval_rows = eq.fetch_all(pool).await?;
     let mut evals_by_cfg: HashMap<String, Vec<Value>> = HashMap::new();
     for r in &eval_rows {
         let cid: String = r.try_get("config_id")?;
-        let def_r: Value = r
-            .try_get::<String, _>("defeat_reasons_json")
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}));
-        let p_off: Value = r
-            .try_get::<String, _>("power_offered_json")
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!([]));
-        let p_pick: Value = r
-            .try_get::<String, _>("power_picked_json")
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!([]));
-        let mm: Value = r
-            .try_get::<String, _>("mode_metrics_json")
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}));
         evals_by_cfg.entry(cid).or_default().push(json!({
             "agentTier": r.try_get::<String, _>("agent_tier")?,
             "numGames": r.try_get::<i64, _>("num_games")?,
@@ -456,10 +451,10 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
             "avgQGap": r.try_get::<f64, _>("avg_q_gap")?,
             "avgMaxNoProgress": r.try_get::<f64, _>("avg_max_no_progress")?,
             "minPowerPickRate": r.try_get::<f64, _>("min_power_pick_rate")?,
-            "defeatReasons": def_r,
-            "powerOffered": p_off,
-            "powerPicked": p_pick,
-            "modeMetrics": mm,
+            "defeatReasons": parse_json_col(r, "defeat_reasons_json", json!({})),
+            "powerOffered": parse_json_col(r, "power_offered_json", json!([])),
+            "powerPicked": parse_json_col(r, "power_picked_json", json!([])),
+            "modeMetrics": parse_json_col(r, "mode_metrics_json", json!({})),
         }));
     }
 
@@ -478,7 +473,7 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
     if let Some(ref rid) = target_run_id {
         sq = sq.bind(rid);
     }
-    let score_rows = sq.fetch_all(&pool).await?;
+    let score_rows = sq.fetch_all(pool).await?;
     let mut configs = Vec::with_capacity(score_rows.len());
     for r in &score_rows {
         let cid: String = r.try_get("config_id")?;
@@ -526,7 +521,7 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
     if let Some(ref rid) = target_run_id {
         aq = aq.bind(rid);
     }
-    let ab_rows = aq.fetch_all(&pool).await.unwrap_or_default();
+    let ab_rows = aq.fetch_all(pool).await.unwrap_or_default();
     let ablations: Vec<Value> = ab_rows
         .iter()
         .filter_map(|r| {
@@ -542,23 +537,92 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
         })
         .collect();
 
-    pool.close().await;
+    let snap = Arc::new(SoloDatasetDbSnap {
+        updated_at: Some(mtime_iso),
+        run: run_json,
+        configs,
+        ablations,
+    });
+    cache.set_solo_dataset(db_path.to_path_buf(), wal_stamp, Arc::clone(&snap));
+    Ok(snap)
+}
 
-    Ok(json!({
-        "ready": !configs.is_empty(),
-        "dataset": ds_key,
-        "availableDatasets": available,
-        "datasetLabels": Value::Object(labels),
-        "sourceFile": filename,
-        "updatedAt": updated_at,
-        "run": run_json,
-        "configs": configs,
-        "ablations": ablations,
-        "audienceStudyLabel": overlay.study_label,
-        "audienceByArchetype": overlay.by_archetype,
-        "audienceByVariant": overlay.by_variant,
-        "audienceCalibration": overlay.calibration,
-        "convergenceByArchetype": convergence,
-        "rulesReport": rules_report,
-    }))
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SoloDatasetWire<'a> {
+    ready: bool,
+    dataset: &'a str,
+    available_datasets: &'a [&'static str],
+    dataset_labels: Map<String, Value>,
+    source_file: &'static str,
+    updated_at: Option<&'a str>,
+    run: Option<&'a Value>,
+    configs: &'a [Value],
+    ablations: &'a [Value],
+    audience_study_label: Option<&'a str>,
+    audience_by_archetype: &'a Value,
+    audience_by_variant: &'a Value,
+    audience_calibration: &'a Value,
+    convergence_by_archetype: Value,
+    rules_report: Option<&'a Value>,
+}
+
+/// `GET /api/solo?dataset=<key>` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
+pub async fn load_solo_dataset_bytes_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    requested: Option<&str>,
+) -> LabdResult<Bytes> {
+    let found = resolve_solo_dbs(cfg);
+    let available: Vec<&'static str> = found.iter().map(|(k, _, _, _)| *k).collect();
+    let labels: Map<String, Value> = found
+        .iter()
+        .map(|&(k, _, l, _)| (k.to_owned(), Value::from(l)))
+        .collect();
+    let rules_report = load_solo_rules_report_arc_cached(cfg, cache).await;
+    let overlay = load_solo_audience_overlay_cached(cfg, cache).await;
+    let convergence = load_convergence_by_archetype(&found, &overlay.wave_best_bgg, cache).await;
+
+    let chosen = requested
+        .and_then(|req| found.iter().find(|(k, _, _, _)| *k == req))
+        .or_else(|| found.first());
+    let (ds_key, filename, db_snap) = match chosen {
+        Some(&(k, f, _, ref p)) => (k, f, Some(load_solo_dataset_db_snap(p, cache).await?)),
+        None => (requested.unwrap_or("phase2"), "solo-phase2.sqlite", None),
+    };
+    let configs = db_snap.as_ref().map_or(&[][..], |s| s.configs.as_slice());
+    let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
+    let wire = SoloDatasetWire {
+        ready: !configs.is_empty(),
+        dataset: ds_key,
+        available_datasets: &available,
+        dataset_labels: labels,
+        source_file: filename,
+        updated_at: db_snap.as_ref().and_then(|s| s.updated_at.as_deref()),
+        run: db_snap.as_ref().and_then(|s| s.run.as_ref()),
+        configs,
+        ablations,
+        audience_study_label: overlay.study_label.as_deref(),
+        audience_by_archetype: &overlay.by_archetype,
+        audience_by_variant: &overlay.by_variant,
+        audience_calibration: &overlay.calibration,
+        convergence_by_archetype: convergence,
+        rules_report: rules_report.as_deref(),
+    };
+    Ok(Bytes::from(serde_json::to_vec(&wire)?))
+}
+
+/// `GET /api/solo?dataset=<key>` backed by `PoolCache`, `StatFileCache`, and per-wave caching.
+pub async fn load_solo_dataset_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    requested: Option<&str>,
+) -> LabdResult<Value> {
+    let bytes = load_solo_dataset_bytes_cached(cfg, cache, requested).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// `GET /api/solo?dataset=<key>` (standalone uncached helper for unit tests).
+pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> LabdResult<Value> {
+    load_solo_dataset_cached(cfg, &LabdCache::new(), requested).await
 }

@@ -125,6 +125,18 @@ impl SweepSqliteWriter {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_configs_batch_seq ON configs(batch_seq)")
             .execute(&pool)
             .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_configs_pareto
+             ON configs(joint_pareto_std) WHERE joint_pareto_std = 1",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_configs_non_measured_joint5
+             ON configs(joint_score_5p DESC) WHERE source != 'measured'",
+        )
+        .execute(&pool)
+        .await?;
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS surrogate_models (
