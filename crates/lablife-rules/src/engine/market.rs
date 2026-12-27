@@ -1,5 +1,7 @@
 use super::powers::finish_after_power;
-use super::scoring::{draw_card_for_active_or_exhaust, finish_or_trim_hand, reshuffle_discard_if_needed};
+use super::turn_flow::{
+    draw_card_for_active_or_exhaust, finish_or_trim_hand, reshuffle_discard_if_needed,
+};
 use crate::types::{
     CardId, CreativityMode, DeckExhaustionMode, EngineError, ExhaustionResume, GameAction,
     GamePhase, GameState, MarketMode, RulesetConfig,

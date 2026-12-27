@@ -305,6 +305,23 @@ pub struct PendingPowerContext {
     pub greed_depth: u8,
 }
 
+impl PendingPowerContext {
+    /// Builds the child power context produced by chaining from `self` into `(source_key, power)`.
+    #[must_use]
+    pub fn chain_child(&self, source_key: PowerSourceKey, power: Power) -> Self {
+        let mut chain_sources = Vec::with_capacity(self.chain_sources.len() + 1);
+        chain_sources.extend_from_slice(&self.chain_sources);
+        chain_sources.push(source_key);
+        Self {
+            power,
+            source_key,
+            chain_sources,
+            chain_powers_mask: self.chain_powers_mask | power.bit(),
+            greed_depth: self.greed_depth,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExhaustionResume {
     EndTurn,

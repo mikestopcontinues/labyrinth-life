@@ -25,16 +25,7 @@ pub fn legal_faith_choices(
             {
                 continue;
             }
-            let mut child_sources = pending.chain_sources.clone();
-            child_sources.push(src);
-            let child = PendingPowerContext {
-                power: p,
-                source_key: src,
-                chain_sources: child_sources,
-                chain_powers_mask: pending.chain_powers_mask | p.bit(),
-                greed_depth: pending.greed_depth,
-            };
-            if power_is_live(state, &child) {
+            if power_is_live(state, &pending.chain_child(src, p)) {
                 seen_mask |= p.bit();
                 out.push((src, p, false));
             }
@@ -63,16 +54,7 @@ pub fn legal_faith_choices(
             {
                 continue;
             }
-            let mut child_sources = pending.chain_sources.clone();
-            child_sources.push(src);
-            let child = PendingPowerContext {
-                power: p,
-                source_key: src,
-                chain_sources: child_sources,
-                chain_powers_mask: pending.chain_powers_mask | p.bit(),
-                greed_depth: pending.greed_depth,
-            };
-            if power_is_live(state, &child) {
+            if power_is_live(state, &pending.chain_child(src, p)) {
                 seen_mask |= p.bit();
                 out.push((src, p, true));
             }

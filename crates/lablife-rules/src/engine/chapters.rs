@@ -1,5 +1,4 @@
-use super::scoring;
-use super::shares_power_with_goal;
+use super::{scoring, shares_power_with_goal, turn_flow};
 use super::twin::{effective_chapter_target_points, effective_team_score};
 use crate::types::{
     ActiveMoveContext, AfterMove, CardId, ChaptersMode, DeckExhaustionMode, GamePhase, GameState,
@@ -173,6 +172,6 @@ pub(super) fn resolve_chapter_pivot_choice(
     record_chapter_pivot_match_telemetry(state, m_idx, old_matches);
 
     if !try_start_next_chapter_pivot(state) {
-        scoring::finish_advance_turn(state);
+        turn_flow::finish_advance_turn(state);
     }
 }

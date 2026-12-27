@@ -1,19 +1,19 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
+mod graph_bridge;
 pub mod replay;
 pub mod session;
 pub mod wire;
 pub mod wire_validate;
 
+pub use graph_bridge::*;
 pub use replay::{wasm_wire_replay_to_canonical_json, wire_replay_to_canonical_json};
 pub use session::{create_session_from_request_json, WasmGameSession};
 
 use crate::wire::{
-    coord_key, core_state_to_wire, parse_coord_key, validate_board_cards, validate_card_id,
-    wire_board_to_core, wire_cards_to_slice, wire_state_to_core, WireCardDef, WireDeckConfig,
-    WireExplorerState, WireGameAction, WireGameEvent, WireGameState, WirePlacedCard,
-    WirePlayerConfig, WireRulesetConfig, WireTilePos,
+    core_state_to_wire, wire_cards_to_slice, wire_state_to_core, WireCardDef, WireDeckConfig,
+    WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
 };
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
@@ -21,19 +21,14 @@ use lablife_ai::mcts::{run_mcts, AlphaZeroTier};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
     compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
-    hash_seed, DeckCard, DeckGenerationConfig, DeckSpec, Portal,
+    hash_seed, DeckCard, DeckGenerationConfig, DeckSpec,
 };
 use lablife_rules::engine::{
     apply_action, create_game, get_legal_actions, validate_invariants,
 };
-use lablife_rules::graph::{
-    get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
-    is_board_connectivity_valid, step_explorer, StepOutcome,
-};
 use lablife_rules::synthesize_turn_events;
 use lablife_rules::types::{
-    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GamePhase,
-    GameState, Power,
+    default_canonical_deck, CardDef, EngineError, GameAction, GamePhase, GameState, Power,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -175,16 +170,7 @@ fn synthesize_events(
         &role_names,
         &mut next_seq,
     );
-    events.extend(delta.into_iter().map(|ev| WireGameEvent {
-        seq: ev.seq,
-        turn: ev.turn,
-        player_id: ev.player_id,
-        kind: ev.kind,
-        summary: ev.summary,
-        power: ev.power,
-        fizzled: ev.fizzled,
-        points_delta: ev.points_delta,
-    }));
+    events.extend(delta);
     events
 }
 
@@ -239,8 +225,10 @@ fn wire_cards_to_deck_cards(wire_cards: Vec<WireCardDef>) -> Vec<DeckCard> {
         .collect()
 }
 
-#[wasm_bindgen]
-pub fn wasm_compute_power_value_delta(cards_json: &str, config_json: &str) -> Result<f64, JsValue> {
+fn parse_deck_cards_and_config(
+    cards_json: &str,
+    config_json: &str,
+) -> Result<(Vec<DeckCard>, DeckGenerationConfig), JsValue> {
     let wire_cards: Vec<WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let cfg = if config_json.is_empty() {
@@ -250,22 +238,21 @@ pub fn wasm_compute_power_value_delta(cards_json: &str, config_json: &str) -> Re
             serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         DeckGenerationConfig::from(&cfg_wire)
     };
-    let deck_cards = wire_cards_to_deck_cards(wire_cards);
+    Ok((wire_cards_to_deck_cards(wire_cards), cfg))
+}
+
+#[wasm_bindgen]
+pub fn wasm_compute_power_value_delta(cards_json: &str, config_json: &str) -> Result<f64, JsValue> {
+    let (deck_cards, cfg) = parse_deck_cards_and_config(cards_json, config_json)?;
     Ok(compute_power_value_delta(&deck_cards, &cfg))
 }
 
 #[wasm_bindgen]
-pub fn wasm_compute_power_value_totals(cards_json: &str, config_json: &str) -> Result<String, JsValue> {
-    let wire_cards: Vec<WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let cfg = if config_json.is_empty() {
-        DeckGenerationConfig::default()
-    } else {
-        let cfg_wire: WireDeckConfig =
-            serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        DeckGenerationConfig::from(&cfg_wire)
-    };
-    let deck_cards = wire_cards_to_deck_cards(wire_cards);
+pub fn wasm_compute_power_value_totals(
+    cards_json: &str,
+    config_json: &str,
+) -> Result<String, JsValue> {
+    let (deck_cards, cfg) = parse_deck_cards_and_config(cards_json, config_json)?;
     let totals = compute_power_value_totals(&deck_cards, &cfg);
     serde_json::to_string(&totals).map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -347,12 +334,27 @@ pub fn wasm_get_legal_actions(state_json: &str, limit: u32) -> Result<String, Js
     let ws: WireGameState =
         serde_json::from_str(state_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
-    let lim = if limit == 0 { usize::MAX } else { limit as usize };
+    let lim = if limit == 0 {
+        usize::MAX
+    } else {
+        limit as usize
+    };
     let acts: Vec<WireGameAction> = get_legal_actions(&core, lim)
         .into_iter()
         .map(WireGameAction::from_core)
         .collect();
     serde_json::to_string(&acts).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+fn invalid_action_err_json(message: String) -> Result<String, JsValue> {
+    serde_json::to_string(&WireResult::<()>::Err {
+        ok: false,
+        error: WireEngineError {
+            code: "INVALID_ACTION",
+            message,
+        },
+    })
+    .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
 #[wasm_bindgen]
@@ -361,30 +363,12 @@ pub fn wasm_apply_action(state_json: &str, action_json: &str) -> Result<String, 
         serde_json::from_str(state_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let wa: WireGameAction = match serde_json::from_str(action_json) {
         Ok(a) => a,
-        Err(e) => {
-            return serde_json::to_string(&WireResult::<()>::Err {
-                ok: false,
-                error: WireEngineError {
-                    code: "INVALID_ACTION",
-                    message: e.to_string(),
-                },
-            })
-            .map_err(|err| JsValue::from_str(&err.to_string()));
-        }
+        Err(e) => return invalid_action_err_json(e.to_string()),
     };
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let core_action = match wa.to_core() {
         Ok(a) => a,
-        Err(e) => {
-            return serde_json::to_string(&WireResult::<()>::Err {
-                ok: false,
-                error: WireEngineError {
-                    code: "INVALID_ACTION",
-                    message: e,
-                },
-            })
-            .map_err(|err| JsValue::from_str(&err.to_string()));
-        }
+        Err(e) => return invalid_action_err_json(e),
     };
 
     match apply_action(&core, core_action) {
@@ -424,222 +408,6 @@ pub fn wasm_validate_invariants(state_json: &str) -> Result<String, JsValue> {
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let v = validate_invariants(&core);
     serde_json::to_string(&v).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-enum WireStepOutcome {
-    #[serde(rename_all = "camelCase")]
-    Move {
-        next: WireExplorerState,
-        entered_card_key: Option<String>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Choice {
-        options: Vec<WireStepOption>,
-    },
-    DeadEnd,
-    Void,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WireStepOption {
-    branch: Portal,
-    next: WireExplorerState,
-    entered_card_key: Option<String>,
-}
-
-fn parse_playmat_spec(
-    playmat_radius: i32,
-    playmat_rim_mode: Option<&str>,
-) -> Result<Option<lablife_rules::types::PlaymatSpec>, JsValue> {
-    if playmat_radius < 0 {
-        return Ok(None);
-    }
-    let rim_mode = match playmat_rim_mode {
-        None | Some("" | "full18-loops") => lablife_rules::types::PlaymatRimMode::Full18Loops,
-        Some("half9-loops") => lablife_rules::types::PlaymatRimMode::Half9Loops,
-        Some("six-loops") => lablife_rules::types::PlaymatRimMode::SixLoops,
-        Some(other) => {
-            return Err(JsValue::from_str(&format!(
-                "unknown playmatRimMode: {other}"
-            )));
-        }
-    };
-    Ok(Some(lablife_rules::types::PlaymatSpec {
-        radius: playmat_radius as i16,
-        rim_mode,
-    }))
-}
-
-#[wasm_bindgen]
-#[allow(clippy::needless_pass_by_value)]
-pub fn wasm_step_explorer(
-    board_json: &str,
-    cards_json: &str,
-    explorer_json: &str,
-    playmat_radius: i32,
-    playmat_rim_mode: Option<String>,
-) -> Result<String, JsValue> {
-    let wb: BTreeMap<String, WirePlacedCard> =
-        serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let we: WireExplorerState =
-        serde_json::from_str(explorer_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-
-    let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
-    let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
-
-    let out = match step_explorer(&board, &cards, ex, pm) {
-        StepOutcome::Move {
-            next,
-            entered_coord,
-        } => WireStepOutcome::Move {
-            next: WireExplorerState::from_core(next),
-            entered_card_key: entered_coord.map(coord_key),
-        },
-        StepOutcome::Choice { options } => WireStepOutcome::Choice {
-            options: options
-                .into_iter()
-                .map(|o| WireStepOption {
-                    branch: o.branch,
-                    next: WireExplorerState::from_core(o.next),
-                    entered_card_key: o.entered_coord.map(coord_key),
-                })
-                .collect(),
-        },
-        StepOutcome::DeadEnd => WireStepOutcome::DeadEnd,
-        StepOutcome::Void => WireStepOutcome::Void,
-    };
-    serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WireStealthDest {
-    dest: WireTilePos,
-    entered_card_keys: Vec<String>,
-}
-
-#[wasm_bindgen]
-pub fn wasm_get_stealth_shortcuts(
-    board_json: &str,
-    cards_json: &str,
-    pos_json: &str,
-    allow_revisit_card: bool,
-) -> Result<String, JsValue> {
-    let wb: BTreeMap<String, WirePlacedCard> =
-        serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wp: WireTilePos =
-        serde_json::from_str(pos_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-
-    let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
-    let pos = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
-
-    let res: Vec<WireStealthDest> = get_stealth_shortcuts(&board, &cards, pos, allow_revisit_card)
-        .into_iter()
-        .map(|s| WireStealthDest {
-            dest: WireTilePos::from_core(s.dest),
-            entered_card_keys: s.entered_coords.into_iter().map(coord_key).collect(),
-        })
-        .collect();
-    serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_get_all_board_tiles(board_json: &str, cards_json: &str) -> Result<String, JsValue> {
-    let wb: BTreeMap<String, WirePlacedCard> =
-        serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
-    let tiles: Vec<WireTilePos> = get_all_board_tiles(&board, &cards)
-        .into_iter()
-        .map(WireTilePos::from_core)
-        .collect();
-    serde_json::to_string(&tiles).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_get_card_tiles(placed_json: &str, cards_json: &str) -> Result<String, JsValue> {
-    let wp: WirePlacedCard =
-        serde_json::from_str(placed_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    let placed = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
-    validate_card_id(placed.card_id, cards.len(), "placed.cardId")
-        .map_err(|e| JsValue::from_str(&e))?;
-    let tiles: Vec<WireTilePos> = get_card_tiles(&placed, &cards)
-        .into_iter()
-        .map(WireTilePos::from_core)
-        .collect();
-    serde_json::to_string(&tiles).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[wasm_bindgen]
-#[allow(clippy::needless_pass_by_value)]
-pub fn wasm_get_path_connected_neighbors(
-    board_json: &str,
-    cards_json: &str,
-    key: &str,
-    playmat_radius: i32,
-    playmat_rim_mode: Option<String>,
-) -> Result<String, JsValue> {
-    let wb: BTreeMap<String, WirePlacedCard> =
-        serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
-    let coord = parse_coord_key(key).map_err(|e| JsValue::from_str(&e))?;
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
-    let out: Vec<String> = get_path_connected_neighbors(&board, &cards, coord, pm)
-        .into_iter()
-        .map(coord_key)
-        .collect();
-    serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-#[wasm_bindgen]
-#[allow(clippy::needless_pass_by_value)]
-pub fn wasm_is_board_connectivity_valid(
-    board_json: &str,
-    cards_json: &str,
-    touched_json: &str,
-    mode_json: &str,
-    playmat_radius: i32,
-    playmat_rim_mode: Option<String>,
-) -> Result<bool, JsValue> {
-    let wb: BTreeMap<String, WirePlacedCard> =
-        serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let wc: BTreeMap<String, WireCardDef> =
-        serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let touched_keys: Vec<String> =
-        serde_json::from_str(touched_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let mode: ConnectivityMode =
-        serde_json::from_str(mode_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
-    let mut touched = Vec::with_capacity(touched_keys.len());
-    for k in touched_keys {
-        touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
-    }
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
-    Ok(is_board_connectivity_valid(&board, &cards, &touched, mode, pm))
 }
 
 #[wasm_bindgen]
@@ -737,7 +505,9 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.max_steps_per_game,
         req.check_invariants,
         |state, actor, rng| {
-            let d = diffs[lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()].as_str();
+            let d = diffs
+                [lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()]
+            .as_str();
             let override_sims = req.alphazero_sims.map_or(0, |_| sims as u32);
             choose_action_for_state(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
         },
