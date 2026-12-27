@@ -715,7 +715,7 @@ struct CanonicalCellKey(String);
 
 impl CanonicalCellKey {
     fn from_cell(cell: &BayesCellState) -> Self {
-        Self(crate::bayes_surrogate::semantic_cell_key(
+        Self(lablife_lab::surrogate::semantic_cell_key(
             &cell.axes,
             cell.acc.players,
             cell.acc.target,
@@ -1943,9 +1943,9 @@ mod tests {
 
     #[test]
     fn sweep_config_validation_and_neyman_sym_games_denominator() {
-        use crate::bayes_surrogate::{
+        use lablife_lab::surrogate::{
             CartesianSpace, SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig,
-            cell_to_metrics,
+            TargetRangeConfig, cell_to_metrics,
         };
 
         let base_cfg = SweepConfig {
@@ -1971,7 +1971,7 @@ mod tests {
                 goal_swap: Vec::new(),
             },
             target_ladders: Vec::new(),
-            target_range: crate::bayes_surrogate::TargetRangeConfig::default(),
+            target_range: TargetRangeConfig::default(),
             constraints: SweepConstraints {
                 require_coherent: true,
             },

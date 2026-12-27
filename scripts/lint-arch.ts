@@ -47,13 +47,9 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-train/src/metal_eval.rs': 3249,
   'crates/lablife-train/src/selfplay.rs': 1398,
   'crates/lablife-train/src/trainer.rs': 910,
-  'crates/lablife-train/src/v7_lab.rs': 2541,
+  'crates/lablife-train/src/v7_lab.rs': 2508,
   'crates/lablife-wasm/src/lib.rs': 807,
   'crates/lablife-wasm/src/wire.rs': 1510,
-  'packages/audience/src/catalog.ts': 1062,
-  'packages/audience/src/features.ts': 1127,
-  'packages/audience/src/model.ts': 742,
-  'packages/audience/src/train.ts': 2494,
   'packages/engine/src/rulesetCatalog.ts': 1146,
 };
 
@@ -67,6 +63,7 @@ const PURE_WASM_CRATES = new Set([
   'lablife-ai',
   'lablife-solo-ai',
   'lablife-wasm',
+  'lablife-worker',
 ]);
 
 const FORBIDDEN_IN_PURE_CRATES = new Set([
@@ -88,6 +85,8 @@ const ZERO_BURN_PIPELINE_CRATES = new Set([
   'lablife-lab',
   'lablife-jury',
   'lablife-print',
+  'lablife-labd',
+  'lablife-worker',
 ]);
 
 const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
@@ -113,6 +112,8 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-lab': new Set(['lablife-core', 'lablife-audience']),
   'lablife-jury': new Set(['lablife-core', 'lablife-audience']),
   'lablife-print': new Set(['lablife-core']),
+  'lablife-labd': new Set(['lablife-core', 'lablife-audience', 'lablife-lab', 'lablife-jury']),
+  'lablife-worker': new Set(['lablife-core']),
 };
 
 const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [

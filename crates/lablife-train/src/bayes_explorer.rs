@@ -6,14 +6,16 @@
 //! - Fits Rayon-parallelized CSR sparse weighted ridge surrogates (22 AI metrics x 5 player counts + 23 audience metrics)
 //! - Publishes atomic `sqlx` SQLite WAL snapshots to `v9-sweep.sqlite` alongside `loops.json` & `sweep-status.json`.
 
-use crate::audience::{
-    AudienceInput, AvatarCohortDeck, PlayerCountTelemetrySlice, RankedAudienceResult,
-    evaluate_single_permutation, rank_permutations_on_audience_pareto_frontier,
+use lablife_audience::{
+    AudienceInput, AvatarCohortDeck, BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput,
+    CqrTelemetryInput, CqrUncertaintyOptions, PlayerCountTelemetrySlice, RankedAudienceResult,
+    evaluate_cqr_ruleset, evaluate_single_permutation, load_cqr_model_v3,
+    rank_permutations_on_audience_pareto_frontier,
 };
-use crate::bayes_sqlite::{
+use lablife_lab::store::{
     SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow, SweepSqliteWriter,
 };
-use crate::bayes_surrogate::{
+use lablife_lab::surrogate::{
     AiCellScore, BoardId, CANON_TARGET_BY_P, CARRY_OVER_PER_BOARD, CartesianSpace,
     CrnControlVariateStats, EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig,
     HierarchicalRidgeResult, MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
@@ -23,20 +25,17 @@ use crate::bayes_surrogate::{
     bivariate_margin_cokriging, build_pooled_design_matrix, cell_to_metrics, cholesky_5x5,
     cokriging_update_5p, compute_hypervolume, condition_target_curve_1d,
     effective_deck_exhaustion, effective_fresh_hex, effective_goal_swap, effective_know_how,
-    effective_move_steps, effective_power_use, eval_feature_sparse_avg,
+    effective_move_steps, effective_power_use, empirical_bayes_block_se, eval_feature_sparse_avg,
     eval_feature_sparse_for_cell, eval_feature_sparse_from_base, fit_crn_control_variates,
-    fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
-    pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact,
-    quad_form_sparse, quantile, resolve_auto_targets, sampling_se_for_metric, score_cell_ai,
-    semantic_cell_key, sherman_morrison_update, solve_monotonic_targets,
+    fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse, format_decoupled_label,
+    pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix, precompute_rule_base,
+    predict_ridge_sparse, predict_ridge_target_curve_exact, quad_form_sparse, quantile,
+    resolve_auto_targets, sampling_se_for_metric, score_cell_ai, semantic_cell_key,
+    sherman_morrison_update, solve_monotonic_targets,
 };
 use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
     load_persisted_cells_readonly,
-};
-use crate::cqr_v3::{
-    BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrTelemetryInput,
-    CqrUncertaintyOptions, evaluate_cqr_ruleset, load_cqr_model_v3,
 };
 use crate::trainer::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
@@ -478,7 +477,7 @@ fn evaluate_config_target_opt<'a>(
                                     eval_feature_sparse_from_base(ctx.fp, &rule_base, p, t);
                                 let (mu_m, var_m) =
                                     predict_ridge_sparse(&aux_res.per_p_fits[pi], &row_ti);
-                                let se_m = crate::bayes_surrogate::empirical_bayes_block_se(
+                                let se_m = empirical_bayes_block_se(
                                     m_se_opt, blocks, 0.28, 0.01,
                                 );
                                 let rho_obs = if let Some(r_emp) = emp_corr
@@ -1016,7 +1015,7 @@ fn fit_surrogate_stage(
                 } else {
                     h.uncertainty.cp_block_count
                 };
-                let se = crate::bayes_surrogate::empirical_bayes_block_se(
+                let se = empirical_bayes_block_se(
                     m_se_opt,
                     blocks.max(1),
                     0.28,
@@ -1063,7 +1062,7 @@ fn fit_surrogate_stage(
                     && mv.is_finite()
                     && g_se.is_finite()
                 {
-                    let m_se = crate::bayes_surrogate::empirical_bayes_block_se(
+                    let m_se = empirical_bayes_block_se(
                         m_se_opt,
                         blocks.max(1),
                         0.28,
@@ -2192,7 +2191,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             .collect();
 
         // Fit players=0 Audience ridge surrogates on entire Active Evaluation Pool (Rayon-parallel!)
-        let aud_sparse_refs: Vec<&crate::bayes_surrogate::SparseRow> =
+        let aud_sparse_refs: Vec<&SparseRow> =
             pool.iter().map(|c| &c.sparse).collect();
         let aud_csr = pack_csr_matrix(&aud_sparse_refs, fp.dim);
         let aud_ses = vec![0.015f64; pool.len()];
@@ -4678,7 +4677,7 @@ mod tests {
 
     #[test]
     fn build_batch_from_plan_respects_block_alignment_non_overlap_and_scout_gate() {
-        use crate::bayes_surrogate::{
+        use lablife_lab::surrogate::{
             SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TargetRangeConfig,
         };
         use crate::bayes_worker::CellUncertaintySummary;
@@ -4971,7 +4970,7 @@ mod tests {
 
     #[test]
     fn lazy_target_opt_matches_materialized_curves_bit_for_bit() {
-        use crate::bayes_surrogate::{
+        use lablife_lab::surrogate::{
             SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TargetRangeConfig,
         };
         let sweep_cfg = SweepConfig {

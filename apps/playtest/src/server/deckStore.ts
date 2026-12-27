@@ -260,10 +260,12 @@ export const createSqlitePlaytestDeckRepository = (
       if (!row || typeof row.id !== 'string' || typeof row.replay_json !== 'string') {
         return null;
       }
+      const parsed: unknown = JSON.parse(row.replay_json);
+      const replay = v.parse(v.record(v.string(), v.unknown()), parsed);
       return {
         id: row.id,
         createdAt: typeof row.created_at === 'string' ? row.created_at : '',
-        replay: JSON.parse(row.replay_json) as Record<string, unknown>,
+        replay,
       };
     },
   };

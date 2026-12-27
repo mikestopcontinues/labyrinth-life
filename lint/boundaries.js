@@ -5,15 +5,15 @@ const noClientServerImport = defineRule({
     type: 'problem',
     messages: {
       forbidden:
-        'Client/shared module cannot import server module "{{source}}"; cross the boundary via "~/lib/server/rpc".',
+        'Client/shared module cannot import server or Node-only module "{{source}}"; call the Rust HTTP API instead.',
     },
   },
   create(context) {
     const filename = (context.filename ?? '').replaceAll('\\', '/');
     const isLllabClient =
       filename.includes('/apps/lllab/src/') &&
-      !filename.includes('/apps/lllab/src/lib/server/') &&
-      !filename.endsWith('/apps/lllab/src/middleware.ts');
+      !filename.endsWith('.test.ts') &&
+      !filename.endsWith('.test.tsx');
     const isPlaytestClient =
       filename.includes('/apps/playtest/src/') && !filename.includes('/apps/playtest/src/server/');
 
@@ -23,12 +23,13 @@ const noClientServerImport = defineRule({
       if (!node || typeof node.value !== 'string') return;
       const source = node.value;
       if (isLllabClient) {
-        const isServerEnv = source === 'virtual:solid-env/server';
-        const isServerLib =
-          (source.startsWith('~/lib/server/') || source.includes('/lib/server/')) &&
-          source !== '~/lib/server/rpc' &&
-          !source.endsWith('/lib/server/rpc');
-        if (isServerEnv || isServerLib) {
+        const isForbidden =
+          source === 'virtual:solid-env/server' ||
+          source === 'server-only' ||
+          source.startsWith('node:') ||
+          source.startsWith('~/lib/server/') ||
+          source.includes('/lib/server/');
+        if (isForbidden) {
           context.report({ node, messageId: 'forbidden', data: { source } });
         }
       } else if (isPlaytestClient) {

@@ -38,22 +38,6 @@ describe('custom Oxlint architecture & boundary plugins', () => {
     expect(runRule(rule, '/repo/packages/contract/src/axes.ts', [])).toEqual([]);
   });
 
-  test('labyrinth/pure-audience-boundary allows valibot & relative imports, rejects I/O', () => {
-    const rule = labyrinthPlugin.rules['pure-audience-boundary'] as unknown as RuleObject;
-    const ok = runRule(rule, '/repo/packages/audience/src/model.ts', [
-      ['ImportDeclaration', { source: { value: 'valibot' } }],
-      ['ImportDeclaration', { source: { value: './features' } }],
-    ]);
-    expect(ok).toEqual([]);
-
-    const bad = runRule(rule, '/repo/packages/audience/src/model.ts', [
-      ['ImportDeclaration', { source: { value: 'node:fs' } }],
-      ['ImportDeclaration', { source: { value: '../../data/foo.json' } }],
-    ]);
-    expect(bad).toHaveLength(2);
-    expect(bad[0]?.messageId).toBe('forbidden');
-  });
-
   test('labyrinth/enforce-workspace-dag enforces acyclic app/package boundaries', () => {
     const rule = labyrinthPlugin.rules['enforce-workspace-dag'] as unknown as RuleObject;
 
@@ -95,7 +79,7 @@ describe('custom Oxlint architecture & boundary plugins', () => {
     const worktreePath = ['..', 'labyrinth-life-solo', 'data'].join('/');
 
     expect(
-      runRule(rule, '/repo/apps/lllab/src/lib/server/data.ts', [
+      runRule(rule, '/repo/apps/lllab/src/lib/client/api.ts', [
         ['Literal', { value: usersPath }],
         ['TemplateElement', { value: { raw: brainPath } }],
         ['Literal', { value: worktreePath }],
@@ -104,21 +88,23 @@ describe('custom Oxlint architecture & boundary plugins', () => {
     ).toHaveLength(3);
   });
 
-  test('lllab/no-client-server-import blocks direct server imports in client modules', () => {
+  test('lllab/no-client-server-import enforces pure SPA boundary in LLLab and Playtest', () => {
     const rule = boundariesPlugin.rules['no-client-server-import'] as unknown as RuleObject;
 
     expect(
       runRule(rule, '/repo/apps/lllab/src/pages/RulesPage.tsx', [
         ['ImportDeclaration', { source: { value: '~/lib/server/data' } }],
         ['ImportDeclaration', { source: { value: 'virtual:solid-env/server' } }],
-        ['ImportDeclaration', { source: { value: '~/lib/server/rpc' } }],
+        ['ImportDeclaration', { source: { value: 'node:fs' } }],
+        ['ImportDeclaration', { source: { value: '~/lib/client/api' } }],
       ]),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
 
     expect(
-      runRule(rule, '/repo/apps/lllab/src/lib/server/data.ts', [
-        ['ImportDeclaration', { source: { value: 'virtual:solid-env/server' } }],
+      runRule(rule, '/repo/apps/playtest/src/pages/PlayPage.tsx', [
+        ['ImportDeclaration', { source: { value: '../server/deckStore' } }],
+        ['ImportDeclaration', { source: { value: '../search' } }],
       ]),
-    ).toEqual([]);
+    ).toHaveLength(1);
   });
 });

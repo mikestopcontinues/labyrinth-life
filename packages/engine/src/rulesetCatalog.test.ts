@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { createDeckGenerator, type DeckStore, type GeneratedDeck } from './deck';
+import { err, ok } from './result';
+import { INFINITE_PLAYMAT_RADIUS } from './hex';
 import {
   CANONICAL_ONLINE_RULESET,
   CANONICAL_RULESET,
   createRuleset,
+  getDefaultTargetPoints,
+  getEffectiveBoardRadius,
+  getEffectivePlaymatRadius,
+  getEffectivePlaymatRimMode,
   rulesetSchema,
 } from './ruleset';
+import { createDefaultPlayers, runSimulation, runSingleGame } from './simulate';
 import {
   ALL_TUNABLE_RULESET_KEYS,
   decodeRulesetOverridesParam,
@@ -142,5 +150,59 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     const empty = decodeRulesetOverridesParam('   ', CANONICAL_ONLINE_RULESET);
     expect(empty.ruleset).toBe(CANONICAL_ONLINE_RULESET);
     expect(empty.invalidTokens).toEqual([]);
+  });
+
+  it('covers ruleset radius/rim helpers, Result constructors, cached DeckGenerator, and simulation', () => {
+    expect(ok(42)).toEqual({ ok: true, value: 42 });
+    expect(err('boom')).toEqual({ ok: false, error: 'boom' });
+
+    const open = createRuleset({ infinitePlaymat: false, boardRadiusLimit: null });
+    expect(getEffectiveBoardRadius(open)).toBeNull();
+    expect(getEffectivePlaymatRadius(open)).toBeNull();
+    expect(getEffectivePlaymatRimMode(open)).toBe('full18-loops');
+    expect(getDefaultTargetPoints(7, open)).toBe(7);
+
+    const pm = createRuleset({ infinitePlaymat: true, playmatRimMode: 'half9-loops' });
+    expect(getEffectiveBoardRadius(pm)).toBe(INFINITE_PLAYMAT_RADIUS);
+    expect(getEffectivePlaymatRadius(pm)).toBe(INFINITE_PLAYMAT_RADIUS);
+    expect(getEffectivePlaymatRimMode(pm)).toBe('half9-loops');
+
+    const stored = new Map<string, GeneratedDeck>();
+    const store: DeckStore = {
+      findBySeed: (seed, _cfg, hash) => stored.get(`${seed}:${hash}`) ?? null,
+      save: (deck) => {
+        stored.set(`${deck.seed}:${deck.specHash}`, deck);
+      },
+    };
+    const gen = createDeckGenerator(store);
+    const first = gen.getOrCreateDeck('cache-unit-seed');
+    expect(first.source).toBe('generated');
+    const second = gen.getOrCreateDeck('cache-unit-seed');
+    expect(second.source).toBe('store');
+    expect(second.specHash).toBe(first.specHash);
+
+    const single = runSingleGame(
+      'sim-single-unit',
+      createDefaultPlayers(2, ['easy', 'easy']),
+      CANONICAL_ONLINE_RULESET,
+      6,
+      400,
+      true,
+      undefined,
+      gen,
+    );
+    expect(single.invariantErrors).toEqual([]);
+    expect(single.steps).toBeGreaterThan(0);
+
+    const batch = runSimulation({
+      games: 1,
+      playerCount: 2,
+      difficulties: ['easy', 'easy'],
+      ruleset: CANONICAL_ONLINE_RULESET,
+      targetPoints: 6,
+      seedPrefix: 'unit-sim-batch',
+      deckGenerator: gen,
+    });
+    expect(batch.gamesRequested).toBe(1);
   });
 });

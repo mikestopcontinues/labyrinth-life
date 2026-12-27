@@ -1,3 +1,4 @@
+import type { RoleCalibrationStudiesProps } from '~/lib/components/RoleCalibrationStudies';
 import type { AblationsPayload } from '~/lib/domain/ablations';
 import type {
   CalibrationPoolDocument,
@@ -18,7 +19,7 @@ import type {
   DynamicPageSpec,
   JointConfigDetail,
   JointRecord,
-  LoopEntry,
+  LoopsFile,
   ManifestDataset,
   ManifestPage,
   PriorityRequest,
@@ -28,13 +29,14 @@ import type { SweepConfig, SweepStatus } from '~/lib/domain/sweep';
 import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set('Accept', 'application/json');
+  if (init?.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   const res = await fetch(url, {
     ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
+    headers,
   });
   if (!res.ok) {
     let msg = `API ${res.status}: ${url}`;
@@ -53,7 +55,9 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(msg);
   }
-  return (await res.json()) as T;
+  const data: unknown = await res.json();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- trusted local lablife-labd HTTP boundary
+  return data as T;
 }
 
 export interface ResolvedManifest {
@@ -134,7 +138,7 @@ export interface EnqueuePriorityInput {
 }
 
 export interface LoopsPayload {
-  readonly loops: readonly LoopEntry[] | null;
+  readonly loops: LoopsFile | null;
   readonly loopsMtime: string | null;
   readonly datasets: readonly (ManifestDataset & {
     readonly size: number | null;
@@ -197,12 +201,7 @@ export interface RoleStudioPayload {
   readonly writersRoomMtime: string | null;
   readonly setGradient: Record<string, unknown> | null;
   readonly workingBaselineAudit: Record<string, unknown> | null;
-  readonly roleStudies: {
-    readonly externalBacktest: Record<string, unknown> | null;
-    readonly longitudinalFatigue: Record<string, unknown> | null;
-    readonly cardRanking: Record<string, unknown> | null;
-    readonly categoryCalibration: Record<string, unknown> | null;
-  };
+  readonly roleStudies: RoleCalibrationStudiesProps['roleStudies'];
 }
 
 export interface IconStudioPayload {

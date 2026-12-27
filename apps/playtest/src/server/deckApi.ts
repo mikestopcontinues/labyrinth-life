@@ -72,7 +72,7 @@ export const createDeckApiApp = (
       rulesetSchemaVersion: data.rulesetSchemaVersion,
       playerCount: data.playerCount,
       actionCount: data.actions.length,
-      replay: data as unknown as Record<string, unknown>,
+      replay: { ...data },
     });
     return c.json(
       {

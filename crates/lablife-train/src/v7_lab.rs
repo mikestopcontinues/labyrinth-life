@@ -260,7 +260,7 @@ pub(crate) fn build_v7_lab_row(
         f64::from(r_sym.avg_dead_ends),
         f64::from(r_sym.avg_voids),
     ];
-    let ai_sc = crate::bayes_surrogate::score_cell_ai(&m_arr, players);
+    let ai_sc = lablife_lab::surrogate::score_cell_ai(&m_arr, players);
     let pillar_skill = ai_sc.sk as f32;
     let pillar_pacing = ai_sc.pc as f32;
     let pillar_arc = ai_sc.ar as f32;

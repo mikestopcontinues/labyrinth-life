@@ -32,8 +32,6 @@ export default defineConfig({
       'pnpm-lock.yaml',
       '.ncurc.json',
       'labyrinth-life.code-workspace',
-      'apps/lllab/solid-env.d.ts',
-      'packages/audience/scripts/**',
       'packages/contract/src/generated/**',
     ],
   },
@@ -119,7 +117,6 @@ export default defineConfig({
       },
       {
         files: [
-          'packages/audience/src/**/*.ts',
           'packages/contract/src/**/*.ts',
           'packages/engine/src/result.ts',
           'packages/engine/src/rulesetCatalog.ts',
@@ -134,12 +131,6 @@ export default defineConfig({
         },
       },
       {
-        files: ['packages/audience/src/**/*.ts'],
-        rules: {
-          'labyrinth/pure-audience-boundary': 'error',
-        },
-      },
-      {
         files: [
           '**/*.test.ts',
           '**/*.test.tsx',
@@ -148,11 +139,10 @@ export default defineConfig({
         ],
         rules: {
           'labyrinth/no-throw-in-pure': 'off',
-          'labyrinth/pure-audience-boundary': 'off',
         },
       },
       {
-        files: ['packages/audience/src/**/*.ts', 'packages/engine/src/**/*.ts'],
+        files: ['packages/engine/src/**/*.ts'],
         rules: {
           'labyrinth/no-import-time-side-effects': 'error',
         },
@@ -183,8 +173,6 @@ export default defineConfig({
       'target',
       'checkpoints',
       'lint/**',
-      'apps/lllab/solid-env.d.ts',
-      'packages/audience/scripts/**',
       'packages/contract/src/generated/**',
     ],
   },
@@ -206,7 +194,6 @@ export default defineConfig({
       exclude: [
         '**/*.{config,test,spec,mock}.*',
         'scripts/**',
-        'packages/audience/scripts/**',
         'packages/engine/src/cli.ts',
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',

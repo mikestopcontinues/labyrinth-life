@@ -2949,7 +2949,7 @@ mod tests {
     #[ignore = "Phase B empirical Tier-2 calibration on v10.laz across 24 diverse configs"]
     #[allow(clippy::items_after_statements)]
     fn calibrate_phase_b_tier2_multipliers() {
-        use crate::bayes_surrogate::{NUM_METRICS, score_cell_ai};
+        use lablife_lab::surrogate::{NUM_METRICS, score_cell_ai};
         use crate::bayes_worker::dup_deal_len_for_players;
         use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async_ex};
         use crate::v7_lab::{

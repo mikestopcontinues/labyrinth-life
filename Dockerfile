@@ -7,7 +7,6 @@ WORKDIR /build
 RUN npm install -g --no-audit --no-fund pnpm@11
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.json vite.config.ts ./
-COPY packages/audience/package.json packages/audience/
 COPY packages/contract/package.json packages/contract/
 COPY packages/engine/package.json packages/engine/
 COPY packages/ui/package.json packages/ui/

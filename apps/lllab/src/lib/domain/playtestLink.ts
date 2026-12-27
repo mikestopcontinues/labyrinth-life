@@ -11,6 +11,7 @@ function mapTurnOrder(val: ConfigAxes['turn_order']): string {
     case 'play-then-move':
       return 'play-then-move';
   }
+  return val satisfies never;
 }
 
 function mapHazardMove(val: ConfigAxes['hazard_move']): string {
@@ -22,6 +23,7 @@ function mapHazardMove(val: ConfigAxes['hazard_move']): string {
     case 'ricochet-walls-stop-void':
       return 'ricochet-walls-stop-void';
   }
+  return val satisfies never;
 }
 
 function mapSanctuaryMode(val: ConfigAxes['sanctuary_mode']): string {
@@ -39,6 +41,7 @@ function mapSanctuaryMode(val: ConfigAxes['sanctuary_mode']): string {
     case 'self-or-perim':
       return 'self-or-perimeter';
   }
+  return val satisfies never;
 }
 
 function mapCommand(val: ConfigAxes['command']): readonly [mode: string, steps: number] {
@@ -54,6 +57,7 @@ function mapCommand(val: ConfigAxes['command']): readonly [mode: string, steps: 
     case 'hijack3':
       return ['hijack', 3];
   }
+  return val satisfies never;
 }
 
 /**
@@ -65,8 +69,11 @@ export function buildPlaytestHref(
   activeTargets?: readonly [number, number, number, number, number] | null,
   origin?: string,
 ): string {
+  const envUrl: unknown = import.meta.env.VITE_PLAYTEST_URL;
   const base =
-    origin ?? (import.meta.env.VITE_PLAYTEST_URL as string | undefined) ?? DEFAULT_PLAYTEST_ORIGIN;
+    origin ??
+    (typeof envUrl === 'string' && envUrl.length > 0 ? envUrl : undefined) ??
+    DEFAULT_PLAYTEST_ORIGIN;
   const rules: string[] = [];
 
   if (axes.board === 'pm18') {

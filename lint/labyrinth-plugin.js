@@ -54,43 +54,6 @@ const noImportTimeSideEffects = defineRule({
   },
 });
 
-const pureAudienceBoundary = defineRule({
-  meta: {
-    type: 'problem',
-    docs: {
-      description: 'Enforce strict zero-I/O and acyclic DAG import boundary on @lablife/audience.',
-    },
-    messages: {
-      forbidden:
-        'Pure @lablife/audience module cannot import "{{source}}"; only relative package imports and "valibot" are permitted.',
-    },
-  },
-  create(context) {
-    const checkSource = (node) => {
-      if (!node || typeof node.value !== 'string') return;
-      const source = node.value;
-      const allowed =
-        source === 'valibot' ||
-        (source.startsWith('./') && !source.includes('..')) ||
-        (source.startsWith('../') && !source.includes('../../'));
-      if (!allowed) {
-        context.report({ node, messageId: 'forbidden', data: { source } });
-      }
-    };
-    return {
-      ImportDeclaration(node) {
-        checkSource(node.source);
-      },
-      ExportAllDeclaration(node) {
-        checkSource(node.source);
-      },
-      ExportNamedDeclaration(node) {
-        checkSource(node.source);
-      },
-    };
-  },
-});
-
 const enforceWorkspaceDag = defineRule({
   meta: {
     type: 'problem',
@@ -146,10 +109,7 @@ const enforceWorkspaceDag = defineRule({
         }
         if (
           pkgName === 'ui' &&
-          (source === '@lablife/engine' ||
-            source.startsWith('@lablife/engine/') ||
-            source === '@lablife/audience' ||
-            source.startsWith('@lablife/audience/'))
+          (source === '@lablife/engine' || source.startsWith('@lablife/engine/'))
         ) {
           context.report({ node, messageId: 'uiBoundary', data: { source } });
         }
@@ -211,7 +171,6 @@ export default definePlugin({
   rules: {
     'no-throw-in-pure': noThrowInPure,
     'no-import-time-side-effects': noImportTimeSideEffects,
-    'pure-audience-boundary': pureAudienceBoundary,
     'enforce-workspace-dag': enforceWorkspaceDag,
     'no-hardcoded-paths': noHardcodedPaths,
   },

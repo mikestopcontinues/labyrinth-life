@@ -200,7 +200,7 @@ const noUndefinedServerArg = defineRule({
       ImportDeclaration(node) {
         const src = node.source?.value;
         if (typeof src !== 'string') return;
-        if (src === '~/lib/server/rpc' || src.endsWith('/lib/server/rpc')) {
+        if (src === '~/lib/client/api' || src.endsWith('/lib/client/api')) {
           for (const spec of node.specifiers ?? []) {
             if (spec.type === 'ImportSpecifier' && spec.local?.name) {
               rpcImports.add(spec.local.name);

@@ -542,8 +542,8 @@ export function PlayPage() {
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        const body = (await res.json()) as { id?: string };
-        if (body.id) {
+        const body: unknown = await res.json();
+        if (body && typeof body === 'object' && 'id' in body && typeof body.id === 'string') {
           setSavedReplayId(body.id);
           return;
         }
