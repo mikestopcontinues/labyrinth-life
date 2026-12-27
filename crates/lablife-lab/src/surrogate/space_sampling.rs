@@ -1,10 +1,8 @@
 use super::keys::{
-    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
-    effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
-    effective_know_how, effective_last_lap_finale, effective_market_mode,
-    effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, full_key, is_zero_void_hazard,
-    parse_config_key_axes,
+    NormalizedAxes, effective_chapters_mode, effective_deck_exhaustion, effective_faith_mode,
+    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
+    effective_market_mode, effective_mid_stride_play, effective_side_hustle_mode,
+    effective_two_player_mode, full_key, is_zero_void_hazard, parse_config_key_axes,
 };
 use super::space_core::CartesianSpace;
 use super::space_index::GridConfigChoices;
@@ -17,48 +15,32 @@ use std::collections::{BTreeSet, HashSet};
 impl CartesianSpace {
     #[must_use]
     pub fn one_edit_neighbors(&self, cfg: &GridConfig) -> Vec<GridConfig> {
-        let ax = &cfg.axes;
-        let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
-        let eff_mkt = effective_market_mode(&ax.market_mode);
-        let eff_cr = effective_creativity_mode(eff_mkt, &ax.creativity_mode);
-        let Some(&hv_idx) = self.hv_map.get(&(
-            ax.hazards.clone(),
-            ax.void_rule.clone(),
-            eff_gs.to_owned(),
-            eff_mkt.to_owned(),
-            eff_cr.to_owned(),
-        )) else {
+        let n = NormalizedAxes::from_axes(&cfg.axes);
+        let Some(&hv_idx) = self.hv_map.get(&n.hv_key()) else {
             return Vec::new();
         };
-        let combo_key = format!(
-            "{}|{}|{}|{}",
-            ax.luck,
-            ax.sanctuary_slot,
-            ax.sanctuary_mode,
-            effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
-        );
-        let Some(&sk_idx) = self.sk_by_key.get(&combo_key) else {
+        let Some(&sk_idx) = self.sk_by_key.get(&n.combo_key()) else {
             return Vec::new();
         };
 
         let base = GridConfigChoices {
             board: cfg.board,
-            turn_order: &ax.turn_order,
+            turn_order: n.turn_order,
             hv: &self.hazard_void_pairs[hv_idx],
-            hazard_move: &ax.hazard_move,
+            hazard_move: n.hazard_move,
             sk: &self.sk_combos[sk_idx],
-            command: &ax.command,
-            deck_exhaustion: effective_deck_exhaustion(&ax.deck_exhaustion),
-            move_steps: effective_move_steps(&ax.move_steps),
-            power_use: effective_power_use(&ax.power_use),
-            fresh_hex: effective_fresh_hex(&ax.fresh_hex),
-            chapters_mode: effective_chapters_mode(&ax.chapters_mode),
-            side_hustle_mode: effective_side_hustle_mode(&ax.side_hustle_mode),
-            greed_reinvention: effective_greed_reinvention(&ax.greed_reinvention),
-            last_lap_finale: effective_last_lap_finale(&ax.last_lap_finale),
-            mid_stride_play: effective_mid_stride_play(&ax.mid_stride_play),
-            faith_mode: effective_faith_mode(&ax.faith_mode),
-            two_player_mode: effective_two_player_mode(&ax.two_player_mode),
+            command: n.command,
+            deck_exhaustion: n.deck_exhaustion,
+            move_steps: n.move_steps,
+            power_use: n.power_use,
+            fresh_hex: n.fresh_hex,
+            chapters_mode: n.chapters_mode,
+            side_hustle_mode: n.side_hustle_mode,
+            greed_reinvention: n.greed_reinvention,
+            last_lap_finale: n.last_lap_finale,
+            mid_stride_play: n.mid_stride_play,
+            faith_mode: n.faith_mode,
+            two_player_mode: n.two_player_mode,
         };
 
         let mut seen = HashSet::new();

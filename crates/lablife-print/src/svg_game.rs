@@ -2,11 +2,11 @@
 //! style-guide sheet built directly on `lablife_core::card_geometry` and `canonical_theme_catalog()`.
 
 use lablife_core::card_geometry::{
-    CARD_BORDER_RATIO, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS,
-    build_rounded_hex_svg_path, build_sector_corridor_paths,
+    CARD_BORDER_RATIO, CARD_DEFAULT_INNER_RADIUS, build_rounded_hex_svg_path,
+    build_sector_corridor_paths,
 };
 use lablife_core::{
-    CANONICAL_CORRIDOR_HEX, CANONICAL_INK_HEX, CardNLayoutMetrics, DeckCard, Power,
+    CANONICAL_CORRIDOR_HEX, CANONICAL_INK_HEX, CardNLayoutMetrics, DeckCard, Power, PowerThemeMeta,
     build_static_card_geometry, canonical_theme_catalog, power_theme_meta,
 };
 use std::fmt::Write as _;
@@ -70,6 +70,46 @@ pub(crate) fn render_card_shell_close(out: &mut String, metrics: &CardNLayoutMet
         metrics.bleed_stroke_width
     );
     out.push_str("</svg>\n");
+}
+
+fn write_power_pentagon_contents(
+    out: &mut String,
+    indent: &str,
+    pentagon_path: &str,
+    shoulder_gussets: &[String],
+    metrics: &CardNLayoutMetrics,
+    meta: &PowerThemeMeta,
+) {
+    let _ = writeln!(
+        out,
+        r#"{indent}<path d="{pentagon_path}" fill="{}" stroke="{CANONICAL_INK_HEX}" stroke-width="{:.2}" stroke-linejoin="round"/>"#,
+        meta.hex, metrics.role_hex_border_width
+    );
+    for g_path in shoulder_gussets {
+        let _ = writeln!(
+            out,
+            r#"{indent}<path d="{g_path}" fill="{CANONICAL_INK_HEX}"/>"#
+        );
+    }
+    let _ = writeln!(
+        out,
+        r#"{indent}<text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
+        metrics.power_title_baseline_y,
+        metrics.power_title_font_size,
+        escape_xml(&meta.display_name.to_ascii_uppercase())
+    );
+    let _ = writeln!(
+        out,
+        r#"{indent}<text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
+        metrics.power_blurb_baseline_y,
+        metrics.power_blurb_font_size,
+        escape_xml(&meta.blurb.to_ascii_lowercase())
+    );
+    let _ = writeln!(
+        out,
+        r#"{indent}<g transform="translate(0 {:.2}) scale({:.2})"><path d="{}" fill="{CANONICAL_INK_HEX}" fill-rule="evenodd"/></g>"#,
+        metrics.power_glyph_cy, metrics.power_glyph_scale, meta.icon_path
+    );
 }
 
 /// Renders one canonical `Card_N` game-card face SVG at exact print coordinates (`90,090 / 84,084`).
@@ -146,35 +186,13 @@ pub fn render_game_card_svg(card: &DeckCard) -> String {
             r#"      <g id="power_{i}_{}" transform="translate({vx:.2} {vy:.2}) rotate({rot:.1})">"#,
             meta.id
         );
-        let _ = writeln!(
-            out,
-            r#"        <path d="{}" fill="{}" stroke="{CANONICAL_INK_HEX}" stroke-width="{:.2}" stroke-linejoin="round"/>"#,
-            m.power_pentagon_path, meta.hex, m.role_hex_border_width
-        );
-        for g_path in &m.power_shoulder_gusset_paths {
-            let _ = writeln!(
-                out,
-                r#"        <path d="{g_path}" fill="{CANONICAL_INK_HEX}"/>"#
-            );
-        }
-        let _ = writeln!(
-            out,
-            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
-            m.power_title_baseline_y,
-            m.power_title_font_size,
-            escape_xml(&meta.display_name.to_ascii_uppercase())
-        );
-        let _ = writeln!(
-            out,
-            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
-            m.power_blurb_baseline_y,
-            m.power_blurb_font_size,
-            escape_xml(&meta.blurb.to_ascii_lowercase())
-        );
-        let _ = writeln!(
-            out,
-            r#"        <g transform="translate(0 {:.2}) scale({:.2})"><path d="{}" fill="{CANONICAL_INK_HEX}" fill-rule="evenodd"/></g>"#,
-            m.power_glyph_cy, m.power_glyph_scale, meta.icon_path
+        write_power_pentagon_contents(
+            &mut out,
+            "        ",
+            &m.power_pentagon_path,
+            &m.power_shoulder_gusset_paths,
+            m,
+            &meta,
         );
         out.push_str("      </g>\n");
     }
@@ -182,7 +200,6 @@ pub fn render_game_card_svg(card: &DeckCard) -> String {
     out.push_str("  </g>\n");
 
     render_card_shell_close(&mut out, m);
-    let _ = CARD_DEFAULT_OUTER_RADIUS;
     out
 }
 
@@ -217,29 +234,13 @@ pub fn render_style_guide_svg() -> String {
             r#"  <g id="style_{}" transform="translate({cx:.2} {cy:.2}) scale(2.0)">"#,
             meta.id
         );
-        let _ = writeln!(
-            out,
-            r#"    <path d="{}" fill="{}" stroke="{CANONICAL_INK_HEX}" stroke-width="{:.2}" stroke-linejoin="round"/>"#,
-            m.power_standalone_pentagon_path, meta.hex, m.role_hex_border_width
-        );
-        let _ = writeln!(
-            out,
-            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
-            m.power_title_baseline_y,
-            m.power_title_font_size,
-            escape_xml(&meta.display_name.to_ascii_uppercase())
-        );
-        let _ = writeln!(
-            out,
-            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
-            m.power_blurb_baseline_y,
-            m.power_blurb_font_size,
-            escape_xml(&meta.blurb.to_ascii_lowercase())
-        );
-        let _ = writeln!(
-            out,
-            r#"    <g transform="translate(0 {:.2}) scale({:.2})"><path d="{}" fill="{CANONICAL_INK_HEX}" fill-rule="evenodd"/></g>"#,
-            m.power_glyph_cy, m.power_glyph_scale, meta.icon_path
+        write_power_pentagon_contents(
+            &mut out,
+            "    ",
+            &m.power_standalone_pentagon_path,
+            &[],
+            m,
+            meta,
         );
         out.push_str("  </g>\n");
     }

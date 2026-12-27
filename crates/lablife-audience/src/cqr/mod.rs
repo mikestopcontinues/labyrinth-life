@@ -200,45 +200,6 @@ pub fn evaluate_cqr_ruleset_with_debug(
     let ep_lo90 = catalog_bgg + r05 - model.cqr_pad_lo05_pts + exec_delta;
     let ep_hi90 = catalog_bgg + r95 + model.cqr_pad_hi95_pts + exec_delta;
 
-    let mut extra_var = 0.0;
-    if let Some(u) = unc {
-        let bridge_sd = if u.include_bridge_epistemic_sd {
-            0.048 + 0.07 * exec_delta.abs()
-        } else {
-            0.0
-        };
-        let is_surr = u.is_surrogate || u.avg_n.is_some_and(|n| n == 0.0);
-        let sim_bgg_sd = if is_surr {
-            let from_ci = u
-                .surrogate_bgg_ci90
-                .map_or(0.12, |ci| (0.5 * (ci[1] - ci[0])) / 1.644_853_6);
-            from_ci.max(0.09)
-        } else if let Some(avg_n) = u.avg_n {
-            0.09 / avg_n.max(4.0).sqrt()
-        } else {
-            0.0
-        };
-        extra_var = bridge_sd * bridge_sd + sim_bgg_sd * sim_bgg_sd;
-    }
-
-    let inflate_half = |half_width: f64, z_q: f64| -> f64 {
-        if extra_var <= 0.0 {
-            return half_width.max(0.06);
-        }
-        let base_sd = half_width.max(0.06) / z_q;
-        z_q * (base_sd * base_sd + extra_var).sqrt()
-    };
-
-    let q10 = median_bgg - inflate_half(median_bgg - ep_lo80, 1.281_551_6);
-    let q90 = median_bgg + inflate_half(ep_hi80 - median_bgg, 1.281_551_6);
-    let q05 = (median_bgg - inflate_half(median_bgg - ep_lo90, 1.644_853_6)).min(q10 - 0.025);
-    let q95 = (median_bgg + inflate_half(ep_hi90 - median_bgg, 1.644_853_6)).max(q90 + 0.025);
-
-    let prob_bgg750 = exceedance_from_calibrated_quantiles(7.5, q05, q10, median_bgg, q90, q95);
-    let prob_bgg785 = exceedance_from_calibrated_quantiles(7.85, q05, q10, median_bgg, q90, q95);
-    let prob_below650 =
-        1.0 - exceedance_from_calibrated_quantiles(6.5, q05, q10, median_bgg, q90, q95);
-
     let base_voter_sd = predict_ridge_checked(&model.full_stddev_ridge, &xt);
     let base_churn = predict_ridge_checked(&model.full_churn_ridge, &xt);
     let voter_sd =
@@ -251,17 +212,23 @@ pub fn evaluate_cqr_ruleset_with_debug(
         active_tags.into_iter().map(str::to_owned).collect();
     active_tags_sorted.sort();
 
+    let unc_opts = unc.unwrap_or(CqrUncertaintyOptions {
+        is_surrogate: false,
+        avg_n: None,
+        surrogate_bgg_ci90: None,
+        include_bridge_epistemic_sd: false,
+    });
     let out = CqrEvaluationOutput {
         cqr_bgg: round3(mean_bgg),
         cqr_median_bgg: round3(median_bgg),
         cqr_catalog_bgg: round3(catalog_bgg),
         cqr_ridge_bgg: round3(spline_pred),
         cqr_exec_delta: round3(exec_delta),
-        cqr80: [round3(q10), round3(q90)],
-        cqr90: [round3(q05), round3(q95)],
-        prob_bgg750: round4(prob_bgg750),
-        prob_bgg785: round4(prob_bgg785),
-        prob_below650: round4(prob_below650),
+        cqr80: [0.0; 2],
+        cqr90: [0.0; 2],
+        prob_bgg750: 0.0,
+        prob_bgg785: 0.0,
+        prob_below650: 0.0,
         predicted_voter_stddev: round4(voter_sd),
         predicted_churn_rate: round4(churn),
         bgg_norm_100,
@@ -272,7 +239,8 @@ pub fn evaluate_cqr_ruleset_with_debug(
         ep_hi80,
         ep_lo90,
         ep_hi90,
-    };
+    }
+    .with_uncertainty(unc_opts);
     let dbg = CqrIntermediateDebug {
         dense76: dense76.to_vec(),
         active_tags_sorted,

@@ -11,6 +11,9 @@ use lablife_print::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Parser)]
 #[command(name = "lablife-print", about = "Labyrinth Life print deck, maze, SVG, and TGC pipeline")]
@@ -110,9 +113,20 @@ fn write_file_atomic(target: &Path, content: &str) -> Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = target.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(&tmp, target)?;
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    let tmp = target.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 

@@ -180,38 +180,240 @@ pub fn is_zero_void_hazard(hazards: &str) -> bool {
     matches!(hazards, "canonical" | "mismatch-only")
 }
 
+/// Zero-allocation borrowed view of all 24 canonicalized ruleset axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalizedAxes<'a> {
+    pub board: &'a str,
+    pub turn_order: &'a str,
+    pub hazards: &'a str,
+    pub void_rule: &'a str,
+    pub hazard_move: &'a str,
+    pub luck: &'a str,
+    pub sanctuary_slot: &'a str,
+    pub sanctuary_mode: &'a str,
+    pub command: &'a str,
+    pub know_how_override: &'a str,
+    pub deck_exhaustion: &'a str,
+    pub move_steps: &'a str,
+    pub power_use: &'a str,
+    pub fresh_hex: &'a str,
+    pub goal_swap: &'a str,
+    pub market_mode: &'a str,
+    pub chapters_mode: &'a str,
+    pub side_hustle_mode: &'a str,
+    pub greed_reinvention: &'a str,
+    pub last_lap_finale: &'a str,
+    pub mid_stride_play: &'a str,
+    pub creativity_mode: &'a str,
+    pub faith_mode: &'a str,
+    pub two_player_mode: &'a str,
+}
+
+impl<'a> NormalizedAxes<'a> {
+    /// Normalizes all 24 axes from a borrowed `RulesetAxes` without heap allocations.
+    #[must_use]
+    pub fn from_axes(ax: &'a RulesetAxes) -> Self {
+        let market_mode = effective_market_mode(&ax.market_mode);
+        Self {
+            board: ax.board.as_str(),
+            turn_order: ax.turn_order.as_str(),
+            hazards: ax.hazards.as_str(),
+            void_rule: ax.void_rule.as_str(),
+            hazard_move: ax.hazard_move.as_str(),
+            luck: ax.luck.as_str(),
+            sanctuary_slot: ax.sanctuary_slot.as_str(),
+            sanctuary_mode: ax.sanctuary_mode.as_str(),
+            command: ax.command.as_str(),
+            know_how_override: effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
+            deck_exhaustion: effective_deck_exhaustion(&ax.deck_exhaustion),
+            move_steps: effective_move_steps(&ax.move_steps),
+            power_use: effective_power_use(&ax.power_use),
+            fresh_hex: effective_fresh_hex(&ax.fresh_hex),
+            goal_swap: effective_goal_swap(&ax.void_rule, &ax.goal_swap),
+            market_mode,
+            chapters_mode: effective_chapters_mode(&ax.chapters_mode),
+            side_hustle_mode: effective_side_hustle_mode(&ax.side_hustle_mode),
+            greed_reinvention: effective_greed_reinvention(&ax.greed_reinvention),
+            last_lap_finale: effective_last_lap_finale(&ax.last_lap_finale),
+            mid_stride_play: effective_mid_stride_play(&ax.mid_stride_play),
+            creativity_mode: effective_creativity_mode(market_mode, &ax.creativity_mode),
+            faith_mode: effective_faith_mode(&ax.faith_mode),
+            two_player_mode: effective_two_player_mode(&ax.two_player_mode),
+        }
+    }
+
+    fn from_key_segments(p: &[&'a str]) -> Option<Self> {
+        if p.len() != 25 {
+            return None;
+        }
+        let market_mode = effective_market_mode(p[15]);
+        Some(Self {
+            board: p[0],
+            turn_order: p[1],
+            hazards: p[2],
+            void_rule: p[3],
+            hazard_move: p[4],
+            luck: p[5],
+            sanctuary_slot: p[6],
+            sanctuary_mode: p[7],
+            command: p[8],
+            know_how_override: effective_know_how(p[6], p[9]),
+            deck_exhaustion: effective_deck_exhaustion(p[10]),
+            move_steps: effective_move_steps(p[11]),
+            power_use: effective_power_use(p[12]),
+            fresh_hex: effective_fresh_hex(p[13]),
+            goal_swap: effective_goal_swap(p[3], p[14]),
+            market_mode,
+            chapters_mode: effective_chapters_mode(p[16]),
+            side_hustle_mode: effective_side_hustle_mode(p[17]),
+            greed_reinvention: effective_greed_reinvention(p[18]),
+            last_lap_finale: effective_last_lap_finale(p[19]),
+            mid_stride_play: effective_mid_stride_play(p[20]),
+            creativity_mode: effective_creativity_mode(market_mode, p[21]),
+            faith_mode: effective_faith_mode(p[22]),
+            two_player_mode: effective_two_player_mode(p[23]),
+        })
+    }
+
+    #[must_use]
+    pub fn deck_exhaustion_key_segment(&self) -> &'static str {
+        if self.deck_exhaustion == "no-reshuffle-sd" {
+            "no-reshuffle-sd"
+        } else {
+            ""
+        }
+    }
+
+    /// Materializes a canonicalized owned `RulesetAxes` with recomputed `rules_weight`.
+    #[must_use]
+    #[allow(clippy::wrong_self_convention)]
+    pub fn into_canonical_ruleset_axes(&self) -> RulesetAxes {
+        let mut axes = RulesetAxes {
+            board: self.board.to_owned(),
+            turn_order: self.turn_order.to_owned(),
+            hazards: self.hazards.to_owned(),
+            void_rule: self.void_rule.to_owned(),
+            hazard_move: self.hazard_move.to_owned(),
+            luck: self.luck.to_owned(),
+            sanctuary_slot: self.sanctuary_slot.to_owned(),
+            sanctuary_mode: self.sanctuary_mode.to_owned(),
+            command: self.command.to_owned(),
+            rules_weight: 0,
+            know_how_override: self.know_how_override.to_owned(),
+            deck_exhaustion: self.deck_exhaustion_key_segment().to_owned(),
+            target_offset: 0,
+            move_steps: self.move_steps.to_owned(),
+            power_use: self.power_use.to_owned(),
+            fresh_hex: self.fresh_hex.to_owned(),
+            goal_swap: self.goal_swap.to_owned(),
+            market_mode: self.market_mode.to_owned(),
+            chapters_mode: self.chapters_mode.to_owned(),
+            side_hustle_mode: self.side_hustle_mode.to_owned(),
+            greed_reinvention: self.greed_reinvention.to_owned(),
+            last_lap_finale: self.last_lap_finale.to_owned(),
+            mid_stride_play: self.mid_stride_play.to_owned(),
+            creativity_mode: self.creativity_mode.to_owned(),
+            faith_mode: self.faith_mode.to_owned(),
+            two_player_mode: self.two_player_mode.to_owned(),
+        };
+        axes.rules_weight = count_rules_weight(&axes);
+        axes
+    }
+
+    /// Returns the canonical `slot|mode|know_how_override` composite key.
+    #[must_use]
+    pub fn sk_key(&self) -> String {
+        format!(
+            "{}|{}|{}",
+            self.sanctuary_slot, self.sanctuary_mode, self.know_how_override
+        )
+    }
+
+    /// Returns the canonical `luck|slot|mode|know_how_override` composite key.
+    #[must_use]
+    pub fn combo_key(&self) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            self.luck, self.sanctuary_slot, self.sanctuary_mode, self.know_how_override
+        )
+    }
+
+    /// Returns the composite hazard/void/goal-swap/market/creativity lookup tuple.
+    #[must_use]
+    pub fn hv_key(&self) -> (String, String, String, String, String) {
+        (
+            self.hazards.to_owned(),
+            self.void_rule.to_owned(),
+            self.goal_swap.to_owned(),
+            self.market_mode.to_owned(),
+            self.creativity_mode.to_owned(),
+        )
+    }
+
+    /// Reads any normalized axis value by its canonical `FeaturePlanSpec` axis key.
+    #[must_use]
+    pub fn axis_value(&self, axis: &str) -> &'a str {
+        match axis {
+            "board" => self.board,
+            "turn_order" => self.turn_order,
+            "hazards" => self.hazards,
+            "void_rule" => self.void_rule,
+            "hazard_move" => self.hazard_move,
+            "luck" => self.luck,
+            "sanctuary_slot" => self.sanctuary_slot,
+            "sanctuary_mode" => self.sanctuary_mode,
+            "know_how_override" => self.know_how_override,
+            "command" => self.command,
+            "deck_exhaustion" => self.deck_exhaustion,
+            "move_steps" => self.move_steps,
+            "power_use" => self.power_use,
+            "fresh_hex" => self.fresh_hex,
+            "goal_swap" => self.goal_swap,
+            "market_mode" => self.market_mode,
+            "chapters_mode" => self.chapters_mode,
+            "side_hustle_mode" => self.side_hustle_mode,
+            "greed_reinvention" => self.greed_reinvention,
+            "last_lap_finale" => self.last_lap_finale,
+            "mid_stride_play" => self.mid_stride_play,
+            "creativity_mode" => self.creativity_mode,
+            "faith_mode" => self.faith_mode,
+            "two_player_mode" => self.two_player_mode,
+            _ => "",
+        }
+    }
+    fn rule_segments(&self) -> [&'a str; 24] {
+        [
+            self.board,
+            self.turn_order,
+            self.hazards,
+            self.void_rule,
+            self.hazard_move,
+            self.luck,
+            self.sanctuary_slot,
+            self.sanctuary_mode,
+            self.command,
+            self.know_how_override,
+            self.deck_exhaustion,
+            self.move_steps,
+            self.power_use,
+            self.fresh_hex,
+            self.goal_swap,
+            self.market_mode,
+            self.chapters_mode,
+            self.side_hustle_mode,
+            self.greed_reinvention,
+            self.last_lap_finale,
+            self.mid_stride_play,
+            self.creativity_mode,
+            self.faith_mode,
+            self.two_player_mode,
+        ]
+    }
+}
+
 #[must_use]
 pub fn rule_only_key(axes: &RulesetAxes) -> String {
-    let eff_mkt = effective_market_mode(&axes.market_mode);
-    let eff_kh = effective_know_how(&axes.sanctuary_slot, &axes.know_how_override);
-    let eff_deck = effective_deck_exhaustion(&axes.deck_exhaustion);
-    [
-        axes.board.as_str(),
-        &axes.turn_order,
-        &axes.hazards,
-        &axes.void_rule,
-        &axes.hazard_move,
-        &axes.luck,
-        &axes.sanctuary_slot,
-        &axes.sanctuary_mode,
-        &axes.command,
-        eff_kh,
-        eff_deck,
-        effective_move_steps(&axes.move_steps),
-        effective_power_use(&axes.power_use),
-        effective_fresh_hex(&axes.fresh_hex),
-        effective_goal_swap(&axes.void_rule, &axes.goal_swap),
-        eff_mkt,
-        effective_chapters_mode(&axes.chapters_mode),
-        effective_side_hustle_mode(&axes.side_hustle_mode),
-        effective_greed_reinvention(&axes.greed_reinvention),
-        effective_last_lap_finale(&axes.last_lap_finale),
-        effective_mid_stride_play(&axes.mid_stride_play),
-        effective_creativity_mode(eff_mkt, &axes.creativity_mode),
-        effective_faith_mode(&axes.faith_mode),
-        effective_two_player_mode(&axes.two_player_mode),
-    ]
-    .join("|")
+    NormalizedAxes::from_axes(axes).rule_segments().join("|")
 }
 
 #[must_use]
@@ -276,41 +478,10 @@ pub fn target_segment_for(ladder: &TargetLadderOption) -> String {
 /// Formats the canonical 25-segment `|`-delimited config key (24 normalized ruleset axes + `target_seg`).
 #[must_use]
 pub fn full_key(ax: &RulesetAxes, target_seg: &str) -> String {
-    let eff_mkt = effective_market_mode(&ax.market_mode);
-    let eff_kh = effective_know_how(&ax.sanctuary_slot, &ax.know_how_override);
-    let eff_deck = if effective_deck_exhaustion(&ax.deck_exhaustion) == "no-reshuffle-sd" {
-        "no-reshuffle-sd"
-    } else {
-        ""
-    };
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        ax.board,
-        ax.turn_order,
-        ax.hazards,
-        ax.void_rule,
-        ax.hazard_move,
-        ax.luck,
-        ax.sanctuary_slot,
-        ax.sanctuary_mode,
-        ax.command,
-        eff_kh,
-        eff_deck,
-        effective_move_steps(&ax.move_steps),
-        effective_power_use(&ax.power_use),
-        effective_fresh_hex(&ax.fresh_hex),
-        effective_goal_swap(&ax.void_rule, &ax.goal_swap),
-        eff_mkt,
-        effective_chapters_mode(&ax.chapters_mode),
-        effective_side_hustle_mode(&ax.side_hustle_mode),
-        effective_greed_reinvention(&ax.greed_reinvention),
-        effective_last_lap_finale(&ax.last_lap_finale),
-        effective_mid_stride_play(&ax.mid_stride_play),
-        effective_creativity_mode(eff_mkt, &ax.creativity_mode),
-        effective_faith_mode(&ax.faith_mode),
-        effective_two_player_mode(&ax.two_player_mode),
-        target_seg
-    )
+    let n = NormalizedAxes::from_axes(ax);
+    let mut segs = n.rule_segments();
+    segs[10] = n.deck_exhaustion_key_segment();
+    format!("{}|{target_seg}", segs.join("|"))
 }
 
 #[must_use]
@@ -322,46 +493,7 @@ pub fn format_opt_config_key(ax: &RulesetAxes) -> String {
 #[must_use]
 pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
     let p: Vec<&str> = key.split('|').collect();
-    if p.len() != 25 {
-        return None;
-    }
-    let eff_mkt = effective_market_mode(p[15]);
-    let eff_kh = effective_know_how(p[6], p[9]);
-    let eff_deck = if effective_deck_exhaustion(p[10]) == "no-reshuffle-sd" {
-        "no-reshuffle-sd"
-    } else {
-        ""
-    };
-    let mut axes = RulesetAxes {
-        board: p[0].to_owned(),
-        turn_order: p[1].to_owned(),
-        hazards: p[2].to_owned(),
-        void_rule: p[3].to_owned(),
-        hazard_move: p[4].to_owned(),
-        luck: p[5].to_owned(),
-        sanctuary_slot: p[6].to_owned(),
-        sanctuary_mode: p[7].to_owned(),
-        command: p[8].to_owned(),
-        rules_weight: 0,
-        know_how_override: eff_kh.to_owned(),
-        deck_exhaustion: eff_deck.to_owned(),
-        target_offset: 0,
-        move_steps: effective_move_steps(p[11]).to_owned(),
-        power_use: effective_power_use(p[12]).to_owned(),
-        fresh_hex: effective_fresh_hex(p[13]).to_owned(),
-        goal_swap: effective_goal_swap(p[3], p[14]).to_owned(),
-        market_mode: eff_mkt.to_owned(),
-        chapters_mode: effective_chapters_mode(p[16]).to_owned(),
-        side_hustle_mode: effective_side_hustle_mode(p[17]).to_owned(),
-        greed_reinvention: effective_greed_reinvention(p[18]).to_owned(),
-        last_lap_finale: effective_last_lap_finale(p[19]).to_owned(),
-        mid_stride_play: effective_mid_stride_play(p[20]).to_owned(),
-        creativity_mode: effective_creativity_mode(eff_mkt, p[21]).to_owned(),
-        faith_mode: effective_faith_mode(p[22]).to_owned(),
-        two_player_mode: effective_two_player_mode(p[23]).to_owned(),
-    };
-    axes.rules_weight = count_rules_weight(&axes);
-    Some(axes)
+    NormalizedAxes::from_key_segments(&p).map(|n| n.into_canonical_ruleset_axes())
 }
 
 /// Strictly parses a 25-segment `|`-delimited config key without silently coercing invalid or
@@ -400,93 +532,53 @@ pub fn parse_config_key_axes_strict(key: &str) -> Result<RulesetAxes, String> {
         two_player_mode: p[23].to_owned(),
     };
     try_build_ruleset_from_axes(&raw).map_err(|e| e.to_string())?;
-    parse_config_key_axes(key).ok_or_else(|| "failed to normalize validated config key".to_owned())
-}
-
-pub(super) fn read_axis_for_interaction<'a>(ax: &'a RulesetAxes, axis: &str) -> &'a str {
-    match axis {
-        "board" => &ax.board,
-        "turn_order" => &ax.turn_order,
-        "hazards" => &ax.hazards,
-        "void_rule" => &ax.void_rule,
-        "hazard_move" => &ax.hazard_move,
-        "luck" => &ax.luck,
-        "sanctuary_slot" => &ax.sanctuary_slot,
-        "sanctuary_mode" => &ax.sanctuary_mode,
-        "know_how_override" => effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
-        "command" => &ax.command,
-        "deck_exhaustion" => effective_deck_exhaustion(&ax.deck_exhaustion),
-        "move_steps" => effective_move_steps(&ax.move_steps),
-        "power_use" => effective_power_use(&ax.power_use),
-        "fresh_hex" => effective_fresh_hex(&ax.fresh_hex),
-        "goal_swap" => effective_goal_swap(&ax.void_rule, &ax.goal_swap),
-        "market_mode" => effective_market_mode(&ax.market_mode),
-        "chapters_mode" => effective_chapters_mode(&ax.chapters_mode),
-        "side_hustle_mode" => effective_side_hustle_mode(&ax.side_hustle_mode),
-        "greed_reinvention" => effective_greed_reinvention(&ax.greed_reinvention),
-        "last_lap_finale" => effective_last_lap_finale(&ax.last_lap_finale),
-        "mid_stride_play" => effective_mid_stride_play(&ax.mid_stride_play),
-        "creativity_mode" => effective_creativity_mode(&ax.market_mode, &ax.creativity_mode),
-        "faith_mode" => effective_faith_mode(&ax.faith_mode),
-        "two_player_mode" => effective_two_player_mode(&ax.two_player_mode),
-        _ => "",
-    }
+    NormalizedAxes::from_key_segments(&p)
+        .map(|n| n.into_canonical_ruleset_axes())
+        .ok_or_else(|| "failed to normalize validated config key".to_owned())
 }
 
 #[must_use]
 pub fn format_decoupled_label(ax: &RulesetAxes, board: BoardId, targets_by_p: &[i16; 7]) -> String {
-    let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
-    let eff_pu = effective_power_use(&ax.power_use);
-    let eff_fh = effective_fresh_hex(&ax.fresh_hex);
-    let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
-    let eff_mkt = effective_market_mode(&ax.market_mode);
-    let eff_ch = effective_chapters_mode(&ax.chapters_mode);
-    let eff_sh = effective_side_hustle_mode(&ax.side_hustle_mode);
-    let eff_gr = effective_greed_reinvention(&ax.greed_reinvention);
-    let eff_ll = effective_last_lap_finale(&ax.last_lap_finale);
-    let eff_ms = effective_mid_stride_play(&ax.mid_stride_play);
-    let eff_cr = effective_creativity_mode(eff_mkt, &ax.creativity_mode);
-    let eff_fa = effective_faith_mode(&ax.faith_mode);
-    let eff_tp = effective_two_player_mode(&ax.two_player_mode);
+    let n = NormalizedAxes::from_axes(ax);
     let mut extras = String::new();
-    if eff_deck == "no-reshuffle-sd" {
+    if n.deck_exhaustion == "no-reshuffle-sd" {
         extras.push_str(" · no-reshuffle");
     }
-    if eff_pu == "optional" {
+    if n.power_use == "optional" {
         extras.push_str(" · opt-pwr");
     }
-    if eff_fh != "off" {
-        let _ = write!(extras, " · fh:{eff_fh}");
+    if n.fresh_hex != "off" {
+        let _ = write!(extras, " · fh:{}", n.fresh_hex);
     }
-    if eff_gs != "blind-top" {
-        let _ = write!(extras, " · gs:{eff_gs}");
+    if n.goal_swap != "blind-top" {
+        let _ = write!(extras, " · gs:{}", n.goal_swap);
     }
-    if eff_mkt != "blind-deck" {
-        let _ = write!(extras, " · mkt:{eff_mkt}");
+    if n.market_mode != "blind-deck" {
+        let _ = write!(extras, " · mkt:{}", n.market_mode);
     }
-    if eff_ch != "off" {
-        let _ = write!(extras, " · ch:{eff_ch}");
+    if n.chapters_mode != "off" {
+        let _ = write!(extras, " · ch:{}", n.chapters_mode);
     }
-    if eff_sh != "off" {
-        let _ = write!(extras, " · sh:{eff_sh}");
+    if n.side_hustle_mode != "off" {
+        let _ = write!(extras, " · sh:{}", n.side_hustle_mode);
     }
-    if eff_gr == "on" {
+    if n.greed_reinvention == "on" {
         extras.push_str(" · greed+");
     }
-    if eff_ll == "on" {
+    if n.last_lap_finale == "on" {
         extras.push_str(" · last-lap");
     }
-    if eff_ms == "on" {
+    if n.mid_stride_play == "on" {
         extras.push_str(" · mid-stride");
     }
-    if eff_cr != "board-only" {
+    if n.creativity_mode != "board-only" {
         extras.push_str(" · creat:mkt");
     }
-    if eff_fa != "own-goal-only" {
+    if n.faith_mode != "own-goal-only" {
         extras.push_str(" · faith:tbl");
     }
-    if eff_tp != "standard" {
-        let _ = write!(extras, " · 2p:{eff_tp}");
+    if n.two_player_mode != "standard" {
+        let _ = write!(extras, " · 2p:{}", n.two_player_mode);
     }
     let kh_part = if ax.know_how_override.is_empty() {
         String::new()
@@ -496,14 +588,14 @@ pub fn format_decoupled_label(ax: &RulesetAxes, board: BoardId, targets_by_p: &[
     format!(
         "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{extras} · T*:{}/{}/{}/{}",
         board.label(),
-        ax.turn_order,
-        ax.hazards,
-        ax.void_rule,
-        ax.hazard_move,
-        ax.luck,
-        ax.sanctuary_slot,
-        ax.sanctuary_mode,
-        ax.command,
+        n.turn_order,
+        n.hazards,
+        n.void_rule,
+        n.hazard_move,
+        n.luck,
+        n.sanctuary_slot,
+        n.sanctuary_mode,
+        n.command,
         targets_by_p[2],
         targets_by_p[3],
         targets_by_p[4],

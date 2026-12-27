@@ -108,16 +108,17 @@ pub struct TgcClient {
     client: reqwest::Client,
     base_url: String,
     session_id: String,
-    username: String,
 }
 
 impl TgcClient {
     #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn new(
         base_url: impl Into<String>,
         session_id: impl Into<String>,
         username: impl Into<String>,
     ) -> Self {
+        let _ = username;
         ensure_pq_tls_provider();
         let client = reqwest::Client::builder()
             .timeout(TGC_HTTP_TIMEOUT)
@@ -128,7 +129,6 @@ impl TgcClient {
             client,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             session_id: session_id.into(),
-            username: username.into(),
         }
     }
 
@@ -201,7 +201,6 @@ impl TgcClient {
             let res = self
                 .client
                 .get(url)
-                .timeout(TGC_HTTP_TIMEOUT)
                 .send()
                 .await
                 .map_err(|e| self.map_http_err(&e))?;
@@ -221,7 +220,6 @@ impl TgcClient {
         let sess_res = self
             .client
             .get(sess_url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;
@@ -231,25 +229,18 @@ impl TgcClient {
         let user_res = self
             .client
             .get(user_url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;
         let user: TgcUser = self.check_json(user_res).await?;
-        let _ = &self.username;
         Ok((user.id, user.root_folder_id))
     }
 
-    pub async fn get_deck_cards(&self, deck_id: &str) -> PrintResult<Vec<TgcCard>> {
-        self.fetch_all_pages(&format!("/deck/{deck_id}/cards")).await
-    }
-
-    pub async fn delete_card(&self, card_id: &str) -> PrintResult<()> {
-        let url = self.endpoint_with_query(&format!("/card/{card_id}"), &[])?;
+    async fn delete_resource(&self, path: &str) -> PrintResult<()> {
+        let url = self.endpoint_with_query(path, &[])?;
         let res = self
             .client
             .delete(url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;
@@ -262,6 +253,14 @@ impl TgcClient {
             });
         }
         Ok(())
+    }
+
+    pub async fn get_deck_cards(&self, deck_id: &str) -> PrintResult<Vec<TgcCard>> {
+        self.fetch_all_pages(&format!("/deck/{deck_id}/cards")).await
+    }
+
+    pub async fn delete_card(&self, card_id: &str) -> PrintResult<()> {
+        self.delete_resource(&format!("/card/{card_id}")).await
     }
 
     pub async fn upsert_folder(&self, name: &str) -> PrintResult<TgcFolder> {
@@ -284,7 +283,6 @@ impl TgcClient {
         let created = self
             .client
             .post(url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;
@@ -297,23 +295,7 @@ impl TgcClient {
     }
 
     pub async fn delete_file(&self, file_id: &str) -> PrintResult<()> {
-        let url = self.endpoint_with_query(&format!("/file/{file_id}"), &[])?;
-        let res = self
-            .client
-            .delete(url)
-            .timeout(TGC_HTTP_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
-        if !res.status().is_success() {
-            let status = res.status().as_u16();
-            let detail = res.text().await.unwrap_or_default();
-            return Err(PrintError::TgcApi {
-                status,
-                detail: self.redact_session_id(&detail),
-            });
-        }
-        Ok(())
+        self.delete_resource(&format!("/file/{file_id}")).await
     }
 
     pub async fn upload_file(
@@ -334,7 +316,6 @@ impl TgcClient {
         let res = self
             .client
             .post(url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .multipart(form)
             .send()
             .await
@@ -364,7 +345,6 @@ impl TgcClient {
         let res = self
             .client
             .post(url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;
@@ -379,7 +359,6 @@ impl TgcClient {
         let res = self
             .client
             .put(url)
-            .timeout(TGC_HTTP_TIMEOUT)
             .send()
             .await
             .map_err(|e| self.map_http_err(&e))?;

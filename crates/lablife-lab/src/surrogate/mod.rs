@@ -5,7 +5,6 @@
 mod cokriging;
 mod features;
 mod hierarchical;
-mod hierarchical_proj;
 mod keys;
 mod metrics;
 mod ridge;
@@ -28,11 +27,10 @@ pub use features::{
 };
 pub use hierarchical::{
     HierarchicalRidgeResult, PooledDesignMatrix, PooledObs, build_pooled_design_matrix,
-    fit_hierarchical_ridge_from_design,
+    fit_hierarchical_ridge_and_project, fit_hierarchical_ridge_from_design,
 };
-pub use hierarchical_proj::fit_hierarchical_ridge_and_project;
 pub use keys::{
-    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
+    NormalizedAxes, effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
     effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
     effective_know_how, effective_last_lap_finale, effective_market_mode,
     effective_mid_stride_play, effective_move_steps, effective_power_use,

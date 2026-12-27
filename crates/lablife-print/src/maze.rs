@@ -264,6 +264,284 @@ struct MazeTile {
     exit_edge: Option<usize>,
 }
 
+struct MazeGraph {
+    tiles: Vec<MazeTile>,
+    edges: Vec<MazeEdge>,
+}
+
+impl MazeGraph {
+    fn build_from_layout(
+        layout_cards: &[LayoutCard],
+        layout_tiles: &[HexCoord],
+        logo_spins: &[u8],
+    ) -> Self {
+        let mut tiles: Vec<MazeTile> = Vec::with_capacity(layout_cards.len() * layout_tiles.len());
+        let mut tile_index_by_global: HashMap<HexCoord, usize> = HashMap::new();
+
+        for (card_idx, card) in layout_cards.iter().enumerate() {
+            let rot_deg = f64::from(logo_spins[card_idx]) * 60.0;
+            for &local in layout_tiles {
+                if is_point_in_logo_cutout(local.to_xy(), rot_deg) {
+                    continue;
+                }
+                let global = HexCoord::new(
+                    local.q + card.coord.q * CARD_SUBDIV,
+                    local.r + card.coord.r * CARD_SUBDIV,
+                );
+                let Some(dir) = tile_direction(local) else {
+                    continue;
+                };
+                let tid = tiles.len();
+                tile_index_by_global.insert(global, tid);
+                tiles.push(MazeTile {
+                    card_idx,
+                    local,
+                    global,
+                    dir,
+                    incident_edges: [None; 6],
+                    entry_edge: None,
+                    exit_edge: None,
+                });
+            }
+        }
+
+        let mut edges: Vec<MazeEdge> = Vec::with_capacity(tiles.len() * 2);
+        for tid in 0..tiles.len() {
+            let (card_idx, local, global, dir) = (
+                tiles[tid].card_idx,
+                tiles[tid].local,
+                tiles[tid].global,
+                tiles[tid].dir,
+            );
+            let rot_deg = f64::from(logo_spins[card_idx]) * 60.0;
+            let edge_mod = usize::from(dir == TileDir::South);
+            let local_pt = local.to_xy();
+
+            for edge in Edge::ALL {
+                if edge.index() % 2 != edge_mod {
+                    continue;
+                }
+                if does_segment_intersect_logo_cutout(
+                    local_pt,
+                    local.neighbor(edge).to_xy(),
+                    rot_deg,
+                ) {
+                    continue;
+                }
+                let nb_tid = tile_index_by_global.get(&global.neighbor(edge)).copied();
+                let is_card_edge = nb_tid.is_none_or(|n| tiles[n].card_idx != card_idx);
+                let edge_kind = if is_card_edge {
+                    layout_cards[card_idx].edge_kinds[edge.index()]
+                } else {
+                    None
+                };
+                if nb_tid.is_none() && edge_kind.is_none() {
+                    continue;
+                }
+                if let Some(n) = nb_tid
+                    && let Some(existing_eid) = tiles[n].incident_edges[edge.opposite().index()]
+                {
+                    tiles[tid].incident_edges[edge.index()] = Some(existing_eid);
+                    continue;
+                }
+                let eid = edges.len();
+                edges.push(MazeEdge {
+                    tile1: tid,
+                    edge1: edge,
+                    tile2: nb_tid,
+                    status: PathStatus::Unset,
+                });
+                tiles[tid].incident_edges[edge.index()] = Some(eid);
+                if nb_tid.is_none() {
+                    match edge_kind {
+                        Some(EdgeKind::Entry) => tiles[tid].entry_edge = Some(eid),
+                        Some(EdgeKind::Exit) => tiles[tid].exit_edge = Some(eid),
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        Self { tiles, edges }
+    }
+
+    fn carve_spanning_tree(&mut self, rng: &mut Mulberry32) -> PrintResult<(usize, Vec<(usize, usize)>)> {
+        let entry_tiles: Vec<usize> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.entry_edge.map(|_| i))
+            .collect();
+        if entry_tiles.is_empty() {
+            return Err(PrintError::MazeSolver("no entry tiles found".to_owned()));
+        }
+        let start_tid = entry_tiles[rng.gen_range_usize(entry_tiles.len())];
+        for &et in &entry_tiles {
+            if let Some(eid) = self.tiles[et].entry_edge {
+                self.edges[eid].status = if et == start_tid {
+                    PathStatus::Open
+                } else {
+                    PathStatus::Wall
+                };
+            }
+        }
+
+        let mut visited = vec![false; self.tiles.len()];
+        let mut trace: Vec<Option<usize>> = vec![Some(start_tid)];
+        let mut exits: Vec<(usize, usize)> = Vec::new();
+        let mut card_exit_tiles: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (tid, t) in self.tiles.iter().enumerate() {
+            if t.exit_edge.is_some() {
+                card_exit_tiles.entry(t.card_idx).or_default().push(tid);
+            }
+        }
+
+        loop {
+            if let Some(curr) = trace.last().copied().flatten() {
+                visited[curr] = true;
+            } else {
+                trace.pop();
+                if let Some(curr) = trace.last().copied().flatten() {
+                    exits.push((curr, trace.len()));
+                    let keep_eid = self.tiles[curr].exit_edge;
+                    if let Some(peers) = card_exit_tiles.get(&self.tiles[curr].card_idx) {
+                        for &pt in peers {
+                            if self.tiles[pt].exit_edge != keep_eid
+                                && let Some(eid) = self.tiles[pt].exit_edge
+                            {
+                                self.edges[eid].status = PathStatus::Wall;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut stepped = false;
+            if let Some(curr) = trace.last().copied().flatten() {
+                let mut cands: [(usize, Option<usize>, u32); 3] = [(0, None, 0); 3];
+                let mut count = 0usize;
+                let mut total_w = 0u32;
+                for eid in self.tiles[curr].incident_edges.into_iter().flatten() {
+                    let e = self.edges[eid];
+                    if e.status != PathStatus::Unset {
+                        continue;
+                    }
+                    let other = if e.tile1 == curr { e.tile2 } else { Some(e.tile1) };
+                    if other.is_some_and(|o| visited[o]) {
+                        continue;
+                    }
+                    let w = if other
+                        .is_some_and(|o| self.tiles[o].card_idx == self.tiles[curr].card_idx)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    if count < 3 {
+                        cands[count] = (eid, other, w);
+                        count += 1;
+                        total_w += w;
+                    }
+                }
+                if count > 0 {
+                    let mut pick = rng.next_f64() * f64::from(total_w);
+                    let mut chosen_idx = count - 1;
+                    for (i, &(_, _, w)) in cands[..count].iter().enumerate() {
+                        pick -= f64::from(w);
+                        if pick < 0.0 {
+                            chosen_idx = i;
+                            break;
+                        }
+                    }
+                    let (eid, next_tile, _) = cands[chosen_idx];
+                    self.edges[eid].status = PathStatus::Open;
+                    trace.push(next_tile);
+                    stepped = true;
+                }
+            }
+
+            if stepped {
+                continue;
+            }
+
+            let mut resumed = false;
+            for i in (0..trace.len()).rev() {
+                let Some(tid) = trace[i] else { continue };
+                let mut has_open = false;
+                for eid in self.tiles[tid].incident_edges.into_iter().flatten() {
+                    let e = self.edges[eid];
+                    if e.status != PathStatus::Unset {
+                        continue;
+                    }
+                    let other = if e.tile1 == tid { e.tile2 } else { Some(e.tile1) };
+                    if other.is_some_and(|o| visited[o]) {
+                        self.edges[eid].status = PathStatus::Wall;
+                    } else {
+                        has_open = true;
+                    }
+                }
+                if has_open {
+                    trace.truncate(i + 1);
+                    resumed = true;
+                    break;
+                }
+            }
+            if !resumed {
+                break;
+            }
+        }
+
+        Ok((start_tid, exits))
+    }
+
+    fn prune_secondary_exits(&mut self, exits: &mut [(usize, usize)]) -> usize {
+        exits.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let exit_card_index = exits
+            .first()
+            .map_or(0, |&(tid, _)| self.tiles[tid].card_idx);
+        for &(tid, _) in exits.iter().skip(1) {
+            if let Some(eid) = self.tiles[tid].exit_edge {
+                self.edges[eid].status = PathStatus::Wall;
+            }
+        }
+        exit_card_index
+    }
+
+    fn extract_card_segments(&self, card_count: usize) -> (Vec<Vec<MazeSegment>>, usize) {
+        let mut per_card_segments: Vec<Vec<MazeSegment>> = vec![Vec::new(); card_count];
+        let mut total_open_paths = 0usize;
+        for e in &self.edges {
+            if e.status != PathStatus::Open {
+                continue;
+            }
+            total_open_paths += 1;
+            let t1 = &self.tiles[e.tile1];
+            let p1 = t1.local.to_xy();
+            let p2 = t1.local.neighbor(e.edge1).to_xy();
+            per_card_segments[t1.card_idx].push(MazeSegment {
+                x1: p1[0],
+                y1: p1[1],
+                x2: p2[0],
+                y2: p2[1],
+            });
+            if let Some(tid2) = e.tile2 {
+                let t2 = &self.tiles[tid2];
+                if t2.card_idx != t1.card_idx {
+                    let q1 = t2.local.to_xy();
+                    let q2 = t2.local.neighbor(e.edge1.opposite()).to_xy();
+                    per_card_segments[t2.card_idx].push(MazeSegment {
+                        x1: q1[0],
+                        y1: q1[1],
+                        x2: q2[0],
+                        y2: q2[1],
+                    });
+                }
+            }
+        }
+        (per_card_segments, total_open_paths)
+    }
+}
+
 /// Generates a complete deterministic 120-card maze back (unique chip loops + logo spins +
 /// spanning-tree corridors with single open entry and single longest-path exit).
 pub fn generate_maze(seed: &Seed) -> PrintResult<GeneratedMaze> {
@@ -279,254 +557,11 @@ pub fn generate_maze(seed: &Seed) -> PrintResult<GeneratedMaze> {
     let (chip_loops, logo_spins) =
         assign_unique_chip_loops(&layout_cards, &index_by_coord, &mut rng)?;
 
-    let mut tiles: Vec<MazeTile> = Vec::with_capacity(layout_cards.len() * layout_tiles.len());
-    let mut tile_index_by_global: HashMap<HexCoord, usize> = HashMap::new();
-
-    for (card_idx, card) in layout_cards.iter().enumerate() {
-        let rot_deg = f64::from(logo_spins[card_idx]) * 60.0;
-        for &local in &layout_tiles {
-            if is_point_in_logo_cutout(local.to_xy(), rot_deg) {
-                continue;
-            }
-            let global = HexCoord::new(
-                local.q + card.coord.q * CARD_SUBDIV,
-                local.r + card.coord.r * CARD_SUBDIV,
-            );
-            let Some(dir) = tile_direction(local) else {
-                continue;
-            };
-            let tid = tiles.len();
-            tile_index_by_global.insert(global, tid);
-            tiles.push(MazeTile {
-                card_idx,
-                local,
-                global,
-                dir,
-                incident_edges: [None; 6],
-                entry_edge: None,
-                exit_edge: None,
-            });
-        }
-    }
-
-    let mut maze_edges: Vec<MazeEdge> = Vec::with_capacity(tiles.len() * 2);
-    for tid in 0..tiles.len() {
-        let (card_idx, local, global, dir) = (
-            tiles[tid].card_idx,
-            tiles[tid].local,
-            tiles[tid].global,
-            tiles[tid].dir,
-        );
-        let rot_deg = f64::from(logo_spins[card_idx]) * 60.0;
-        let edge_mod = usize::from(dir == TileDir::South);
-        let local_pt = local.to_xy();
-
-        for edge in Edge::ALL {
-            if edge.index() % 2 != edge_mod {
-                continue;
-            }
-            if does_segment_intersect_logo_cutout(local_pt, local.neighbor(edge).to_xy(), rot_deg) {
-                continue;
-            }
-            let nb_tid = tile_index_by_global.get(&global.neighbor(edge)).copied();
-            let is_card_edge = nb_tid.is_none_or(|n| tiles[n].card_idx != card_idx);
-            let edge_kind = if is_card_edge {
-                layout_cards[card_idx].edge_kinds[edge.index()]
-            } else {
-                None
-            };
-            if nb_tid.is_none() && edge_kind.is_none() {
-                continue;
-            }
-            if let Some(n) = nb_tid
-                && let Some(existing_eid) = tiles[n].incident_edges[edge.opposite().index()]
-            {
-                tiles[tid].incident_edges[edge.index()] = Some(existing_eid);
-                continue;
-            }
-            let eid = maze_edges.len();
-            maze_edges.push(MazeEdge {
-                tile1: tid,
-                edge1: edge,
-                tile2: nb_tid,
-                status: PathStatus::Unset,
-            });
-            tiles[tid].incident_edges[edge.index()] = Some(eid);
-            if nb_tid.is_none() {
-                match edge_kind {
-                    Some(EdgeKind::Entry) => tiles[tid].entry_edge = Some(eid),
-                    Some(EdgeKind::Exit) => tiles[tid].exit_edge = Some(eid),
-                    None => {}
-                }
-            }
-        }
-    }
-
-    // Weighted DFS spanning tree from a random entry tile, keeping only the longest exit open
-    let entry_tiles: Vec<usize> = tiles
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| t.entry_edge.map(|_| i))
-        .collect();
-    if entry_tiles.is_empty() {
-        return Err(PrintError::MazeSolver("no entry tiles found".to_owned()));
-    }
-    let start_tid = entry_tiles[rng.gen_range_usize(entry_tiles.len())];
-    for &et in &entry_tiles {
-        if let Some(eid) = tiles[et].entry_edge {
-            maze_edges[eid].status = if et == start_tid {
-                PathStatus::Open
-            } else {
-                PathStatus::Wall
-            };
-        }
-    }
-
-    let mut visited = vec![false; tiles.len()];
-    let mut trace: Vec<Option<usize>> = vec![Some(start_tid)];
-    let mut exits: Vec<(usize, usize)> = Vec::new();
-    let mut card_exit_tiles: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (tid, t) in tiles.iter().enumerate() {
-        if t.exit_edge.is_some() {
-            card_exit_tiles.entry(t.card_idx).or_default().push(tid);
-        }
-    }
-
-    loop {
-        if let Some(curr) = trace.last().copied().flatten() {
-            visited[curr] = true;
-        } else {
-            trace.pop();
-            if let Some(curr) = trace.last().copied().flatten() {
-                exits.push((curr, trace.len()));
-                let keep_eid = tiles[curr].exit_edge;
-                if let Some(peers) = card_exit_tiles.get(&tiles[curr].card_idx) {
-                    for &pt in peers {
-                        if tiles[pt].exit_edge != keep_eid
-                            && let Some(eid) = tiles[pt].exit_edge
-                        {
-                            maze_edges[eid].status = PathStatus::Wall;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Try step forward
-        let mut stepped = false;
-        if let Some(curr) = trace.last().copied().flatten() {
-            let mut cands: [(usize, Option<usize>, u32); 3] = [(0, None, 0); 3];
-            let mut count = 0usize;
-            let mut total_w = 0u32;
-            for eid in tiles[curr].incident_edges.into_iter().flatten() {
-                let e = maze_edges[eid];
-                if e.status != PathStatus::Unset {
-                    continue;
-                }
-                let other = if e.tile1 == curr { e.tile2 } else { Some(e.tile1) };
-                if other.is_some_and(|o| visited[o]) {
-                    continue;
-                }
-                let w = if other.is_some_and(|o| tiles[o].card_idx == tiles[curr].card_idx) {
-                    2
-                } else {
-                    1
-                };
-                if count < 3 {
-                    cands[count] = (eid, other, w);
-                    count += 1;
-                    total_w += w;
-                }
-            }
-            if count > 0 {
-                let mut pick = rng.next_f64() * f64::from(total_w);
-                let mut chosen_idx = count - 1;
-                for (i, &(_, _, w)) in cands[..count].iter().enumerate() {
-                    pick -= f64::from(w);
-                    if pick < 0.0 {
-                        chosen_idx = i;
-                        break;
-                    }
-                }
-                let (eid, next_tile, _) = cands[chosen_idx];
-                maze_edges[eid].status = PathStatus::Open;
-                trace.push(next_tile);
-                stepped = true;
-            }
-        }
-
-        if stepped {
-            continue;
-        }
-
-        // Backtrack
-        let mut resumed = false;
-        for i in (0..trace.len()).rev() {
-            let Some(tid) = trace[i] else { continue };
-            let mut has_open = false;
-            for eid in tiles[tid].incident_edges.into_iter().flatten() {
-                let e = maze_edges[eid];
-                if e.status != PathStatus::Unset {
-                    continue;
-                }
-                let other = if e.tile1 == tid { e.tile2 } else { Some(e.tile1) };
-                if other.is_some_and(|o| visited[o]) {
-                    maze_edges[eid].status = PathStatus::Wall;
-                } else {
-                    has_open = true;
-                }
-            }
-            if has_open {
-                trace.truncate(i + 1);
-                resumed = true;
-                break;
-            }
-        }
-        if !resumed {
-            break;
-        }
-    }
-
-    exits.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let exit_card_index = exits
-        .first()
-        .map_or(0, |&(tid, _)| tiles[tid].card_idx);
-    for &(tid, _) in exits.iter().skip(1) {
-        if let Some(eid) = tiles[tid].exit_edge {
-            maze_edges[eid].status = PathStatus::Wall;
-        }
-    }
-
-    let mut per_card_segments: Vec<Vec<MazeSegment>> = vec![Vec::new(); layout_cards.len()];
-    let mut total_open_paths = 0usize;
-    for e in &maze_edges {
-        if e.status != PathStatus::Open {
-            continue;
-        }
-        total_open_paths += 1;
-        let t1 = &tiles[e.tile1];
-        let p1 = t1.local.to_xy();
-        let p2 = t1.local.neighbor(e.edge1).to_xy();
-        per_card_segments[t1.card_idx].push(MazeSegment {
-            x1: p1[0],
-            y1: p1[1],
-            x2: p2[0],
-            y2: p2[1],
-        });
-        if let Some(tid2) = e.tile2 {
-            let t2 = &tiles[tid2];
-            if t2.card_idx != t1.card_idx {
-                let q1 = t2.local.to_xy();
-                let q2 = t2.local.neighbor(e.edge1.opposite()).to_xy();
-                per_card_segments[t2.card_idx].push(MazeSegment {
-                    x1: q1[0],
-                    y1: q1[1],
-                    x2: q2[0],
-                    y2: q2[1],
-                });
-            }
-        }
-    }
+    let mut graph = MazeGraph::build_from_layout(&layout_cards, &layout_tiles, &logo_spins);
+    let (start_tid, mut exits) = graph.carve_spanning_tree(&mut rng)?;
+    let exit_card_index = graph.prune_secondary_exits(&mut exits);
+    let entry_card_index = graph.tiles[start_tid].card_idx;
+    let (mut per_card_segments, total_open_paths) = graph.extract_card_segments(layout_cards.len());
 
     let cards = layout_cards
         .into_iter()
@@ -543,7 +578,7 @@ pub fn generate_maze(seed: &Seed) -> PrintResult<GeneratedMaze> {
     Ok(GeneratedMaze {
         seed: seed.as_str().to_owned(),
         cards,
-        entry_card_index: tiles[start_tid].card_idx,
+        entry_card_index,
         exit_card_index,
         total_open_paths,
     })

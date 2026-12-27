@@ -7,6 +7,21 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+/// Opens a read-only SQLite WAL pool with `query_only = ON` and a 5-second busy timeout.
+pub async fn open_sqlite_read_only(db_path: &Path, max_connections: u32) -> Result<SqlitePool> {
+    let opts = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_millis(5000))
+        .pragma("query_only", "ON");
+
+    SqlitePoolOptions::new()
+        .max_connections(max_connections.max(1))
+        .connect_with(opts)
+        .await
+        .with_context(|| format!("open read-only SQLite db at {}", db_path.display()))
+}
+
 /// Decoded surrogate model row ready for zero-overhead on-demand evaluation.
 #[derive(Debug, Clone)]
 pub struct LoadedSurrogateModel {
@@ -23,18 +38,13 @@ pub struct SweepSqliteReader {
 
 impl SweepSqliteReader {
     pub async fn open_read_only(db_path: &Path) -> Result<Self> {
-        let opts = SqliteConnectOptions::new()
-            .filename(db_path)
-            .read_only(true)
-            .busy_timeout(Duration::from_millis(5000))
-            .pragma("query_only", "ON");
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(opts)
-            .await
-            .with_context(|| format!("open read-only SQLite db at {}", db_path.display()))?;
+        let pool = open_sqlite_read_only(db_path, 4).await?;
         Ok(Self { pool })
+    }
+
+    #[must_use]
+    pub const fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     pub async fn read_meta(&self) -> Result<HashMap<String, String>> {
