@@ -72,6 +72,7 @@ import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import {
   buildPlayersFromSearch,
+  collectResolvedViolations,
   getPlayConfigKey,
   resolveRulesetFromSearch,
   serializePlaySearch,
@@ -151,14 +152,15 @@ export function PlayPage() {
       search.target ?? getDefaultTargetPoints(initialPlayers.length, resolved.ruleset);
     const initialSpeed: AiSpeed = search.speed ?? 'normal';
     const initialGoals = search.goals ?? true;
-    const violations: readonly OnlinePolicyViolation[] = resolved.policyValidation.ok
-      ? []
-      : resolved.policyValidation.violations;
+    const violations = collectResolvedViolations(resolved);
 
     return {
       seed: initialSeed,
       basePreset: resolved.basePreset,
       ruleset: resolved.ruleset,
+      safeEngineRuleset: resolved.coherenceValidation.ok
+        ? resolved.ruleset
+        : CANONICAL_ONLINE_RULESET,
       policyViolations: violations,
       players: initialPlayers,
       targetPoints: initialTarget,
@@ -181,7 +183,7 @@ export function PlayPage() {
       seed: initialConfig.seed,
       players: initialConfig.players,
       targetPoints: initialConfig.targetPoints,
-      ruleset: initialConfig.ruleset,
+      ruleset: initialConfig.safeEngineRuleset,
     }),
   );
   const [activeConfigKey, setActiveConfigKey] = createSignal(
@@ -337,6 +339,7 @@ export function PlayPage() {
     readonly seed: string;
     readonly basePreset: RulesetConfig;
     readonly ruleset: RulesetConfig;
+    readonly safeEngineRuleset: RulesetConfig;
     readonly policyViolations: readonly OnlinePolicyViolation[];
     readonly players: readonly PlayerConfig[];
     readonly targetPoints: number;
@@ -376,7 +379,7 @@ export function PlayPage() {
         seed: cfg.seed,
         players: cfg.players,
         targetPoints: cfg.targetPoints,
-        ruleset: cfg.ruleset,
+        ruleset: cfg.safeEngineRuleset,
         deck,
       }),
     );
@@ -452,9 +455,10 @@ export function PlayPage() {
           seed: urlSeed,
           basePreset: resolved.basePreset,
           ruleset: resolved.ruleset,
-          policyViolations: resolved.policyValidation.ok
-            ? []
-            : resolved.policyValidation.violations,
+          safeEngineRuleset: resolved.coherenceValidation.ok
+            ? resolved.ruleset
+            : CANONICAL_ONLINE_RULESET,
+          policyViolations: collectResolvedViolations(resolved),
           players: resolvedPlayers,
           targetPoints: resolvedTarget,
         });

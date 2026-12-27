@@ -170,14 +170,17 @@ pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<(String, GameReplay<
     }
     let incoming: IncomingGameReplay = serde_json::from_slice(body)
         .map_err(|e| WorkerError::BadRequest(format!("invalid GameReplay JSON: {e}")))?;
+    let seed = Seed::new(incoming.seed.into_inner())
+        .map_err(|e| WorkerError::BadRequest(e.to_string()))?;
     let ruleset = match incoming.ruleset {
-        ReplayRulesetWire::Spec(spec) => spec,
+        ReplayRulesetWire::Spec(spec) => RulesetSpec::try_from_config(&spec.to_config())
+            .map_err(|e| WorkerError::BadRequest(e.to_string()))?,
         ReplayRulesetWire::WireConfig(wire) => RulesetSpec::try_from_config(&wire.to_core())
             .map_err(|e| WorkerError::BadRequest(e.to_string()))?,
     };
     let replay = GameReplay {
         ruleset_schema_version: incoming.ruleset_schema_version,
-        seed: incoming.seed,
+        seed,
         player_count: incoming.player_count,
         target_points: incoming.target_points,
         ruleset,

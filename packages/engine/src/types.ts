@@ -187,6 +187,19 @@ export type PendingPowerContext = {
   readonly greedDepth: number;
 };
 
+export type ExhaustionResume =
+  | { readonly kind: 'end-turn' }
+  | { readonly kind: 'after-play-move' }
+  | { readonly kind: 'greed-first-draw'; readonly greedDepth: number }
+  | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
+  | {
+      readonly kind: 'void-goal';
+      readonly playerId: number;
+      readonly move: ActiveMoveContext;
+    }
+  | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
+  | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
+
 export type GamePhase =
   | { readonly kind: 'setup-goal'; readonly playerIndex: number }
   | { readonly kind: 'setup-place'; readonly playerIndex: number }
@@ -226,49 +239,19 @@ export type GamePhase =
     }
   | {
       readonly kind: 'draft-market';
-      readonly resume:
-        | { readonly kind: 'end-turn' }
-        | { readonly kind: 'after-play-move' }
-        | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
-        | {
-            readonly kind: 'void-goal';
-            readonly playerId: number;
-            readonly move: ActiveMoveContext;
-          }
-        | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
-        | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
+      readonly resume: ExhaustionResume;
     }
   | {
       readonly kind: 'trim-hand';
       readonly maxHand: number;
-      readonly resume:
-        | { readonly kind: 'end-turn' }
-        | { readonly kind: 'after-play-move' }
-        | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
-        | {
-            readonly kind: 'void-goal';
-            readonly playerId: number;
-            readonly move: ActiveMoveContext;
-          }
-        | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
-        | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
+      readonly resume: ExhaustionResume;
     }
   | {
       readonly kind: 'draw-exhausted';
       /** Leader who chooses between sudden-death and armageddon. */
       readonly deciderPlayerId: number;
       /** Resume point after resolving deck exhaustion. */
-      readonly resume:
-        | { readonly kind: 'end-turn' }
-        | { readonly kind: 'after-play-move' }
-        | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
-        | {
-            readonly kind: 'void-goal';
-            readonly playerId: number;
-            readonly move: ActiveMoveContext;
-          }
-        | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
-        | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
+      readonly resume: ExhaustionResume;
     }
   | {
       readonly kind: 'game-over';

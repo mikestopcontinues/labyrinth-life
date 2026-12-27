@@ -30,6 +30,24 @@ const rulesetCoherenceFieldsSchema = v.object({
   creativityMode: v.optional(v.picklist(['board-only', 'board-or-market'])),
 });
 
+const nestedRulesetCoherenceSchema = v.object({
+  deck: v.optional(
+    v.object({
+      market: v.optional(v.picklist(['blind-deck', 'open2', 'open3'])),
+    }),
+  ),
+  hazards: v.optional(
+    v.object({
+      goalSwap: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
+    }),
+  ),
+  powers: v.optional(
+    v.object({
+      creativity: v.optional(v.picklist(['board-only', 'board-or-market'])),
+    }),
+  ),
+});
+
 const COHERENCE_FIELD_KEYS = [
   'devianceMode',
   'knowHowMode',
@@ -165,6 +183,22 @@ export const createDeckApiApp = (
       const coherence = validateRulesetCoherence(parsedFields.output);
       if (!coherence.ok) {
         return c.json({ error: coherence.violations[0]!.message }, 400);
+      }
+    } else if ('deck' in rs || 'hazards' in rs || 'powers' in rs) {
+      const parsedNested = v.safeParse(nestedRulesetCoherenceSchema, rs);
+      if (!parsedNested.success) {
+        return c.json(
+          { error: parsedNested.issues[0]?.message ?? 'Invalid nested RulesetSpec fields.' },
+          400,
+        );
+      }
+      const nestedCoherence = validateRulesetCoherence({
+        marketMode: parsedNested.output.deck?.market,
+        goalSwapMode: parsedNested.output.hazards?.goalSwap,
+        creativityMode: parsedNested.output.powers?.creativity,
+      });
+      if (!nestedCoherence.ok) {
+        return c.json({ error: nestedCoherence.violations[0]!.message }, 400);
       }
     }
     const digest = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);

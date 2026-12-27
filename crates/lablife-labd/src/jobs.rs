@@ -232,70 +232,54 @@ impl RoleJobManager {
         dedupe_key: &str,
         payload: &Value,
     ) -> LabdResult<Value> {
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
-        let tx_res: LabdResult<(Value, Option<String>)> = async {
-            if let Some(existing) = sqlx::query(
-                "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('queued', 'running')
-                 ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(dedupe_key)
-            .fetch_optional(&mut *conn)
-            .await?
-                && let Some(job) = job_row_to_json(&existing)
-            {
-                return Ok((json!({ "job": job, "deduplicated": true }), None));
-            }
+        if let Some(existing) = sqlx::query(
+            "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('queued', 'running')
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(dedupe_key)
+        .fetch_optional(&mut *tx)
+        .await?
+            && let Some(job) = job_row_to_json(&existing)
+        {
+            tx.commit().await?;
+            return Ok(json!({ "job": job, "deduplicated": true }));
+        }
 
-            let now = Timestamp::now().to_string();
-            let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
-            let id = format!("job-{}-{seq}", Timestamp::now().as_nanosecond());
-            let payload_str = serde_json::to_string(payload)?;
-            sqlx::query(
-                "INSERT INTO jobs (id, kind, status, priority, dedupe_key, payload_json, created_at, updated_at)
-                 VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)",
-            )
+        let now = Timestamp::now().to_string();
+        let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("job-{}-{seq}", Timestamp::now().as_nanosecond());
+        let payload_str = serde_json::to_string(payload)?;
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, status, priority, dedupe_key, payload_json, created_at, updated_at)
+             VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(priority)
+        .bind(dedupe_key)
+        .bind(&payload_str)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+
+        let row = sqlx::query("SELECT * FROM jobs WHERE id = ?")
             .bind(&id)
-            .bind(kind)
-            .bind(priority)
-            .bind(dedupe_key)
-            .bind(&payload_str)
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
+        let job = job_row_to_json(&row)
+            .ok_or_else(|| LabdError::Internal(anyhow::anyhow!("failed reading inserted job")))?;
+        tx.commit().await?;
 
-            let row = sqlx::query("SELECT * FROM jobs WHERE id = ?")
-                .bind(&id)
-                .fetch_one(&mut *conn)
-                .await?;
-            let job = job_row_to_json(&row)
-                .ok_or_else(|| LabdError::Internal(anyhow::anyhow!("failed reading inserted job")))?;
-            Ok((json!({ "job": job, "deduplicated": false }), Some(id)))
-        }
-        .await;
-
-        match tx_res {
-            Ok((resp, maybe_spawn_id)) => {
-                sqlx::query("COMMIT").execute(&mut *conn).await?;
-                drop(conn);
-                if let Some(spawn_id) = maybe_spawn_id {
-                    let mgr = Arc::clone(self);
-                    let spawn_kind = kind.to_owned();
-                    let spawn_payload = payload.clone();
-                    tokio::spawn(async move {
-                        mgr.run_job_background(spawn_id, spawn_kind, spawn_payload)
-                            .await;
-                    });
-                }
-                Ok(resp)
-            }
-            Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                Err(err)
-            }
-        }
+        let mgr = Arc::clone(self);
+        let spawn_kind = kind.to_owned();
+        let spawn_payload = payload.clone();
+        tokio::spawn(async move {
+            mgr.run_job_background(id, spawn_kind, spawn_payload).await;
+        });
+        Ok(json!({ "job": job, "deduplicated": false }))
     }
 
     /// `POST /api/roles/jobs/:id/cancel`
@@ -353,11 +337,48 @@ impl RoleJobManager {
         if res.rows_affected() == 0 {
             return;
         }
+
+        // Register cancel handle BEFORE any further awaits/IO, then re-verify DB status so
+        // concurrent `cancel_job` calls between status='running' and spawn() can never be missed.
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
+        {
+            let mut active = self
+                .active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active = Some(ActiveJobHandle {
+                job_id: job_id.clone(),
+                cancel_tx: Some(cancel_tx),
+            });
+        }
+        let clear_active = || {
+            let mut active = self
+                .active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if active.as_ref().is_some_and(|h| h.job_id == job_id) {
+                *active = None;
+            }
+        };
+
+        let still_running = sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = ?")
+            .bind(&job_id)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|s| s == "running");
+        if !still_running || cancel_rx.try_recv().is_ok() {
+            clear_active();
+            return;
+        }
+
         let _ = self.touch_heartbeat(Some(&job_id)).await;
 
         let (sub_args, req_tmp, status_tmp) = match prepare_jury_args(&job_id, &kind, &payload) {
             Ok(v) => v,
             Err(e) => {
+                clear_active();
                 let done_ts = Timestamp::now().to_string();
                 let _ = sqlx::query(
                     "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, finished_at = ?
@@ -374,6 +395,18 @@ impl RoleJobManager {
             }
         };
 
+        if cancel_rx.try_recv().is_ok() {
+            if let Some(p) = &req_tmp {
+                let _ = std::fs::remove_file(p);
+            }
+            if let Some(p) = &status_tmp {
+                let _ = std::fs::remove_file(p);
+            }
+            clear_active();
+            let _ = self.touch_heartbeat(None).await;
+            return;
+        }
+
         let (bin, args) = resolve_jury_command(&self.cfg, &sub_args);
         let spawn_res = Command::new(&bin)
             .args(&args)
@@ -387,6 +420,7 @@ impl RoleJobManager {
         let mut child = match spawn_res {
             Ok(c) => c,
             Err(e) => {
+                clear_active();
                 if let Some(p) = &req_tmp {
                     let _ = std::fs::remove_file(p);
                 }
@@ -423,18 +457,6 @@ impl RoleJobManager {
                 buf
             })
         });
-
-        let (cancel_tx, mut cancel_rx) = oneshot::channel();
-        {
-            let mut active = self
-                .active_job
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *active = Some(ActiveJobHandle {
-                job_id: job_id.clone(),
-                cancel_tx: Some(cancel_tx),
-            });
-        }
 
         let mut was_cancelled = false;
         let mut status_poll = tokio::time::interval(Duration::from_millis(400));

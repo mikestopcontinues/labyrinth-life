@@ -9,6 +9,7 @@ import { describe, expect, test } from 'vitest';
 import {
   buildPlayersForOpponentMode,
   buildPlayersFromSearch,
+  collectResolvedViolations,
   DEFAULT_RULESET,
   encodeNamesParam,
   getPlayConfigKey,
@@ -232,5 +233,19 @@ describe('playtest URL search schemas & helpers', () => {
       targetPoints: 20,
     });
     expect(keyNamed).not.toBe(keyDefault);
+  });
+
+  test('flags incoherent shared URL rulesets via coherenceValidation and collectResolvedViolations', () => {
+    const dualSanctuary = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, { seed: 'bad-url-1', rules: 'knowHowMode:sanctuary' }),
+    );
+    expect(dualSanctuary.coherenceValidation.ok).toBe(false);
+    expect(collectResolvedViolations(dualSanctuary).length).toBeGreaterThan(0);
+
+    const badCreativity = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, { seed: 'bad-url-2', rules: 'creativityMode:board-or-market' }),
+    );
+    expect(badCreativity.coherenceValidation.ok).toBe(false);
+    expect(collectResolvedViolations(badCreativity)[0]?.key).toBe('creativityMode');
   });
 });

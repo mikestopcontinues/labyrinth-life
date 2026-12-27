@@ -9,12 +9,15 @@ import {
   PLAYER_COLORS,
   RULESET_PRESETS,
   validateOnlineRuleset,
+  validateRulesetCoherence,
   type AiDifficulty,
   type EdgeIdx,
+  type OnlinePolicyViolation,
   type OnlineRulesetPolicy,
   type OnlineRulesetValidation,
   type PlayerConfig,
   type PlayerControl,
+  type RulesetCoherenceResult,
   type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
@@ -159,6 +162,45 @@ export type ResolvedSearchRuleset = {
   readonly ruleset: RulesetConfig;
   readonly invalidTokens: readonly string[];
   readonly policyValidation: OnlineRulesetValidation;
+  readonly coherenceValidation: RulesetCoherenceResult;
+};
+
+export const collectResolvedViolations = (
+  resolved: Pick<ResolvedSearchRuleset, 'ruleset' | 'policyValidation' | 'coherenceValidation'>,
+): readonly OnlinePolicyViolation[] => {
+  const coherence: OnlinePolicyViolation[] = resolved.coherenceValidation.ok
+    ? []
+    : resolved.coherenceValidation.violations.map((violation) => {
+        switch (violation.code) {
+          case 'MULTIPLE_SANCTUARY_SLOTS':
+            return {
+              key: 'sanctuaryMode',
+              label: 'Ruleset Coherence',
+              value: `${resolved.ruleset.devianceMode}/${resolved.ruleset.knowHowMode}/${resolved.ruleset.luckMode}`,
+              reason: violation.message,
+            };
+          case 'CREATIVITY_REQUIRES_OPEN_MARKET':
+            return {
+              key: 'creativityMode',
+              label: 'Ruleset Coherence',
+              value: `${resolved.ruleset.marketMode}/${resolved.ruleset.creativityMode}`,
+              reason: violation.message,
+            };
+          case 'MARKET_AND_CROSSROADS_CONFLICT':
+            return {
+              key: 'marketMode',
+              label: 'Ruleset Coherence',
+              value: `${resolved.ruleset.marketMode}/${resolved.ruleset.goalSwapMode}`,
+              reason: violation.message,
+            };
+          default: {
+            const exhaustive: never = violation.code;
+            return exhaustive;
+          }
+        }
+      });
+  const policy = resolved.policyValidation.ok ? [] : resolved.policyValidation.violations;
+  return [...coherence, ...policy];
 };
 
 export const resolveRulesetFromSearch = (
@@ -180,12 +222,14 @@ export const resolveRulesetFromSearch = (
 
   const decoded = decodeRulesetOverridesParam(search.rules, effectiveBase);
   const policyValidation = validateOnlineRuleset(decoded.ruleset, policy, DEFAULT_RULESET);
+  const coherenceValidation = validateRulesetCoherence(decoded.ruleset);
 
   return {
     basePreset,
     ruleset: decoded.ruleset,
     invalidTokens: decoded.invalidTokens,
     policyValidation,
+    coherenceValidation,
   };
 };
 

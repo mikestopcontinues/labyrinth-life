@@ -139,15 +139,16 @@ export function buildPlaytestHref(
   rules.push(`freshHexMode:${axes.fresh_hex || 'off'}`);
   rules.push(`hazardMoveMode:${mapHazardMove(axes.hazard_move)}`);
 
+  const nonSanctuaryLuck = axes.luck === 'sanctuary' ? 'draw3-keep3' : mapLuckMode(axes.luck);
   if (axes.sanctuary_slot === 'deviance') {
-    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
+    rules.push(`luckMode:${nonSanctuaryLuck}`);
     rules.push('devianceMode:sanctuary');
     rules.push(
       `knowHowMode:${axes.know_how_override === 'remove-only' ? 'remove-only' : 'remove-and-draw'}`,
     );
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else if (axes.sanctuary_slot === 'know-how') {
-    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
+    rules.push(`luckMode:${nonSanctuaryLuck}`);
     rules.push('devianceMode:swap-cards', 'knowHowMode:sanctuary');
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else if (axes.sanctuary_slot === 'luck') {
@@ -157,7 +158,7 @@ export function buildPlaytestHref(
     );
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else {
-    rules.push(`luckMode:${mapLuckMode(axes.luck)}`);
+    rules.push(`luckMode:${nonSanctuaryLuck}`);
     rules.push('devianceMode:swap-cards');
     rules.push(
       `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,

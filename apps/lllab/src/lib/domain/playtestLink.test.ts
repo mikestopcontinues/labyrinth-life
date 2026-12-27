@@ -177,5 +177,15 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     expect(decoded.invalidTokens).toEqual([]);
     expect(decoded.ruleset.marketMode).toBe('open2');
     expect(decoded.ruleset.goalSwapMode).toBe('draw2-pick1');
+
+    // Never emit dual Sanctuary when sanctuary_slot != 'luck' while axes.luck === 'sanctuary'
+    const coercedHref = buildPlaytestHref(
+      { ...BASE_AXES, sanctuary_slot: 'deviance', luck: 'sanctuary' },
+      null,
+      'http://localhost:4173',
+    );
+    const coerced = decodeHref(coercedHref);
+    expect(coerced.ruleset.devianceMode).toBe('sanctuary');
+    expect(coerced.ruleset.luckMode).toBe('draw3-keep3');
   });
 });

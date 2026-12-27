@@ -240,4 +240,26 @@ describe('playtest Hono deck API', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('rejects incoherent nested RulesetSpec payloads in POST /api/replays with 400', async () => {
+    const repo = createSqlitePlaytestDeckRepository(':memory:');
+    const app = createDeckApiApp(repo);
+
+    const badNested = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'nested-bad',
+        playerCount: 3,
+        targetPoints: 20,
+        ruleset: {
+          deck: { market: 'blind-deck' },
+          powers: { creativity: 'board-or-market' },
+        },
+        actions: [],
+      }),
+    });
+    expect(badNested.status).toBe(400);
+  });
 });

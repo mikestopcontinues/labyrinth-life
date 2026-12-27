@@ -194,6 +194,28 @@ fn health_decks_models_and_replays_roundtrip() {
     );
     assert_eq!(illegal_post.status, 400);
 
+    // Reject incoherent directly-POSTed nested RulesetSpec + whitespace-only seed
+    let mut bad_nested = serde_json::to_value(&replay).expect("to_value");
+    bad_nested["ruleset"]["deck"]["market"] = json!("blind-deck");
+    bad_nested["ruleset"]["powers"]["creativity"] = json!("board-or-market");
+    let bad_nested_post = handle_request(
+        &req("POST", "/api/replays", serde_json::to_vec(&bad_nested).expect("ser")),
+        &mut store,
+    );
+    assert_eq!(bad_nested_post.status, 400);
+
+    let mut blank_seed_replay = serde_json::to_value(&replay).expect("to_value");
+    blank_seed_replay["seed"] = json!("   ");
+    let blank_seed_post = handle_request(
+        &req(
+            "POST",
+            "/api/replays",
+            serde_json::to_vec(&blank_seed_replay).expect("ser"),
+        ),
+        &mut store,
+    );
+    assert_eq!(blank_seed_post.status, 400);
+
     // Reject incompatible schema version
     let mut bad_replay = replay;
     bad_replay.ruleset_schema_version = 999;
