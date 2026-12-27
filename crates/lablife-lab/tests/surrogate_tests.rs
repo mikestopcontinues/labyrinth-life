@@ -1,0 +1,611 @@
+use lablife_audience::RulesetAxes;
+use lablife_lab::dup_deal_len_for_players;
+use lablife_lab::surrogate::*;
+
+    
+
+    #[test]
+    fn empirical_bayes_block_se_is_smooth_and_covers_all_5p_counts() {
+        // Verify structural invariant: initial skill steps produce >= 3 duplicate-deal blocks for every p=2..=6
+        let init_skill_n = [0usize, 0, 12, 12, 12, 15, 12];
+        for (p, &n_init) in init_skill_n.iter().enumerate().skip(2) {
+            let blocks = n_init / dup_deal_len_for_players(p);
+            assert!(
+                blocks >= 3,
+                "player count {p}P initial skill step {n_init} gives only {blocks} < 3 blocks",
+            );
+        }
+
+        // Smooth monotonic shrinkage across B = 1..10 (no discontinuous cliff at B = 3!)
+        let mut prev = f64::INFINITY;
+        for b in 1..=10 {
+            let emp_se = Some((0.25f64 / (b as f64)).sqrt());
+            let se = empirical_bayes_block_se(emp_se, b, 0.42, 0.015);
+            assert!(se.is_finite() && se > 0.0);
+            assert!(se <= prev + 1e-12, "EB SE increased at B={b}: {se} > {prev}");
+            prev = se;
+        }
+        assert!(empirical_bayes_block_se(None, 0, 0.42, 0.015).is_infinite());
+    }
+
+    #[test]
+    fn sherman_morrison_matches_direct_matrix_inversion() {
+        let d = 5;
+        let mut xtx = vec![0.0; d * d];
+        for i in 0..d {
+            xtx[i * d + i] = 2.0 + (i as f64) * 0.3;
+        }
+        xtx[1] = 0.4;
+        xtx[d] = 0.4;
+        xtx[2 * d + 4] = -0.3;
+        xtx[4 * d + 2] = -0.3;
+        let mut cov_sm = cholesky_invert(&xtx, d);
+
+        let row = SparseRow {
+            idx: vec![0, 2, 4],
+            val: vec![1.0, 0.75, -0.5],
+        };
+        let noise_var = 0.5;
+        sherman_morrison_update(&mut cov_sm, &row, d, noise_var);
+
+        // Direct recomputation of (X^T X + x x^T / noise_var)^{-1}
+        let mut xtx2 = xtx.clone();
+        for (&ia, &va) in row.idx.iter().zip(row.val.iter()) {
+            for (&ib, &vb) in row.idx.iter().zip(row.val.iter()) {
+                xtx2[usize::from(ia) * d + usize::from(ib)] += (va * vb) / noise_var;
+            }
+        }
+        let cov_direct = cholesky_invert(&xtx2, d);
+        for i in 0..(d * d) {
+            assert!(
+                (cov_sm[i] - cov_direct[i]).abs() < 1e-10,
+                "Sherman-Morrison mismatch at {i}: {} vs {}",
+                cov_sm[i],
+                cov_direct[i]
+            );
+        }
+    }
+
+    #[test]
+    fn cokriging_5p_transfers_information_across_correlated_player_counts() {
+        let mu = [70.0, 75.0, 76.0, 77.0, 78.0];
+        // Strong 3P-6P correlation (r=0.85), weak 2P correlation (r=0.05)
+        let mut sigma = [[0.0; 5]; 5];
+        for i in 0..5 {
+            sigma[i][i] = 16.0;
+            for j in (i + 1)..5 {
+                let r = if i == 0 { 0.05 } else { 0.85 };
+                sigma[i][j] = r * 16.0;
+                sigma[j][i] = r * 16.0;
+            }
+        }
+        // Observe ONLY 4P (idx 2) = 86.0 (+10 above prior) with obs_var = 2.0
+        let obs = [None, None, Some(86.0), None, None];
+        let obs_var = [f64::INFINITY, f64::INFINITY, 2.0, f64::INFINITY, f64::INFINITY];
+        let (pm, pc) = cokriging_update_5p(&mu, &sigma, &obs, &obs_var);
+
+        // 4P moves strongly toward 86.0; 3P/5P/6P move strongly upward (+7.5 pts); 2P barely shifts (+0.4)
+        assert!(pm[2] > 84.5 && pm[2] < 86.0);
+        assert!(pm[1] > 82.0 && pm[3] > 84.0 && pm[4] > 85.0);
+        assert!((pm[0] - 70.0).abs() < 1.0);
+        // Posterior variances for 3P/5P/6P drop sharply (> 55% variance reduction!)
+        assert!(pc[3][3] < sigma[3][3] * 0.45);
+        // Cholesky factor of post_cov must exist cleanly
+        assert!(try_cholesky_5x5(&pc).is_some());
+    }
+
+    #[test]
+    fn bivariate_margin_cokriging_respects_same_match_obs_correlation() {
+        // 1. Passing identical observation (`obs_m == obs_g`, `var_obs_m == var_obs_g`, `rho_obs -> 0.95`)
+        //    must NOT fabricate fake variance reduction beyond scalar precision `0.020`!
+        let (pg_dup, pv_dup) = bivariate_margin_cokriging(
+            0.20, 0.04, 0.20, 0.04, 0.92, 0.30, 0.04, 0.30, 0.04, 0.95,
+        );
+        assert!(
+            pv_dup >= 0.019,
+            "bivariate co-kriging double-counted same-match luck: pv={pv_dup}"
+        );
+        assert!(pg_dup <= 0.305, "duplicate obs pushed mean past obs: {pg_dup}");
+
+        // 2. When continuous margin has genuinely lower noise (`0.008` vs `0.04`) with realistic `rho_obs=0.82`
+        //    and strong prior correlation (`rho_prior=0.92`), it cleanly reduces posterior variance!
+        let (post_g, post_var) = bivariate_margin_cokriging(
+            0.20, 0.04, 0.15, 0.03, 0.92, 0.25, 0.04, 0.30, 0.008, 0.82,
+        );
+        assert!(
+            post_var < 0.017,
+            "margin co-kriging failed to shrink variance when margin has higher SNR: {post_var}"
+        );
+        assert!(post_g > 0.24, "high observed margin should lift gap estimate: {post_g}");
+    }
+
+    #[test]
+    fn hierarchical_ridge_v2_rbf_captures_distinct_per_p_interior_peaks() {
+        let spec = FeaturePlanSpec {
+            version: 2,
+            dim: 9,
+            main_end: 9,
+            boards: vec!["pm9".to_owned()],
+            turns: vec!["move-first".to_owned()],
+            hazards: vec![],
+            voids: vec![],
+            hmoves: vec![],
+            lucks: vec![],
+            sks: vec![],
+            cmds: vec![],
+            decks: vec![],
+            ladders: vec![],
+            move_steps: vec![],
+            power_uses: vec![],
+            fresh_hexes: vec![],
+            goal_swaps: vec![],
+            use_cont_target: true,
+            cont_target_center: 18.6,
+            cont_target_scale: 5.0,
+            target_min: 10,
+            target_max: 30,
+            target_rbf_knots: vec![10.0, 15.0, 20.0, 25.0, 30.0],
+            target_rbf_length_scale: 4.5,
+            target_rbf_in_z_space: false,
+            interactions: vec![],
+            target_slope_interactions: vec![],
+        };
+        let true_peaks: [f64; 7] = [0.0, 0.0, 26.0, 21.0, 18.0, 16.0, 14.0];
+        let base_ax = RulesetAxes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "stop".to_owned(),
+            luck: "draw3-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-and-perim".to_owned(),
+            command: "canon3".to_owned(),
+            rules_weight: 2,
+            know_how_override: String::new(),
+            target_offset: 0,
+            deck_exhaustion: String::new(),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        let mut obs_meta = Vec::new();
+        for &p in &PLAYERS {
+            for &t in &[10i16, 14, 18, 22, 26, 30] {
+                let mut ax = base_ax.clone();
+                if (t - 10) % 8 == 0 {
+                    ax.board = "pm9".to_owned();
+                }
+                let row = eval_feature_sparse_for_cell(&spec, &ax, p, t);
+                let dist = f64::from(t) - true_peaks[p];
+                let y = 88.0 - 0.18 * dist * dist + if ax.board == "pm9" { -1.5 } else { 0.0 };
+                rows.push(row);
+                obs_meta.push((format!("cfg-{}", ax.board), p, t, y));
+            }
+        }
+        let obs: Vec<PooledObs<'_>> = obs_meta
+            .iter()
+            .zip(rows.iter())
+            .map(|((ck, p, tgt, y), r)| PooledObs {
+                config_key: ck.as_str(),
+                base_row: r,
+                players: *p,
+                target: *tgt,
+                y: *y,
+                se: 0.4,
+            })
+            .collect();
+        let res = fit_hierarchical_ridge_and_project(&obs, &spec, 5.0, 75.0);
+        // Verify each player count independently recovers its OWN interior peak within ±1 point!
+        let mut curves: [Vec<(i16, f64)>; 5] = Default::default();
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            let fit = &res.per_p_fits[pi];
+            assert_eq!(fit.dim, spec.dim);
+            let mut best_t = 10i16;
+            let mut best_y = f64::NEG_INFINITY;
+            for t in 10..=30i16 {
+                let row = eval_feature_sparse_for_cell(&spec, &base_ax, p, t);
+                let (mu, var) = predict_ridge_sparse(fit, &row);
+                assert!(mu.is_finite() && var.is_finite() && var > 0.0);
+                curves[pi].push((t, mu));
+                if mu > best_y {
+                    best_y = mu;
+                    best_t = t;
+                }
+            }
+            assert!(
+                (f64::from(best_t) - true_peaks[p]).abs() <= 1.0,
+                "{p}P recovered peak T={best_t}, expected {}",
+                true_peaks[p]
+            );
+        }
+        let mono = solve_monotonic_targets(&curves);
+        for w in PLAYERS.windows(2) {
+            assert!(
+                mono[w[0]] >= mono[w[1]],
+                "monotonic DP violated: T[{}]={} < T[{}]={}",
+                w[0],
+                mono[w[0]],
+                w[1],
+                mono[w[1]]
+            );
+        }
+    }
+
+    #[test]
+    fn solve_monotonic_targets_supports_both_directions_and_guards_empty() {
+        // Non-decreasing peaks: higher player counts want higher targets!
+        let inc_peaks: [i16; 5] = [12, 15, 18, 22, 26];
+        let inc_curves: [Vec<(i16, f64)>; 5] = std::array::from_fn(|pi| {
+            (10..=30i16)
+                .map(|t| (t, 90.0 - 0.5 * f64::from((t - inc_peaks[pi]).pow(2))))
+                .collect()
+        });
+        let inc = solve_monotonic_targets(&inc_curves);
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            assert_eq!(inc[p], inc_peaks[pi], "failed to recover non-decreasing {p}P");
+        }
+        // Guard against mismatched/empty curve lengths without panicking
+        let bad: [Vec<(i16, f64)>; 5] = [vec![(10, 1.0)], vec![], vec![], vec![], vec![]];
+        assert_eq!(solve_monotonic_targets(&bad), [0, 0, 24, 20, 18, 16, 15]);
+    }
+
+    #[test]
+    fn condition_target_curve_1d_eliminates_pothole_evasion() {
+        let t_min = 10i16;
+        let n_t = 21usize;
+        let prior_m = vec![85.0; n_t];
+        let prior_v = vec![9.0; n_t]; // tau2 = 6.0, epi = 3.0
+        // Measure t = 18 at 77.0 (-8 pts below prior!) with low sampling variance 0.5
+        let (pm, pv) = condition_target_curve_1d(t_min, &prior_m, &prior_v, 6.0, &[(18, 77.0, 0.5)]);
+        let m18 = pm[(18 - t_min) as usize];
+        let m19 = pm[(19 - t_min) as usize];
+        let m28 = pm[(28 - t_min) as usize];
+        // t = 19 must be dragged down strongly along with t = 18 (no pothole evasion!)
+        assert!(m18 < 78.0, "t=18 did not update toward obs: {m18}");
+        assert!(
+            (m19 - m18).abs() < 1.0 && m19 < 78.5,
+            "t=19 evaded t=18 negative residual (pothole evasion!): m18={m18}, m19={m19}"
+        );
+        // Far-away t = 28 still inherits ruleset-level shift while retaining more uncertainty
+        assert!(m28 < 80.5, "far target failed to inherit ruleset residual: {m28}");
+        assert!(pv[(19 - t_min) as usize] < prior_v[0] * 0.35);
+        assert!(pv[(28 - t_min) as usize] > pv[(19 - t_min) as usize]);
+    }
+
+    #[test]
+    fn predict_ridge_target_curve_exact_matches_predict_ridge_sparse_bit_for_bit() {
+        let spec = build_feature_plan_spec(
+            &["pm18".to_owned()],
+            &["play-then-move".to_owned(), "move-first".to_owned()],
+            &["all-three".to_owned()],
+            &["auto-replace".to_owned()],
+            &["ricochet".to_owned()],
+            &["draw3-keep3".to_owned()],
+            &["know-how|self-or-perim|".to_owned()],
+            &["hijack3".to_owned()],
+            &["no-reshuffle-sd".to_owned()],
+            &["6".to_owned()],
+            &["optional".to_owned()],
+            &["once-per-turn".to_owned()],
+            &["draw2-pick1".to_owned()],
+            &["know-how".to_owned()],
+            TargetRangeConfig {
+                min: 10,
+                max: 45,
+                coarse_step: 1,
+            },
+        );
+        let dim = spec.dim;
+        let mut rng = Mulberry32::new(0x1234_5678);
+        let beta: Vec<f64> = (0..dim).map(|_| rng.next_f64() * 2.0 - 1.0).collect();
+        // Build a valid SPD covariance matrix `A * A^T + 0.1 I`
+        let mut a = vec![0.0f64; dim * 6];
+        for v in &mut a {
+            *v = rng.next_f64() - 0.5;
+        }
+        let mut cov_beta = vec![0.0f64; dim * dim];
+        for i in 0..dim {
+            for j in 0..dim {
+                let mut s = if i == j { 0.15 } else { 0.0 };
+                for k in 0..6 {
+                    s += a[i * 6 + k] * a[j * 6 + k];
+                }
+                cov_beta[i * dim + j] = s;
+            }
+        }
+        let fit = RidgeFit {
+            beta,
+            cov_beta,
+            dim,
+            n_obs: 500,
+            tau2: 1.25,
+        };
+        let ax = RulesetAxes {
+            board: "pm18".to_owned(),
+            turn_order: "play-then-move".to_owned(),
+            hazards: "all-three".to_owned(),
+            void_rule: "auto-replace".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw3-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            command: "hijack3".to_owned(),
+            deck_exhaustion: "no-reshuffle-sd".to_owned(),
+            move_steps: "5".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
+            ..RulesetAxes::default()
+        };
+        let base = precompute_rule_base(&spec, &ax);
+        let basis = TargetCurveBasis::new(&spec, 10, 45);
+        let mut fast_m = Vec::new();
+        let mut fast_v = Vec::new();
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            predict_ridge_target_curve_exact(
+                &fit,
+                &base,
+                &spec,
+                pi,
+                &basis,
+                -100.0,
+                100.0,
+                &mut fast_m,
+                &mut fast_v,
+            );
+            for (ti, t) in (10i16..=45i16).enumerate() {
+                let row = eval_feature_sparse_from_base(&spec, &base, p, t);
+                let (ref_m, ref_v) = predict_ridge_sparse(&fit, &row);
+                assert!(
+                    (fast_m[ti] - ref_m.clamp(-100.0, 100.0)).abs() < 1e-11,
+                    "mean mismatch p={p} t={t}: {} vs {}",
+                    fast_m[ti],
+                    ref_m
+                );
+                assert!(
+                    (fast_v[ti] - ref_v.max(1e-8)).abs() < 1e-11,
+                    "var mismatch p={p} t={t}: {} vs {}",
+                    fast_v[ti],
+                    ref_v
+                );
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn weighted_ridge_is_invariant_to_observation_order(
+            seed in proptest::prelude::any::<u64>(),
+            perm_seed in proptest::prelude::any::<u64>(),
+        ) {
+            let dim = 5usize;
+            let n = 20usize;
+            let mut rng = Mulberry32::new(seed as u32 ^ ((seed >> 32) as u32) ^ 0x517c_c1b7);
+            let mut rows = Vec::with_capacity(n);
+            let mut ys = Vec::with_capacity(n);
+            let mut ses = Vec::with_capacity(n);
+            for _ in 0..n {
+                let mut idx = vec![0u16];
+                let mut val = vec![1.0f64];
+                for col in 1..dim {
+                    if rng.next_f64() < 0.55 {
+                        idx.push(col as u16);
+                        val.push(rng.next_f64() * 2.0 - 1.0);
+                    }
+                }
+                let y = 10.0 + val.iter().sum::<f64>() * 1.5 + (rng.next_f64() - 0.5);
+                let se = 0.15 + rng.next_f64() * 0.6;
+                rows.push(SparseRow { idx, val });
+                ys.push(y);
+                ses.push(se);
+            }
+
+            let mut order: Vec<usize> = (0..n).collect();
+            let mut prng = Mulberry32::new(perm_seed as u32 ^ ((perm_seed >> 32) as u32) ^ 0x9e37);
+            for i in (1..n).rev() {
+                let j = ((prng.next_f64() * ((i + 1) as f64)) as usize).min(i);
+                order.swap(i, j);
+            }
+            let p_rows: Vec<SparseRow> = order.iter().map(|&i| rows[i].clone()).collect();
+            let p_ys: Vec<f64> = order.iter().map(|&i| ys[i]).collect();
+            let p_ses: Vec<f64> = order.iter().map(|&i| ses[i]).collect();
+
+            let row_refs: Vec<&SparseRow> = rows.iter().collect();
+            let p_row_refs: Vec<&SparseRow> = p_rows.iter().collect();
+            let csr1 = pack_csr_matrix(&row_refs, dim);
+            let csr2 = pack_csr_matrix(&p_row_refs, dim);
+            let f1 = fit_weighted_ridge_sparse(&csr1, &ys, &ses, 1.0, dim);
+            let f2 = fit_weighted_ridge_sparse(&csr2, &p_ys, &p_ses, 1.0, dim);
+
+            proptest::prop_assert!((f1.tau2 - f2.tau2).abs() < 1e-8);
+            for c in 0..dim {
+                proptest::prop_assert!((f1.beta[c] - f2.beta[c]).abs() < 1e-8);
+            }
+        }
+
+        #[test]
+        fn gp_1d_conditioning_monotonically_reduces_variance_and_handles_duplicates(
+            obs_t1 in 10i16..=30i16,
+            obs_t2 in 10i16..=30i16,
+            obs_y1 in 15.0f64..80.0f64,
+            obs_y2 in 15.0f64..80.0f64,
+            se1 in 0.2f64..6.0f64,
+            se2 in 0.2f64..6.0f64,
+        ) {
+            let t_min = 10i16;
+            let t_max = 30i16;
+            let n_t = (t_max - t_min + 1) as usize;
+            let prior_m = vec![42.0f64; n_t];
+            let prior_v = vec![16.0f64; n_t];
+            let obs = vec![(obs_t1, obs_y1, se1), (obs_t2, obs_y2, se2)];
+            let (post_m, post_v) = condition_target_curve_1d(
+                t_min,
+                &prior_m,
+                &prior_v,
+                4.0,
+                &obs,
+            );
+            for i in 0..n_t {
+                proptest::prop_assert!(post_m[i].is_finite());
+                proptest::prop_assert!(post_v[i].is_finite() && post_v[i] > 0.0);
+                proptest::prop_assert!(
+                    post_v[i] <= prior_v[i] + 1e-9,
+                    "posterior variance {} exceeded prior variance {}",
+                    post_v[i],
+                    prior_v[i]
+                );
+            }
+        }
+
+        #[test]
+        fn try_cholesky_invert_never_panics_or_emits_nan_on_ill_conditioned_inputs(
+            vals in proptest::collection::vec(-5.0f64..5.0f64, 16..=16),
+            inject_nan in proptest::prelude::any::<bool>(),
+        ) {
+            let n = 4usize;
+            // Construct arbitrary (possibly indefinite or singular) symmetric matrix
+            let mut m = vec![0.0f64; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    m[i * n + j] = f64::midpoint(vals[i * n + j], vals[j * n + i]);
+                }
+            }
+            if inject_nan {
+                m[0] = f64::NAN;
+            }
+            let inv = cholesky_invert(&m, n);
+            proptest::prop_assert_eq!(inv.len(), n * n);
+            for &x in &inv {
+                proptest::prop_assert!(x.is_finite(), "cholesky_invert emitted non-finite {x}");
+            }
+        }
+
+        #[test]
+        fn solve_monotonic_targets_always_produces_global_monotonic_schedule_in_range(
+            utils in proptest::collection::vec(-50.0f64..100.0f64, 50..=50),
+        ) {
+            let curves: [Vec<(i16, f64)>; 5] = std::array::from_fn(|pi| {
+                (0..10usize)
+                    .map(|ti| (12 + ti as i16, utils[pi * 10 + ti]))
+                    .collect()
+            });
+            let sched = solve_monotonic_targets(&curves);
+            for &p in &PLAYERS {
+                proptest::prop_assert!(sched[p] >= 12 && sched[p] <= 21);
+            }
+            let non_inc = (0..4).all(|i| sched[PLAYERS[i]] >= sched[PLAYERS[i + 1]]);
+            let non_dec = (0..4).all(|i| sched[PLAYERS[i]] <= sched[PLAYERS[i + 1]]);
+            proptest::prop_assert!(
+                non_inc || non_dec,
+                "schedule {sched:?} violated global monotonicity"
+            );
+        }
+    }
+
+    #[test]
+    fn pooled_design_matrix_fit_matches_direct_fit_bit_for_bit() {
+        let spec = FeaturePlanSpec {
+            version: 2,
+            dim: 9,
+            main_end: 9,
+            boards: vec!["pm9".to_owned()],
+            turns: vec!["move-first".to_owned()],
+            hazards: vec![],
+            voids: vec![],
+            hmoves: vec![],
+            lucks: vec![],
+            sks: vec![],
+            cmds: vec![],
+            decks: vec![],
+            ladders: vec![],
+            move_steps: vec![],
+            power_uses: vec![],
+            fresh_hexes: vec![],
+            goal_swaps: vec![],
+            use_cont_target: true,
+            cont_target_center: 18.6,
+            cont_target_scale: 5.0,
+            target_min: 10,
+            target_max: 30,
+            target_rbf_knots: vec![10.0, 15.0, 20.0, 25.0, 30.0],
+            target_rbf_length_scale: 4.5,
+            target_rbf_in_z_space: false,
+            interactions: vec![],
+            target_slope_interactions: vec![],
+        };
+        let base_ax = RulesetAxes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "stop".to_owned(),
+            luck: "draw3-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "perim-only".to_owned(),
+            command: "hijack3".to_owned(),
+            rules_weight: 8,
+            know_how_override: String::new(),
+            target_offset: 0,
+            deck_exhaustion: String::new(),
+            ..Default::default()
+        };
+        let mut design_rows = Vec::new();
+        let mut ys = Vec::new();
+        let mut ses = Vec::new();
+        let mut r_idx = Vec::new();
+        for &p in &PLAYERS {
+            for &t in &[12i16, 16, 20, 24, 28] {
+                let mut ax = base_ax.clone();
+                if (t + p as i16) % 3 == 0 {
+                    ax.board = "pm9".to_owned();
+                }
+                let sp = eval_feature_sparse_for_cell(&spec, &ax, p, t);
+                let idx = design_rows.len();
+                design_rows.push((format!("cfg-{}", ax.board), sp, p));
+                r_idx.push(idx);
+                ys.push(84.0 + (idx as f64) * 0.25 - (p as f64) * 0.4);
+                ses.push(0.35 + ((idx % 3) as f64) * 0.12);
+            }
+        }
+        let obs: Vec<PooledObs<'_>> = design_rows
+            .iter()
+            .enumerate()
+            .map(|(i, (rk, sp, p))| PooledObs {
+                config_key: rk.as_str(),
+                base_row: sp,
+                players: *p,
+                target: 12 + ((i % 5) as i16) * 4,
+                y: ys[i],
+                se: ses[i],
+            })
+            .collect();
+        let direct = fit_hierarchical_ridge_and_project(&obs, &spec, 6.0, 80.0);
+        let design = build_pooled_design_matrix(&design_rows, &spec);
+        let shared =
+            fit_hierarchical_ridge_from_design(&design, &r_idx, &ys, &ses, &spec, 6.0, 80.0);
+        for pi in 0..5 {
+            assert_eq!(direct.per_p_fits[pi].dim, shared.per_p_fits[pi].dim);
+            for (a, b) in direct.per_p_fits[pi]
+                .beta
+                .iter()
+                .zip(shared.per_p_fits[pi].beta.iter())
+            {
+                assert!(
+                    (a - b).abs() < 1e-11,
+                    "beta mismatch at p_idx={pi}: direct={a} shared={b}"
+                );
+            }
+            for (a, b) in direct.per_p_fits[pi]
+                .cov_beta
+                .iter()
+                .zip(shared.per_p_fits[pi].cov_beta.iter())
+            {
+                assert!(
+                    (a - b).abs() < 1e-11,
+                    "cov_beta mismatch at p_idx={pi}: direct={a} shared={b}"
+                );
+            }
+        }
+    }

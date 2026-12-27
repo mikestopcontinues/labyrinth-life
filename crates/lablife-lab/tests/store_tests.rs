@@ -1,0 +1,463 @@
+use lablife_audience::{RulesetAxes, count_rules_weight, load_cqr_model_v3};
+use lablife_lab::surrogate::{
+    CartesianSpace, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, NUM_METRICS, PLAYERS, RidgeFit,
+    SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TargetRangeConfig,
+    eval_feature_sparse_for_cell, full_key, pack_beta_f32, pack_cov_upper_f32,
+    predict_ridge_sparse, score_cell_ai,
+};
+use lablife_lab::{
+    OnDemandSurrogateEngine, RunMetadata, SqliteConfigRow, SqliteSurrogateRow,
+    SqliteTargetCurveRow, SweepSqliteReader, SweepSqliteWriter,
+};
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root")
+        .to_path_buf()
+}
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "ll-lab-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir temp dir");
+    dir
+}
+
+fn sample_config(key: &str, avg_n: i32, joint: f64) -> SqliteConfigRow {
+    SqliteConfigRow {
+        key: key.to_string(),
+        id: key.to_string(),
+        label: format!("Label {key}"),
+        board: "open".to_string(),
+        turn_order: "choice".to_string(),
+        hazards: "physical-only".to_string(),
+        void_rule: "optional-swap".to_string(),
+        hazard_move: "ricochet".to_string(),
+        luck: "draw2-keep3".to_string(),
+        sanctuary_slot: "none".to_string(),
+        sanctuary_mode: "none".to_string(),
+        know_how_override: "canonical".to_string(),
+        command: "canonical".to_string(),
+        deck_exhaustion: "reshuffle".to_string(),
+        target_seg: "opt".to_string(),
+        source: "measured",
+        coherent: 1,
+        ok_all: 1,
+        joint_pareto_std: 0,
+        avg_n,
+        eb246: joint,
+        eb5: joint,
+        raw_ai: joint,
+        coalition: 80.0,
+        joint_score: joint,
+        joint_score_5p: joint,
+        loss_pct: 12.0,
+        ded: 5.0,
+        teach_min: 5.0,
+        acq_score: 0.5,
+        tags_json: "[]".to_string(),
+        axes_json: "{}".to_string(),
+        ai_json: "{}".to_string(),
+        audience_summary_json: "{}".to_string(),
+        bayes_json: "{}".to_string(),
+        detail_json: "{}".to_string(),
+    }
+}
+
+fn sample_curve(key: &str, target: i32, pm: f64) -> SqliteTargetCurveRow {
+    SqliteTargetCurveRow {
+        config_key: key.to_string(),
+        players: 4,
+        target,
+        n: 10,
+        is_opt: 1,
+        pm,
+        se: 1.5,
+        ci90_lo: pm - 2.4,
+        ci90_hi: pm + 2.4,
+        turns: 42.0,
+        p95: 55.0,
+        sd_pct: 1.0,
+        skill: 0.4,
+        pacing: 0.9,
+        arc: 0.85,
+        fairness: 0.95,
+        loss_pct: 12.0,
+        p_ok: 0.98,
+        bgg_delta: 0.2,
+        joint_p: pm,
+    }
+}
+
+#[tokio::test]
+async fn incremental_publish_and_run_metadata_roundtrip() {
+    let dir = temp_test_dir("incremental");
+    let db_path = dir.join("test.sqlite");
+    let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+
+    let run_meta = RunMetadata::capture(
+        "lablife-lab test",
+        "{\"test\":true}",
+        Some("886962fc5fb6bea045d55399ed4d348aab7adba968d051648ab01f8eea0422be".to_owned()),
+        Some("seed-42".to_owned()),
+    );
+    writer
+        .record_run_metadata(&run_meta)
+        .await
+        .expect("record run metadata");
+
+    let cfgs1 = vec![
+        sample_config("k1", 10, 82.0),
+        sample_config("k2", 20, 85.0),
+        sample_config("k3", 30, 88.0),
+    ];
+    let curves1 = vec![
+        sample_curve("k1", 18, 82.0),
+        sample_curve("k2", 20, 85.0),
+        sample_curve("k3", 22, 88.0),
+    ];
+    let pub1 = writer
+        .publish_snapshot(&[("batch", "1".to_string())], &cfgs1, &[], &curves1, false)
+        .await
+        .expect("publish 1");
+    assert_eq!(pub1.seq, 1);
+    assert_eq!(pub1.dirty_configs, 3);
+    assert_eq!(pub1.dirty_curves, 3);
+
+    let cfgs2 = vec![
+        sample_config("k1", 10, 82.0),
+        sample_config("k2", 24, 86.5),
+        sample_config("k4", 12, 90.0),
+    ];
+    let curves2 = vec![
+        sample_curve("k1", 18, 82.0),
+        sample_curve("k2", 20, 86.5),
+        sample_curve("k2", 22, 86.0),
+        sample_curve("k4", 20, 90.0),
+    ];
+    let pub2 = writer
+        .publish_snapshot(&[("batch", "2".to_string())], &cfgs2, &[], &curves2, false)
+        .await
+        .expect("publish 2");
+    assert_eq!(pub2.seq, 2);
+    assert_eq!(pub2.dirty_configs, 2);
+    assert_eq!(pub2.dirty_curves, 3);
+
+    let pub3 = writer
+        .publish_snapshot(&[("batch", "3".to_string())], &cfgs2, &[], &curves2, false)
+        .await
+        .expect("publish 3");
+    assert_eq!(pub3.seq, 3);
+    assert_eq!(pub3.dirty_configs, 0);
+    assert_eq!(pub3.dirty_curves, 0);
+
+    writer.close(true).await;
+
+    let reader = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open reader");
+    let runs = reader.read_runs().await.expect("read runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0], run_meta);
+    let meta = reader.read_meta().await.expect("read meta");
+    assert_eq!(meta.get("lastRunId"), Some(&run_meta.run_id));
+    reader.close().await;
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn publish_snapshot_rejects_non_finite_floats_before_writing() {
+    let dir = temp_test_dir("nan");
+    let db_path = dir.join("test.sqlite");
+    let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+
+    let bad_cfg = sample_config("bad", 10, f64::NAN);
+    assert!(
+        writer
+            .publish_snapshot(&[], &[bad_cfg], &[], &[], false)
+            .await
+            .is_err()
+    );
+
+    let bad_surr = SqliteSurrogateRow {
+        players: 4,
+        metric: "turns".to_string(),
+        dim: 2,
+        n_obs: 10,
+        tau2: 0.1,
+        grand_mean: 40.0,
+        beta_f32: [1.0f32.to_le_bytes(), f32::INFINITY.to_le_bytes()].concat(),
+        cov_upper_f32: None,
+    };
+    assert!(
+        writer
+            .publish_snapshot(&[], &[], &[bad_surr], &[], false)
+            .await
+            .is_err()
+    );
+
+    let mut bad_curve = sample_curve("k1", 18, 82.0);
+    bad_curve.bgg_delta = f64::NEG_INFINITY;
+    assert!(
+        writer
+            .publish_snapshot(&[], &[], &[], &[bad_curve], false)
+            .await
+            .is_err()
+    );
+
+    assert_eq!(writer.publish_seq(), 0);
+    writer.close(true).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
+    let dir = temp_test_dir("contract");
+    let db_path = dir.join("contract.sqlite");
+    let expected_path = dir.join("expected.json");
+
+    let sweep_cfg = SweepConfig {
+        schema_version: 1,
+        updated_at: "2026-12-23T00:00:00Z".to_owned(),
+        updated_by: Some("contract-test".to_owned()),
+        axes: SweepAxesConfig {
+            board: vec!["open".to_owned(), "pm9".to_owned()],
+            turn_order: vec!["choice".to_owned(), "play-then-move".to_owned()],
+            hazards: vec!["physical-only".to_owned(), "canonical".to_owned()],
+            void_rule: vec!["optional-swap".to_owned(), "auto-replace".to_owned()],
+            hazard_move: vec!["ricochet".to_owned(), "stop".to_owned()],
+            luck: vec!["draw2-keep3".to_owned(), "top-deck-power".to_owned()],
+            sanctuary_slot: vec!["none".to_owned(), "deviance".to_owned()],
+            sanctuary_mode: vec!["perim-inhab".to_owned()],
+            know_how_override: vec!["remove-only".to_owned(), "remove-and-draw".to_owned()],
+            command: vec!["canon5".to_owned(), "hijack3".to_owned()],
+            deck_exhaustion: vec!["reshuffle".to_owned(), "no-reshuffle-sd".to_owned()],
+            target_ladders: Vec::new(),
+            move_steps: vec!["5".to_owned()],
+            power_use: vec!["mandatory".to_owned(), "optional".to_owned()],
+            fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
+            goal_swap: vec!["blind-top".to_owned(), "crossroads3".to_owned()],
+        },
+        target_ladders: Vec::new(),
+        target_range: TargetRangeConfig {
+            min: 12,
+            max: 30,
+            coarse_step: 3,
+        },
+        constraints: SweepConstraints {
+            require_coherent: true,
+        },
+        sampler: SweepSamplerConfig {
+            max_cell_n: 60,
+            frontier_alpha: 0.45,
+            open_weight: 0.05,
+            batch_games: 1000,
+        },
+    };
+
+    let space = CartesianSpace::from_sweep_config(sweep_cfg.clone()).expect("space");
+    let fp = space.feature_plan;
+    let dim = fp.dim;
+    assert!(fp.axis_domains_map().len() >= 10);
+
+    let mut ax = RulesetAxes {
+        board: "pm9".to_owned(),
+        turn_order: "play-then-move".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "top-deck-power".to_owned(),
+        sanctuary_slot: "deviance".to_owned(),
+        sanctuary_mode: "perim-inhab".to_owned(),
+        command: "hijack3".to_owned(),
+        know_how_override: "remove-and-draw".to_owned(),
+        deck_exhaustion: "no-reshuffle-sd".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "crossroads3".to_owned(),
+        ..Default::default()
+    };
+    ax.rules_weight = count_rules_weight(&ax);
+    let fixed_ladder = "0-to-2p24-3p20-4p18-5p16-6p15";
+    let config_key = full_key(&ax, fixed_ladder);
+    let targets = [0i16, 0, 24, 20, 18, 16, 15];
+
+    let mut cov = vec![0.0f64; dim * dim];
+    for i in 0..dim {
+        cov[i * dim + i] = 1e-6;
+    }
+    let cov_blob = Some(pack_cov_upper_f32(&cov, dim));
+
+    let mut surrogates = Vec::new();
+    let mut fits: Vec<Vec<RidgeFit>> = Vec::new();
+    for &p in &PLAYERS {
+        let mut p_fits = Vec::with_capacity(NUM_METRICS);
+        for mi in 0..NUM_METRICS {
+            let mut beta = vec![0.0f64; dim];
+            beta[0] = METRIC_DEFAULTS[mi];
+            if mi == 4 {
+                beta[0] = 40.0 + (p as f64) * 1.5;
+                if dim > 2 {
+                    beta[1] = -2.0;
+                }
+            } else if mi == 11 {
+                beta[0] = 0.30;
+            }
+            let fit = RidgeFit {
+                beta: beta.clone(),
+                cov_beta: cov.clone(),
+                dim,
+                n_obs: 64,
+                tau2: 1e-6,
+            };
+            surrogates.push(SqliteSurrogateRow {
+                players: p as i32,
+                metric: METRIC_NAMES[mi].to_owned(),
+                dim: dim as i32,
+                n_obs: 64,
+                tau2: 1e-6,
+                grand_mean: beta[0],
+                beta_f32: pack_beta_f32(&beta),
+                cov_upper_f32: cov_blob.clone(),
+            });
+            p_fits.push(fit);
+        }
+        fits.push(p_fits);
+    }
+    let mut aud_beta = vec![0.0f64; dim];
+    aud_beta[0] = 7.6;
+    surrogates.push(SqliteSurrogateRow {
+        players: 0,
+        metric: "aud:coalition".to_owned(),
+        dim: dim as i32,
+        n_obs: 64,
+        tau2: 1e-6,
+        grand_mean: 7.6,
+        beta_f32: pack_beta_f32(&aud_beta),
+        cov_upper_f32: None,
+    });
+
+    let mut cells_expected = Vec::new();
+    for (pi, &p) in PLAYERS.iter().enumerate() {
+        let t = targets[p];
+        let sp = eval_feature_sparse_for_cell(&fp, &ax, p, t);
+        let mut m = [0.0f64; NUM_METRICS];
+        for mi in 0..NUM_METRICS {
+            let (mean, _) = predict_ridge_sparse(&fits[pi][mi], &sp);
+            let (lo, hi) = METRIC_BOUNDS[mi];
+            m[mi] = mean.clamp(lo, hi);
+        }
+        let (turns_mean, turns_var) = predict_ridge_sparse(&fits[pi][4], &sp);
+        let ai = score_cell_ai(&m, p);
+        cells_expected.push(serde_json::json!({
+            "players": p,
+            "target": t,
+            "sparseIdx": sp.idx,
+            "sparseVal": sp.val,
+            "turnsMean": turns_mean,
+            "turnsVar": turns_var,
+            "aiPm": ai.pm,
+            "aiSk": ai.sk,
+            "aiPc": ai.pc,
+            "aiAr": ai.ar,
+            "aiFr": ai.fr,
+            "aiOk": ai.ok,
+        }));
+    }
+
+    let expected_json = serde_json::json!({
+        "configKey": config_key,
+        "expectedRulesWeight": ax.rules_weight,
+        "expectedDim": fp.dim,
+        "expectedMainEnd": fp.main_end,
+        "cells": cells_expected,
+    });
+    std::fs::write(
+        &expected_path,
+        serde_json::to_string_pretty(&expected_json).expect("serialize expected"),
+    )
+    .expect("write expected");
+
+    let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+    let meta = vec![
+        ("schemaVersion", "3".to_owned()),
+        ("epoch", "v10-contract".to_owned()),
+        ("model", "contract-test.laz".to_owned()),
+        ("generatedAt", "2026-12-23T00:00:00Z".to_owned()),
+        ("totalCartesianConfigs", "100".to_owned()),
+        ("standardPlayCoherentPassing", "10".to_owned()),
+        (
+            "activeSweepConfigJson",
+            serde_json::to_string(&sweep_cfg).expect("sweep json"),
+        ),
+        (
+            "featurePlanJson",
+            serde_json::to_string(&fp).expect("fp json"),
+        ),
+        ("bggGradByPJson", "{}".to_owned()),
+        ("cohortIdsJson", "[]".to_owned()),
+    ];
+    writer
+        .publish_snapshot(&meta, &[], &surrogates, &[], true)
+        .await
+        .expect("publish contract db");
+    writer.close(true).await;
+
+    // 1. Verify our Rust self-describing OnDemandSurrogateEngine matches Rust & scores CQR v3 cleanly
+    let engine = OnDemandSurrogateEngine::load_from_sqlite(&db_path)
+        .await
+        .expect("load on-demand engine");
+    assert!(engine.has_audience_model("aud:coalition"));
+    let root = repo_root();
+    let cqr_model = load_cqr_model_v3(&root.join("data/audience/bgg-cqr-runtime-model.json"))
+        .expect("load CQR v3");
+    let eval = engine
+        .evaluate(&ax, [24, 20, 18, 16, 15], Some(&cqr_model))
+        .expect("evaluate on-demand");
+    assert_eq!(eval.cells.len(), 5);
+    assert!(eval.cqr_bgg.is_some_and(|v| v > 5.0 && v < 9.0));
+    assert!(eval.joint_score_5p.is_some());
+
+    // Fail-loud check on invalid axes when CQR model is present
+    let mut bad_ax = ax.clone();
+    bad_ax.board = "bogus-board".to_owned();
+    assert!(
+        engine
+            .evaluate(&bad_ax, [24, 20, 18, 16, 15], Some(&cqr_model))
+            .is_err()
+    );
+
+    // 2. Verify live cross-boundary contract parity with LLLab's TypeScript reader
+    if root.join("node_modules").exists() {
+        let status = std::process::Command::new("pnpm")
+            .args([
+                "--filter",
+                "@lablife/lllab",
+                "exec",
+                "vitest",
+                "run",
+                "src/lib/server/rustContract.test.ts",
+            ])
+            .current_dir(&root)
+            .env("LLLAB_CONTRACT_DB", &db_path)
+            .env("LLLAB_CONTRACT_EXPECTED", &expected_path)
+            .status()
+            .expect("spawn vitest rustContract.test.ts");
+        assert!(
+            status.success(),
+            "Rust -> SQLite -> LLLab cross-boundary contract test failed!"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

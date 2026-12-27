@@ -4,7 +4,7 @@ use crate::eval::{
 use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
 use crate::model::FastNet;
 use crate::v7_lab::{
-    RawCellAccumulator, V7Axes, V7LabRow, asha_cell_key, az_mcts_cfg,
+    RawCellAccumulator, V7Axes, asha_cell_key, az_mcts_cfg,
     az_mcts_cfg_skill_clinch, build_v7_lab_row, count_rules_weight, try_build_ruleset_from_axes,
 };
 use lablife_core::DeckGenerationConfig;
@@ -17,31 +17,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Minimum seat-balanced & duplicate-deal-complete increment for player count `p`.
-/// - 2P: 4 games (2 paired `[E,C]`/`[C,E]` duplicate blocks; divisible by 2)
-/// - 3P: 6 games (2 full 3-seat duplicate blocks; divisible by 3)
-/// - 4P: 4 games (1 full 4-seat duplicate block; divisible by 4)
-/// - 5P: 5 games (1 full 5-seat duplicate block; divisible by 5)
-/// - 6P: 6 games (2 interleaved `[E,C,P,E,C,P]` 3-game duplicate blocks; divisible by 6)
-#[must_use]
-pub const fn block_size_for_players(players: usize) -> usize {
-    match players {
-        3 | 6 => 6,
-        5 => 5,
-        _ => 4,
-    }
-}
-
-/// Number of games sharing a single duplicate deal in skill matches (`Ec`/`Cp`/`Mix`).
-#[must_use]
-pub const fn dup_deal_len_for_players(players: usize) -> usize {
-    match players {
-        3 | 6 => 3,
-        4 => 4,
-        5 => 5,
-        _ => 2,
-    }
-}
+pub use lablife_lab::{
+    CellOutput, CellUncertaintySummary, block_size_for_players, dup_deal_len_for_players,
+};
 
 /// Running second-moment sufficient statistics (`n, sum, sum_sq`) for empirical SE calculation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -382,70 +360,11 @@ fn block_pair_corr(a: &RunningMoments, b: &RunningMoments, sum_ab: f64) -> Optio
     Some((cov / (va * vb).sqrt()).clamp(-0.95, 0.95))
 }
 
-/// Compact per-cell uncertainty summary returned alongside `V7LabRow` so the
-/// Bayesian posterior has exact per-match sample counts, empirical SEs, score-margin
-/// auxiliary moments, and paired-CRN `pol0`/deal records.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CellUncertaintySummary {
-    pub key: String,
-    pub players: usize,
-    pub target: i16,
-    pub games_per_match: usize,
-    #[serde(default)]
-    pub sym_games: usize,
-    #[serde(default)]
-    pub ec_games: usize,
-    #[serde(default)]
-    pub cp_games: usize,
-    #[serde(default)]
-    pub pol0_games: usize,
-    pub ec_block_count: usize,
-    pub ec_gap_se: Option<f64>,
-    pub cp_block_count: usize,
-    pub cp_gap_se: Option<f64>,
-    #[serde(default)]
-    pub ec_margin_mean: Option<f64>,
-    #[serde(default)]
-    pub ec_margin_se: Option<f64>,
-    #[serde(default)]
-    pub ec_gap_margin_corr: Option<f64>,
-    #[serde(default)]
-    pub cp_margin_mean: Option<f64>,
-    #[serde(default)]
-    pub cp_margin_se: Option<f64>,
-    #[serde(default)]
-    pub cp_gap_margin_corr: Option<f64>,
-    #[serde(default)]
-    pub pol0_means: Option<[f64; 4]>,
-    #[serde(default)]
-    pub sym_by_deal: Vec<Option<[f32; 4]>>,
-    #[serde(default)]
-    pub pol0_by_deal: Vec<Option<[f32; 4]>>,
-    pub turns_se: Option<f64>,
-    pub late_lc_se: Option<f64>,
-    pub close_2nd_se: Option<f64>,
-    pub ru_margin_se: Option<f64>,
-    pub kl_se: Option<f64>,
-    pub q_spread_se: Option<f64>,
-    pub dead_ends_se: Option<f64>,
-    pub voids_se: Option<f64>,
-    // Exact binomial/Poisson counts for Beta/Gamma conjugate posterior shrinkage
-    pub sd_count: u32,
-    pub draw_count: u32,
-    #[serde(default)]
-    pub sd_or_draw_count: Option<u32>,
-    pub vvl_tot: u64,
-    pub ded_tot: u64,
-    pub mv_tot: u64,
-    pub unclamp_tot: u64,
-    pub scoring_turn_tot: u64,
-    pub pturn_tot: u64,
-    pub max_fizzle_num: u64,
-    pub max_fizzle_den: u64,
-}
-
-impl CellUncertaintySummary {
-    fn from_cell(key: String, acc: &RawCellAccumulator, var: &CellVarStats) -> Self {
+fn build_uncertainty_summary(
+    key: String,
+    acc: &RawCellAccumulator,
+    var: &CellVarStats,
+) -> CellUncertaintySummary {
         let mut max_fz = -1.0f64;
         let mut max_fz_num = 0u64;
         let mut max_fz_den = 0u64;
@@ -472,7 +391,7 @@ impl CellUncertaintySummary {
         } else {
             None
         };
-        Self {
+        CellUncertaintySummary {
             key,
             players: acc.players,
             target: acc.target,
@@ -530,7 +449,6 @@ impl CellUncertaintySummary {
             max_fizzle_num: max_fz_num,
             max_fizzle_den: max_fz_den,
         }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -611,13 +529,6 @@ enum WorkerRequest {
         tasks: Vec<BayesTaskInput>,
     },
     Shutdown,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CellOutput {
-    pub cell_key: String,
-    pub row: V7LabRow,
-    pub uncertainty: CellUncertaintySummary,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1047,7 +958,7 @@ fn build_cell_output(wave: u8, cell_key: &str, cell: &BayesCellState) -> Option<
         r_cp.as_ref(),
         r_mix.as_ref(),
     );
-    let uncertainty = CellUncertaintySummary::from_cell(cell_key.to_string(), &cell.acc, &cell.var);
+    let uncertainty = build_uncertainty_summary(cell_key.to_string(), &cell.acc, &cell.var);
     Some(CellOutput {
         cell_key: cell_key.to_string(),
         row,
@@ -2242,7 +2153,7 @@ mod tests {
         partial_cell.acc.sym.games += 12;
         partial_cell.acc.sym.sd_sum += 1.0;
         partial_cell.acc.sym.sd_or_draw_sum += 1.0;
-        let unc_partial = CellUncertaintySummary::from_cell(
+        let unc_partial = build_uncertainty_summary(
             "k1".to_owned(),
             &partial_cell.acc,
             &partial_cell.var,
@@ -2261,7 +2172,7 @@ mod tests {
         c.acc.sym.games += 12;
         c.acc.sym.sd_sum += 1.0;
         c.acc.sym.sd_or_draw_sum += 1.0;
-        let unc = CellUncertaintySummary::from_cell("k1".to_owned(), &c.acc, &c.var);
+        let unc = build_uncertainty_summary("k1".to_owned(), &c.acc, &c.var);
         assert_eq!(unc.sd_or_draw_count, Some(8));
     }
 

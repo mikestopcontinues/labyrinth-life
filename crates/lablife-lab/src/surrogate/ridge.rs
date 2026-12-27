@@ -1,0 +1,328 @@
+use super::types::{CsrMatrix, RidgeFit, SparseRow};
+use anyhow::{Result, bail};
+
+
+#[must_use]
+pub fn pack_csr_matrix(rows: &[&SparseRow], dim: usize) -> CsrMatrix {
+    let total_nnz: usize = rows.iter().map(|r| r.idx.len()).sum();
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    let mut idx_buf = Vec::with_capacity(total_nnz);
+    let mut val_buf = Vec::with_capacity(total_nnz);
+    for r in rows {
+        offsets.push(idx_buf.len());
+        idx_buf.extend_from_slice(&r.idx);
+        val_buf.extend_from_slice(&r.val);
+    }
+    offsets.push(idx_buf.len());
+    CsrMatrix {
+        n_rows: rows.len(),
+        dim,
+        offsets,
+        idx_buf,
+        val_buf,
+    }
+}
+
+/// Strict SPD Cholesky inversion with NaN rejection and adaptive diagonal jitter escalation
+/// (never silently clamps a NaN or zero pivot to `1e-9` and explodes off-diagonals by 31,600x!).
+pub(super) fn try_cholesky_invert(a_in: &[f64], d: usize) -> Option<Vec<f64>> {
+    if d == 0 || a_in.len() < d * d || a_in[..d * d].iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let max_diag = (0..d)
+        .map(|i| a_in[i * d + i].abs())
+        .fold(0.0f64, f64::max)
+        .max(1.0);
+    let jitters = [0.0, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2];
+    let mut l = vec![0.0f64; d * d];
+    for &j_rel in &jitters {
+        let jitter = j_rel * max_diag;
+        l.fill(0.0);
+        let mut ok = true;
+        'outer: for i in 0..d {
+            for j in 0..=i {
+                let mut sum = a_in[i * d + j];
+                if i == j {
+                    sum += jitter;
+                }
+                for k in 0..j {
+                    sum -= l[i * d + k] * l[j * d + k];
+                }
+                if i == j {
+                    if !sum.is_finite() || sum <= 1e-12 {
+                        ok = false;
+                        break 'outer;
+                    }
+                    l[i * d + j] = sum.sqrt();
+                } else {
+                    l[i * d + j] = sum / l[j * d + j];
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let mut l_inv = vec![0.0f64; d * d];
+        for i in 0..d {
+            l_inv[i * d + i] = 1.0 / l[i * d + i];
+            for j in (i + 1)..d {
+                let mut sum = 0.0;
+                for k in i..j {
+                    sum -= l[j * d + k] * l_inv[k * d + i];
+                }
+                l_inv[j * d + i] = sum / l[j * d + j];
+            }
+        }
+        let mut inv = vec![0.0f64; d * d];
+        for i in 0..d {
+            for j in 0..=i {
+                let mut sum = 0.0;
+                for k in i..d {
+                    sum += l_inv[k * d + i] * l_inv[k * d + j];
+                }
+                inv[i * d + j] = sum;
+                inv[j * d + i] = sum;
+            }
+        }
+        if inv.iter().all(|v| v.is_finite()) {
+            return Some(inv);
+        }
+    }
+    None
+}
+
+pub fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
+    if let Some(inv) = try_cholesky_invert(a_in, d) {
+        return inv;
+    }
+    // Safe diagonal ridge fallback if input was severely ill-conditioned or contained NaNs
+    let mut diag_inv = vec![0.0f64; d * d];
+    for i in 0..d {
+        let diag = a_in.get(i * d + i).copied().unwrap_or(1.0);
+        let safe_d = if diag.is_finite() && diag > 1e-6 {
+            diag
+        } else {
+            1.0
+        };
+        diag_inv[i * d + i] = 1.0 / safe_d;
+    }
+    diag_inv
+}
+
+#[must_use]
+pub fn quad_form_sparse(cov: &[f64], row: &SparseRow, d: usize) -> f64 {
+    let m = row.idx.len();
+    let mut qf = 0.0;
+    for a in 0..m {
+        let ia = usize::from(row.idx[a]);
+        let va = row.val[a];
+        let base = ia * d;
+        qf += va * va * cov[base + ia];
+        for b in (a + 1)..m {
+            qf += 2.0 * va * row.val[b] * cov[base + usize::from(row.idx[b])];
+        }
+    }
+    qf.max(0.0)
+}
+
+#[must_use]
+pub fn fit_weighted_ridge_sparse(
+    csr: &CsrMatrix,
+    ys: &[f64],
+    ses: &[f64],
+    base_prior_sd: f64,
+    feat_main_end: usize,
+) -> RidgeFit {
+    let d = csr.dim;
+    let n = csr.n_rows;
+    let base_tau2 = base_prior_sd * base_prior_sd;
+    if n < 4 {
+        let mut beta = vec![0.0f64; d];
+        if n > 0 {
+            beta[0] = ys.iter().sum::<f64>() / (n as f64);
+        }
+        let mut cov_beta = vec![0.0f64; d * d];
+        for j in 0..d {
+            cov_beta[j * d + j] = if j == 0 { base_tau2 } else { base_tau2 * 0.25 };
+        }
+        return RidgeFit {
+            beta,
+            cov_beta,
+            tau2: base_tau2,
+            dim: d,
+            n_obs: n,
+        };
+    }
+
+    let mut tau2 = base_tau2;
+    let mut beta = vec![0.0f64; d];
+    let mut cov_beta = vec![0.0f64; d * d];
+
+    for pass in 0..2 {
+        let mut xtwx = vec![0.0f64; d * d];
+        let mut xtwy = vec![0.0f64; d];
+        for i in 0..n {
+            let se = ses[i];
+            let w = 1.0 / (se * se + tau2);
+            let y = ys[i];
+            let start = csr.offsets[i];
+            let end = csr.offsets[i + 1];
+            for p in start..end {
+                let ia = usize::from(csr.idx_buf[p]);
+                let wva = w * csr.val_buf[p];
+                xtwy[ia] += wva * y;
+                let row_base = ia * d;
+                xtwx[row_base + ia] += wva * csr.val_buf[p];
+                for q in (p + 1)..end {
+                    let ib = usize::from(csr.idx_buf[q]);
+                    xtwx[row_base + ib] += wva * csr.val_buf[q];
+                }
+            }
+        }
+        for a in 0..d {
+            for b in 0..a {
+                xtwx[a * d + b] = xtwx[b * d + a];
+            }
+            let lam = if a == 0 {
+                1e-4
+            } else if a < feat_main_end {
+                1.5 / base_tau2
+            } else {
+                6.0 / base_tau2
+            };
+            xtwx[a * d + a] += lam;
+        }
+        cov_beta = cholesky_invert(&xtwx, d);
+        beta = vec![0.0f64; d];
+        for (a, slot) in beta.iter_mut().enumerate().take(d) {
+            let mut s = 0.0;
+            let base = a * d;
+            for b in 0..d {
+                s += cov_beta[base + b] * xtwy[b];
+            }
+            *slot = s;
+        }
+
+        if pass == 0 && n >= 12 {
+            let mut loo_var_sum = 0.0;
+            let mut se2_sum = 0.0;
+            for i in 0..n {
+                let start = csr.offsets[i];
+                let end = csr.offsets[i + 1];
+                let mut pred = 0.0;
+                let mut qf = 0.0;
+                for p in start..end {
+                    let ia = usize::from(csr.idx_buf[p]);
+                    let va = csr.val_buf[p];
+                    pred += va * beta[ia];
+                    let base = ia * d;
+                    qf += va * va * cov_beta[base + ia];
+                    for q in (p + 1)..end {
+                        qf += 2.0
+                            * va
+                            * csr.val_buf[q]
+                            * cov_beta[base + usize::from(csr.idx_buf[q])];
+                    }
+                }
+                let r = ys[i] - pred;
+                let se = ses[i];
+                let w = 1.0 / (se * se + tau2);
+                let hii = (w * qf.max(0.0)).min(0.85);
+                // Exact Woodbury identity: E[r_i^2] = (1 - h_ii) * (tau^2 + se_i^2),
+                // so `r^2 / (1 - h_ii) - se^2` is unbiased for `tau^2` (NOT `r^2 / (1 - h_ii)^2`!).
+                loo_var_sum += (r * r) / (1.0 - hii).max(0.15);
+                se2_sum += se * se;
+            }
+            let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
+            tau2 = raw_var.clamp(base_tau2 * 0.25, base_tau2 * 4.0);
+        }
+    }
+
+    RidgeFit {
+        beta,
+        cov_beta,
+        tau2,
+        dim: d,
+        n_obs: n,
+    }
+}
+
+#[must_use]
+pub fn predict_ridge_sparse(fit: &RidgeFit, row: &SparseRow) -> (f64, f64) {
+    let mut mean = 0.0;
+    for (&i, &v) in row.idx.iter().zip(row.val.iter()) {
+        mean += v * fit.beta[usize::from(i)];
+    }
+    let qf = quad_form_sparse(&fit.cov_beta, row, fit.dim);
+    (mean, (fit.tau2 + qf).max(1e-8))
+}
+
+
+
+
+#[must_use]
+pub fn pack_beta_f32(beta: &[f64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(beta.len() * 4);
+    for &v in beta {
+        out.extend_from_slice(&(v as f32).to_le_bytes());
+    }
+    out
+}
+
+#[must_use]
+pub fn pack_cov_upper_f32(cov: &[f64], dim: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity((dim * (dim + 1) / 2) * 4);
+    for i in 0..dim {
+        let base = i * dim;
+        for j in i..dim {
+            out.extend_from_slice(&(cov[base + j] as f32).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Decodes a packed little-endian `f32` `beta` BLOB from SQLite into `Vec<f64>`.
+pub fn unpack_beta_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
+    if bytes.len() != dim * 4 {
+        bail!(
+            "beta_f32 byte length {} != expected {} (dim={dim})",
+            bytes.len(),
+            dim * 4
+        );
+    }
+    let mut out = Vec::with_capacity(dim);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let v = f64::from(f32::from_le_bytes(*chunk));
+        if !v.is_finite() {
+            bail!("non-finite value in unpacked beta_f32");
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+/// Decodes a packed upper-triangular little-endian `f32` covariance BLOB into a symmetric `dim x dim` matrix.
+pub fn unpack_cov_upper_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
+    let expected = (dim * (dim + 1) / 2) * 4;
+    if bytes.len() != expected {
+        bail!(
+            "cov_upper_f32 byte length {} != expected {expected} (dim={dim})",
+            bytes.len()
+        );
+    }
+    let mut cov = vec![0.0f64; dim * dim];
+    let mut cursor = 0usize;
+    let chunks = bytes.as_chunks::<4>().0;
+    for i in 0..dim {
+        for j in i..dim {
+            let v = f64::from(f32::from_le_bytes(chunks[cursor]));
+            if !v.is_finite() {
+                bail!("non-finite value in unpacked cov_upper_f32 at ({i},{j})");
+            }
+            cov[i * dim + j] = v;
+            cov[j * dim + i] = v;
+            cursor += 1;
+        }
+    }
+    Ok(cov)
+}

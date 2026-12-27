@@ -1,0 +1,60 @@
+//! Pure zero-I/O Bayesian surrogate, uncapped mixed-radix Cartesian space,
+//! CSR sparse weighted ridge regression, hierarchical pooling, CRN control variates,
+//! and target-curve optimization core.
+
+mod cokriging;
+mod features;
+mod hierarchical;
+mod hierarchical_proj;
+mod keys;
+mod metrics;
+mod ridge;
+mod scoring;
+mod space_core;
+mod space_index;
+mod space_sampling;
+mod target_opt;
+mod types;
+
+pub use cokriging::{
+    CrnControlVariateStats, adjust_cell_with_crn_cv, bivariate_margin_cokriging, cholesky_5x5,
+    cokriging_update_5p, fit_crn_control_variates, sherman_morrison_update, try_cholesky_5x5,
+};
+pub use features::{
+    CANON_TARGET_BY_P, RuleBaseFeatures, build_feature_plan_spec, eval_feature_sparse_avg,
+    eval_feature_sparse_for_cell, eval_feature_sparse_from_base, precompute_rule_base,
+    standardized_target_z,
+};
+pub use hierarchical::{
+    HierarchicalRidgeResult, PooledDesignMatrix, PooledObs, build_pooled_design_matrix,
+    fit_hierarchical_ridge_from_design,
+};
+pub use hierarchical_proj::fit_hierarchical_ridge_and_project;
+pub use keys::{
+    effective_deck_exhaustion, effective_fresh_hex, effective_goal_swap, effective_know_how,
+    effective_move_steps, effective_power_use, format_decoupled_label, full_key,
+    is_zero_void_hazard, resolve_auto_targets, resolve_targets, semantic_cell_key,
+    target_segment_for,
+};
+pub use metrics::{
+    METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,
+    NUM_METRICS, PerPlayer, PlayerCount, cell_to_metrics, empirical_bayes_block_se,
+    row_to_metrics, sampling_se_for_metric, sampling_se_for_metric_id,
+};
+pub use ridge::{
+    cholesky_invert, fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
+    predict_ridge_sparse, quad_form_sparse, unpack_beta_f32, unpack_cov_upper_f32,
+};
+pub use scoring::{AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai};
+pub use space_core::CartesianSpace;
+pub use target_opt::{
+    TargetCurveBasis, condition_target_curve_1d, predict_ridge_target_curve_exact,
+    solve_monotonic_targets,
+};
+pub use types::{
+    BoardId, CARRY_OVER_PER_BOARD, CsrMatrix, EXACT_ENUM_THRESHOLD, FeatureInteractionSpec,
+    FeaturePlanSpec, GridConfig, HazardVoidPair, MAX_PERSISTED_SURROGATES, NEIGHBOR_CAP_PER_BOARD,
+    NEIGHBOR_LEADERS_PER_BOARD, PLAYERS, PROBE_TOTAL_BUDGET, RidgeFit, SkCombo, SparseRow,
+    SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TOP_K_KITS,
+    TargetLadderOption, TargetRangeConfig,
+};

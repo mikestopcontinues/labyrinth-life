@@ -1240,7 +1240,7 @@ fn eval_bgg_from_anchor_metrics(
     metrics_5: &[[f64; NUM_METRICS]; 5],
     deck: &AvatarCohortDeck,
     cqr_model: Option<&BggCqrModelV3>,
-) -> f64 {
+) -> Result<f64> {
     let slices: Vec<PlayerCountTelemetrySlice> = PLAYERS
         .iter()
         .enumerate()
@@ -1301,18 +1301,18 @@ fn eval_bgg_from_anchor_metrics(
             teach_min: Some(aud.teach_min),
             play_time_min: Some(aud.play_time_min_exact),
         };
-        if let Ok(res) = evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None) {
-            return res.raw_mean_bgg;
-        }
+        let res = evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None)
+            .with_context(|| format!("fail-loud CQR v3 anchor evaluation for config '{}'", cfg.key))?;
+        return Ok(res.raw_mean_bgg);
     }
-    aud.coalition
+    Ok(aud.coalition)
 }
 
 fn compute_bgg_gradients(
     space: &CartesianSpace,
     deck: &AvatarCohortDeck,
     cqr_model: Option<&BggCqrModelV3>,
-) -> HashMap<usize, BggGradVec> {
+) -> Result<HashMap<usize, BggGradVec>> {
     // Average central-difference BGG gradients over up to 5 evenly-spaced representative configs
     // directly on the active CQR v3 objective (falling back to legacy coalition only if absent).
     let n_anchors = space.per_board_total.clamp(1, 5);
@@ -1364,18 +1364,18 @@ fn compute_bgg_gradients(
     let mut out = HashMap::new();
     let inv_n = 1.0 / (anchors.len() as f64);
     for (pi, &p) in PLAYERS.iter().enumerate() {
-        let eval_central = |delta: f64, mut_fn: fn(&mut [f64; NUM_METRICS], f64)| -> f64 {
+        let eval_central = |delta: f64, mut_fn: fn(&mut [f64; NUM_METRICS], f64)| -> Result<f64> {
             let mut pert_hi = anchor_metrics;
             mut_fn(&mut pert_hi[pi], delta);
             let mut pert_lo = anchor_metrics;
             mut_fn(&mut pert_lo[pi], -delta);
             let mut sum = 0.0;
             for cfg in &anchors {
-                let s_hi = eval_bgg_from_anchor_metrics(cfg, &pert_hi, deck, cqr_model);
-                let s_lo = eval_bgg_from_anchor_metrics(cfg, &pert_lo, deck, cqr_model);
+                let s_hi = eval_bgg_from_anchor_metrics(cfg, &pert_hi, deck, cqr_model)?;
+                let s_lo = eval_bgg_from_anchor_metrics(cfg, &pert_lo, deck, cqr_model)?;
                 sum += (s_hi - s_lo) / (2.0 * delta);
             }
-            sum * inv_n
+            Ok(sum * inv_n)
         };
 
         out.insert(
@@ -1384,45 +1384,45 @@ fn compute_bgg_gradients(
                 turns: eval_central(4.0, |m, d| {
                     m[MetricId::Turns.index()] = (m[MetricId::Turns.index()] + d).max(12.0);
                     m[MetricId::P95.index()] = (m[MetricId::P95.index()] + d * 1.2).max(18.0);
-                }),
+                })?,
                 sd_plus_draw: eval_central(0.03, |m, d| {
                     m[MetricId::SdPlusDraw.index()] =
                         (m[MetricId::SdPlusDraw.index()] + d).clamp(0.0, 1.0);
-                }),
+                })?,
                 unclamp_loss: eval_central(0.03, |m, d| {
                     m[MetricId::UnclampLoss.index()] =
                         (m[MetricId::UnclampLoss.index()] + d).clamp(0.0, 1.0);
-                }),
+                })?,
                 void_live: eval_central(0.30, |m, d| {
                     m[MetricId::VoidLive.index()] = (m[MetricId::VoidLive.index()] + d).max(0.0);
-                }),
+                })?,
                 ded: eval_central(0.15, |m, d| {
                     m[MetricId::Ded.index()] = (m[MetricId::Ded.index()] + d).max(0.0);
-                }),
+                })?,
                 max_fizzle: eval_central(0.02, |m, d| {
                     m[MetricId::MaxFizzle.index()] =
                         (m[MetricId::MaxFizzle.index()] + d).clamp(0.0, 1.0);
-                }),
+                })?,
                 dead_ends: eval_central(0.5, |m, d| {
                     m[MetricId::DeadEnds.index()] = (m[MetricId::DeadEnds.index()] + d).max(0.0);
-                }),
+                })?,
                 voids: eval_central(0.5, |m, d| {
                     m[MetricId::Voids.index()] = (m[MetricId::Voids.index()] + d).max(0.0);
-                }),
+                })?,
                 skill_lift: eval_central(0.06, |m, d| {
                     m[MetricId::ExpMinusClb.index()] =
                         (m[MetricId::ExpMinusClb.index()] + d).clamp(-0.5, 1.0);
                     m[MetricId::ClbMinusPol.index()] =
                         (m[MetricId::ClbMinusPol.index()] + d).clamp(-0.5, 1.0);
-                }),
+                })?,
                 scoring_rate: eval_central(0.06, |m, d| {
                     m[MetricId::ScoringRate.index()] =
                         (m[MetricId::ScoringRate.index()] + d).clamp(0.0, 1.0);
-                }),
+                })?,
             },
         );
     }
-    out
+    Ok(out)
 }
 
 struct PubRequest {
@@ -1596,7 +1596,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     }
 
     let cqr_model = discover_and_load_cqr_model(&cfg.cohorts_path)?;
-    let mut bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref());
+    let mut bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref())?;
     let initial_grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
 
     let maybe_reload = |sweep_cfg: &mut SweepConfig,
@@ -2238,9 +2238,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             include_bridge_epistemic_sd: true,
                         }),
                     )
-                    .ok()
+                    .map(Some)
+                    .with_context(|| format!("fail-loud CQR v3 pool evaluation for '{}'", c.key))
                 })
-                .collect()
+                .collect::<Result<Vec<Option<CqrEvaluationOutput>>>>()?
         } else {
             vec![None; pool.len()]
         };
@@ -3529,6 +3530,13 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
     if cfg.dry_run {
         let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
+        let run_meta = lablife_lab::RunMetadata::capture(
+            "lablife-az bayes-explore --dry-run",
+            &serde_json::to_string(&sweep_cfg).unwrap_or_default(),
+            None,
+            None,
+        );
+        sqlite_writer.record_run_metadata(&run_meta).await?;
         let _ = compute_and_publish(
             &prep_pool,
             "running",
@@ -3596,6 +3604,16 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         return;
                     }
                 };
+                let run_meta = lablife_lab::RunMetadata::capture(
+                    "lablife-az bayes-explore",
+                    &cfg_bg.model_label,
+                    None,
+                    None,
+                );
+                if let Err(e) = sqlite_writer.record_run_metadata(&run_meta).await {
+                    let _ = plan_tx.send(Err(e));
+                    return;
+                }
                 let mut last_grad_key = initial_grad_key;
                 while let Ok(cmd) = pub_rx.recv() {
                     match cmd {
@@ -3617,12 +3635,20 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             } = *req;
                             let grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
                             if grad_key != last_grad_key {
-                                bgg_grad_by_p = compute_bgg_gradients(
+                                match compute_bgg_gradients(
                                     &space,
                                     &cohort_deck,
                                     cqr_model.as_deref(),
-                                );
-                                last_grad_key = grad_key;
+                                ) {
+                                    Ok(g) => {
+                                        bgg_grad_by_p = g;
+                                        last_grad_key = grad_key;
+                                    }
+                                    Err(e) => {
+                                        let _ = plan_tx.send(Err(e));
+                                        break;
+                                    }
+                                }
                             }
                             for c in delta_cells {
                                 record_cell(&mut measured_bg, c);

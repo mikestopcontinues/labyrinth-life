@@ -1,0 +1,193 @@
+//! Self-describing `FeaturePlanSpec` on-demand surrogate evaluator + fail-loud CQR v3 scorer.
+//!
+//! Replaces the duplicated 1,300-LOC TypeScript `onDemandSurrogate.ts` with a single canonical
+//! Rust evaluator reading `featurePlanJson` + packed `f32` `surrogate_models` from SQLite WAL.
+
+use crate::store::{LoadedSurrogateModel, SweepSqliteReader};
+use crate::surrogate::{
+    AiCellScore, FeaturePlanSpec, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, NUM_METRICS,
+    PLAYERS, RidgeFit, eval_feature_sparse_for_cell, predict_ridge_sparse, score_cell_ai,
+};
+use anyhow::{Context, Result};
+use lablife_audience::{
+    BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrTelemetryInput,
+    CqrUncertaintyOptions, RulesetAxes, evaluate_cqr_ruleset,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnDemandCellPrediction {
+    pub players: usize,
+    pub target: i16,
+    pub metrics: [f64; NUM_METRICS],
+    pub turns_se: f64,
+    pub ai: AiCellScore,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnDemandEvaluation {
+    pub cells: Vec<OnDemandCellPrediction>,
+    pub ai_eb5: f64,
+    pub ai_eb246: f64,
+    pub ok_all: bool,
+    pub cqr_bgg: Option<f64>,
+    pub cqr80: Option<[f64; 2]>,
+    pub cqr90: Option<[f64; 2]>,
+    pub prob_bgg750: Option<f64>,
+    pub prob_bgg785: Option<f64>,
+    pub bgg_norm_100: Option<f64>,
+    pub joint_score_5p: Option<f64>,
+}
+
+/// Self-describing on-demand surrogate engine backed directly by a SQLite sweep's `FeaturePlanSpec`
+/// and packed `f32` `surrogate_models` BLOBs.
+pub struct OnDemandSurrogateEngine {
+    feature_plan: FeaturePlanSpec,
+    models_by_p: [HashMap<String, RidgeFit>; 5],
+    audience_models: HashMap<String, RidgeFit>,
+}
+
+impl OnDemandSurrogateEngine {
+    /// Loads a self-describing surrogate bundle directly from a SQLite sweep database.
+    pub async fn load_from_sqlite(db_path: &Path) -> Result<Self> {
+        let reader = SweepSqliteReader::open_read_only(db_path).await?;
+        let feature_plan = reader.read_feature_plan().await?;
+        let models = reader.read_surrogate_models().await?;
+        reader.close().await;
+        Ok(Self::from_parts(feature_plan, models))
+    }
+
+    #[must_use]
+    pub fn from_parts(
+        feature_plan: FeaturePlanSpec,
+        models: Vec<LoadedSurrogateModel>,
+    ) -> Self {
+        let mut models_by_p: [HashMap<String, RidgeFit>; 5] = Default::default();
+        let mut audience_models = HashMap::new();
+        for m in models {
+            if m.players == 0 {
+                audience_models.insert(m.metric, m.fit);
+            } else if (2..=6).contains(&m.players) {
+                let pi = (m.players - 2) as usize;
+                models_by_p[pi].insert(m.metric, m.fit);
+            }
+        }
+        Self {
+            feature_plan,
+            models_by_p,
+            audience_models,
+        }
+    }
+
+    #[must_use]
+    pub const fn feature_plan(&self) -> &FeaturePlanSpec {
+        &self.feature_plan
+    }
+
+    #[must_use]
+    pub fn has_audience_model(&self, metric: &str) -> bool {
+        self.audience_models.contains_key(metric)
+    }
+
+    /// Evaluates an arbitrary ruleset + `[2P..6P]` target vector on demand across all 5 player counts,
+    /// failing loud if a `BggCqrModelV3` is supplied and rejects the ruleset/axes.
+    pub fn evaluate(
+        &self,
+        axes: &RulesetAxes,
+        targets_by_p: [i16; 5],
+        cqr_model: Option<&BggCqrModelV3>,
+    ) -> Result<OnDemandEvaluation> {
+        let mut cells = Vec::with_capacity(5);
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            let target = targets_by_p[pi];
+            let sp = eval_feature_sparse_for_cell(&self.feature_plan, axes, p, target);
+            let mut raw_m = [0.0f64; NUM_METRICS];
+            let mut turns_se = 0.0;
+            for mi in 0..NUM_METRICS {
+                let name = METRIC_NAMES[mi];
+                let (lo, hi) = METRIC_BOUNDS[mi];
+                if let Some(fit) = self.models_by_p[pi].get(name) {
+                    let (mean, var) = predict_ridge_sparse(fit, &sp);
+                    raw_m[mi] = mean.clamp(lo, hi);
+                    if mi == 4 {
+                        turns_se = var.max(0.0).sqrt();
+                    }
+                } else {
+                    raw_m[mi] = METRIC_DEFAULTS[mi];
+                }
+            }
+            let ai = score_cell_ai(&raw_m, p);
+            cells.push(OnDemandCellPrediction {
+                players: p,
+                target,
+                metrics: raw_m,
+                turns_se,
+                ai,
+            });
+        }
+
+        let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / 5.0;
+        let ai_eb246 = (cells[0].ai.pm + cells[2].ai.pm + cells[4].ai.pm) / 3.0;
+        let ok_all = cells.iter().all(|c| c.ai.ok);
+
+        let cqr_out: Option<CqrEvaluationOutput> = if let Some(model) = cqr_model {
+            let ai_in = CqrTelemetryInput {
+                skill: cells.iter().map(|c| c.ai.sk).sum::<f64>() / 5.0,
+                pacing: cells.iter().map(|c| c.ai.pc).sum::<f64>() / 5.0,
+                arc: cells.iter().map(|c| c.ai.ar).sum::<f64>() / 5.0,
+                fairness: cells.iter().map(|c| c.ai.fr).sum::<f64>() / 5.0,
+                turns: cells.iter().map(|c| c.metrics[4]).sum::<f64>() / 5.0,
+                p95: cells
+                    .iter()
+                    .map(|c| c.metrics[5])
+                    .fold(0.0f64, f64::max),
+                sd_pct: (cells.iter().map(|c| c.metrics[6]).sum::<f64>() / 5.0) * 100.0,
+                loss_pct: (cells.iter().map(|c| c.metrics[12]).sum::<f64>() / 5.0) * 100.0,
+                ded: cells.iter().map(|c| c.metrics[15]).sum::<f64>() / 5.0,
+                vl: cells.iter().map(|c| c.metrics[14]).sum::<f64>() / 5.0,
+                avg_n: 0.0,
+                scoring_rate: Some(cells.iter().map(|c| c.metrics[21]).sum::<f64>() / 5.0),
+            };
+            let aud_in = CqrAudienceSummaryInput {
+                loss_aversion: 0.12,
+                teach_min: None,
+                play_time_min: None,
+            };
+            let evaluated = evaluate_cqr_ruleset(
+                model,
+                axes,
+                &ai_in,
+                &aud_in,
+                Some(CqrUncertaintyOptions {
+                    is_surrogate: true,
+                    avg_n: Some(0.0),
+                    surrogate_bgg_ci90: None,
+                    include_bridge_epistemic_sd: true,
+                }),
+            )
+            .context("fail-loud CQR v3 evaluation inside OnDemandSurrogateEngine")?;
+            Some(evaluated)
+        } else {
+            None
+        };
+
+        let joint_score_5p = cqr_out.map(|c| 0.55 * ai_eb5 + 0.45 * c.bgg_norm_100);
+        Ok(OnDemandEvaluation {
+            cells,
+            ai_eb5,
+            ai_eb246,
+            ok_all,
+            cqr_bgg: cqr_out.map(|c| c.cqr_bgg),
+            cqr80: cqr_out.map(|c| c.cqr80),
+            cqr90: cqr_out.map(|c| c.cqr90),
+            prob_bgg750: cqr_out.map(|c| c.prob_bgg750),
+            prob_bgg785: cqr_out.map(|c| c.prob_bgg785),
+            bgg_norm_100: cqr_out.map(|c| c.bgg_norm_100),
+            joint_score_5p,
+        })
+    }
+}

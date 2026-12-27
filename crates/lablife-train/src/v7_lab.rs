@@ -16,70 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub use lablife_audience::RulesetAxes as V7Axes;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct V7LabRow {
-    pub wave: u8,
-    pub id: String,
-    pub label: String,
-    pub players: usize,
-    pub target: i16,
-    pub games_per_match: usize,
-    pub axes: V7Axes,
-    // Pillar 1: Skill & Tactical Discovery (matched T=0.0 Plackett-Luce / rank skill!)
-    pub expert_rank_score: f32,
-    pub club_rank_score: f32,
-    pub policy_rank_score: f32,
-    pub exp_minus_clb_rank: f32,
-    pub clb_minus_pol_rank: f32,
-    pub exp_vs_clb_wr: f32,
-    pub avg_kl_policy_prior: f32,
-    pub prior_top1_overthrown_rate: f32,
-    pub avg_q_spread: f32,
-    // Pillar 2: Duration, Rounds/Player & Tail Stability
-    pub avg_turns: f32,
-    pub rounds_per_player: f32,
-    pub p95_turns: f32,
-    pub turns_cv: f32,
-    pub sd_rate: f32,
-    pub draw_rate: f32,
-    // Pillar 3: Arc, Climax, Loss-Aversion & Trade-Off Coherence
-    pub avg_late_lead_changes: f32,
-    pub second_half_close_tension: f32,
-    pub midpoint_leader_conversion_lift: f32,
-    pub avg_runner_up_margin: f32,
-    pub endowment_loss_turn_rate: f32,
-    pub unclamped_punished_turn_rate: f32,
-    pub void_rate_when_goal_live: f32,
-    pub dead_end_dodge_rate: f32,
-    pub constructive_turn_rate: f32,
-    pub dual_purpose_turn_rate: f32,
-    pub pure_grief_turn_rate: f32,
-    #[serde(default)]
-    pub scoring_turn_rate: f32,
-    pub command_damage_ratio: f32,
-    // Pillar 4: Physical Seat Fairness & 16-Power Health
-    pub max_seat_skew: f32,
-    pub physical_seat_wrs: Vec<f32>,
-    pub min_power_hand_play_ratio: f32,
-    pub max_power_fizzle_rate: f32,
-    pub power_bt_spread: f32,
-    // Extra diagnostics
-    pub avg_dead_ends: f32,
-    pub avg_voids: f32,
-    pub avg_sanctuary_self: f32,
-    pub avg_sanctuary_perimeter: f32,
-    pub avg_void_swaps: f32,
-    pub avg_void_keeps: f32,
-    // 4-Pillar Pareto Scores (0..100 each) + Hard Feasibility Gates
-    pub pillar_skill: f32,
-    pub pillar_pacing: f32,
-    pub pillar_arc: f32,
-    pub pillar_fairness: f32,
-    pub pareto_mean: f32,
-    pub hard_gate_passed: bool,
-    pub gate_failures: Vec<String>,
-}
+pub use lablife_lab::LabRow as V7LabRow;
 
 pub(crate) fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
     MctsConfig {
@@ -2424,7 +2361,10 @@ mod tests {
         assert_eq!(sp.ruleset.command_steps, 3);
         assert_eq!(sp.ruleset.deviance_mode, DevianceMode::Sanctuary);
         assert_eq!(sp.ruleset.know_how_mode, KnowHowMode::RemoveOnly);
-        assert_eq!(sp.ruleset.deck_exhaustion_mode, DeckExhaustionMode::SuddenDeathOnly);
+        assert_eq!(
+            sp.ruleset.deck_exhaustion_mode,
+            lablife_rules::types::DeckExhaustionMode::SuddenDeathOnly
+        );
         assert_eq!(sp.targets_by_p[2], 20);
         assert_eq!(sp.targets_by_p[4], 19);
         assert_eq!(sp.targets_by_p[6], 17);

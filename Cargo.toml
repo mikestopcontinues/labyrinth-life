@@ -7,6 +7,7 @@ members = [
     "crates/lablife-rules",
     "crates/lablife-ai",
     "crates/lablife-audience",
+    "crates/lablife-lab",
     "crates/lablife-train",
     "crates/lablife-wasm",
     "crates/lablife-solo",
@@ -33,6 +34,8 @@ regex = "1"
 anyhow = "1"
 thiserror = "2"
 toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = { version = "12", features = ["serde-compat"] }
 mimalloc = "0.1"
 proptest = "1"
