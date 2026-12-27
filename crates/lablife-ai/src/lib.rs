@@ -6,7 +6,6 @@ pub mod fast_net;
 pub mod heuristic;
 mod heuristic_market;
 pub mod mcts;
-mod mcts_state;
 pub mod simulate;
 
 pub use fast_net::FastNet;
