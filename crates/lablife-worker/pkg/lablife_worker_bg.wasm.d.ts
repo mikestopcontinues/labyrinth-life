@@ -1,15 +1,32 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
-export const apply_room_event_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const __wbg_generateddeckoutput_free: (a: number, b: number) => void;
+export const __wbg_validatedreplayoutput_free: (a: number, b: number) => void;
+export const apply_room_meta_event_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number) => [number, number, number, number];
 export const compute_canonical_spec_hash: (a: number, b: number) => [number, number, number, number];
-export const create_room_state_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-export const generate_canonical_deck_json: (a: number, b: number) => [number, number, number, number];
+export const compute_deck_etag: (a: number, b: number) => [number, number, number, number];
+export const create_room_meta_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const generate_canonical_deck: (a: number, b: number) => [number, number, number];
+export const generateddeckoutput_exitValue: (a: number) => number;
+export const generateddeckoutput_maxDelta: (a: number) => number;
+export const generateddeckoutput_powerValueDelta: (a: number) => number;
+export const generateddeckoutput_seed: (a: number) => [number, number];
+export const generateddeckoutput_spanValue: (a: number) => number;
+export const generateddeckoutput_specHash: (a: number) => [number, number];
+export const generateddeckoutput_takeCardsJson: (a: number) => [number, number];
+export const generateddeckoutput_takePowersJson: (a: number) => [number, number];
+export const generateddeckoutput_takeResponseJson: (a: number) => [number, number];
 export const list_models_json: () => [number, number, number, number];
 export const resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];
-export const snapshot_room_state_json: (a: number, b: number) => [number, number, number, number];
-export const validate_replay_json: (a: number, b: number) => [number, number, number, number];
+export const validate_replay: (a: number, b: number) => [number, number, number];
 export const validate_room_id_wasm: (a: number, b: number) => [number, number, number, number];
+export const validatedreplayoutput_actionCount: (a: number) => number;
+export const validatedreplayoutput_id: (a: number) => [number, number];
+export const validatedreplayoutput_playerCount: (a: number) => number;
+export const validatedreplayoutput_rulesetSchemaVersion: (a: number) => number;
+export const validatedreplayoutput_seed: (a: number) => [number, number];
+export const validatedreplayoutput_takeCanonicalJson: (a: number) => [number, number];
 export const worker_max_replay_bytes: () => number;
 export const worker_ruleset_schema_version: () => number;
 export const __wbindgen_externrefs: WebAssembly.Table;

@@ -1,5 +1,8 @@
-//! Pure Sans-I/O Durable Object `GameRoom` state persisted in SQLite storage and replicated
-//! over hibernatable `WebSockets`.
+//! Pure Sans-I/O Durable Object `GameRoom` metadata and append-only action transition logic.
+//!
+//! Room metadata (`room_meta`) is stored in a single small row ($O(1)$ read/write), while game
+//! actions are appended one row per turn to `room_actions` without re-reading or re-serializing
+//! prior turns.
 
 use crate::error::{WorkerError, WorkerResult};
 use lablife_core::Seed;
@@ -25,6 +28,29 @@ pub struct RoomSnapshot {
     pub max_players: u8,
     pub seats: Vec<RoomSeat>,
     pub action_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomActionRecord {
+    pub seq: u64,
+    pub seat_index: u8,
+    pub action_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RoomMutation {
+    #[serde(rename_all = "camelCase")]
+    SeatsUpdated {
+        seats_json: String,
+        snapshot: RoomSnapshot,
+    },
+    #[serde(rename_all = "camelCase")]
+    ActionAppended {
+        action: RoomActionRecord,
+        snapshot: RoomSnapshot,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,18 +85,18 @@ pub fn validate_room_id(room_id: &str) -> WorkerResult<&str> {
     Ok(trimmed)
 }
 
-/// Pure deterministic room state persisted by a Cloudflare Durable Object (`GameRoom`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Constant-size room metadata persisted in the single-row `room_meta` SQLite table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GameRoomState {
+pub struct RoomMeta {
     pub room_id: String,
     pub seed: Seed,
     pub max_players: u8,
     pub seats: Vec<RoomSeat>,
-    pub actions: Vec<(u8, Value)>,
+    pub action_seq: u64,
 }
 
-impl GameRoomState {
+impl RoomMeta {
     pub fn new(room_id: &str, seed_raw: &str, max_players: u8) -> WorkerResult<Self> {
         let valid_room_id = validate_room_id(room_id)?;
         if !(2..=6).contains(&max_players) {
@@ -84,20 +110,42 @@ impl GameRoomState {
             seed,
             max_players,
             seats: Vec::new(),
-            actions: Vec::new(),
+            action_seq: 0,
         })
     }
 
-    pub fn from_json(raw: &str) -> WorkerResult<Self> {
-        serde_json::from_str(raw)
-            .map_err(|e| WorkerError::Storage(format!("corrupt persisted room state: {e}")))
+    pub fn from_row(
+        room_id: &str,
+        seed_raw: &str,
+        max_players: u8,
+        seats_json: &str,
+        action_seq: u64,
+    ) -> WorkerResult<Self> {
+        let valid_room_id = validate_room_id(room_id)?;
+        if !(2..=6).contains(&max_players) {
+            return Err(WorkerError::Storage(format!(
+                "corrupt persisted max_players: {max_players}"
+            )));
+        }
+        let seed = Seed::new(seed_raw)
+            .map_err(|e| WorkerError::Storage(format!("corrupt persisted room seed: {e}")))?;
+        let seats: Vec<RoomSeat> = serde_json::from_str(seats_json)
+            .map_err(|e| WorkerError::Storage(format!("corrupt persisted room seats: {e}")))?;
+        Ok(Self {
+            room_id: valid_room_id.to_owned(),
+            seed,
+            max_players,
+            seats,
+            action_seq,
+        })
     }
 
-    pub fn to_json(&self) -> WorkerResult<String> {
-        Ok(serde_json::to_string(self)?)
+    pub fn seats_json(&self) -> WorkerResult<String> {
+        Ok(serde_json::to_string(&self.seats)?)
     }
 
-    pub fn apply(&mut self, event: RoomEvent) -> WorkerResult<RoomSnapshot> {
+    /// Applies one `RoomEvent` in $O(1)$ without loading or re-serializing historical actions.
+    pub fn apply(&mut self, event: RoomEvent) -> WorkerResult<RoomMutation> {
         match event {
             RoomEvent::Join { player_name } => {
                 let trimmed = player_name.trim();
@@ -116,6 +164,10 @@ impl GameRoomState {
                     player_name: trimmed.to_owned(),
                     connected: true,
                 });
+                Ok(RoomMutation::SeatsUpdated {
+                    seats_json: self.seats_json()?,
+                    snapshot: self.snapshot(),
+                })
             }
             RoomEvent::Leave { seat_index } => {
                 let seat = self
@@ -124,6 +176,10 @@ impl GameRoomState {
                     .find(|s| s.seat_index == seat_index)
                     .ok_or_else(|| WorkerError::NotFound(format!("seat {seat_index} not found")))?;
                 seat.connected = false;
+                Ok(RoomMutation::SeatsUpdated {
+                    seats_json: self.seats_json()?,
+                    snapshot: self.snapshot(),
+                })
             }
             RoomEvent::Reconnect { seat_index } => {
                 let seat = self
@@ -132,15 +188,33 @@ impl GameRoomState {
                     .find(|s| s.seat_index == seat_index)
                     .ok_or_else(|| WorkerError::NotFound(format!("seat {seat_index} not found")))?;
                 seat.connected = true;
+                Ok(RoomMutation::SeatsUpdated {
+                    seats_json: self.seats_json()?,
+                    snapshot: self.snapshot(),
+                })
             }
             RoomEvent::SubmitAction { seat_index, action } => {
                 if !self.seats.iter().any(|s| s.seat_index == seat_index) {
-                    return Err(WorkerError::NotFound(format!("seat {seat_index} not found")));
+                    return Err(WorkerError::NotFound(format!(
+                        "seat {seat_index} not found"
+                    )));
                 }
-                self.actions.push((seat_index, action));
+                let next_seq = self
+                    .action_seq
+                    .checked_add(1)
+                    .ok_or_else(|| WorkerError::Conflict("action sequence overflow".to_owned()))?;
+                let action_json = serde_json::to_string(&action)?;
+                self.action_seq = next_seq;
+                Ok(RoomMutation::ActionAppended {
+                    action: RoomActionRecord {
+                        seq: next_seq,
+                        seat_index,
+                        action_json,
+                    },
+                    snapshot: self.snapshot(),
+                })
             }
         }
-        Ok(self.snapshot())
     }
 
     #[must_use]
@@ -150,7 +224,7 @@ impl GameRoomState {
             seed: self.seed.as_str().to_owned(),
             max_players: self.max_players,
             seats: self.seats.clone(),
-            action_seq: self.actions.len() as u64,
+            action_seq: self.action_seq,
         }
     }
 }

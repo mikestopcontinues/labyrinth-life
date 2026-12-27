@@ -2,16 +2,33 @@ use lablife_core::{
     GameReplay, ModelManifest, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetSpec, Seed,
 };
 use lablife_worker::{
-    GameRoomState, InMemoryStore, MAX_REPLAY_BYTES, RoomEvent, WorkerRequest, handle_request,
-    list_canonical_models, resolve_canonical_model, validate_room_id,
+    IMMUTABLE_CACHE_CONTROL, IfNoneMatch, InMemoryStore, MAX_REPLAY_BYTES, RoomActionRecord,
+    RoomEvent, RoomMeta, RoomMutation, WorkerRequest, canonical_model_manifest,
+    canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match,
+    handle_request, list_canonical_models, list_canonical_models_json, replay_etag,
+    resolve_canonical_model, resolve_canonical_model_json, validate_room_id,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn req(method: &str, path: &str, body: Vec<u8>) -> WorkerRequest {
     WorkerRequest {
         method: method.to_owned(),
         path: path.to_owned(),
+        headers: BTreeMap::new(),
         body,
+        now_iso: "2026-12-27T12:00:00Z".to_owned(),
+    }
+}
+
+fn req_with_if_none_match(path: &str, if_none_match: &str) -> WorkerRequest {
+    let mut headers = BTreeMap::new();
+    headers.insert("If-None-Match".to_owned(), if_none_match.to_owned());
+    WorkerRequest {
+        method: "GET".to_owned(),
+        path: path.to_owned(),
+        headers,
+        body: Vec::new(),
         now_iso: "2026-12-27T12:00:00Z".to_owned(),
     }
 }
@@ -73,9 +90,14 @@ fn health_decks_models_and_replays_roundtrip() {
     assert_eq!(h_json["service"], "lablife-worker");
     assert_eq!(h_json["rulesetSchemaVersion"], RULESET_SCHEMA_VERSION);
 
-    // 2. Deterministic deck generation + D1 cache hit on second call
+    // 2. Deterministic deck generation + D1 cache hit + immutable ETag + 304 Not Modified
     let d1 = handle_request(&req("GET", "/api/decks/cf-seed-42", Vec::new()), &mut store);
     assert_eq!(d1.status, 200);
+    assert_eq!(
+        d1.headers.get("Cache-Control").map(String::as_str),
+        Some(IMMUTABLE_CACHE_CONTROL)
+    );
+    let d1_etag = d1.headers.get("ETag").expect("deck ETag").clone();
     let d1_json: Value = serde_json::from_slice(&d1.body).expect("deck json");
     assert_eq!(d1_json["seed"], "cf-seed-42");
     assert_eq!(d1_json["source"], "generated");
@@ -83,9 +105,22 @@ fn health_decks_models_and_replays_roundtrip() {
 
     let d2 = handle_request(&req("GET", "/api/decks/cf-seed-42", Vec::new()), &mut store);
     assert_eq!(d2.status, 200);
+    assert_eq!(d2.headers.get("ETag"), Some(&d1_etag));
     let d2_json: Value = serde_json::from_slice(&d2.body).expect("deck json 2");
     assert_eq!(d2_json["source"], "store");
     assert_eq!(d2_json["specHash"], d1_json["specHash"]);
+
+    let d_304 = handle_request(
+        &req_with_if_none_match("/api/decks/cf-seed-42", &d1_etag),
+        &mut store,
+    );
+    assert_eq!(d_304.status, 304);
+    assert_eq!(d_304.body, Vec::<u8>::new());
+    assert_eq!(d_304.headers.get("ETag"), Some(&d1_etag));
+    assert_eq!(
+        d_304.headers.get("Cache-Control").map(String::as_str),
+        Some(IMMUTABLE_CACHE_CONTROL)
+    );
 
     let list = handle_request(&req("GET", "/api/decks", Vec::new()), &mut store);
     assert_eq!(list.status, 200);
@@ -96,7 +131,7 @@ fn health_decks_models_and_replays_roundtrip() {
     let bad_seed = handle_request(&req("GET", "/api/decks/   ", Vec::new()), &mut store);
     assert_eq!(bad_seed.status, 400);
 
-    // 3. Model manifest listing + immutable R2 model delivery with ETag
+    // 3. Model manifest listing + immutable R2 model delivery with ETag & 304 Not Modified
     let m_list = handle_request(&req("GET", "/api/models", Vec::new()), &mut store);
     assert_eq!(m_list.status, 200);
     let m_list_json: Value = serde_json::from_slice(&m_list.body).expect("models list");
@@ -118,18 +153,30 @@ fn health_decks_models_and_replays_roundtrip() {
     );
     assert_eq!(m_res.status, 200);
     assert_eq!(m_res.body, b"LAZ4-FAKE-WEIGHTS");
-    assert!(
-        m_res
-            .headers
-            .get("Cache-Control")
-            .is_some_and(|v| v.contains("immutable"))
+    assert_eq!(
+        m_res.headers.get("Cache-Control").map(String::as_str),
+        Some(IMMUTABLE_CACHE_CONTROL)
     );
     assert_eq!(
         m_res.headers.get("X-Model-Sha256"),
         Some(&first_entry.sha256)
     );
+    let m_etag = m_res.headers.get("ETag").expect("model ETag").clone();
+    assert_eq!(m_etag, format!("\"{}\"", first_entry.sha256));
 
-    // 4. Schema-versioned GameReplay POST + GET round-trip (nested RulesetSpec)
+    let m_304 = handle_request(
+        &req_with_if_none_match(&format!("/api/models/{first_id}"), &m_etag),
+        &mut store,
+    );
+    assert_eq!(m_304.status, 304);
+    assert_eq!(m_304.body, Vec::<u8>::new());
+    assert_eq!(m_304.headers.get("ETag"), Some(&m_etag));
+    assert_eq!(
+        m_304.headers.get("X-Model-Sha256"),
+        Some(&first_entry.sha256)
+    );
+
+    // 4. Schema-versioned GameReplay POST + GET round-trip + immutable ETag + 304 Not Modified
     let replay = GameReplay::new(
         Seed::new("cf-seed-42").expect("seed"),
         3,
@@ -149,8 +196,29 @@ fn health_decks_models_and_replays_roundtrip() {
         &mut store,
     );
     assert_eq!(r_get.status, 200);
+    assert_eq!(
+        r_get.headers.get("Cache-Control").map(String::as_str),
+        Some(IMMUTABLE_CACHE_CONTROL)
+    );
+    let r_etag = r_get.headers.get("ETag").expect("replay ETag").clone();
+    assert_eq!(r_etag, replay_etag(&replay_id));
     let r_get_json: Value = serde_json::from_slice(&r_get.body).expect("get json");
     assert_eq!(r_get_json["replay"]["seed"], "cf-seed-42");
+
+    let r_304 = handle_request(
+        &req_with_if_none_match(&format!("/api/replays/{replay_id}"), &r_etag),
+        &mut store,
+    );
+    assert_eq!(r_304.status, 304);
+    assert_eq!(r_304.body, Vec::<u8>::new());
+    assert_eq!(r_304.headers.get("ETag"), Some(&r_etag));
+
+    // Missing replay with If-None-Match: * must still return 404
+    let r_missing = handle_request(
+        &req_with_if_none_match("/api/replays/rpl-0000000000000000", "*"),
+        &mut store,
+    );
+    assert_eq!(r_missing.status, 404);
 
     // 5. Playtest camelCase WireRulesetConfig normalization & Wave-B coherence enforcement
     let wire_replay = json!({
@@ -162,7 +230,11 @@ fn health_decks_models_and_replays_roundtrip() {
         "actions": [{ "type": "draft-market-card", "marketIdx": 0 }]
     });
     let w_post = handle_request(
-        &req("POST", "/api/replays", serde_json::to_vec(&wire_replay).expect("ser")),
+        &req(
+            "POST",
+            "/api/replays",
+            serde_json::to_vec(&wire_replay).expect("ser"),
+        ),
         &mut store,
     );
     assert_eq!(w_post.status, 201);
@@ -170,7 +242,10 @@ fn health_decks_models_and_replays_roundtrip() {
         .as_str()
         .expect("id")
         .to_owned();
-    let w_get = handle_request(&req("GET", &format!("/api/replays/{w_id}"), Vec::new()), &mut store);
+    let w_get = handle_request(
+        &req("GET", &format!("/api/replays/{w_id}"), Vec::new()),
+        &mut store,
+    );
     assert_eq!(w_get.status, 200);
     let w_stored: Value = serde_json::from_slice(&w_get.body).expect("stored");
     assert_eq!(w_stored["replay"]["ruleset"]["deck"]["market"], "open2");
@@ -189,7 +264,11 @@ fn health_decks_models_and_replays_roundtrip() {
         "actions": []
     });
     let illegal_post = handle_request(
-        &req("POST", "/api/replays", serde_json::to_vec(&illegal_wire).expect("ser")),
+        &req(
+            "POST",
+            "/api/replays",
+            serde_json::to_vec(&illegal_wire).expect("ser"),
+        ),
         &mut store,
     );
     assert_eq!(illegal_post.status, 400);
@@ -199,7 +278,11 @@ fn health_decks_models_and_replays_roundtrip() {
     bad_nested["ruleset"]["deck"]["market"] = json!("blind-deck");
     bad_nested["ruleset"]["powers"]["creativity"] = json!("board-or-market");
     let bad_nested_post = handle_request(
-        &req("POST", "/api/replays", serde_json::to_vec(&bad_nested).expect("ser")),
+        &req(
+            "POST",
+            "/api/replays",
+            serde_json::to_vec(&bad_nested).expect("ser"),
+        ),
         &mut store,
     );
     assert_eq!(bad_nested_post.status, 400);
@@ -236,23 +319,93 @@ fn health_decks_models_and_replays_roundtrip() {
 }
 
 #[test]
-fn game_room_state_manages_seats_reconnects_and_actions() {
+fn oncelock_caches_and_if_none_match_semantics() {
+    // OnceLock returns identical static references across calls (zero re-parsing)
+    let h1 = canonical_spec_hash().expect("spec hash 1");
+    let h2 = canonical_spec_hash_for_seed("seed-alpha").expect("spec hash 2");
+    let h3 = canonical_spec_hash_for_seed("seed-beta").expect("spec hash 3");
+    assert_eq!(h1, h2);
+    assert_eq!(h2, h3);
+    assert!(std::ptr::eq(h1, h2));
+    assert!(canonical_spec_hash_for_seed("   ").is_err());
+
+    let m1 = canonical_model_manifest().expect("manifest 1");
+    let m2 = canonical_model_manifest().expect("manifest 2");
+    assert!(std::ptr::eq(m1, m2));
+
+    let list_json_1 = list_canonical_models_json().expect("models json 1");
+    let list_json_2 = list_canonical_models_json().expect("models json 2");
+    assert!(std::ptr::eq(list_json_1, list_json_2));
+
+    let first_id = &list_canonical_models().expect("models")[0].id;
+    let entry_json_1 = resolve_canonical_model_json(first_id).expect("entry json 1");
+    let entry_json_2 = resolve_canonical_model_json(first_id).expect("entry json 2");
+    assert!(std::ptr::eq(entry_json_1, entry_json_2));
+
+    // Distinct seeds produce distinct deterministic ETags
+    let etag_a = deck_etag("seed-a", h1);
+    let etag_b = deck_etag("seed-b", h1);
+    assert_ne!(etag_a, etag_b);
+    assert_eq!(etag_a, deck_etag("seed-a", h1));
+
+    // RFC 9110 weak comparison for If-None-Match
+    assert_eq!(evaluate_if_none_match(None, &etag_a), IfNoneMatch::None);
+    assert_eq!(
+        evaluate_if_none_match(Some("  "), &etag_a),
+        IfNoneMatch::None
+    );
+    assert_eq!(
+        evaluate_if_none_match(Some("*"), &etag_a),
+        IfNoneMatch::Wildcard
+    );
+    assert_eq!(
+        evaluate_if_none_match(Some(&etag_a), &etag_a),
+        IfNoneMatch::Match
+    );
+    assert_eq!(
+        evaluate_if_none_match(Some(&format!("W/{etag_a}")), &etag_a),
+        IfNoneMatch::Match
+    );
+    assert_eq!(
+        evaluate_if_none_match(Some(&format!("\"other\", {etag_a}")), &etag_a),
+        IfNoneMatch::Match
+    );
+    assert_eq!(
+        evaluate_if_none_match(Some(&etag_b), &etag_a),
+        IfNoneMatch::NoMatch
+    );
+}
+
+#[test]
+fn room_meta_append_only_persistence_and_constant_turn_writes() {
     assert!(validate_room_id("room_alpha-01").is_ok());
     assert!(validate_room_id("../bad").is_err());
     assert!(validate_room_id("   ").is_err());
 
-    let mut room = GameRoomState::new("room-1", "seed-room", 2).expect("create room");
-    let s1 = room
+    let mut room = RoomMeta::new("room-1", "seed-room", 2).expect("create room");
+    let m1 = room
         .apply(RoomEvent::Join {
             player_name: "Mike".to_owned(),
         })
         .expect("join 1");
+    let RoomMutation::SeatsUpdated {
+        seats_json: seats_after_1,
+        snapshot: s1,
+    } = m1
+    else {
+        panic!("expected SeatsUpdated on join 1");
+    };
     assert_eq!(s1.seats.len(), 1);
-    let s2 = room
+    assert_ne!(seats_after_1, "");
+
+    let m2 = room
         .apply(RoomEvent::Join {
             player_name: "Aria".to_owned(),
         })
         .expect("join 2");
+    let RoomMutation::SeatsUpdated { snapshot: s2, .. } = m2 else {
+        panic!("expected SeatsUpdated on join 2");
+    };
     assert_eq!(s2.seats.len(), 2);
 
     // Room full -> 409 Conflict
@@ -263,23 +416,74 @@ fn game_room_state_manages_seats_reconnects_and_actions() {
         .expect_err("full");
     assert_eq!(full_err.status_code(), 409);
 
-    // Leave + Reconnect + JSON roundtrip
-    let after_leave = room.apply(RoomEvent::Leave { seat_index: 1 }).expect("leave");
+    // Leave + Reconnect + row roundtrip
+    let RoomMutation::SeatsUpdated {
+        snapshot: after_leave,
+        ..
+    } = room
+        .apply(RoomEvent::Leave { seat_index: 1 })
+        .expect("leave")
+    else {
+        panic!("expected SeatsUpdated on leave");
+    };
     assert!(!after_leave.seats[1].connected);
-    let after_rejoin = room
+
+    let RoomMutation::SeatsUpdated {
+        seats_json,
+        snapshot: after_rejoin,
+    } = room
         .apply(RoomEvent::Reconnect { seat_index: 1 })
-        .expect("reconnect");
+        .expect("reconnect")
+    else {
+        panic!("expected SeatsUpdated on reconnect");
+    };
     assert!(after_rejoin.seats[1].connected);
 
-    let persisted = room.to_json().expect("serialize room");
-    let mut restored = GameRoomState::from_json(&persisted).expect("restore room");
+    // Rehydrate O(1) metadata row and apply 50 actions, verifying constant O(1) write size
+    let mut restored = RoomMeta::from_row(
+        &room.room_id,
+        room.seed.as_str(),
+        room.max_players,
+        &seats_json,
+        room.action_seq,
+    )
+    .expect("restore meta row");
 
-    // Action sequenced
-    let s3 = restored
+    let mut log: Vec<RoomActionRecord> = Vec::new();
+    let mut max_action_bytes = 0usize;
+    for turn in 1_u64..=50 {
+        let seat_index = u8::try_from(turn % 2).expect("seat idx");
+        let outcome = restored
+            .apply(RoomEvent::SubmitAction {
+                seat_index,
+                action: json!({ "type": "step-move", "turn": turn }),
+            })
+            .expect("submit action");
+        let RoomMutation::ActionAppended { action, snapshot } = outcome else {
+            panic!("expected ActionAppended on SubmitAction");
+        };
+        assert_eq!(action.seq, turn);
+        assert_eq!(action.seat_index, seat_index);
+        assert_eq!(snapshot.action_seq, turn);
+        max_action_bytes = max_action_bytes.max(action.action_json.len());
+        log.push(action);
+    }
+
+    assert_eq!(log.len(), 50);
+    assert_eq!(restored.snapshot().action_seq, 50);
+    // Every appended row stays O(1) (just the single action JSON, not the cumulative history)
+    assert!(
+        max_action_bytes < 64,
+        "expected O(1) per-turn action_json, got {max_action_bytes} bytes"
+    );
+
+    // Unknown seat rejected with 404 without bumping action_seq
+    let bad_seat = restored
         .apply(RoomEvent::SubmitAction {
-            seat_index: 0,
+            seat_index: 5,
             action: json!({ "type": "step-move" }),
         })
-        .expect("action");
-    assert_eq!(s3.action_seq, 1);
+        .expect_err("unknown seat");
+    assert_eq!(bad_seat.status_code(), 404);
+    assert_eq!(restored.action_seq, 50);
 }

@@ -1,21 +1,56 @@
 /* tslint:disable */
 /* eslint-disable */
 
-export function apply_room_event_json(state_json: string, event_json: string): string;
+/**
+ * Zero-double-encoding output for generated decks: `powers_json` and `cards_json` are serialized
+ * once in Rust and spliced directly into `response_json` so JS never parses/re-stringifies cards.
+ */
+export class GeneratedDeckOutput {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    takeCardsJson(): string;
+    takePowersJson(): string;
+    takeResponseJson(): string;
+    readonly exitValue: number;
+    readonly maxDelta: number;
+    readonly powerValueDelta: number;
+    readonly seed: string;
+    readonly spanValue: number;
+    readonly specHash: string;
+}
+
+/**
+ * Zero-double-encoding output for validated replays: returns `canonical_json` directly without
+ * wrapping and escaping it inside an outer JSON envelope.
+ */
+export class ValidatedReplayOutput {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    takeCanonicalJson(): string;
+    readonly actionCount: number;
+    readonly id: string;
+    readonly playerCount: number;
+    readonly rulesetSchemaVersion: number;
+    readonly seed: string;
+}
+
+export function apply_room_meta_event_json(room_id: string, seed: string, max_players: number, seats_json: string, action_seq: bigint, event_json: string): string;
 
 export function compute_canonical_spec_hash(seed_raw: string): string;
 
-export function create_room_state_json(room_id: string, seed_raw: string, max_players: number): string;
+export function compute_deck_etag(seed_raw: string): string;
 
-export function generate_canonical_deck_json(seed_raw: string): string;
+export function create_room_meta_json(room_id: string, seed_raw: string, max_players: number): string;
+
+export function generate_canonical_deck(seed_raw: string): GeneratedDeckOutput;
 
 export function list_models_json(): string;
 
 export function resolve_model_entry_json(model_id: string): string;
 
-export function snapshot_room_state_json(state_json: string): string;
-
-export function validate_replay_json(raw_json: string): string;
+export function validate_replay(raw_json: string): ValidatedReplayOutput;
 
 export function validate_room_id_wasm(room_id: string): string;
 
@@ -27,15 +62,32 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly apply_room_event_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly __wbg_generateddeckoutput_free: (a: number, b: number) => void;
+    readonly __wbg_validatedreplayoutput_free: (a: number, b: number) => void;
+    readonly apply_room_meta_event_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number) => [number, number, number, number];
     readonly compute_canonical_spec_hash: (a: number, b: number) => [number, number, number, number];
-    readonly create_room_state_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly generate_canonical_deck_json: (a: number, b: number) => [number, number, number, number];
+    readonly compute_deck_etag: (a: number, b: number) => [number, number, number, number];
+    readonly create_room_meta_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly generate_canonical_deck: (a: number, b: number) => [number, number, number];
+    readonly generateddeckoutput_exitValue: (a: number) => number;
+    readonly generateddeckoutput_maxDelta: (a: number) => number;
+    readonly generateddeckoutput_powerValueDelta: (a: number) => number;
+    readonly generateddeckoutput_seed: (a: number) => [number, number];
+    readonly generateddeckoutput_spanValue: (a: number) => number;
+    readonly generateddeckoutput_specHash: (a: number) => [number, number];
+    readonly generateddeckoutput_takeCardsJson: (a: number) => [number, number];
+    readonly generateddeckoutput_takePowersJson: (a: number) => [number, number];
+    readonly generateddeckoutput_takeResponseJson: (a: number) => [number, number];
     readonly list_models_json: () => [number, number, number, number];
     readonly resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];
-    readonly snapshot_room_state_json: (a: number, b: number) => [number, number, number, number];
-    readonly validate_replay_json: (a: number, b: number) => [number, number, number, number];
+    readonly validate_replay: (a: number, b: number) => [number, number, number];
     readonly validate_room_id_wasm: (a: number, b: number) => [number, number, number, number];
+    readonly validatedreplayoutput_actionCount: (a: number) => number;
+    readonly validatedreplayoutput_id: (a: number) => [number, number];
+    readonly validatedreplayoutput_playerCount: (a: number) => number;
+    readonly validatedreplayoutput_rulesetSchemaVersion: (a: number) => number;
+    readonly validatedreplayoutput_seed: (a: number) => [number, number];
+    readonly validatedreplayoutput_takeCanonicalJson: (a: number) => [number, number];
     readonly worker_max_replay_bytes: () => number;
     readonly worker_ruleset_schema_version: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
