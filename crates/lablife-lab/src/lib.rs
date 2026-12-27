@@ -15,7 +15,9 @@ pub mod surrogate;
 pub use on_demand::{
     OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine,
 };
-pub use provenance::{RunMetadata, init_tracing, wal_checkpoint_truncate};
+pub use provenance::{
+    RunMetadata, init_tracing, spawn_shutdown_signal_listener, wal_checkpoint_truncate,
+};
 pub use row::{
     CellOutput, CellUncertaintySummary, LabRow, block_size_for_players, dup_deal_len_for_players,
 };

@@ -1,11 +1,14 @@
 //! Universal `RunMetadata` provenance, structured `tracing` initialization, and graceful
 //! SQLite WAL checkpoint shutdown helpers shared across research pipelines.
 
+use anyhow::{Context, Result, anyhow};
 use jiff::Timestamp;
 use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::EnvFilter;
 
 /// Universal provenance metadata embedded into every experiment DB run, checkpoint, and batch.
@@ -120,4 +123,63 @@ pub async fn wal_checkpoint_truncate(pool: &SqlitePool) {
     {
         tracing::warn!(error = %err, "SQLite WAL truncate checkpoint failed during shutdown");
     }
+}
+
+/// Registers `SIGTERM` and `SIGINT` handlers on a dedicated OS thread with its own Tokio runtime
+/// and blocks until kernel signal registration completes. Synchronous compute loops can poll
+/// `stop_flag` cleanly without needing an active async poll loop on the main thread.
+pub fn spawn_shutdown_signal_listener(stop_flag: Arc<AtomicBool>) -> Result<()> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+    std::thread::Builder::new()
+        .name("lablife-shutdown-signal".to_owned())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(anyhow!("signal tokio runtime: {e}")));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                #[cfg(unix)]
+                {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    match (
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) {
+                        (Ok(mut sigterm), Ok(mut sigint)) => {
+                            let _ = ready_tx.send(Ok(()));
+                            tokio::select! {
+                                _ = sigint.recv() => {
+                                    tracing::info!("Received SIGINT; pausing cleanly after current batch.");
+                                }
+                                _ = sigterm.recv() => {
+                                    tracing::info!("Received SIGTERM; pausing cleanly after current batch.");
+                                }
+                            }
+                            stop_flag.store(true, Ordering::SeqCst);
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            let _ = ready_tx.send(Err(anyhow!("register unix signal handler: {e}")));
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = ready_tx.send(Ok(()));
+                    let _ = tokio::signal::ctrl_c().await;
+                    tracing::info!("Received SIGINT; pausing cleanly after current batch.");
+                    stop_flag.store(true, Ordering::SeqCst);
+                }
+            });
+        })
+        .context("spawn dedicated signal listener thread")?;
+
+    ready_rx
+        .recv()
+        .map_err(|_| anyhow!("signal listener thread exited before registering handlers"))?
 }

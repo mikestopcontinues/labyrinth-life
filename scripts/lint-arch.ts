@@ -42,18 +42,14 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-solo/src/modes/entry.rs': 996,
   'crates/lablife-solo/src/modes/on_maze_rival.rs': 816,
   'crates/lablife-solo/src/types.rs': 681,
-  'crates/lablife-train/src/audience.rs': 1553,
-  'crates/lablife-train/src/bayes_explorer.rs': 5108,
-  'crates/lablife-train/src/bayes_sqlite.rs': 1199,
-  'crates/lablife-train/src/bayes_surrogate.rs': 5469,
-  'crates/lablife-train/src/bayes_worker.rs': 2419,
-  'crates/lablife-train/src/cqr_v3.rs': 1722,
+  'crates/lablife-train/src/bayes_explorer.rs': 5075,
+  'crates/lablife-train/src/bayes_worker.rs': 2330,
   'crates/lablife-train/src/eval.rs': 2907,
   'crates/lablife-train/src/gpu_eval.rs': 3352,
   'crates/lablife-train/src/metal_eval.rs': 3249,
   'crates/lablife-train/src/selfplay.rs': 1398,
   'crates/lablife-train/src/trainer.rs': 910,
-  'crates/lablife-train/src/v7_lab.rs': 2825,
+  'crates/lablife-train/src/v7_lab.rs': 2541,
   'crates/lablife-wasm/src/lib.rs': 807,
   'crates/lablife-wasm/src/wire.rs': 1510,
   'packages/audience/src/catalog.ts': 1062,
@@ -61,11 +57,6 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'packages/audience/src/model.ts': 742,
   'packages/audience/src/train.ts': 2494,
   'packages/engine/src/rulesetCatalog.ts': 1146,
-  'packages/jury/src/customRoleEvaluator.ts': 1488,
-  'packages/jury/src/deckRoleOptimizer.ts': 1714,
-  'packages/jury/src/humanRoleRaterCalibration.ts': 1105,
-  'packages/jury/src/iconPermutationEngine.ts': 1730,
-  'packages/jury/src/queuedRoleGenerator.ts': 1876,
 };
 
 const LEGACY_VERSIONED_RS_ALLOWLIST = new Set(['crates/lablife-train/src/v7_lab.rs']);
@@ -94,6 +85,23 @@ const FORBIDDEN_IN_PURE_CRATES = new Set([
   'lablife-codegen',
 ]);
 
+const ZERO_BURN_PIPELINE_CRATES = new Set([
+  'lablife-audience',
+  'lablife-lab',
+  'lablife-jury',
+  'lablife-print',
+]);
+
+const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
+  'burn',
+  'objc2',
+  'objc2-metal',
+  'objc2-foundation',
+  'lablife-train',
+  'lablife-solo-train',
+  'lablife-codegen',
+]);
+
 const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-nn': new Set(),
   'lablife-core': new Set(),
@@ -103,6 +111,10 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-solo-ai': new Set(['lablife-nn', 'lablife-core', 'lablife-rules', 'lablife-solo']),
   'lablife-wasm': new Set(['lablife-nn', 'lablife-core', 'lablife-rules', 'lablife-ai']),
   'lablife-codegen': new Set(['lablife-core']),
+  'lablife-audience': new Set(['lablife-core']),
+  'lablife-lab': new Set(['lablife-core', 'lablife-audience']),
+  'lablife-jury': new Set(['lablife-core', 'lablife-audience']),
+  'lablife-print': new Set(['lablife-core']),
 };
 
 const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
@@ -234,6 +246,11 @@ function main() {
           `[crate-dag] Pure/WASM crate "${crateName}" must not depend on "${dep}" (${path.relative(repoRoot, cargoToml)}).`,
         );
       }
+      if (ZERO_BURN_PIPELINE_CRATES.has(crateName) && FORBIDDEN_IN_PIPELINE_CRATES.has(dep)) {
+        violations.push(
+          `[crate-dag] Zero-Burn pipeline crate "${crateName}" must not depend on "${dep}" (${path.relative(repoRoot, cargoToml)}).`,
+        );
+      }
       const allowedInternal = ALLOWED_INTERNAL_DEPS[crateName];
       if (allowedInternal && dep.startsWith('lablife-') && !allowedInternal.has(dep)) {
         violations.push(
@@ -307,7 +324,6 @@ function main() {
       return !rel.includes('/scripts/');
     }),
     ...walkFiles(path.join(repoRoot, 'apps'), (rel) => rel.endsWith('.ts') || rel.endsWith('.tsx')),
-    ...walkFiles(path.join(repoRoot, 'src'), (rel) => rel.endsWith('.ts') || rel.endsWith('.tsx')),
   ];
 
   for (const rel of sourceFiles) {

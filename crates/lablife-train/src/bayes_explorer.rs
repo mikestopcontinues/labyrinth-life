@@ -230,67 +230,7 @@ const fn adaptive_publish_cadence(measured_cells: usize) -> u64 {
     }
 }
 
-/// Registers `SIGTERM` and `SIGINT` handlers on a dedicated OS thread with its own Tokio runtime
-/// and blocks until kernel signal registration completes. Because the main exploration loop runs
-/// synchronous GPU/MCTS `finish_batch` calls with no `.await` points, spawning signal handlers on
-/// the main `current_thread` runtime would leave the task unpolled (`SIG_DFL` instant kill).
-fn spawn_shutdown_signal_listener(stop_flag: Arc<AtomicBool>) -> Result<()> {
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
-    std::thread::Builder::new()
-        .name("labyrinth-bayes-signal".to_owned())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    let _ = ready_tx.send(Err(anyhow!("signal tokio runtime: {e}")));
-                    return;
-                }
-            };
-            rt.block_on(async move {
-                #[cfg(unix)]
-                {
-                    use tokio::signal::unix::{SignalKind, signal};
-                    match (
-                        signal(SignalKind::terminate()),
-                        signal(SignalKind::interrupt()),
-                    ) {
-                        (Ok(mut sigterm), Ok(mut sigint)) => {
-                            let _ = ready_tx.send(Ok(()));
-                            tokio::select! {
-                                _ = sigint.recv() => {
-                                    eprintln!("[rust-bayes-explore] Received SIGINT; will pause cleanly after current batch.");
-                                }
-                                _ = sigterm.recv() => {
-                                    eprintln!("[rust-bayes-explore] Received SIGTERM; will pause cleanly after current batch.");
-                                }
-                            }
-                            stop_flag.store(true, Ordering::SeqCst);
-                        }
-                        (Err(e), _) | (_, Err(e)) => {
-                            let _ = ready_tx.send(Err(anyhow!("register unix signal handler: {e}")));
-                        }
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = ready_tx.send(Ok(()));
-                    let _ = tokio::signal::ctrl_c().await;
-                    eprintln!(
-                        "[rust-bayes-explore] Received SIGINT; will pause cleanly after current batch."
-                    );
-                    stop_flag.store(true, Ordering::SeqCst);
-                }
-            });
-        })
-        .context("spawn dedicated signal listener thread")?;
-
-    ready_rx
-        .recv()
-        .map_err(|_| anyhow!("signal listener thread exited before registering handlers"))?
-}
+use lablife_lab::spawn_shutdown_signal_listener;
 
 #[derive(Debug, Clone)]
 struct WeightedCellCandidate {

@@ -35,7 +35,7 @@ const noImportTimeSideEffects = defineRule({
     },
     messages: {
       sideEffect:
-        'Avoid import-time side effects in library modules; move executable entrypoints into src/commands/*.sh.ts.',
+        'Avoid import-time side effects in library modules; move executable entrypoints into CLI files.',
     },
   },
   create(context) {
@@ -149,9 +149,7 @@ const enforceWorkspaceDag = defineRule({
           (source === '@lablife/engine' ||
             source.startsWith('@lablife/engine/') ||
             source === '@lablife/audience' ||
-            source.startsWith('@lablife/audience/') ||
-            source === '@lablife/jury' ||
-            source.startsWith('@lablife/jury/'))
+            source.startsWith('@lablife/audience/'))
         ) {
           context.report({ node, messageId: 'uiBoundary', data: { source } });
         }
