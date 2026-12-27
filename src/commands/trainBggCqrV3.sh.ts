@@ -247,7 +247,7 @@ function main(): void {
 
   if (fs.existsSync(sqlitePath)) {
     const db = new DatabaseSync(sqlitePath);
-    db.exec('PRAGMA query_only = ON;');
+    db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;');
     const rawRows = v.parse(
       v.array(SqliteMeasuredRowSchema),
       db

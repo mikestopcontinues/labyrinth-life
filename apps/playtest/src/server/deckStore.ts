@@ -113,9 +113,11 @@ export const createSqlitePlaytestDeckRepository = (
       const info = await activeClient.execute(`PRAGMA table_info(engine_deck)`);
       if (info.rows.length > 0) {
         const cols = new Set(info.rows.map((row) => v.parse(pragmaColumnSchema, row).name));
-        const hasAllRequired = REQUIRED_ENGINE_DECK_COLUMNS.every((col) => cols.has(col));
-        if (!hasAllRequired) {
-          await activeClient.execute(`DROP TABLE engine_deck`);
+        const missing = REQUIRED_ENGINE_DECK_COLUMNS.filter((col) => !cols.has(col));
+        if (missing.length > 0) {
+          throw new Error(
+            `engine_deck schema mismatch (missing columns: ${missing.join(', ')}). Refusing to drop existing table automatically; run "pnpm reset" or remove the stale database explicitly.`,
+          );
         }
       }
       await activeClient.execute(

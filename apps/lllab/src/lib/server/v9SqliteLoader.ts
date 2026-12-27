@@ -1,7 +1,8 @@
 import 'server-only';
 import { statSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
+import { openSqliteReadOnlyWal } from './sqliteWal';
 import {
   AiMetricsSchema,
   AudienceMetricsSchema,
@@ -238,10 +239,7 @@ function openReaderDb(dbPath: string): { db: DatabaseSync; ino: number } | null 
     cachedSnapshot = null;
   }
 
-  // CRITICAL WAL Safety: never pass { readOnly: true } (locks out WAL writers on -shm)
-  // and never pass { timeout } (not in @types/node@22). Use PRAGMAs immediately instead.
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;');
+  const db = openSqliteReadOnlyWal(dbPath);
   cachedDb = { path: dbPath, ino: st.ino, db };
   return { db, ino: st.ino };
 }

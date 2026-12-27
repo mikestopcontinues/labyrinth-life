@@ -1,8 +1,8 @@
 import 'server-only';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
+import { openSqliteReadOnlyWal } from './sqliteWal';
 import {
   extractCommonSoloChips,
   getPrimaryEvalTier,
@@ -708,7 +708,7 @@ interface SoloSqliteSummary {
 function inspectSoloSqliteSummary(dbPath: string | null): SoloSqliteSummary | null {
   if (!dbPath) return null;
   try {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
+    const db = openSqliteReadOnlyWal(dbPath);
     try {
       const runRow = db
         .prepare('SELECT run_id FROM solo_runs ORDER BY started_at DESC LIMIT 1')
@@ -876,7 +876,7 @@ function loadSingleWaveArchetypeBest(
   if (hit && hit.fingerprint === fp) return hit;
 
   const byArchetype = new Map<string, SoloWavePoint>();
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openSqliteReadOnlyWal(dbPath);
   try {
     const runRow = db
       .prepare('SELECT run_id, games_per_tier FROM solo_runs ORDER BY started_at DESC LIMIT 1')
@@ -1183,7 +1183,7 @@ export function loadSoloDatasetFromDirs(
     return hit.payload;
   }
 
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openSqliteReadOnlyWal(dbPath);
   try {
     const runRows = db
       .prepare(

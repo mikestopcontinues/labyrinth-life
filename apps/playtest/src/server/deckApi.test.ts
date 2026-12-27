@@ -66,18 +66,26 @@ describe('playtest Hono deck API', () => {
     expect(body.error).toContain('empty');
   });
 
-  test('rebuilds stale engine_deck cache table when required columns like spec_hash are missing', async () => {
+  test('refuses to drop a mismatched engine_deck table and fails loudly with schema details', async () => {
     const client = createClient({ url: ':memory:' });
     await client.execute(
       `CREATE TABLE engine_deck (id integer PRIMARY KEY NOT NULL, seed text NOT NULL, cards_json text NOT NULL)`,
     );
+    await client.execute(
+      `INSERT INTO engine_deck (id, seed, cards_json) VALUES (1, 'preserved-seed', '[]')`,
+    );
 
     const app = createDeckApiApp(createSqlitePlaytestDeckRepository(client));
     const res = await app.request('/api/decks/rebuilt-seed');
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { seed: string; cards: unknown[] };
-    expect(body.seed).toBe('rebuilt-seed');
-    expect(body.cards).toHaveLength(120);
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('engine_deck schema mismatch');
+    expect(body.error).toContain('spec_hash');
+
+    // Confirm existing table & row were NOT silently dropped
+    const existing = await client.execute(`SELECT seed FROM engine_deck WHERE id = 1`);
+    expect(existing.rows).toHaveLength(1);
+    expect(existing.rows[0]?.seed).toBe('preserved-seed');
   });
 
   test('serves built SPA static files, immutable asset headers, and SPA route fallbacks when staticDir is configured', async () => {
