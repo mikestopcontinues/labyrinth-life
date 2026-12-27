@@ -174,6 +174,7 @@ export default function RulesPage() {
     Record<string, JointConfigDetail>
   >({});
   const [neighborhoodError, setNeighborhoodError] = createSignal<string | null>(null);
+  const [neighborhoodPending, setNeighborhoodPending] = createSignal(false);
   const [detailRetrySeq, setDetailRetrySeq] = createSignal(0);
 
   const filter = createMemo<EligibilityFilter>(() => {
@@ -386,6 +387,19 @@ export default function RulesPage() {
   let neighborhoodSeq = 0;
   let lastNeighborhoodDatasetSig = '';
   const fetchedFocusKeys = new Set<string>();
+  const settledMissingKeys = new Set<string>();
+
+  function needsNeighborhoodFetch(key: string): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      data().ready &&
+      data().sourceFile === 'mp-sweep.sqlite' &&
+      key.length > 0 &&
+      !fetchedFocusKeys.has(key) &&
+      !settledMissingKeys.has(key)
+    );
+  }
+
   createEffect(
     () => ({
       ready: data().ready,
@@ -402,25 +416,47 @@ export default function RulesPage() {
         lastNeighborhoodDatasetSig = datasetSig;
         neighborhoodSeq += 1;
         fetchedFocusKeys.clear();
+        settledMissingKeys.clear();
         setNeighborhoodRecords([]);
         setNeighborhoodDetails({});
         setNeighborhoodError(null);
+        setNeighborhoodPending(false);
       }
-      if (typeof window === 'undefined' || !ready || sourceFile !== 'mp-sweep.sqlite') return;
+      if (typeof window === 'undefined' || !ready || sourceFile !== 'mp-sweep.sqlite') {
+        neighborhoodSeq += 1;
+        setNeighborhoodPending(false);
+        return;
+      }
       const missingFocus: string[] = [];
       for (const k of [ak, bk]) {
-        if (k && k.length > 0 && !fetchedFocusKeys.has(k) && !missingFocus.includes(k)) {
+        if (
+          k &&
+          k.length > 0 &&
+          !fetchedFocusKeys.has(k) &&
+          !settledMissingKeys.has(k) &&
+          !missingFocus.includes(k)
+        ) {
           missingFocus.push(k);
         }
       }
-      if (missingFocus.length === 0) return;
+      if (missingFocus.length === 0) {
+        neighborhoodSeq += 1;
+        setNeighborhoodError(null);
+        setNeighborhoodPending(false);
+        return;
+      }
       const seq = ++neighborhoodSeq;
+      setNeighborhoodError(null);
+      setNeighborhoodPending(true);
       void fetchTunerNeighborhood(missingFocus, epoch)
         .then((res) => {
           if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
           for (const k of missingFocus) {
-            if (Object.hasOwn(res.details, k)) {
+            if (Object.hasOwn(res.details, k) && res.details[k] !== undefined) {
               fetchedFocusKeys.add(k);
+              settledMissingKeys.delete(k);
+            } else {
+              settledMissingKeys.add(k);
             }
           }
           setNeighborhoodError(null);
@@ -457,12 +493,14 @@ export default function RulesPage() {
               return changed ? { ...prev, ...res.details } : prev;
             });
           }
+          setNeighborhoodPending(false);
         })
         .catch((err: unknown) => {
           if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
           setNeighborhoodError(
             err instanceof Error ? err.message : 'Failed to load ruleset neighborhood details.',
           );
+          setNeighborhoodPending(false);
         });
     },
   );
@@ -489,7 +527,9 @@ export default function RulesPage() {
     for (const k of [activeKey(), baselineKey()]) {
       if (k) fetchedFocusKeys.delete(k);
     }
+    settledMissingKeys.clear();
     setNeighborhoodError(null);
+    detailFor.clearError();
     setDetailRetrySeq((n) => n + 1);
   }
 
@@ -619,6 +659,7 @@ export default function RulesPage() {
   function selectKey(next: string) {
     const cur = activeKey();
     if (!next || next === cur || !isResolvableKey(next)) return;
+    setNeighborhoodPending(needsNeighborhoodFetch(next));
     setStepBackDepth((d) => d + 1);
     setSearchParams({ key: next, targets: undefined }, { replace: false, scroll: false });
   }
@@ -643,6 +684,7 @@ export default function RulesPage() {
       }
     }
     if (topKey !== activeKey()) {
+      setNeighborhoodPending(needsNeighborhoodFetch(topKey));
       setStepBackDepth((d) => d + 1);
       setSearchParams(patch, { replace: false, scroll: false });
     } else if (Object.keys(patch).length > 2) {
@@ -1025,11 +1067,7 @@ export default function RulesPage() {
             <DialLadder
               rows={ladder()}
               metric={deltaMetric()}
-              pending={
-                data().sourceFile === 'mp-sweep.sqlite' &&
-                !detailFor(rec().key) &&
-                !detailLoadError()
-              }
+              pending={neighborhoodPending()}
               onSelect={selectKey}
             />
           </Plate>

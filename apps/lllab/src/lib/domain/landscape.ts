@@ -505,6 +505,28 @@ export function buildDialLadder(
   });
 }
 
+export interface DialLadderDisplayState {
+  readonly metric: DeltaMetricKey;
+  readonly rows: readonly DialLadderRow[];
+}
+
+/**
+ * Resolves the rows rendered by `DialLadder`, preserving previous non-empty rows while an
+ * uncached config's neighborhood is actively fetching for the same delta metric, while
+ * immediately reflecting metric switches and revealing live rows once `pending` settles.
+ */
+export function resolveDialLadderDisplayState(
+  prev: DialLadderDisplayState | undefined,
+  rows: readonly DialLadderRow[],
+  metric: DeltaMetricKey,
+  pending: boolean,
+): DialLadderDisplayState {
+  if (pending && prev && prev.rows.length > 0 && prev.metric === metric) {
+    return prev;
+  }
+  return { metric, rows };
+}
+
 /** Computes exact non-dominated Pareto step frontier maximizing 2–6P AI playability and BGG Rating. */
 export function computeParetoFrontier(records: readonly JointRecord[]): readonly JointRecord[] {
   const sorted = records.toSorted((a, b) => {
