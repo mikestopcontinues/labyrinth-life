@@ -930,3 +930,403 @@ fn v10_new_rules_invariants_and_semantics() {
         );
     }
 }
+
+#[test]
+fn wave_a_six_mechanics_semantics_and_invariants() {
+    use labyrinth_rules::types::{
+        ActiveMoveContext, AfterMove, ChaptersMode, GameAction, GamePhase, KnowHowMode, LuckMode,
+        PendingPowerContext, Power, PowerSourceKey, RulesetConfig, SideHustleMode, TurnOrderMode,
+    };
+
+    // 1. Greed Reinvention: available ONLY on Greed bonus play, ends Greed chain, conserves 120 cards!
+    let mut rs_gr = RulesetConfig::canonical();
+    rs_gr.greed_reinvention = true;
+    let mut st_gr = create_game("wave-a-greed", 2, 18, rs_gr, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_gr, 8)[0];
+        apply_action_mut(&mut st_gr, a).expect("setup");
+    }
+    st_gr.phase = GamePhase::PlayCard {
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    assert!(
+        !get_legal_actions(&st_gr, 64)
+            .iter()
+            .any(|a| matches!(a, GameAction::GreedReinventGoal { .. })),
+        "GreedReinventGoal must NOT be legal on normal PlayCard"
+    );
+    st_gr.phase = GamePhase::PlayCard {
+        is_greed_bonus: true,
+        greed_depth: 1,
+    };
+    let old_goal = st_gr.players[0].goal_card_id.expect("has goal");
+    let reinv_cid = st_gr.players[0].hand[0];
+    let reinv_act = GameAction::GreedReinventGoal { card_id: reinv_cid };
+    assert!(get_legal_actions(&st_gr, 64).contains(&reinv_act));
+    let hand_before = st_gr.players[0].hand.len();
+    apply_action_mut(&mut st_gr, reinv_act).expect("greed reinvention");
+    assert_eq!(st_gr.players[0].goal_card_id, Some(reinv_cid));
+    assert!(st_gr.discard_pile.contains(&old_goal));
+    assert_eq!(st_gr.players[0].hand.len(), hand_before - 1);
+    assert_eq!(st_gr.telemetry.greed_reinventions, 1);
+    assert_eq!(validate_invariants(&st_gr), Vec::<String>::new());
+
+    // 2. Proportional ChaptersMode ("Midlife Crisis"): verify exact thresholds across 24/20/18/16/15 & one-way ratchet!
+    assert_eq!(ChaptersMode::Midlife50.thresholds(24), ([12, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(20), ([10, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(18), ([9, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(16), ([8, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(15), ([8, 0], 1));
+    assert_eq!(ChaptersMode::LateTwist66.thresholds(24), ([16, 0], 1));
+    assert_eq!(ChaptersMode::LateTwist66.thresholds(18), ([12, 0], 1));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(24), ([8, 16], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(20), ([7, 13], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(18), ([6, 12], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(16), ([5, 11], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(15), ([5, 10], 2));
+
+    let mut rs_ch = RulesetConfig::canonical();
+    rs_ch.chapters_mode = ChaptersMode::ThreeAct33_66;
+    rs_ch.optional_power = true;
+    let mut st_ch = create_game("wave-a-chapters", 2, 18, rs_ch, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_ch, 8)[0];
+        apply_action_mut(&mut st_ch, a).expect("setup");
+    }
+    st_ch.players[0].score = 7; // crosses 1/3 threshold (6) on target=18!
+    st_ch.turn_moved = true;
+    st_ch.turn_played_card = true;
+    st_ch.phase = GamePhase::ChoosePower {
+        played_card_id: 1,
+        is_greed_bonus: true,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_ch, GameAction::DeclinePower).expect("end turn triggers chapter");
+    assert!(
+        matches!(
+            st_ch.phase,
+            GamePhase::SelectSwappedGoal {
+                player_id: 0,
+                mv: ActiveMoveContext {
+                    after_move: AfterMove::ChapterPivotEndTurn,
+                    ..
+                },
+                ..
+            }
+        ),
+        "crossing 33% milestone (6) must open SelectSwappedGoal with ChapterPivotEndTurn, got {:?}",
+        st_ch.phase
+    );
+    assert_eq!(st_ch.players[0].chapters_completed, 1);
+    assert_eq!(st_ch.telemetry.chapter_pivots, 1);
+    let pick_goal = get_legal_actions(&st_ch, 8)[0];
+    apply_action_mut(&mut st_ch, pick_goal).expect("pick new chapter goal");
+    assert_eq!(st_ch.active_player_index, 1, "turn advances after chapter pivot");
+    // Dipping below 6 and returning to 7 must NOT re-trigger chapter 1 (one-way ratchet; next threshold is 12)!
+    st_ch.active_player_index = 0;
+    st_ch.players[0].score = 7;
+    st_ch.turn_moved = true;
+    st_ch.turn_played_card = true;
+    st_ch.phase = GamePhase::ChoosePower {
+        played_card_id: 1,
+        is_greed_bonus: true,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_ch, GameAction::DeclinePower).expect("second turn at 7 skips chapter 1");
+    assert_eq!(st_ch.telemetry.chapter_pivots, 1, "chapter 1 must never re-trigger");
+    assert_eq!(validate_invariants(&st_ch), Vec::<String>::new());
+
+    // 4. Side Hustles: single-power LuckOnly offers ONLY the other power without double-drawing!
+    let mut rs_sh = RulesetConfig::canonical();
+    rs_sh.side_hustle_mode = SideHustleMode::LuckOnly;
+    rs_sh.luck_mode = LuckMode::Draw3Keep3;
+    rs_sh.know_how_mode = KnowHowMode::RemoveOnly;
+    rs_sh.optional_power = true;
+    let mut st_sh = create_game("wave-a-side-hustle", 2, 18, rs_sh, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_sh, 8)[0];
+        apply_action_mut(&mut st_sh, a).expect("setup");
+    }
+    let luck_gusto_cid = (1u16..=st_sh.cards.len() as u16)
+        .find(|&cid| {
+            let c = st_sh.card(cid);
+            c.has_power(Power::Luck) && c.has_power(Power::Gusto)
+        })
+        .expect("Luck+Gusto card exists");
+    st_sh.turn_moved = true;
+    st_sh.turn_played_card = true;
+    st_sh.phase = GamePhase::ChoosePower {
+        played_card_id: luck_gusto_cid,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_sh, GameAction::ChoosePower { power: Power::Luck })
+        .expect("choose luck");
+    assert!(st_sh.side_hustle_followup.is_some());
+    apply_action_mut(&mut st_sh, GameAction::PowerLuck).expect("resolve luck");
+    while let GamePhase::TrimHand { .. } = st_sh.phase {
+        let d = get_legal_actions(&st_sh, 8)[0];
+        apply_action_mut(&mut st_sh, d).expect("trim");
+    }
+    assert_eq!(st_sh.telemetry.side_hustle_triggers, 1);
+    let sh_legal = get_legal_actions(&st_sh, 8);
+    assert!(
+        sh_legal.contains(&GameAction::ChoosePower {
+            power: Power::Gusto
+        }),
+        "Side hustle must offer the card's other power (Gusto), got {sh_legal:?}"
+    );
+    assert!(
+        !sh_legal.contains(&GameAction::ChoosePower { power: Power::Luck }),
+        "Side hustle must NEVER re-offer the first power (Luck)"
+    );
+    let hand_before_sh = st_sh.players[0].hand.len();
+    apply_action_mut(&mut st_sh, GameAction::DeclinePower).expect("decline side hustle");
+    assert_eq!(
+        st_sh.players[0].hand.len(),
+        hand_before_sh,
+        "Side hustle must NEVER double-draw"
+    );
+    assert_eq!(validate_invariants(&st_sh), Vec::<String>::new());
+
+    // 5. Last Lap Finale: reverse SetupExplorer, latch on >= target, equal turns, latest seat wins ties!
+    let mut rs_ll = RulesetConfig::canonical();
+    rs_ll.last_lap_finale = true;
+    rs_ll.optional_power = true;
+    let mut st_ll = create_game("wave-a-last-lap", 3, 10, rs_ll, None).expect("valid");
+    // 3 SetupGoal + 3 SetupPlace -> first SetupExplorer must be player_index = 2 (last seat)!
+    for _ in 0..6 {
+        let a = get_legal_actions(&st_ll, 8)[0];
+        apply_action_mut(&mut st_ll, a).expect("setup goal/place");
+    }
+    assert!(
+        matches!(st_ll.phase, GamePhase::SetupExplorer { player_index: 2 }),
+        "LastLap must reverse SetupExplorer order starting at last seat, got {:?}",
+        st_ll.phase
+    );
+    for expected_seat in [2u8, 1u8, 0u8] {
+        assert!(matches!(
+            st_ll.phase,
+            GamePhase::SetupExplorer { player_index } if player_index == expected_seat
+        ));
+        let a = get_legal_actions(&st_ll, 8)[0];
+        apply_action_mut(&mut st_ll, a).expect("setup explorer");
+    }
+    // Simulate Seat 0 hitting 10, then Seat 2 tying at 10 -> Seat 0 (earliest seat) wins tiebreak!
+    st_ll.players[0].score = 10;
+    st_ll.players[2].score = 10;
+    st_ll.final_round_triggered = true;
+    st_ll.active_player_index = 2;
+    st_ll.turn_moved = true;
+    st_ll.turn_played_card = true;
+    st_ll.phase = GamePhase::ChoosePower {
+        played_card_id: 1,
+        is_greed_bonus: true,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_ll, GameAction::DeclinePower).expect("finish final round");
+    assert!(
+        matches!(&st_ll.phase, GamePhase::GameOver { winner_ids, .. } if winner_ids == &[0]),
+        "LastLap tiebreak must award victory to earliest seat (0), got {:?}",
+        st_ll.phase
+    );
+
+    // 6. Mid-Stride Play: pause mid-move, Gusto adds to remaining stride, Greed defers until stride ends!
+    let mut rs_ms = RulesetConfig::canonical();
+    rs_ms.mid_stride_play = true;
+    rs_ms.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    let mut st_ms = create_game("wave-a-mid-stride", 2, 18, rs_ms, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_ms, 8)[0];
+        apply_action_mut(&mut st_ms, a).expect("setup");
+    }
+    assert!(
+        matches!(st_ms.phase, GamePhase::Move(_)),
+        "mid_stride_play starts directly in Move phase"
+    );
+    assert!(get_legal_actions(&st_ms, 16).contains(&GameAction::PauseMoveToPlay));
+    apply_action_mut(&mut st_ms, GameAction::PauseMoveToPlay).expect("pause mid-stride");
+    assert_eq!(st_ms.telemetry.mid_stride_pauses, 1);
+    assert!(st_ms.paused_move.is_some());
+    assert!(matches!(
+        st_ms.phase,
+        GamePhase::PlayCard {
+            is_greed_bonus: false,
+            ..
+        }
+    ));
+    // Play a card, resolve Power::Greed while paused -> must defer Greed & resume stride with 3 cards!
+    let play_act = get_legal_actions(&st_ms, 32)
+        .into_iter()
+        .find(|a| matches!(a, GameAction::PlayCard { .. }))
+        .expect("legal playcard");
+    apply_action_mut(&mut st_ms, play_act).expect("play card mid-stride");
+    st_ms.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Greed,
+            source_key: PowerSourceKey::Played(1),
+            chain_sources: vec![PowerSourceKey::Played(1)],
+            chain_powers_mask: Power::Greed.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    apply_action_mut(&mut st_ms, GameAction::PowerGreed).expect("deferred greed");
+    assert_eq!(st_ms.deferred_greed_depth, Some(1));
+    assert!(
+        matches!(st_ms.phase, GamePhase::Move(_)),
+        "after mid-stride deferred Greed, must resume Move phase, got {:?}",
+        st_ms.phase
+    );
+    assert!(
+        st_ms.players[0].hand.len() <= 3,
+        "hand must stay <= 3 during remaining stride"
+    );
+    assert_eq!(validate_invariants(&st_ms), Vec::<String>::new());
+
+    // 7. Regression C1: side_hustle_mode + max_chain_depth=Some(1) + !optional_power must NEVER deadlock!
+    let mut rs_c1 = RulesetConfig::canonical();
+    rs_c1.side_hustle_mode = SideHustleMode::LuckOnly;
+    rs_c1.luck_mode = LuckMode::Draw3Keep3;
+    rs_c1.max_chain_depth = Some(1);
+    rs_c1.optional_power = false;
+    let mut st_c1 = create_game("wave-a-c1-regression", 2, 18, rs_c1, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_c1, 8)[0];
+        apply_action_mut(&mut st_c1, a).expect("setup");
+    }
+    let lg_cid = (1u16..=st_c1.cards.len() as u16)
+        .find(|&cid| {
+            let c = st_c1.card(cid);
+            c.has_power(Power::Luck) && c.has_power(Power::Gusto)
+        })
+        .expect("Luck+Gusto card");
+    st_c1.turn_moved = true;
+    st_c1.turn_played_card = true;
+    st_c1.phase = GamePhase::ChoosePower {
+        played_card_id: lg_cid,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_c1, GameAction::ChoosePower { power: Power::Luck }).expect("choose luck");
+    apply_action_mut(&mut st_c1, GameAction::PowerLuck).expect("resolve luck");
+    while let GamePhase::TrimHand { .. } = st_c1.phase {
+        let d = get_legal_actions(&st_c1, 8)[0];
+        apply_action_mut(&mut st_c1, d).expect("trim");
+    }
+    let c1_legal = get_legal_actions(&st_c1, 8);
+    assert_eq!(
+        c1_legal,
+        vec![GameAction::ChoosePower { power: Power::Gusto }],
+        "C1 regression: Side Hustle must remain legal even with max_chain_depth=Some(1) and optional_power=false"
+    );
+    apply_action_mut(&mut st_c1, c1_legal[0]).expect("apply side hustle gusto");
+    assert_eq!(validate_invariants(&st_c1), Vec::<String>::new());
+
+    // 8. LuckMode::Sanctuary: Power::Luck applies Sanctuary shield & pairs with KnowHow removal + SideHustle!
+    let mut rs_ls = RulesetConfig::canonical();
+    rs_ls.luck_mode = LuckMode::Sanctuary;
+    rs_ls.know_how_mode = KnowHowMode::RemoveOnly;
+    rs_ls.sanctuary_mode = labyrinth_rules::types::SanctuaryMode::PerimeterOnly;
+    rs_ls.side_hustle_mode = SideHustleMode::LuckOnly;
+    rs_ls.optional_power = true;
+    let mut st_ls = create_game("wave-a-luck-sanctuary", 2, 18, rs_ls, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_ls, 8)[0];
+        apply_action_mut(&mut st_ls, a).expect("setup");
+    }
+    let lg_cid2 = (1u16..=st_ls.cards.len() as u16)
+        .find(|&cid| {
+            let c = st_ls.card(cid);
+            c.has_power(Power::Luck) && c.has_power(Power::Gusto)
+        })
+        .expect("Luck+Gusto card");
+    st_ls.turn_moved = true;
+    st_ls.turn_played_card = true;
+    st_ls.phase = GamePhase::ChoosePower {
+        played_card_id: lg_cid2,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_ls, GameAction::ChoosePower { power: Power::Luck }).expect("choose luck sanctuary");
+    let sanc_legal = get_legal_actions(&st_ls, 8);
+    assert_eq!(
+        sanc_legal,
+        vec![GameAction::PowerSanctuary {
+            protect_perimeter: true
+        }],
+        "LuckMode::Sanctuary with PerimeterOnly must emit PowerSanctuary(true)"
+    );
+    apply_action_mut(&mut st_ls, sanc_legal[0]).expect("apply luck sanctuary");
+    assert!(
+        st_ls.players[0].perimeter_shield_until_turn > st_ls.turn,
+        "Luck Sanctuary must activate perimeter shield"
+    );
+    while let GamePhase::TrimHand { .. } = st_ls.phase {
+        let d = get_legal_actions(&st_ls, 8)[0];
+        apply_action_mut(&mut st_ls, d).expect("trim");
+    }
+    let ls_followup = get_legal_actions(&st_ls, 8);
+    assert!(
+        ls_followup.contains(&GameAction::ChoosePower { power: Power::Gusto }),
+        "Luck Sanctuary with SideHustle(Always) must offer the card's other power"
+    );
+    assert_eq!(validate_invariants(&st_ls), Vec::<String>::new());
+
+    // 9. SideHustleMode::GreedOnly: Greed bonus play completes, then offers the card's other power cleanly!
+    let mut rs_go = RulesetConfig::canonical();
+    rs_go.side_hustle_mode = SideHustleMode::GreedOnly;
+    rs_go.greed_chain_limit = Some(1);
+    rs_go.optional_power = true;
+    let mut st_go = create_game("wave-a-greed-only-sh", 2, 18, rs_go, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_go, 8)[0];
+        apply_action_mut(&mut st_go, a).expect("setup");
+    }
+    let gg_cid = (1u16..=st_go.cards.len() as u16)
+        .find(|&cid| {
+            let c = st_go.card(cid);
+            c.has_power(Power::Greed) && c.has_power(Power::Gusto)
+        })
+        .expect("Greed+Gusto card");
+    st_go.turn_moved = true;
+    st_go.turn_played_card = true;
+    let hand_drop = st_go.players[0].hand.remove(0);
+    st_go.discard_pile.push(hand_drop);
+    st_go.phase = GamePhase::ChoosePower {
+        played_card_id: gg_cid,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_go, GameAction::ChoosePower { power: Power::Greed }).expect("choose greed");
+    assert!(st_go.side_hustle_followup.is_some(), "GreedOnly must stash card's other power");
+    apply_action_mut(&mut st_go, GameAction::PowerGreed).expect("resolve greed");
+    assert!(matches!(
+        st_go.phase,
+        GamePhase::PlayCard {
+            is_greed_bonus: true,
+            greed_depth: 1
+        }
+    ));
+    let bonus_play = get_legal_actions(&st_go, 64)
+        .into_iter()
+        .find(|a| matches!(a, GameAction::PlayCard { .. }))
+        .expect("legal bonus play");
+    apply_action_mut(&mut st_go, bonus_play).expect("bonus play");
+    apply_action_mut(&mut st_go, GameAction::DeclinePower).expect("decline bonus power");
+    let go_followup = get_legal_actions(&st_go, 8);
+    assert!(
+        go_followup.contains(&GameAction::ChoosePower { power: Power::Gusto }),
+        "GreedOnly must offer the original card's other power (Gusto) after bonus play, got {go_followup:?}"
+    );
+    assert_eq!(st_go.players[0].hand.len(), 3, "hand must remain capped at 3");
+    assert_eq!(validate_invariants(&st_go), Vec::<String>::new());
+}

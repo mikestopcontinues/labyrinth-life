@@ -265,6 +265,7 @@ pub fn compute_deduction_and_teach_diagnostics(
     };
     let luck_teach_tax = match ruleset.luck_mode {
         LuckMode::TopDeckPower => 0.10,
+        LuckMode::Sanctuary => 0.14,
         LuckMode::DiscardAndDraw | LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.0,
     };
     let optional_power_teach_delta = if ruleset.optional_power { -0.15 } else { 0.0 };
@@ -548,7 +549,8 @@ pub fn translate_telemetry_to_design_profile(
     let disabled_cnt = ruleset.disabled_powers_mask.count_ones() as usize;
     let active_power_count = 16usize.saturating_sub(disabled_cnt).max(4) as f64;
     let has_sanctuary = ruleset.know_how_mode == KnowHowMode::Sanctuary
-        || ruleset.deviance_mode == DevianceMode::Sanctuary;
+        || ruleset.deviance_mode == DevianceMode::Sanctuary
+        || ruleset.luck_mode == LuckMode::Sanctuary;
 
     let weight = clamp_f64(
         1.5 + 0.025 * active_power_count
@@ -578,7 +580,7 @@ pub fn translate_telemetry_to_design_profile(
     let luck_filter_bonus = match ruleset.luck_mode {
         LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.05,
         LuckMode::TopDeckPower => 0.02,
-        LuckMode::DiscardAndDraw => 0.0,
+        LuckMode::DiscardAndDraw | LuckMode::Sanctuary => 0.0,
     };
 
     let base_playmat_spatial = match diag.playmat_profile {

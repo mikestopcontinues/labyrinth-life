@@ -570,6 +570,8 @@ pub struct PlayerState {
     pub perimeter_shield_coord: Option<HexCoord>,
     pub perimeter_shield_until_turn: u32,
     pub perimeter_protects_inhabitants: bool,
+    #[serde(default)]
+    pub chapters_completed: u8,
 }
 
 /// Canonical movement budget (always 5 steps for both normal movement and Gusto).
@@ -702,6 +704,7 @@ pub enum LuckMode {
     Draw2Keep3,
     Draw3Keep3,
     TopDeckPower,
+    Sanctuary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -752,6 +755,72 @@ pub struct PlaymatSpec {
     pub rim_mode: PlaymatRimMode,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChaptersMode {
+    #[default]
+    Off,
+    /// One midpoint Goal pivot ("Midlife Crisis") at `ceil(target / 2)` (e.g. 12/10/9/8/8 on 24/20/18/16/15).
+    Midlife50,
+    /// One late Goal pivot at `round(2 * target / 3)` (e.g. 16/13/12/11/10 on 24/20/18/16/15).
+    LateTwist66,
+    /// Two symmetric Goal pivots ("Three-Act Life") at `round(target / 3)` and `round(2 * target / 3)` (e.g. 8,16 / 7,13 / 6,12 / 5,11 / 5,10).
+    ThreeAct33_66,
+}
+
+impl ChaptersMode {
+    /// Returns ascending milestone thresholds (`< target_points`) and their count (`0`, `1`, or `2`).
+    #[must_use]
+    pub fn thresholds(self, target_points: i16) -> ([i16; 2], u8) {
+        if target_points <= 2 {
+            return ([0, 0], 0);
+        }
+        match self {
+            Self::Off => ([0, 0], 0),
+            Self::Midlife50 => {
+                let t = (target_points + 1) / 2;
+                if t > 0 && t < target_points {
+                    ([t, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+            Self::LateTwist66 => {
+                let t = (target_points * 2 + 1) / 3;
+                if t > 0 && t < target_points {
+                    ([t, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+            Self::ThreeAct33_66 => {
+                let t1 = (target_points + 1) / 3;
+                let t2 = (target_points * 2 + 1) / 3;
+                if t1 > 0 && t2 > t1 && t2 < target_points {
+                    ([t1, t2], 2)
+                } else if t1 > 0 && t1 < target_points {
+                    ([t1, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SideHustleMode {
+    #[default]
+    Off,
+    /// Choosing `Luck` on a played card also lets you optionally trigger that card's other power.
+    LuckOnly,
+    /// Choosing `KnowHow` on a played card also lets you optionally trigger that card's other power.
+    KnowHowOnly,
+    /// Choosing `Greed` on a played card also lets you optionally trigger that card's other power after the bonus play.
+    GreedOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesetConfig {
     pub command_steps: u8,
@@ -798,6 +867,21 @@ pub struct RulesetConfig {
     pub fresh_hex_mode: FreshHexMode,
     #[serde(default)]
     pub goal_swap_mode: GoalSwapMode,
+    /// Wave-A: `Greed` bonus play may swap a hand card directly into your Goal (ending the chain).
+    #[serde(default)]
+    pub greed_reinvention: bool,
+    /// Wave-A: Proportional "Midlife Crisis" milestone Goal pivot(s) (`50%`, `66%`, or `33%+66%` of target, one-way ratchet).
+    #[serde(default)]
+    pub chapters_mode: ChaptersMode,
+    /// Wave-A: Single-power Side Hustle (`LuckOnly`, `KnowHowOnly`, or `GreedOnly`) grants the card's other power as a free follow-up.
+    #[serde(default)]
+    pub side_hustle_mode: SideHustleMode,
+    /// Wave-A: Reverse `SetupExplorer` (`N-1..=0`) + equal-turns final round with earliest-seat tiebreak.
+    #[serde(default)]
+    pub last_lap_finale: bool,
+    /// Wave-A: Unified move loop where you may pause once at any step `0..=5` to play 1 card + power, then finish remaining steps.
+    #[serde(default)]
+    pub mid_stride_play: bool,
 }
 
 impl RulesetConfig {
@@ -844,6 +928,11 @@ impl RulesetConfig {
             optional_power: false,
             fresh_hex_mode: FreshHexMode::Off,
             goal_swap_mode: GoalSwapMode::BlindTop,
+            greed_reinvention: false,
+            chapters_mode: ChaptersMode::Off,
+            side_hustle_mode: SideHustleMode::Off,
+            last_lap_finale: false,
+            mid_stride_play: false,
         }
     }
 
@@ -913,6 +1002,7 @@ pub enum AfterMove {
     },
     FinishPower { is_greed_bonus: bool },
     EndTurn,
+    ChapterPivotEndTurn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -993,9 +1083,11 @@ pub enum GameAction {
     ChooseTurnOrder { order: TurnOrderChoice },
     UseAvatarAbility,
     StepMove { branch: Option<Portal> },
+    PauseMoveToPlay,
     ChooseVoidGoal { swap_goal: bool },
     SelectSwappedGoal { card_id: CardId },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
+    GreedReinventGoal { card_id: CardId },
     ChoosePower { power: Power },
     DeclinePower,
     PowerFizzle,
@@ -1054,6 +1146,10 @@ pub struct GameTelemetry {
     pub scoring_turns: u32,
     pub powers_declined: u32,
     pub same_turn_rescore_blocked: u32,
+    pub greed_reinventions: u32,
+    pub chapter_pivots: u32,
+    pub side_hustle_triggers: u32,
+    pub mid_stride_pauses: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1084,6 +1180,10 @@ pub struct GameState {
     pub move_start_had_safe_neg_path: bool,
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     pub crossroads_cards: Vec<CardId>,
+    pub final_round_triggered: bool,
+    pub side_hustle_followup: Option<(CardId, Power, u16)>,
+    pub paused_move: Option<ActiveMoveContext>,
+    pub deferred_greed_depth: Option<u8>,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }

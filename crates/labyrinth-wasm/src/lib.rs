@@ -240,6 +240,26 @@ fn synthesize_events(
         | GameAction::ChooseVoidGoal { .. }
         | GameAction::SelectSwappedGoal { .. }
         | GameAction::DiscardHandCard { .. } => {}
+        GameAction::GreedReinventGoal { card_id } => {
+            push(
+                actor_id,
+                "power",
+                format!("{actor_name} reinvented their Goal with card #{card_id}."),
+                Some(Power::Greed),
+                None,
+                None,
+            );
+        }
+        GameAction::PauseMoveToPlay => {
+            push(
+                actor_id,
+                "turn-order",
+                format!("{actor_name} paused mid-stride to play a card."),
+                None,
+                None,
+                None,
+            );
+        }
         GameAction::DeclinePower => {
             push(
                 actor_id,

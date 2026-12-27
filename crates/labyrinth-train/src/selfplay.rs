@@ -1291,7 +1291,7 @@ mod tests {
                 }
             }
             match rs.luck_mode {
-                LuckMode::DiscardAndDraw => luck_counts[0] += 1,
+                LuckMode::DiscardAndDraw | LuckMode::Sanctuary => luck_counts[0] += 1,
                 LuckMode::Draw2Keep3 => luck_counts[1] += 1,
                 LuckMode::Draw3Keep3 => luck_counts[2] += 1,
                 LuckMode::TopDeckPower => luck_counts[3] += 1,

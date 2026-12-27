@@ -722,6 +722,7 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         "draw3-keep3" => LuckMode::Draw3Keep3,
         "replace-hand" => LuckMode::DiscardAndDraw,
         "top-deck-power" => LuckMode::TopDeckPower,
+        "sanctuary" => LuckMode::Sanctuary,
         other => return Err(format!("unknown luck: {other}")),
     };
     let parse_sanctuary_mode = |m: &str| -> Result<SanctuaryMode, String> {
@@ -757,6 +758,24 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
                 "remove-only" => KnowHowMode::RemoveOnly,
                 "" | "remove-and-draw" => KnowHowMode::RemoveAndDraw,
                 other => return Err(format!("unknown know_how_override for deviance slot: {other}")),
+            };
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
+        }
+        "luck" => {
+            if axes.sanctuary_mode == "none" {
+                return Err("sanctuary_slot=luck requires a non-none sanctuary_mode".to_owned());
+            }
+            if axes.luck != "sanctuary" {
+                return Err(format!(
+                    "sanctuary_slot=luck requires luck=sanctuary, got {}",
+                    axes.luck
+                ));
+            }
+            r.luck_mode = LuckMode::Sanctuary;
+            r.know_how_mode = match axes.know_how_override.as_str() {
+                "" | "remove-only" => KnowHowMode::RemoveOnly,
+                "remove-and-draw" => KnowHowMode::RemoveAndDraw,
+                other => return Err(format!("unknown know_how_override for luck sanctuary slot: {other}")),
             };
             r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
         }
@@ -855,7 +874,7 @@ pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.hazards != "canonical" { w += 1; }
     if a.void_rule != "auto-replace" { w += 1; }
     if a.hazard_move != "stop" { w += 1; }
-    if a.luck != "replace-hand" { w += 1; }
+    if a.luck != "replace-hand" && a.sanctuary_slot != "luck" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
     if a.sanctuary_slot != "know-how"
         && (a.know_how_override == "remove-and-draw"
@@ -1733,6 +1752,20 @@ fn load_existing_cells_from_csv(
 // Layer 3: GPU-Batched Continuous Streaming + Prefix-Preserving CRN ASHA Runner (`v8-asha`)
 // ================================================================================================
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WaveAOverrides {
+    #[serde(default)]
+    pub greed_reinvention: bool,
+    #[serde(default)]
+    pub chapters_mode: labyrinth_rules::types::ChaptersMode,
+    #[serde(default)]
+    pub side_hustle_mode: labyrinth_rules::types::SideHustleMode,
+    #[serde(default)]
+    pub last_lap_finale: bool,
+    #[serde(default)]
+    pub mid_stride_play: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SpecInput {
@@ -1740,6 +1773,12 @@ pub enum SpecInput {
         axes: V7Axes,
         #[serde(default)]
         targets_override: Option<std::collections::BTreeMap<String, i16>>,
+        #[serde(default)]
+        wave_a: Option<WaveAOverrides>,
+        #[serde(default)]
+        id_suffix: Option<String>,
+        #[serde(default)]
+        label_suffix: Option<String>,
     },
     Axes(V7Axes),
 }
@@ -2121,16 +2160,38 @@ pub fn run_v8_asha(
     let mut specs: Vec<V7Spec> = Vec::with_capacity(inputs.len());
     let mut seen_ids = std::collections::HashSet::new();
     for inp in inputs {
-        let (mut ax, ov) = match inp {
-            SpecInput::Axes(a) => (a, None),
+        let (mut ax, ov, wave_a, id_suffix, label_suffix) = match inp {
+            SpecInput::Axes(a) => (a, None, None, None, None),
             SpecInput::Custom {
                 axes,
                 targets_override,
-            } => (axes, targets_override),
+                wave_a,
+                id_suffix,
+                label_suffix,
+            } => (axes, targets_override, wave_a, id_suffix, label_suffix),
         };
         // Normalize rules_weight to match v7_lab::count_rules_weight canonical schema!
         ax.rules_weight = count_rules_weight(&ax);
         let mut sp = make_spec(ax);
+        if let Some(wa) = wave_a {
+            sp.ruleset.greed_reinvention = wa.greed_reinvention;
+            sp.ruleset.chapters_mode = wa.chapters_mode;
+            sp.ruleset.side_hustle_mode = wa.side_hustle_mode;
+            sp.ruleset.last_lap_finale = wa.last_lap_finale;
+            sp.ruleset.mid_stride_play = wa.mid_stride_play;
+        }
+        if let Some(sfx) = id_suffix
+            && !sfx.is_empty()
+        {
+            sp.id.push('-');
+            sp.id.push_str(&sfx);
+        }
+        if let Some(lsfx) = label_suffix
+            && !lsfx.is_empty()
+        {
+            sp.label.push_str(" · ");
+            sp.label.push_str(&lsfx);
+        }
         if let Some(map) = ov {
             let mut applied: Vec<(usize, i16)> = Vec::new();
             for (p_str, t) in map {

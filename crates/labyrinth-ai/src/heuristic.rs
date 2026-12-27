@@ -909,17 +909,21 @@ pub fn evaluate_state_for_player(
         0
     };
     if let Some(ex) = me.explorer {
+        let eval_steps = state
+            .paused_move
+            .filter(|m| m.target_player_id == player_id)
+            .map_or(labyrinth_rules::types::STEPS_PER_MOVE, |m| m.steps_remaining);
         let outlook = evaluate_move_outlook(
             state,
             player_id,
             ex,
-            labyrinth_rules::types::STEPS_PER_MOVE,
+            eval_steps,
             true,
             my_runway_steps,
         );
         value += outlook * if is_hard { 5.4 } else { 4.2 };
         if is_hard || is_med {
-            let imm_runway = measure_safe_runway(state, ex, labyrinth_rules::types::STEPS_PER_MOVE);
+            let imm_runway = measure_safe_runway(state, ex, eval_steps);
             if imm_runway < 2 {
                 value -= if is_hard { 8.5 } else { 4.5 };
             }
@@ -1068,6 +1072,9 @@ pub fn prune_candidate_indices(
                 GameAction::PowerLogic { coord, .. } | GameAction::PowerKnowHow { coord } => {
                     priority += 10.0 - min_dist(coord) * 2.0;
                 }
+                GameAction::GreedReinventGoal { .. } => {
+                    priority += 10.5;
+                }
                 GameAction::SetupGoal { .. }
                 | GameAction::SetupExplorer { .. }
                 | GameAction::ChooseTurnOrder { .. }
@@ -1091,7 +1098,8 @@ pub fn prune_candidate_indices(
                 | GameAction::PowerGreed
                 | GameAction::PowerLust { .. }
                 | GameAction::DiscardHandCard { .. }
-                | GameAction::ChooseExhaustion { .. } => {}
+                | GameAction::ChooseExhaustion { .. }
+                | GameAction::PauseMoveToPlay => {}
             }
             (idx, priority)
         })
@@ -1294,6 +1302,57 @@ pub fn choose_ai_action(
                     }
                     let scorer = &next.players[scorer_id as usize];
                     let score_gain = ((scorer.score - prev_score) as f32) * 13.0;
+                    if matches!(a, GameAction::PauseMoveToPlay)
+                        && let Some(pmv) = next.paused_move
+                    {
+                        // Evaluate mid-stride play strictly over PlayCard placements and require
+                        // strict stride improvement over continuing without pausing!
+                        let base_out = state.players[target_id as usize].explorer.map_or(
+                            0.0,
+                            |ex| {
+                                evaluate_move_outlook(
+                                    state,
+                                    target_id,
+                                    ex,
+                                    pmv.steps_remaining,
+                                    true,
+                                    runway,
+                                ) * 12.0
+                            },
+                        );
+                        let play_acts = get_legal_actions(&next, 32);
+                        let mut best_pause = f32::NEG_INFINITY;
+                        for pa in play_acts {
+                            if !matches!(pa, GameAction::PlayCard { .. }) {
+                                continue;
+                            }
+                            if let Ok(after_play) = apply_action(&next, pa) {
+                                let out = after_play.players[target_id as usize].explorer.map_or(
+                                    0.0,
+                                    |ex| {
+                                        evaluate_move_outlook(
+                                            &after_play,
+                                            target_id,
+                                            ex,
+                                            pmv.steps_remaining,
+                                            true,
+                                            runway,
+                                        ) * 12.0
+                                    },
+                                );
+                                if out > best_pause {
+                                    best_pause = out;
+                                }
+                            }
+                        }
+                        if best_pause > f32::NEG_INFINITY {
+                            return if pmv.steps_remaining > 0 && best_pause <= base_out + 0.5 {
+                                best_pause - 1.5
+                            } else {
+                                best_pause
+                            };
+                        }
+                    }
                     let rem = if let GamePhase::Move(m2) = &next.phase {
                         m2.steps_remaining
                     } else {
@@ -1468,6 +1527,13 @@ pub fn choose_ai_action(
                 }
 
                 let mut beam: Vec<(GameAction, GameState)> = Vec::new();
+                for &action in &candidates {
+                    if let GameAction::GreedReinventGoal { .. } = action
+                        && let Ok(next) = apply_action(state, action)
+                    {
+                        beam.push((action, next));
+                    }
+                }
                 for list in by_card.values_mut() {
                     list.sort_by(|a, b| b.2.total_cmp(&a.2));
                     for (action, next, _) in list.drain(..list.len().min(5)) {
