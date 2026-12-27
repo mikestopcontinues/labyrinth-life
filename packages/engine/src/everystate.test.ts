@@ -181,6 +181,40 @@ describe('everystate formal TLA+ verification', () => {
         },
         targetPoints: 14,
       },
+      {
+        seed: 'conform-v12-twin-sum-midstride-greed',
+        playerCount: 2,
+        ruleset: {
+          twoPlayerMode: 'twin-explorers-sum' as const,
+          midStridePlay: true,
+          sideHustleMode: 'greed-only' as const,
+          overdriveMode: 'lower-target-by-two' as const,
+          deckExhaustionMode: 'reshuffle-discard' as const,
+          voidBehavior: 'optional-swap' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 14,
+      },
+      {
+        seed: 'conform-v12-allcards-overdrive-midstride',
+        playerCount: 2,
+        ruleset: {
+          connectivityMode: 'all-cards' as const,
+          overdriveMode: 'bonus-match-point' as const,
+          midStridePlay: true,
+          sideHustleMode: 'greed-only' as const,
+          deckExhaustionMode: 'reshuffle-discard' as const,
+          optionalPower: true,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 12,
+      },
     ];
 
     for (const c of cases) {

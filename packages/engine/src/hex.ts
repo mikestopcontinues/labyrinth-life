@@ -75,7 +75,7 @@ export const pixelToHex = (x: number, y: number, radius: number): HexCoord => {
     r = -q - s;
   }
 
-  return { q, r };
+  return { q: q + 0, r: r + 0 };
 };
 
 export const getCoordsWithinRadius = (maxRadius: number): HexCoord[] => {

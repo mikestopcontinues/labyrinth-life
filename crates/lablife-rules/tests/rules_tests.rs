@@ -1470,12 +1470,17 @@ fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
                         },
                     );
                     for &mode in &modes {
-                        let expected =
-                            is_board_connectivity_valid(&moved, &state.cards, &[to], mode, pm);
+                        let expected = is_board_connectivity_valid(
+                            &moved,
+                            &state.cards,
+                            &[coord, to],
+                            mode,
+                            pm,
+                        );
                         let got = is_board_connectivity_valid_with_overlay2(
                             &state.board,
                             &state.cards,
-                            &[to],
+                            &[coord, to],
                             mode,
                             pm,
                             ov_move,
@@ -1527,4 +1532,156 @@ fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
         }
     }
     assert!(checked >= 150, "expected >= 150 overlay2 oracle checks, got {checked}");
+}
+
+#[test]
+fn power_brawn_all_cards_excludes_and_rejects_neighbor_isolation() {
+    use lablife_rules::engine::apply_action;
+    use lablife_rules::graph::{
+        get_card_tiles, get_path_connected_neighbors, is_board_connectivity_valid,
+    };
+    use lablife_rules::hex::world_to_local_edge;
+    use lablife_rules::types::{
+        ConnectivityMode, EngineError, ExplorerState, Facing, GameAction, PendingPowerContext,
+        PlacedCard, PowerSourceKey,
+    };
+
+    let mut rs = RulesetConfig::canonical();
+    rs.connectivity_mode = ConnectivityMode::AllCards;
+    let mut state = create_game("brawn-all-cards-iso", 2, 12, rs, None).expect("create_game");
+
+    // Find 3 distinct cards in draw_pile such that:
+    // - Card A at (0,0) has outer portals on BOTH edge 2 (facing B at (1,0)) and edge 5 (facing to=(-1,0))
+    // - Card B at (1,0) has outer portals on BOTH edge 5 (facing A) and edge 2 (facing C at (2,0))
+    // - Card C at (2,0) has an outer portal on edge 5 (facing B)
+    let find_card_with_edges =
+        |cards: &[lablife_core::CardDef], pile: &[u16], edges: &[u8]| -> (usize, u16, u8) {
+            for (idx, &cid) in pile.iter().enumerate() {
+                let card = &cards[(cid as usize) - 1];
+                for rot in 0..6u8 {
+                    if edges
+                        .iter()
+                        .all(|&e| card.tiles[world_to_local_edge(e, rot) as usize].has_outer_portal())
+                    {
+                        return (idx, cid, rot);
+                    }
+                }
+            }
+            panic!("no card in draw_pile matches required open edges {edges:?}");
+        };
+
+    // Set up valid goals so validate_invariants passes cleanly.
+    for p_idx in 0..2 {
+        let gid = state.players[p_idx].hand.remove(0);
+        state.players[p_idx].goal_card_id = Some(gid);
+        // Move extra starting card to discard so each player has 3 cards in hand.
+        let extra = state.players[p_idx].hand.remove(0);
+        state.discard_pile.push(extra);
+    }
+
+    let (idx_a, cid_a, rot_a) = find_card_with_edges(&state.cards, &state.draw_pile, &[2, 5]);
+    state.draw_pile.remove(idx_a);
+    let (idx_b, cid_b, rot_b) = find_card_with_edges(&state.cards, &state.draw_pile, &[2, 5]);
+    state.draw_pile.remove(idx_b);
+    let (idx_c, cid_c, rot_c) = find_card_with_edges(&state.cards, &state.draw_pile, &[5]);
+    state.draw_pile.remove(idx_c);
+
+    let coord_a = HexCoord::new(0, 0);
+    let coord_from = HexCoord::new(1, 0);
+    let coord_c = HexCoord::new(2, 0);
+    let coord_to = HexCoord::new(-1, 0);
+
+    state
+        .board
+        .insert(coord_a, PlacedCard::new(cid_a, coord_a, rot_a));
+    state
+        .board
+        .insert(coord_from, PlacedCard::new(cid_b, coord_from, rot_b));
+    state
+        .board
+        .insert(coord_c, PlacedCard::new(cid_c, coord_c, rot_c));
+    assert!(!state.board.get(&coord_from).expect("from").has_under_stack());
+
+    // Place P0 on A and P1 on C so `coord_from` is uninhabited and C has ONLY `coord_from` as neighbor.
+    let tile_a = get_card_tiles(state.board.get(&coord_a).expect("a"), &state.cards)[0];
+    let tile_c = get_card_tiles(state.board.get(&coord_c).expect("c"), &state.cards)[0];
+    state.players[0].explorer = Some(ExplorerState {
+        pos: tile_a,
+        facing: Facing::In,
+    });
+    state.players[1].explorer = Some(ExplorerState {
+        pos: tile_c,
+        facing: Facing::In,
+    });
+    state.turn = 1;
+    state.active_player_index = 0;
+
+    // Confirm initial board satisfies AllCards and C's sole neighbor is `coord_from`.
+    assert!(is_board_connectivity_valid(
+        &state.board,
+        &state.cards,
+        &[coord_a, coord_from, coord_c],
+        ConnectivityMode::AllCards,
+        None,
+    ));
+    assert_eq!(
+        get_path_connected_neighbors(&state.board, &state.cards, coord_c, None),
+        vec![coord_from]
+    );
+
+    // Moving B from (1,0) to (-1,0) at `rot_b` connects B's edge 2 to A's edge 5,
+    // BUT leaves C at (2,0) completely isolated with 0 path-connected neighbors!
+    state.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Brawn,
+            source_key: PowerSourceKey::Played(cid_a),
+            chain_sources: vec![PowerSourceKey::Played(cid_a)],
+            chain_powers_mask: Power::Brawn.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    assert_eq!(validate_invariants(&state), Vec::<String>::new());
+
+    let isolating_action = GameAction::PowerBrawn {
+        from: coord_from,
+        to: coord_to,
+        rotation: rot_b,
+    };
+
+    // Under AllCards: isolating move MUST be excluded from get_legal_actions AND rejected by apply_action!
+    let legal_all_cards = get_legal_actions(&state, usize::MAX);
+    assert!(
+        !legal_all_cards.iter().any(|a| matches!(
+            a,
+            GameAction::PowerBrawn { from, to, .. } if *from == coord_from && *to == coord_to
+        )),
+        "PowerBrawn under AllCards must exclude any destination that isolates former neighbor C"
+    );
+    assert!(
+        matches!(
+            apply_action(&state, isolating_action),
+            Err(EngineError::IllegalPlacement(_))
+        ),
+        "PowerBrawn under AllCards must reject isolating move with IllegalPlacement"
+    );
+
+    // Positive control: under TouchedOnly the EXACT same move IS legal and succeeds (proving the
+    // rejection above comes strictly from the AllCards former-neighbor connectivity check).
+    let mut touched_state = state.clone();
+    let mut rs_touched = (*touched_state.ruleset).clone();
+    rs_touched.connectivity_mode = ConnectivityMode::TouchedOnly;
+    touched_state.ruleset = std::sync::Arc::new(rs_touched);
+    assert!(
+        get_legal_actions(&touched_state, usize::MAX).contains(&isolating_action),
+        "positive control: same PowerBrawn move must be legal under TouchedOnly"
+    );
+    let moved = apply_action(&touched_state, isolating_action)
+        .expect("positive control: same PowerBrawn move must succeed under TouchedOnly");
+    assert!(!moved.board.contains_key(&coord_from));
+    assert!(moved.board.contains_key(&coord_to));
+    assert!(
+        get_path_connected_neighbors(&moved.board, &moved.cards, coord_c, None).is_empty(),
+        "confirm C was indeed isolated by the move"
+    );
 }

@@ -51,16 +51,29 @@ export const initEngine = async (options?: {
   }
 };
 
+const runWeightLoad = (load: () => void): void => {
+  try {
+    load();
+    weightLoadError = null;
+  } catch (err: unknown) {
+    weightLoadError = err instanceof Error ? err.message : String(err);
+    throw err;
+  }
+};
+
 export const loadAlphaZeroWeights = (bytes: Uint8Array): void => {
-  ensureWasmReady().wasm_load_alphazero_weights(bytes);
-  weightLoadError = null;
+  runWeightLoad(() => {
+    ensureWasmReady().wasm_load_alphazero_weights(bytes);
+  });
 };
 
 export const hasAlphaZeroWeights = (): boolean =>
   initialized ? wasm.wasm_has_alphazero_weights() : false;
 
 export const loadModelSlot = (slot: string, bytes: Uint8Array): void => {
-  ensureWasmReady().wasm_load_model_slot(slot, bytes);
+  runWeightLoad(() => {
+    ensureWasmReady().wasm_load_model_slot(slot, bytes);
+  });
 };
 
 export const hasModelSlot = (slot: string): boolean =>

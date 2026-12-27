@@ -8,6 +8,7 @@ import {
   hasModelSlot,
   initEngine,
   lastWeightLoadError,
+  loadAlphaZeroWeights,
   loadModelSlot,
 } from '#wasm-runtime';
 import { chooseAiAction, createAiRng } from './ai';
@@ -116,5 +117,51 @@ describe('AI difficulty levels and headless simulation', () => {
     } finally {
       spy.mockRestore();
     }
+  }, 60_000);
+
+  test('loadModelSlot and loadAlphaZeroWeights record and clear lastWeightLoadError without clobbering valid slots', async () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const modelPath = path.resolve(
+      here,
+      '../../../apps/playtest/public/models/alphazero-generalist-v11.laz',
+    );
+    const validBytes = new Uint8Array(fs.readFileSync(modelPath));
+
+    // Seed valid slots first
+    loadModelSlot('preview', validBytes);
+    expect(hasModelSlot('preview')).toBe(true);
+    expect(lastWeightLoadError()).toBeNull();
+
+    // Failed load into an existing slot records lastWeightLoadError and preserves the existing valid slot
+    expect(() => loadModelSlot('preview', new Uint8Array([0x42, 0x41, 0x44, 0x21]))).toThrow();
+    expect(lastWeightLoadError()).toMatch(/Invalid model weights header/i);
+    expect(hasModelSlot('preview')).toBe(true);
+
+    // Failed load into a new slot leaves hasModelSlot(slot) === false and updates lastWeightLoadError
+    expect(() => loadModelSlot('broken-slot', new Uint8Array(32))).toThrow();
+    expect(hasModelSlot('broken-slot')).toBe(false);
+    expect(lastWeightLoadError()).not.toBeNull();
+
+    // Successful loadModelSlot clears lastWeightLoadError back to null
+    loadModelSlot('preview', validBytes);
+    expect(lastWeightLoadError()).toBeNull();
+    expect(hasModelSlot('preview')).toBe(true);
+
+    // Failed loadAlphaZeroWeights records error without clobbering default slot, and valid reload clears it
+    loadAlphaZeroWeights(validBytes);
+    expect(hasAlphaZeroWeights()).toBe(true);
+    expect(() => loadAlphaZeroWeights(new Uint8Array([1, 2, 3, 4]))).toThrow();
+    expect(lastWeightLoadError()).toMatch(/Invalid model weights header/i);
+    expect(hasAlphaZeroWeights()).toBe(true);
+    loadAlphaZeroWeights(validBytes);
+    expect(lastWeightLoadError()).toBeNull();
+
+    // Failed initEngine with missing file path throws Error and records Error.message in lastWeightLoadError
+    await expect(
+      initEngine({ alphazeroWeightsPath: path.join(here, '__does_not_exist__.laz') }),
+    ).rejects.toThrow();
+    expect(lastWeightLoadError()).toMatch(/ENOENT|no such file/i);
+    loadAlphaZeroWeights(validBytes);
+    expect(lastWeightLoadError()).toBeNull();
   }, 60_000);
 });
