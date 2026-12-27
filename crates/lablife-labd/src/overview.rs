@@ -146,16 +146,12 @@ fn canonicalize_and_validate_priority_axes(
 ) -> LabdResult<(lablife_audience::RulesetAxes, Value)> {
     let mut axes: lablife_audience::RulesetAxes = serde_json::from_value(axes_raw.clone())
         .map_err(|e| LabdError::BadRequest(format!("invalid priority axes schema: {e}")))?;
-    if axes.sanctuary_slot == "none" {
-        "none".clone_into(&mut axes.sanctuary_mode);
-    } else if axes.sanctuary_slot == "luck" {
-        "sanctuary".clone_into(&mut axes.luck);
-    }
-    if axes.sanctuary_slot != "luck" && axes.luck == "sanctuary" {
-        return Err(LabdError::BadRequest(
-            "luck=sanctuary requires sanctuary_slot=luck".to_owned(),
-        ));
-    }
+
+    // Validate raw non-empty values strictly BEFORE normalizing omitted defaults so unknown
+    // Wave-A/B strings or incoherent combinations (e.g. blind-deck + board-or-market) fail 400.
+    lablife_audience::try_build_ruleset_from_axes(&axes)
+        .map_err(|e| LabdError::BadRequest(format!("incoherent priority axes: {e}")))?;
+
     lablife_lab::surrogate::effective_know_how(&axes.sanctuary_slot, &axes.know_how_override)
         .clone_into(&mut axes.know_how_override);
     lablife_lab::surrogate::effective_deck_exhaustion(&axes.deck_exhaustion)
@@ -185,8 +181,6 @@ fn canonicalize_and_validate_priority_axes(
     lablife_lab::surrogate::effective_two_player_mode(&axes.two_player_mode)
         .clone_into(&mut axes.two_player_mode);
     axes.rules_weight = lablife_audience::count_rules_weight(&axes);
-    lablife_audience::try_build_ruleset_from_axes(&axes)
-        .map_err(|e| LabdError::BadRequest(format!("incoherent priority axes: {e}")))?;
     let val = serde_json::to_value(&axes)?;
     Ok((axes, val))
 }

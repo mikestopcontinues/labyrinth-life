@@ -1,10 +1,10 @@
 use lablife_core::{
     AxisAssignment, AxisId, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R,
-    CARD_OUTER_R, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay, KnowHowMode, LuckMode,
-    ModelManifest, Power, RULESET_SCHEMA_VERSION, ReplayError, RoleCandidate, RulesetConfig,
-    RulesetError, RulesetSpec, Seed, allowed_tile_loops, build_static_card_geometry,
-    canonical_axis_catalog, canonical_theme_catalog, compute_spec_hash, generate_deck,
-    generate_tokens_css, power_theme_meta,
+    CARD_OUTER_R, CreativityMode, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay,
+    KnowHowMode, LuckMode, MarketMode, ModelManifest, Power, RULESET_SCHEMA_VERSION, ReplayError,
+    RoleCandidate, RulesetConfig, RulesetError, RulesetSpec, Seed, allowed_tile_loops,
+    build_static_card_geometry, canonical_axis_catalog, canonical_theme_catalog, compute_spec_hash,
+    generate_deck, generate_tokens_css, power_theme_meta,
 };
 use std::collections::HashSet;
 
@@ -131,6 +131,18 @@ fn ruleset_spec_roundtrips_and_rejects_illegal_dual_sanctuary() {
     luck_sanc.luck_mode = LuckMode::Sanctuary;
     let ls_spec = RulesetSpec::try_from_config(&luck_sanc).expect("luck sanctuary valid");
     assert_eq!(ls_spec.to_config().luck_mode, LuckMode::Sanctuary);
+
+    // CreativityMode::BoardOrMarket requires an active OpenMarket.
+    let mut bad_creat = RulesetConfig::canonical();
+    bad_creat.market_mode = MarketMode::BlindDeck;
+    bad_creat.creativity_mode = CreativityMode::BoardOrMarket;
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_creat),
+        Err(RulesetError::CreativityMarketRequiresOpenMarket)
+    ));
+    bad_creat.market_mode = MarketMode::Open2;
+    let ok_creat = RulesetSpec::try_from_config(&bad_creat).expect("open2 + board-or-market valid");
+    assert_eq!(ok_creat.to_config().creativity_mode, CreativityMode::BoardOrMarket);
 }
 
 #[test]

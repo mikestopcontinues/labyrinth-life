@@ -59,17 +59,26 @@ impl OnDemandSurrogateEngine {
         let feature_plan = reader.read_feature_plan().await?;
         let models = reader.read_surrogate_models().await?;
         reader.close().await;
-        Ok(Self::from_parts(feature_plan, models))
+        Self::try_from_parts(feature_plan, models)
     }
 
-    #[must_use]
-    pub fn from_parts(
+    /// Constructs the engine after validating every loaded Ridge model's dimension matches `feature_plan.dim`.
+    pub fn try_from_parts(
         feature_plan: FeaturePlanSpec,
         models: Vec<LoadedSurrogateModel>,
-    ) -> Self {
+    ) -> Result<Self> {
         let mut models_by_p: [HashMap<String, RidgeFit>; 5] = Default::default();
         let mut audience_models = HashMap::new();
         for m in models {
+            if m.fit.dim != feature_plan.dim || m.fit.beta.len() != feature_plan.dim {
+                anyhow::bail!(
+                    "surrogate model {} (players={}) dim {} does not match feature_plan.dim {}",
+                    m.metric,
+                    m.players,
+                    m.fit.dim,
+                    feature_plan.dim
+                );
+            }
             if m.players == 0 {
                 audience_models.insert(m.metric, m.fit);
             } else if (2..=6).contains(&m.players) {
@@ -77,11 +86,11 @@ impl OnDemandSurrogateEngine {
                 models_by_p[pi].insert(m.metric, m.fit);
             }
         }
-        Self {
+        Ok(Self {
             feature_plan,
             models_by_p,
             audience_models,
-        }
+        })
     }
 
     #[must_use]
@@ -112,7 +121,7 @@ impl OnDemandSurrogateEngine {
             if let Some(fit) = self.models_by_p[pi].get(name) {
                 let (mean, var) = predict_ridge_sparse(fit, &sp);
                 raw_m[mi] = mean.clamp(lo, hi);
-                if mi == 4 {
+                if mi == MetricId::Turns.index() {
                     turns_se = var.max(0.0).sqrt();
                 }
             } else {

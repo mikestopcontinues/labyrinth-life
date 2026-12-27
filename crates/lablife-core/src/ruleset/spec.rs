@@ -312,6 +312,11 @@ impl RulesetSpec {
         {
             return Err(RulesetError::MarketAndCrossroadsConflict);
         }
+        if cfg.market_mode == MarketMode::BlindDeck
+            && cfg.creativity_mode == CreativityMode::BoardOrMarket
+        {
+            return Err(RulesetError::CreativityMarketRequiresOpenMarket);
+        }
 
         let dev_sanc = cfg.deviance_mode == DevianceMode::Sanctuary;
         let kh_sanc = cfg.know_how_mode == KnowHowMode::Sanctuary;

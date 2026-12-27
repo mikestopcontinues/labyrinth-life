@@ -35,10 +35,7 @@ pub(super) fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<Wave
             axes.luck, axes.sanctuary_slot
         )));
     }
-    if axes.sanctuary_slot == "know-how"
-        && !axes.know_how_override.is_empty()
-        && axes.know_how_override != "default"
-    {
+    if axes.sanctuary_slot == "know-how" && !axes.know_how_override.is_empty() {
         return Err(AudienceError::InvalidAxisCombination(format!(
             "sanctuary_slot=know-how cannot set know_how_override={}",
             axes.know_how_override
@@ -51,6 +48,14 @@ pub(super) fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<Wave
         return Err(AudienceError::InvalidAxisCombination(format!(
             "sanctuary_slot=none requires sanctuary_mode=none, got {}",
             axes.sanctuary_mode
+        )));
+    }
+    if matches!(axes.sanctuary_slot.as_str(), "know-how" | "deviance" | "luck")
+        && (axes.sanctuary_mode.is_empty() || axes.sanctuary_mode == "none")
+    {
+        return Err(AudienceError::InvalidAxisCombination(format!(
+            "sanctuary_slot={} requires a non-none sanctuary_mode",
+            axes.sanctuary_slot
         )));
     }
 

@@ -1,5 +1,5 @@
 use super::types::{BoardId, TargetLadderOption};
-use lablife_audience::{RulesetAxes, count_rules_weight};
+use lablife_audience::{RulesetAxes, count_rules_weight, try_build_ruleset_from_axes};
 use lablife_core::TurnOrderMode;
 use std::fmt::Write as _;
 
@@ -362,6 +362,45 @@ pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
     };
     axes.rules_weight = count_rules_weight(&axes);
     Some(axes)
+}
+
+/// Strictly parses a 25-segment `|`-delimited config key without silently coercing invalid or
+/// incoherent axis values into defaults, validating the raw segments via `try_build_ruleset_from_axes`.
+pub fn parse_config_key_axes_strict(key: &str) -> Result<RulesetAxes, String> {
+    let p: Vec<&str> = key.split('|').collect();
+    if p.len() != 25 {
+        return Err(format!("expected 25 key segments, got {}", p.len()));
+    }
+    let raw = RulesetAxes {
+        board: p[0].to_owned(),
+        turn_order: p[1].to_owned(),
+        hazards: p[2].to_owned(),
+        void_rule: p[3].to_owned(),
+        hazard_move: p[4].to_owned(),
+        luck: p[5].to_owned(),
+        sanctuary_slot: p[6].to_owned(),
+        sanctuary_mode: p[7].to_owned(),
+        command: p[8].to_owned(),
+        rules_weight: 0,
+        know_how_override: p[9].to_owned(),
+        deck_exhaustion: p[10].to_owned(),
+        target_offset: 0,
+        move_steps: p[11].to_owned(),
+        power_use: p[12].to_owned(),
+        fresh_hex: p[13].to_owned(),
+        goal_swap: p[14].to_owned(),
+        market_mode: p[15].to_owned(),
+        chapters_mode: p[16].to_owned(),
+        side_hustle_mode: p[17].to_owned(),
+        greed_reinvention: p[18].to_owned(),
+        last_lap_finale: p[19].to_owned(),
+        mid_stride_play: p[20].to_owned(),
+        creativity_mode: p[21].to_owned(),
+        faith_mode: p[22].to_owned(),
+        two_player_mode: p[23].to_owned(),
+    };
+    try_build_ruleset_from_axes(&raw).map_err(|e| e.to_string())?;
+    parse_config_key_axes(key).ok_or_else(|| "failed to normalize validated config key".to_owned())
 }
 
 pub(super) fn read_axis_for_interaction<'a>(ax: &'a RulesetAxes, axis: &str) -> &'a str {

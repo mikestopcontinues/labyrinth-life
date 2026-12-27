@@ -742,4 +742,42 @@ use lablife_lab::surrogate::*;
                 "enumerate_active_one_edit_keys emitted incoherent key: {k}"
             );
         }
+
+        // Strict config-key parser rejects bogus values & incoherent combos without silent coercion
+        let mut bad_segs: Vec<&str> = focus.key.split('|').collect();
+        bad_segs[15] = "blind-deck";
+        bad_segs[21] = "board-or-market";
+        let bad_key = bad_segs.join("|");
+        assert!(parse_config_key_axes_strict(&bad_key).is_err());
+
+        // CartesianSpace allows sanctuary_mode: ["none"] when sanctuary_slot includes "none"
+        let mut none_only_cfg = space.sweep_cfg.clone();
+        none_only_cfg.axes.sanctuary_slot = vec!["none".to_owned()];
+        none_only_cfg.axes.sanctuary_mode = vec!["none".to_owned()];
+        none_only_cfg.axes.luck = vec!["draw2-keep3".to_owned()];
+        let none_space = CartesianSpace::from_sweep_config(none_only_cfg)
+            .expect("sanctuary_slot=none + sanctuary_mode=none valid");
+        assert_eq!(none_space.sk_combos.len(), 1);
+        assert_eq!(none_space.sk_combos[0].mode, "none");
+
+        // OnDemandSurrogateEngine rejects dimension-mismatched Ridge models loudly
+        let bad_model = lablife_lab::store::LoadedSurrogateModel {
+            players: 4,
+            metric: "turns".to_owned(),
+            grand_mean: 40.0,
+            fit: lablife_lab::surrogate::RidgeFit {
+                beta: vec![0.0; 2],
+                cov_beta: vec![0.0; 4],
+                dim: 2,
+                n_obs: 10,
+                tau2: 0.1,
+            },
+        };
+        assert!(
+            lablife_lab::OnDemandSurrogateEngine::try_from_parts(
+                space.feature_plan.clone(),
+                vec![bad_model],
+            )
+            .is_err()
+        );
     }

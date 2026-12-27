@@ -640,10 +640,41 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         evaluate_cqr_ruleset(&model, &bad_creat, &ai, &aud, None),
         Err(AudienceError::InvalidAxisCombination(_))
     ));
-    let mut bad_sanc_mode = base_axes;
+    let mut bad_sanc_mode = base_axes.clone();
     bad_sanc_mode.sanctuary_mode = "bogus-mode".into();
     assert!(matches!(
         evaluate_cqr_ruleset(&model, &bad_sanc_mode, &ai, &aud, None),
         Err(AudienceError::InvalidAxisValue { axis: "sanctuary_mode", .. })
     ));
+
+    // Converse sanctuary_mode check: active sanctuary_slot requires non-none sanctuary_mode
+    let mut bad_active_none_mode = base_axes.clone();
+    bad_active_none_mode.sanctuary_slot = "deviance".into();
+    bad_active_none_mode.sanctuary_mode = "none".into();
+    assert!(matches!(
+        evaluate_cqr_ruleset(&model, &bad_active_none_mode, &ai, &aud, None),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
+
+    // know_how_override parity: sanctuary_slot=know-how rejects even "default"
+    let mut bad_kh_ov = base_axes.clone();
+    bad_kh_ov.sanctuary_slot = "know-how".into();
+    bad_kh_ov.know_how_override = "default".into();
+    assert!(matches!(
+        evaluate_cqr_ruleset(&model, &bad_kh_ov, &ai, &aud, None),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
+
+    // Twin Explorers should lift the 2P poll approval relative to standard 2P
+    let base_rs = try_build_ruleset_from_axes(&base_axes).expect("base ruleset");
+    let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin ruleset");
+    let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, &[]);
+    let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, &[]);
+    assert_eq!(base_poll.len(), 4);
+    assert!(
+        twin_poll[0].best > base_poll[0].best,
+        "expected Twin Explorers to lift 2P best% ({} vs {})",
+        twin_poll[0].best,
+        base_poll[0].best
+    );
 }

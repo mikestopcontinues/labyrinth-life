@@ -29,6 +29,9 @@ pub enum RulesetError {
 
     #[error("illegal ruleset: OpenMarket cannot be combined with Crossroads3 duplicate face-up river")]
     MarketAndCrossroadsConflict,
+
+    #[error("illegal ruleset: creativity_mode=board-or-market requires an active OpenMarket")]
+    CreativityMarketRequiresOpenMarket,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

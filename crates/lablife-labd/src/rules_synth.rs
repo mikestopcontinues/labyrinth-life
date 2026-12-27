@@ -6,9 +6,21 @@ use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
     evaluate_cqr_ruleset,
 };
-use lablife_lab::surrogate::{FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard};
+use lablife_lab::surrogate::{
+    FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
+    solve_monotonic_targets,
+};
 use lablife_lab::{OnDemandCellPrediction, OnDemandSurrogateEngine};
 use serde_json::{Map, Value, json};
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
 
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
@@ -133,14 +145,15 @@ pub fn synthesize_unmaterialized_config(
     engine: &OnDemandSurrogateEngine,
     cqr_model: Option<&BggCqrModelV3>,
 ) -> Option<(Value, Value)> {
-    let axes = parse_config_key_axes(key)?;
+    let axes = parse_config_key_axes_strict(key).ok()?;
     let fp: &FeaturePlanSpec = engine.feature_plan();
     let t_min = fp.target_min.clamp(6, 20);
     let t_max = fp.target_max.clamp(t_min + 4, 48);
 
     // Evaluate real Ridge target curves across [t_min..=t_max] for active box counts (2P..=5P).
-    let mut opt_targets: [i16; 5] = [24, 20, 18, 16, 15];
+    let mut opt_targets: [i16; 5] = [24, 20, 18, 16, 16];
     let mut at_bounds = [false; 5];
+    let mut dp_curves: [Vec<(i16, f64)>; 5] = Default::default();
     let mut per_player_curves: Vec<Vec<OnDemandCellPrediction>> =
         Vec::with_capacity(PRIMARY_PLAYERS.len());
     for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
@@ -149,6 +162,7 @@ pub fn synthesize_unmaterialized_config(
         let mut pts = Vec::new();
         for t in t_min..=t_max {
             let cell = engine.evaluate_cell(&axes, p, t);
+            dp_curves[pi].push((t, cell.ai.pm));
             if cell.ai.pm > best_pm {
                 best_pm = cell.ai.pm;
                 best_t = t;
@@ -160,7 +174,15 @@ pub fn synthesize_unmaterialized_config(
         per_player_curves.push(pts);
     }
     opt_targets[4] = opt_targets[3];
-    at_bounds[4] = at_bounds[3];
+    at_bounds[4] = false;
+    let mono_all = solve_monotonic_targets(&dp_curves);
+    let monotonic_targets: [i16; 5] = [
+        mono_all[2],
+        mono_all[3],
+        mono_all[4],
+        mono_all[5],
+        mono_all[5],
+    ];
 
     let eval = engine.evaluate(&axes, opt_targets, cqr_model).ok()?;
     let cqr_bgg = eval.cqr_bgg.unwrap_or(7.25);
@@ -229,7 +251,7 @@ pub fn synthesize_unmaterialized_config(
 
     let target_opt = json!({
         "optimal": opt_targets,
-        "monotonic": opt_targets,
+        "monotonic": monotonic_targets,
         "atBounds": at_bounds,
         "range": [t_min, t_max],
     });
@@ -275,9 +297,10 @@ pub fn synthesize_unmaterialized_config(
         eval.cells.iter().map(f).sum::<f64>() / (eval.cells.len().max(1) as f64)
     };
     let coherent = !(axes.void_rule == "optional-swap" && is_zero_void_hazard(&axes.hazards));
+    let synth_id = format!("synth-{:016x}", fnv1a64(key.as_bytes()));
     let record = json!({
         "key": key,
-        "id": format!("synth-{}", key.len()),
+        "id": synth_id,
         "label": label,
         "tags": ["surrogate"],
         "axes": axes,

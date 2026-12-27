@@ -37,7 +37,8 @@ pub use keys::{
     effective_mid_stride_play, effective_move_steps, effective_power_use,
     effective_side_hustle_mode, effective_two_player_mode, format_decoupled_label,
     format_opt_config_key, full_key, is_zero_void_hazard, parse_config_key_axes,
-    resolve_auto_targets, resolve_targets, rule_only_key, semantic_cell_key, target_segment_for,
+    parse_config_key_axes_strict, resolve_auto_targets, resolve_targets, rule_only_key,
+    semantic_cell_key, target_segment_for,
 };
 pub use metrics::{
     METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,

@@ -263,7 +263,7 @@ pub async fn load_rules_payload(
         }
     }
 
-    // Recompute exact global 2-6P x CQR Pareto frontier and pin per-board frontiers
+    // Recompute exact global 2-5P x CQR Pareto frontier and pin per-board frontiers
     let frontier_keys = compute_pareto_frontier_keys(&records);
     let mut pinned = frontier_keys.clone();
     for board in ["open", "pm18", "pm9"] {
@@ -430,10 +430,10 @@ pub async fn load_tuner_neighborhood(
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
-        return Ok(json!({ "records": [], "details": {} }));
+        return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     };
     if stat_sqlite_with_wal(&db_path).is_none() {
-        return Ok(json!({ "records": [], "details": {} }));
+        return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     }
     let clean_focus: Vec<String> = focus_keys
         .iter()
@@ -442,7 +442,7 @@ pub async fn load_tuner_neighborhood(
         .cloned()
         .collect();
     if clean_focus.is_empty() {
-        return Ok(json!({ "records": [], "details": {} }));
+        return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     }
 
     let pool = open_read_only_pool(&db_path).await?;
@@ -509,11 +509,13 @@ pub async fn load_tuner_neighborhood(
     }
 
     let missing: Vec<&String> = wanted.iter().filter(|k| !found.contains(*k)).collect();
+    let mut synthesized_keys = Vec::new();
     if !missing.is_empty()
         && let Ok(engine) = OnDemandSurrogateEngine::load_from_sqlite(&db_path).await
     {
         for k in missing {
             if let Some((rec, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
+                synthesized_keys.push(k.clone());
                 records.push(rec);
                 if focus_set.contains(k.as_str()) {
                     details.insert(k.clone(), det);
@@ -526,5 +528,6 @@ pub async fn load_tuner_neighborhood(
     Ok(json!({
         "records": records,
         "details": Value::Object(details),
+        "synthesizedKeys": synthesized_keys,
     }))
 }

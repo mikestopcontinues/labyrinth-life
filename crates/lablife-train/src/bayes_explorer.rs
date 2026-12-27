@@ -201,22 +201,22 @@ fn is_pruned_scout_rule(cells: &[PosteriorCell; 5], p_gate_pass: f64) -> bool {
         && p_gate_pass < SYM_SCOUT_GATE_THRESHOLD
 }
 
-fn lookup_manifest_model_sha(ckpt: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string("data/models/manifest.toml").ok()?;
-    let manifest = lablife_core::ModelManifest::from_toml_str(&raw).ok()?;
+fn lookup_manifest_model_info(ckpt: &Path) -> Option<(String, String)> {
+    let p = ["data/models/manifest.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/models/manifest.toml")]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.exists())?;
+    let manifest = lablife_core::ModelManifest::from_toml_str(&std::fs::read_to_string(p).ok()?).ok()?;
     let ckpt_s = ckpt.to_string_lossy();
     manifest
         .models
-        .values()
-        .find(|m| ckpt_s.ends_with(&m.path) || m.path.ends_with(ckpt_s.as_ref()))
-        .map(|m| m.sha256.clone())
+        .iter()
+        .find(|(_, m)| ckpt_s.ends_with(&m.path) || m.path.ends_with(ckpt_s.as_ref()))
+        .map(|(id, m)| (id.clone(), m.sha256.clone()))
 }
 
 fn format_loop5_model_name(model_label: &str) -> String {
-    let stem = model_label
-        .strip_suffix(".llnn")
-        .or_else(|| model_label.strip_suffix(".laz"))
-        .unwrap_or(model_label);
+    let stem = model_label.strip_suffix(".llnn").or_else(|| model_label.strip_suffix(".laz")).unwrap_or(model_label);
     if let Some(pos) = stem.rfind("-v") {
         let ver = &stem[pos + 2..];
         if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) {
@@ -228,18 +228,13 @@ fn format_loop5_model_name(model_label: &str) -> String {
 
 #[inline]
 const fn adaptive_publish_cadence(measured_cells: usize) -> u64 {
-    if measured_cells >= 160_000 {
-        12
-    } else if measured_cells >= 80_000 {
-        10
-    } else if measured_cells >= 40_000 {
-        8
-    } else if measured_cells >= 15_000 {
-        6
-    } else if measured_cells >= 2_000 {
-        3
-    } else {
-        1
+    match measured_cells {
+        160_000.. => 12,
+        80_000.. => 10,
+        40_000.. => 8,
+        15_000.. => 6,
+        2_000.. => 3,
+        _ => 1,
     }
 }
 
@@ -364,7 +359,7 @@ fn evaluate_config_target_opt<'a>(
     let mut curve_ec_n = [0usize; 5];
     let mut curve_max_p_ok = [0.0f64; 5];
 
-    for (pi, &p) in PLAYERS.iter().enumerate() {
+    for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
         let g_p = &ctx.bgg_grad_by_p[&p];
         let ref_t = (CANON_TARGET_BY_P[p].round() as i16).clamp(ctx.t_min, ctx.t_max);
         let ref_ti = (ref_t - ctx.t_min) as usize;
@@ -688,6 +683,11 @@ fn evaluate_config_target_opt<'a>(
         if materialize_curves {
             curves_vec.push(pts);
         }
+    }
+    optimal[6] = optimal[5];
+    at_bounds[4] = false;
+    if materialize_curves {
+        curves_vec.push(Vec::new());
     }
 
     let monotonic = solve_monotonic_targets(&dp_curves);
@@ -1296,7 +1296,7 @@ fn compute_bgg_gradients(
 
     let mut out = HashMap::new();
     let inv_n = 1.0 / (anchors.len() as f64);
-    for (pi, &p) in PLAYERS.iter().enumerate() {
+    for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
         let eval_central = |delta: f64, mut_fn: fn(&mut [f64; NUM_METRICS], f64)| -> Result<f64> {
             let mut pert_hi = anchor_metrics;
             mut_fn(&mut pert_hi[pi], delta);
@@ -1865,8 +1865,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let t25_ms = t_stage25.elapsed().as_secs_f64() * 1000.0;
         let t_stage3 = Instant::now();
 
-        let mut surrogate_rows: Vec<SqliteSurrogateRow> = Vec::with_capacity(140);
-        for (pi, &p) in PLAYERS.iter().enumerate() {
+        let mut surrogate_rows: Vec<SqliteSurrogateRow> = Vec::with_capacity(112);
+        for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             for mi in 0..NUM_METRICS {
                 let fit = &hier_results[mi].per_p_fits[pi];
                 let gm = hier_results[mi].grand_by_p[pi];
@@ -2010,7 +2010,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     }
                     for pi in 0..5 {
                         let p = PLAYERS[pi];
-                        let g_p = &bgg_grad_by_p[&p];
+                        let g_p = bgg_grad_by_p.get(&p).cloned().unwrap_or_default();
                         let sc = score_cell_ai(&tmp_by_p[pi], p);
                         pm_draws_5[pi][s] = sc.pm as f32;
                         ok_draws_5[pi][s] = u8::from(sc.ok);
@@ -2490,7 +2490,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         let mut curves = curves_opt?;
                         let cells = &post_and_slices[ci].0;
                         let exact_base_bgg = primary_bgg_by_ci[ci];
-                        for (pi, &p) in PLAYERS.iter().enumerate() {
+                        for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
                             reconcile_target_curve_with_opt(
                                 &mut curves[pi],
                                 target_opts[ci].optimal[p],
@@ -3267,10 +3267,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         });
 
         let canonical_meta_cfg = space.canonical_sweep_config_for_meta();
+        let manifest_info = lookup_manifest_model_info(&cfg.checkpoint);
         let mut meta_entries: Vec<(&str, String)> = vec![
             ("schemaVersion", "3".to_owned()),
             ("epoch", "mp-bayesian".to_owned()),
             ("model", cfg.model_label.clone()),
+            ("encoder_hash", lablife_ai::encoder::MP_ENCODER_HASH.to_string()),
             ("generatedAt", now_iso.clone()),
             ("configUpdatedAt", sweep_cfg.updated_at.clone()),
             ("headlineBoard", headline_board.as_str().to_owned()),
@@ -3289,6 +3291,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             ("bggGradByPJson", serde_json::to_string(bgg_grad_by_p)?),
             ("cohortIdsJson", serde_json::to_string(cohort_ids)?),
         ];
+        if let Some((mid, msha)) = manifest_info {
+            meta_entries.push(("model_id", mid));
+            meta_entries.push(("model_sha256", msha));
+        }
         if let Some(model) = cqr_model {
             meta_entries.push(("cqrModelFingerprint", model.fingerprint()));
             meta_entries.push(("cqrFeatureSpecHash", model.feature_spec_hash.clone()));
@@ -3458,7 +3464,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
     if cfg.dry_run {
         let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
-        let ckpt_sha = lookup_manifest_model_sha(&cfg.checkpoint);
+        let ckpt_sha = lookup_manifest_model_info(&cfg.checkpoint).map(|(_, sha)| sha);
         let run_meta = lablife_lab::RunMetadata::capture(
             "lablife-az bayes-explore --dry-run",
             &serde_json::to_string(&sweep_cfg).unwrap_or_default(),
@@ -3511,6 +3517,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     let (pub_tx, pub_rx) = std::sync::mpsc::channel::<PubCmd>();
     let (plan_tx, plan_rx) = std::sync::mpsc::channel::<Result<SnapshotPlan>>();
     let cfg_bg = cfg.clone();
+    let sweep_cfg_json_bg = serde_json::to_string(&sweep_cfg).unwrap_or_default();
     let mut measured_bg = measured.clone();
     let pub_handle = std::thread::Builder::new()
         .name("labyrinth-bayes-publisher".to_owned())
@@ -3533,10 +3540,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         return;
                     }
                 };
-                let ckpt_sha = lookup_manifest_model_sha(&cfg_bg.checkpoint);
+                let ckpt_sha = lookup_manifest_model_info(&cfg_bg.checkpoint).map(|(_, sha)| sha);
                 let run_meta = lablife_lab::RunMetadata::capture(
                     "lablife-az bayes-explore",
-                    &cfg_bg.model_label,
+                    &sweep_cfg_json_bg,
                     ckpt_sha,
                     None,
                 );

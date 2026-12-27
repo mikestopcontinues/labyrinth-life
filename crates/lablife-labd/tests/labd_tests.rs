@@ -146,6 +146,54 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
         .unwrap();
     assert_eq!(bad_combo.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    // Reject Creativity=board-or-market without OpenMarket and unknown Wave-A/B strings (no silent coercion)
+    let mut bad_creat = prio_item["axes"].clone();
+    bad_creat["market_mode"] = json!("blind-deck");
+    bad_creat["creativity_mode"] = json!("board-or-market");
+    let resp_creat = client
+        .post(format!("{base}/api/priority"))
+        .json(&json!({
+            "axes": bad_creat,
+            "players": 4,
+            "target": 18,
+            "minGames": 16
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_creat.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let mut bogus_mkt = prio_item["axes"].clone();
+    bogus_mkt["market_mode"] = json!("bogus-market");
+    let resp_bogus = client
+        .post(format!("{base}/api/priority"))
+        .json(&json!({
+            "axes": bogus_mkt,
+            "players": 4,
+            "target": 18,
+            "minGames": 16
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_bogus.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let mut bad_sanc = prio_item["axes"].clone();
+    bad_sanc["sanctuary_slot"] = json!("none");
+    bad_sanc["sanctuary_mode"] = json!("self-only");
+    let resp_sanc = client
+        .post(format!("{base}/api/priority"))
+        .json(&json!({
+            "axes": bad_sanc,
+            "players": 4,
+            "target": 18,
+            "minGames": 16
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_sanc.status(), reqwest::StatusCode::BAD_REQUEST);
+
     // 4. Sweep config atomic save
     let sweep_get: Value = client
         .get(format!("{base}/api/sweep"))

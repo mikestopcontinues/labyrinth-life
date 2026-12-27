@@ -13,12 +13,7 @@ use super::types::{
 };
 use crate::row::LabRow;
 use lablife_audience::{RulesetAxes, count_rules_weight, try_build_ruleset_from_axes};
-use lablife_core::RulesetConfig;
 use std::collections::{BTreeSet, HashMap};
-
-fn build_ruleset_from_axes(axes: &RulesetAxes) -> RulesetConfig {
-    try_build_ruleset_from_axes(axes).unwrap_or_else(|e| panic!("{e}"))
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct GridConfigChoices<'a> {
@@ -338,8 +333,7 @@ impl CartesianSpace {
         out
     }
 
-    #[must_use]
-    pub fn make_config(&self, c: &GridConfigChoices<'_>) -> GridConfig {
+    pub fn try_make_config(&self, c: &GridConfigChoices<'_>) -> Result<GridConfig, String> {
         let mut targets_by_p = [0i16; 7];
         for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
             targets_by_p[p] = def.clamp(self.target_range.min, self.target_range.max);
@@ -468,9 +462,9 @@ impl CartesianSpace {
         let target_seg = "opt".to_owned();
         let key = full_key(&axes, &target_seg);
         let label = format_decoupled_label(&axes, c.board, &targets_by_p);
-        let ruleset = build_ruleset_from_axes(&axes);
+        let ruleset = try_build_ruleset_from_axes(&axes).map_err(|e| e.to_string())?;
         let sparse = eval_feature_sparse_avg(&self.feature_plan, &axes, &targets_by_p);
-        GridConfig {
+        Ok(GridConfig {
             idx: 0,
             id,
             key,
@@ -483,7 +477,12 @@ impl CartesianSpace {
             axes,
             ruleset,
             sparse,
-        }
+        })
+    }
+
+    pub(super) fn make_config(&self, c: &GridConfigChoices<'_>) -> GridConfig {
+        self.try_make_config(c)
+            .unwrap_or_else(|e| unreachable!("validated CartesianSpace grid choice failed: {e}"))
     }
 
     #[must_use]
@@ -593,7 +592,7 @@ impl CartesianSpace {
         {
             return None;
         }
-        Some(self.make_config(&GridConfigChoices {
+        self.try_make_config(&GridConfigChoices {
             board,
             turn_order: &ax.turn_order,
             hv: &self.hazard_void_pairs[hv_idx],
@@ -611,7 +610,8 @@ impl CartesianSpace {
             mid_stride_play: eff_mid,
             faith_mode: eff_fa,
             two_player_mode: eff_tp,
-        }))
+        })
+        .ok()
     }
 
     #[must_use]

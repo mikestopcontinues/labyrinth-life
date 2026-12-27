@@ -379,24 +379,34 @@ impl CartesianSpace {
             .filter(|l| l.as_str() != "sanctuary")
             .cloned()
             .collect();
-        let sm_list = if sweep_cfg.axes.sanctuary_mode.is_empty() {
+        let raw_sm_list = if sweep_cfg.axes.sanctuary_mode.is_empty() {
             vec!["perim-only".to_owned()]
         } else {
             dedup_strings(&sweep_cfg.axes.sanctuary_mode)
         };
-        let kh_list = if sweep_cfg.axes.know_how_override.is_empty() {
-            vec!["remove-only".to_owned()]
-        } else {
-            dedup_strings(&sweep_cfg.axes.know_how_override)
-        };
-        for sm in &sm_list {
+        let has_none_slot = sweep_cfg.axes.sanctuary_slot.iter().any(|s| s == "none");
+        let has_active_slot = sweep_cfg.axes.sanctuary_slot.iter().any(|s| s != "none");
+        let mut sm_list = Vec::with_capacity(raw_sm_list.len());
+        for sm in &raw_sm_list {
+            if sm == "none" && has_none_slot {
+                continue;
+            }
             if !matches!(
                 sm.as_str(),
                 "perim-only" | "perim-inhab" | "self-and-perim" | "self-only" | "self-or-perim"
             ) {
                 return Err(format!("unknown sanctuary_mode: {sm}"));
             }
+            sm_list.push(sm.clone());
         }
+        if has_active_slot && sm_list.is_empty() {
+            return Err("active sanctuary_slot requires a non-none sanctuary_mode".to_owned());
+        }
+        let kh_list = if sweep_cfg.axes.know_how_override.is_empty() {
+            vec!["remove-only".to_owned()]
+        } else {
+            dedup_strings(&sweep_cfg.axes.know_how_override)
+        };
         for kh in &kh_list {
             if !matches!(kh.as_str(), "" | "remove-only" | "remove-and-draw") {
                 return Err(format!("unknown know_how_override: {kh}"));
