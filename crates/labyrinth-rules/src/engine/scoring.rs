@@ -45,7 +45,7 @@ pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
 
 pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
     let needed = match state.ruleset.luck_mode {
-        LuckMode::DiscardAndDraw => return,
+        LuckMode::DiscardAndDraw | LuckMode::Sanctuary => return,
         LuckMode::TopDeckPower => 1,
         LuckMode::Draw2Keep3 => 2,
         LuckMode::Draw3Keep3 => 3,

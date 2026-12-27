@@ -50,6 +50,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             Just(LuckMode::Draw2Keep3),
             Just(LuckMode::Draw3Keep3),
             Just(LuckMode::TopDeckPower),
+            Just(LuckMode::Sanctuary),
         ],
     );
     let part2 = (

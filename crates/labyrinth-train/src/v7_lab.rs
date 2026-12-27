@@ -722,6 +722,7 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         "draw3-keep3" => LuckMode::Draw3Keep3,
         "replace-hand" => LuckMode::DiscardAndDraw,
         "top-deck-power" => LuckMode::TopDeckPower,
+        "sanctuary" => LuckMode::Sanctuary,
         other => return Err(format!("unknown luck: {other}")),
     };
     let parse_sanctuary_mode = |m: &str| -> Result<SanctuaryMode, String> {
@@ -757,6 +758,18 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
                 "remove-only" => KnowHowMode::RemoveOnly,
                 "" | "remove-and-draw" => KnowHowMode::RemoveAndDraw,
                 other => return Err(format!("unknown know_how_override for deviance slot: {other}")),
+            };
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
+        }
+        "luck" => {
+            if axes.sanctuary_mode == "none" {
+                return Err("sanctuary_slot=luck requires a non-none sanctuary_mode".to_owned());
+            }
+            r.luck_mode = LuckMode::Sanctuary;
+            r.know_how_mode = match axes.know_how_override.as_str() {
+                "" | "remove-only" => KnowHowMode::RemoveOnly,
+                "remove-and-draw" => KnowHowMode::RemoveAndDraw,
+                other => return Err(format!("unknown know_how_override for luck sanctuary slot: {other}")),
             };
             r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
         }
@@ -855,7 +868,7 @@ pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.hazards != "canonical" { w += 1; }
     if a.void_rule != "auto-replace" { w += 1; }
     if a.hazard_move != "stop" { w += 1; }
-    if a.luck != "replace-hand" { w += 1; }
+    if a.luck != "replace-hand" && a.sanctuary_slot != "luck" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
     if a.sanctuary_slot != "know-how"
         && (a.know_how_override == "remove-and-draw"

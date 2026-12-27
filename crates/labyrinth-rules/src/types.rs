@@ -704,6 +704,7 @@ pub enum LuckMode {
     Draw2Keep3,
     Draw3Keep3,
     TopDeckPower,
+    Sanctuary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

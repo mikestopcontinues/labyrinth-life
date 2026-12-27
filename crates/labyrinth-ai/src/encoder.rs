@@ -67,6 +67,7 @@ pub fn v4_to_v5_action_col(v4_col: usize) -> usize {
 pub fn is_power_sanctuary(p: Power, rs: &RulesetConfig) -> bool {
     (p == Power::Deviance && rs.deviance_mode == DevianceMode::Sanctuary)
         || (p == Power::KnowHow && rs.know_how_mode == KnowHowMode::Sanctuary)
+        || (p == Power::Luck && rs.luck_mode == LuckMode::Sanctuary)
 }
 
 #[inline]
@@ -98,6 +99,7 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
         Power::Charm => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
         Power::Philosophy => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         Power::Luck => match rs.luck_mode {
+            LuckMode::Sanctuary => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             LuckMode::TopDeckPower => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0],
             LuckMode::DiscardAndDraw | LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
@@ -469,7 +471,8 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     }
     // Gated SanctuaryMode one-hot (48..53): strictly 0.0 when Sanctuary is inactive!
     let sanc_active = rs.deviance_mode == DevianceMode::Sanctuary
-        || rs.know_how_mode == KnowHowMode::Sanctuary;
+        || rs.know_how_mode == KnowHowMode::Sanctuary
+        || rs.luck_mode == LuckMode::Sanctuary;
     if sanc_active {
         match rs.sanctuary_mode {
             SanctuaryMode::PerimeterOnly => f[idx + 4] = 1.0,
@@ -604,6 +607,7 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     f[idx + 4] = if is_player_sabotage_protected(state, actor_id) { 1.0 } else { 0.0 };
     f[idx + 5] = if rs.deviance_mode == DevianceMode::Sanctuary
         || rs.know_how_mode == KnowHowMode::Sanctuary
+        || rs.luck_mode == LuckMode::Sanctuary
     {
         1.0
     } else {
@@ -1144,8 +1148,7 @@ fn preview_playcard_powers(
         if rs.is_power_disabled(p) {
             continue;
         }
-        let is_sanctuary = (p == Power::Deviance && rs.deviance_mode == DevianceMode::Sanctuary)
-            || (p == Power::KnowHow && rs.know_how_mode == KnowHowMode::Sanctuary);
+        let is_sanctuary = is_power_sanctuary(p, rs);
         let live = if is_sanctuary {
             true
         } else {
@@ -1169,6 +1172,7 @@ fn preview_playcard_powers(
                         || (!state.sudden_death && !state.discard_pile.is_empty())
                 }
                 Power::Luck => match rs.luck_mode {
+                    LuckMode::Sanctuary => true,
                     LuckMode::DiscardAndDraw => {
                         hand_len_after > 0
                             || !state.draw_pile.is_empty()
@@ -1359,7 +1363,7 @@ fn encode_actions_with_ctx_inner(
     } = scratch;
     let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
         && state.telemetry.reshuffles == 0
-        && rs.luck_mode != LuckMode::DiscardAndDraw
+        && !matches!(rs.luck_mode, LuckMode::DiscardAndDraw | LuckMode::Sanctuary)
         && state.draw_pile.len() < 3
         && !state.discard_pile.is_empty()
         && !state.sudden_death;
@@ -1531,6 +1535,8 @@ fn encode_actions_with_ctx_inner(
             a[28] = 1.0;
             let sp = if rs.know_how_mode == KnowHowMode::Sanctuary {
                 Power::KnowHow
+            } else if rs.luck_mode == LuckMode::Sanctuary {
+                Power::Luck
             } else {
                 Power::Deviance
             };
@@ -2413,10 +2419,7 @@ fn encode_actions_with_ctx_inner(
             }
             GameAction::PowerSanctuary { protect_perimeter }
                 if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
-                    if ((pending.power == Power::Deviance
-                        && rs.deviance_mode == DevianceMode::Sanctuary)
-                        || (pending.power == Power::KnowHow
-                            && rs.know_how_mode == KnowHowMode::Sanctuary))
+                    if is_power_sanctuary(pending.power, rs)
                         && !rs.is_power_disabled(pending.power))
                     && matches!(
                         (rs.sanctuary_mode, protect_perimeter),

@@ -1005,6 +1005,9 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Luck => match state.ruleset.luck_mode {
+            LuckMode::Sanctuary => {
+                push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
+            }
             LuckMode::DiscardAndDraw => {
                 if !active.hand.is_empty()
                     || !state.draw_pile.is_empty()

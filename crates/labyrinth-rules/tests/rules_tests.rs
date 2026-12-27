@@ -1272,4 +1272,55 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     );
     apply_action_mut(&mut st_c1, c1_legal[0]).expect("apply side hustle gusto");
     assert_eq!(validate_invariants(&st_c1), Vec::<String>::new());
+
+    // 8. LuckMode::Sanctuary: Power::Luck applies Sanctuary shield & pairs with KnowHow removal + SideHustle!
+    let mut rs_ls = RulesetConfig::canonical();
+    rs_ls.luck_mode = LuckMode::Sanctuary;
+    rs_ls.know_how_mode = KnowHowMode::RemoveOnly;
+    rs_ls.sanctuary_mode = labyrinth_rules::types::SanctuaryMode::PerimeterOnly;
+    rs_ls.side_hustle_mode = SideHustleMode::Always;
+    rs_ls.optional_power = true;
+    let mut st_ls = create_game("wave-a-luck-sanctuary", 2, 18, rs_ls, None).expect("valid");
+    for _ in 0..8 {
+        let a = get_legal_actions(&st_ls, 8)[0];
+        apply_action_mut(&mut st_ls, a).expect("setup");
+    }
+    let lg_cid2 = (1u16..=st_ls.cards.len() as u16)
+        .find(|&cid| {
+            let c = st_ls.card(cid);
+            c.has_power(Power::Luck) && c.has_power(Power::Gusto)
+        })
+        .expect("Luck+Gusto card");
+    st_ls.turn_moved = true;
+    st_ls.turn_played_card = true;
+    st_ls.phase = GamePhase::ChoosePower {
+        played_card_id: lg_cid2,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    apply_action_mut(&mut st_ls, GameAction::ChoosePower { power: Power::Luck }).expect("choose luck sanctuary");
+    let sanc_legal = get_legal_actions(&st_ls, 8);
+    assert_eq!(
+        sanc_legal,
+        vec![GameAction::PowerSanctuary {
+            protect_perimeter: true
+        }],
+        "LuckMode::Sanctuary with PerimeterOnly must emit PowerSanctuary(true)"
+    );
+    apply_action_mut(&mut st_ls, sanc_legal[0]).expect("apply luck sanctuary");
+    assert!(
+        st_ls.players[0].perimeter_shield_until_turn > st_ls.turn,
+        "Luck Sanctuary must activate perimeter shield"
+    );
+    while let GamePhase::TrimHand { .. } = st_ls.phase {
+        let d = get_legal_actions(&st_ls, 8)[0];
+        apply_action_mut(&mut st_ls, d).expect("trim");
+    }
+    let ls_followup = get_legal_actions(&st_ls, 8);
+    assert!(
+        ls_followup.contains(&GameAction::ChoosePower { power: Power::Gusto }),
+        "Luck Sanctuary with SideHustle(Always) must offer the card's other power"
+    );
+    assert_eq!(validate_invariants(&st_ls), Vec::<String>::new());
 }

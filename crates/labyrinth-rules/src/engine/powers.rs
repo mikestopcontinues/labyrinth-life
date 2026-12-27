@@ -594,6 +594,7 @@ fn apply_power_action_inner(
             Ok(())
         }
         Power::Luck => match state.ruleset.luck_mode {
+            LuckMode::Sanctuary => apply_sanctuary_action(state, a_idx, is_greed_bonus, action),
             LuckMode::DiscardAndDraw => {
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
