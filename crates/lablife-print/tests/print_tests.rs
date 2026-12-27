@@ -104,6 +104,10 @@ fn deterministic_120_card_maze_has_unique_chip_loops_shared_joints_and_valid_svg
     assert!(game_svg.contains("role_hex"));
     assert!(game_svg.contains("game_powers"));
     assert!(game_svg.contains("#929594"));
+    assert!(
+        !game_svg.contains(r#"dominant-baseline="middle""#),
+        "pre-shifted print card text must not set dominant-baseline=\"middle\""
+    );
 
     let maze_svg = render_maze_card_svg(&maze_a.cards[0]).unwrap();
     assert!(maze_svg.contains("maze-paths"));
@@ -114,6 +118,10 @@ fn deterministic_120_card_maze_has_unique_chip_loops_shared_joints_and_valid_svg
     let guide = render_style_guide_svg();
     assert!(guide.contains("style_lust"));
     assert!(guide.contains("style_curiosity"));
+    assert!(
+        !guide.contains(r#"dominant-baseline="middle""#),
+        "pre-shifted style-guide text must not set dominant-baseline=\"middle\""
+    );
 }
 
 #[test]
@@ -125,25 +133,42 @@ fn pure_rust_png_encoding_emits_valid_png_bytes() {
 
 #[tokio::test]
 async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
+    use std::sync::{Arc, Mutex};
+
+    let build_dir = std::env::temp_dir().join(format!("lablife-tgc-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    std::fs::write(build_dir.join("game/game-001.svg"), "<svg/>").unwrap();
+    std::fs::write(build_dir.join("maze/maze-001.svg"), "<svg/>").unwrap();
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let seen_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen_requests);
 
     let server = tokio::spawn(async move {
         let mut handled = 0usize;
-        while handled < 8 {
+        while handled < 12 {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
             let mut buf = vec![0u8; 16_384];
             let n = stream.read(&mut buf).await.unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
+            let first_line = req.lines().next().unwrap_or("").to_owned();
+            seen_srv.lock().unwrap().push(first_line.clone());
             let body = if first_line.starts_with("GET /api/deck/d1/cards")
                 || first_line.starts_with("GET /api/folder/f1/files")
+                || first_line.starts_with("GET /api/folder/root-f/folders")
             {
                 r#"{"result":{"items":[]}}"#
+            } else if first_line.starts_with("GET /api/session/") {
+                r#"{"result":{"id":"sess-123","user_id":"u-42"}}"#
+            } else if first_line.starts_with("GET /api/user/u-42") {
+                r#"{"result":{"id":"u-42","root_folder_id":"root-f"}}"#
             } else if first_line.starts_with("POST /api/folder") {
-                r#"{"result":{"id":"f1","name":"labyrinth-life-cards"}}"#
+                r#"{"result":{"id":"f1","name":"labyrinth life & cards"}}"#
             } else if first_line.starts_with("POST /api/file") {
                 r#"{"result":{"id":"file1","name":"card.png"}}"#
             } else if first_line.starts_with("POST /api/card") {
@@ -167,8 +192,8 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
         session_id: "sess-123".to_owned(),
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
-        folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: std::env::temp_dir(),
+        folder_name: "labyrinth life & cards".to_owned(),
+        build_dir: build_dir.clone(),
         card_count: 1,
     };
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
@@ -177,4 +202,85 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
         .unwrap();
     assert_eq!(count, 1);
     server.abort();
+
+    let reqs = seen_requests.lock().unwrap();
+    assert!(
+        reqs.iter()
+            .any(|l| l.starts_with("GET /api/folder/root-f/folders")),
+        "upsert_folder must list existing folders before creating: {reqs:?}"
+    );
+    let post_folder = reqs
+        .iter()
+        .find(|l| l.starts_with("POST /api/folder"))
+        .expect("POST /api/folder");
+    assert!(post_folder.contains("user_id=u-42"));
+    assert!(post_folder.contains("parent_id=root-f"));
+    assert!(
+        post_folder.contains("name=labyrinth+life+%26+cards")
+            || post_folder.contains("name=labyrinth%20life%20%26%20cards"),
+        "query parameters must be URL-encoded: {post_folder}"
+    );
+
+    let _ = std::fs::remove_dir_all(&build_dir);
+}
+
+#[tokio::test]
+async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote_cards() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let remote_hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&remote_hits);
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+
+    // 1. Missing SVG directory must fail preflight with ZERO remote API calls.
+    let missing_dir =
+        std::env::temp_dir().join(format!("lablife-tgc-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing_dir);
+    let cfg_missing = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: "secret-sess-abc".to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: missing_dir,
+        card_count: 1,
+    };
+    let err = ship_deck_with_rasterizer(&cfg_missing, |_| Ok(vec![1, 2, 3]))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("preflight failed"));
+    assert_eq!(remote_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Existing SVGs but broken rasterizer must also fail BEFORE any remote API calls.
+    let ok_dir = std::env::temp_dir().join(format!("lablife-tgc-broken-r-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ok_dir);
+    std::fs::create_dir_all(ok_dir.join("game")).unwrap();
+    std::fs::create_dir_all(ok_dir.join("maze")).unwrap();
+    std::fs::write(ok_dir.join("game/game-001.svg"), "<svg/>").unwrap();
+    std::fs::write(ok_dir.join("maze/maze-001.svg"), "<svg/>").unwrap();
+    let cfg_broken = TgcConfig {
+        build_dir: ok_dir.clone(),
+        ..cfg_missing
+    };
+    let err2 = ship_deck_with_rasterizer(&cfg_broken, |_| {
+        Err(lablife_print::PrintError::Raster("missing rsvg-convert".to_owned()))
+    })
+    .await
+    .unwrap_err();
+    assert!(err2.to_string().contains("missing rsvg-convert"));
+    assert_eq!(remote_hits.load(Ordering::SeqCst), 0);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&ok_dir);
 }

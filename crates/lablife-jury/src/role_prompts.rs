@@ -75,7 +75,10 @@ pub fn build_queued_writer_pod_prompt(
     pod_specs: &[QueuedCardPromptSpec],
     active_deck_flats: &[String],
     pod_label: &str,
+    target_per_card: usize,
 ) -> JuryResult<String> {
+    let per_card = target_per_card.clamp(1, 12);
+    let total_pitches = pod_specs.len().saturating_mul(per_card);
     let mut cards_block = String::new();
     for spec in pod_specs {
         let attr_pair = format_elastic_attribute_pair(spec.powers);
@@ -110,12 +113,14 @@ pub fn build_queued_writer_pod_prompt(
         "You are a sharp comedy, cultural, and worldbuilding writer crafting character roles for \
          **Labyrinth Life** ({pod_label}).\n\n{SINGLE_ROLE_BIBLE}\n\n\
          ## Structural Requirements\n\
+         - Generate exactly **{per_card}** distinct role pitches for EACH card below ({total_pitches} pitches total across {} card(s)).\n\
          - Strictly lowercase, 2 to 7 words (<= 38 chars preferred), habitable sentient characters.\n\
          - Zero board-game card/tile/turn mechanics, zero pun-street/parish clichés, zero fake \
            civilian first-name vignettes, and zero SAT jargon.\n\
          - Avoid duplicating key nouns in active deck: {}.\n\n\
          Return strict JSON: `{{ \"pitches\": [{{ \"cardId\": \"base-XXX\", \"slotTag\": \"COMPACT_BADGE\", \"rawLine\": \"...\" }}] }}`.\n\n\
          {cards_block}",
+        pod_specs.len(),
         avoid_deck.join(", ")
     );
     assert_zero_rule_blurbs(&prompt, "queued-writer-pod-prompt")?;

@@ -196,6 +196,12 @@ pub fn validate_flat_gbdt_block(
             detail: "must have at least 1 bag".to_owned(),
         });
     }
+    if ens.base_values.iter().any(|v| !v.is_finite()) {
+        return Err(AudienceError::InvalidGbdtStructure {
+            label: label.to_owned(),
+            detail: "baseValues contains non-finite value".to_owned(),
+        });
+    }
     if ens.bag_tree_offsets.len() != n_bags + 1 {
         return Err(AudienceError::InvalidGbdtStructure {
             label: label.to_owned(),
@@ -208,6 +214,17 @@ pub fn validate_flat_gbdt_block(
             label: label.to_owned(),
             detail: format!("bagTreeOffsets must span [0, {n_trees}]"),
         });
+    }
+    for (bag, win) in ens.bag_tree_offsets.windows(2).enumerate() {
+        if win[0] > win[1] {
+            return Err(AudienceError::InvalidGbdtStructure {
+                label: label.to_owned(),
+                detail: format!(
+                    "bagTreeOffsets is non-monotonic at bag {bag}: {} > {}",
+                    win[0], win[1]
+                ),
+            });
+        }
     }
     let n_nodes = ens.node_feature.len();
     if n_nodes < 1 || ens.node_right.len() != n_nodes || ens.node_val.len() != n_nodes {
@@ -266,20 +283,99 @@ pub fn parse_and_validate_cqr_model_v3(raw_json: &str) -> AudienceResult<BggCqrM
     Ok(model)
 }
 
+fn validate_ridge_block(
+    ridge: &SerializedRidgeWeights,
+    expected_dim: usize,
+    field: &'static str,
+) -> AudienceResult<()> {
+    if !ridge.intercept.is_finite() {
+        return Err(AudienceError::NonFiniteParameter {
+            name: field,
+            value: ridge.intercept,
+        });
+    }
+    if ridge.beta_std.len() != expected_dim {
+        return Err(AudienceError::DimensionMismatch {
+            field,
+            actual: ridge.beta_std.len(),
+            expected: expected_dim,
+        });
+    }
+    if ridge.means.len() != expected_dim {
+        return Err(AudienceError::DimensionMismatch {
+            field,
+            actual: ridge.means.len(),
+            expected: expected_dim,
+        });
+    }
+    if ridge.sds.len() != expected_dim {
+        return Err(AudienceError::DimensionMismatch {
+            field,
+            actual: ridge.sds.len(),
+            expected: expected_dim,
+        });
+    }
+    for (j, ((&mean, &sd), &beta)) in ridge
+        .means
+        .iter()
+        .zip(ridge.sds.iter())
+        .zip(ridge.beta_std.iter())
+        .enumerate()
+    {
+        if !mean.is_finite() {
+            return Err(AudienceError::NonFiniteParameter {
+                name: field,
+                value: mean,
+            });
+        }
+        if !beta.is_finite() {
+            return Err(AudienceError::NonFiniteParameter {
+                name: field,
+                value: beta,
+            });
+        }
+        if !sd.is_finite() || sd <= 0.0 {
+            return Err(AudienceError::InvalidInput(format!(
+                "CQR v3 ridge `{field}` has invalid sd {sd} at column {j} (must be finite and > 0)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
     if model.version != 3 {
         return Err(AudienceError::InvalidVersion(model.version));
     }
-    for (pad_name, pad_val) in [
+    let rev = &model.within_game_review_model;
+    for (param_name, param_val) in [
+        ("residualGbdtWeight", model.residual_gbdt_weight),
+        ("cqrPad80Pts", model.cqr_pad80_pts),
+        ("cqrPad90Pts", model.cqr_pad90_pts),
         ("cqrPadLo10Pts", model.cqr_pad_lo10_pts),
         ("cqrPadHi90Pts", model.cqr_pad_hi90_pts),
         ("cqrPadLo05Pts", model.cqr_pad_lo05_pts),
         ("cqrPadHi95Pts", model.cqr_pad_hi95_pts),
+        ("totalRatingsDemeaned", rev.total_ratings_demeaned),
+        ("totalSubstantiveComments", rev.total_substantive_comments),
+        ("apDowntimeBeta", rev.ap_downtime_beta),
+        ("chaosRandomBeta", rev.chaos_random_beta),
+        ("ruleClutterBeta", rev.rule_clutter_beta),
+        ("flatToothlessBeta", rev.flat_toothless_beta),
+        ("takeThatMeanBeta", rev.take_that_mean_beta),
+        ("visualPraiseBeta", rev.visual_praise_beta),
+        ("agencyComboBeta", rev.agency_combo_beta),
+        ("goodChaosFunBeta", rev.good_chaos_fun_beta),
+        ("baselineApRate", rev.baseline_ap_rate),
+        ("baselineChaosRate", rev.baseline_chaos_rate),
+        ("baselineClutterRate", rev.baseline_clutter_rate),
+        ("baselineFlatRate", rev.baseline_flat_rate),
+        ("baselineMeanTakeThatRate", rev.baseline_mean_take_that_rate),
     ] {
-        if !pad_val.is_finite() {
+        if !param_val.is_finite() {
             return Err(AudienceError::NonFiniteParameter {
-                name: pad_name,
-                value: pad_val,
+                name: param_name,
+                value: param_val,
             });
         }
     }
@@ -299,16 +395,7 @@ pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
         });
     }
     let ridge = &model.full_mult_ridge;
-    if ridge.beta_std.len() != expected_len
-        || ridge.means.len() != expected_len
-        || ridge.sds.len() != expected_len
-    {
-        return Err(AudienceError::DimensionMismatch {
-            field: "fullMultRidge",
-            actual: ridge.beta_std.len(),
-            expected: expected_len,
-        });
-    }
+    validate_ridge_block(ridge, expected_len, "fullMultRidge")?;
     for (j, &(name, sign)) in DENSE_FEATURE_SPECS.iter().enumerate() {
         if model.feature_names[j] != name {
             return Err(AudienceError::FeatureNameMismatch {
@@ -333,7 +420,27 @@ pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
             });
         }
     }
+
+    if model.voter_arrival_heads.len() != 6 {
+        return Err(AudienceError::DimensionMismatch {
+            field: "voterArrivalHeads",
+            actual: model.voter_arrival_heads.len(),
+            expected: 6,
+        });
+    }
+    for head in &model.voter_arrival_heads {
+        validate_ridge_block(head, DENSE_FEATURE_SPECS.len(), "voterArrivalHeads")?;
+    }
+
     let tree_dim = 1 + DENSE_FEATURE_SPECS.len() + 6;
+    validate_ridge_block(&model.residual_q05_head.irls_ridge, tree_dim, "residualQ05Head.irlsRidge")?;
+    validate_ridge_block(&model.residual_q10_head.irls_ridge, tree_dim, "residualQ10Head.irlsRidge")?;
+    validate_ridge_block(&model.residual_q50_head.irls_ridge, tree_dim, "residualQ50Head.irlsRidge")?;
+    validate_ridge_block(&model.residual_q90_head.irls_ridge, tree_dim, "residualQ90Head.irlsRidge")?;
+    validate_ridge_block(&model.residual_q95_head.irls_ridge, tree_dim, "residualQ95Head.irlsRidge")?;
+    validate_ridge_block(&model.full_stddev_ridge, tree_dim, "fullStddevRidge")?;
+    validate_ridge_block(&model.full_churn_ridge, tree_dim, "fullChurnRidge")?;
+
     let mut main_monotone = Vec::with_capacity(tree_dim);
     main_monotone.push(1i8);
     for &(_, sign) in &DENSE_FEATURE_SPECS {

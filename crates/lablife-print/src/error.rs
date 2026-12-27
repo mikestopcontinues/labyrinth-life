@@ -14,7 +14,7 @@ pub enum PrintError {
     Json(#[from] serde_json::Error),
 
     #[error("HTTP request error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(String),
 
     #[error("TGC API error ({status}): {detail}")]
     TgcApi { status: u16, detail: String },

@@ -780,4 +780,125 @@ use lablife_lab::surrogate::*;
             )
             .is_err()
         );
+
+        // SweepSamplerConfig validation rejects zero batch_games, zero max_cell_n, or non-finite weights
+        for mutate in [
+            Box::new(|c: &mut SweepConfig| c.sampler.batch_games = 0) as Box<dyn Fn(&mut SweepConfig)>,
+            Box::new(|c: &mut SweepConfig| c.sampler.max_cell_n = 0),
+            Box::new(|c: &mut SweepConfig| c.sampler.frontier_alpha = f64::NAN),
+            Box::new(|c: &mut SweepConfig| c.sampler.open_weight = f64::INFINITY),
+            Box::new(|c: &mut SweepConfig| c.sampler.open_weight = -0.1),
+        ] {
+            let mut bad_cfg = space.sweep_cfg.clone();
+            mutate(&mut bad_cfg);
+            assert!(
+                CartesianSpace::from_sweep_config(bad_cfg).is_err(),
+                "invalid sampler config must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_ridge_and_hierarchical_ridge_are_invariant_to_unsorted_sparse_rows() {
+        let fp = build_feature_plan_spec(
+            &FeaturePlanDomains {
+                boards: &["pm9".to_owned()],
+                turns: &["move-first".to_owned()],
+                hmoves: &["stop".to_owned()],
+                decks: &["no-reshuffle-sd".to_owned()],
+                ..Default::default()
+            },
+            TargetRangeConfig { min: 18, max: 18, coarse_step: 1 },
+        );
+        let dim = fp.dim;
+        assert!(dim >= 5);
+        let sorted_rows = vec![
+            SparseRow { idx: vec![0, 1, 3], val: vec![1.0, 0.8, -0.5] },
+            SparseRow { idx: vec![0, 2, 4], val: vec![1.0, -0.6, 0.9] },
+            SparseRow { idx: vec![0, 1, 2, 3], val: vec![1.0, 0.4, 0.7, 0.2] },
+            SparseRow { idx: vec![0, 1, 4], val: vec![1.0, -0.3, 0.5] },
+            SparseRow { idx: vec![0, 2, 3, 4], val: vec![1.0, 0.5, -0.8, 0.3] },
+            SparseRow { idx: vec![0, 3, 4], val: vec![1.0, 0.9, -0.4] },
+            SparseRow { idx: vec![0, 1, 2], val: vec![1.0, -0.7, 0.6] },
+            SparseRow { idx: vec![0, 1, 3, 4], val: vec![1.0, 0.2, 0.4, -0.9] },
+            SparseRow { idx: vec![0, 2, 3], val: vec![1.0, -0.5, 0.7] },
+            SparseRow { idx: vec![0, 1, 2, 4], val: vec![1.0, 0.6, -0.2, 0.8] },
+        ];
+        // Reverse each row's column order so ia > ib for every pair!
+        let unsorted_rows: Vec<SparseRow> = sorted_rows
+            .iter()
+            .map(|r| SparseRow {
+                idx: r.idx.iter().rev().copied().collect(),
+                val: r.val.iter().rev().copied().collect(),
+            })
+            .collect();
+        let ys = [2.1, 1.4, 3.3, 0.9, 1.8, 2.5, 1.2, 0.7, 2.9, 3.1];
+        let ses = [0.25; 10];
+
+        let sorted_refs: Vec<&SparseRow> = sorted_rows.iter().collect();
+        let unsorted_refs: Vec<&SparseRow> = unsorted_rows.iter().collect();
+        let csr_sorted = pack_csr_matrix(&sorted_refs, dim);
+        let csr_unsorted = pack_csr_matrix(&unsorted_refs, dim);
+
+        let fit_s = fit_weighted_ridge_sparse(&csr_sorted, &ys, &ses, 1.0, dim);
+        let fit_u = fit_weighted_ridge_sparse(&csr_unsorted, &ys, &ses, 1.0, dim);
+        for (a, b) in fit_s.beta.iter().zip(fit_u.beta.iter()) {
+            assert!((a - b).abs() < 1e-11, "ridge beta differed on unsorted row: {a} vs {b}");
+        }
+        for (a, b) in fit_s.cov_beta.iter().zip(fit_u.cov_beta.iter()) {
+            assert!((a - b).abs() < 1e-11, "ridge cov differed on unsorted row: {a} vs {b}");
+        }
+
+        // Also test hierarchical ridge for 8 <= n < 12 (n = 10) across paired configs:
+        // verifies both unsorted-row invariance AND non-zero cross-P residual covariance Sigma_tau!
+        // 5 distinct configs each observed at 2P and 4P with strongly correlated positive/negative residuals (n = 10, in 8..12)
+        let cfg_keys = ["c0", "c1", "c2", "c3", "c4"];
+        let cfg_resids = [2.5, -2.4, 2.1, -2.2, 2.0];
+        let mut obs_s = Vec::new();
+        let mut obs_u = Vec::new();
+        let mut design_s_rows = Vec::new();
+        let mut design_u_rows = Vec::new();
+        let mut hy = Vec::new();
+        let mut hse = Vec::new();
+        for (ci, (&ck, &res)) in cfg_keys.iter().zip(cfg_resids.iter()).enumerate() {
+            for &p in &[2usize, 4usize] {
+                let y = 10.0 + res;
+                let se = 0.2;
+                obs_s.push(PooledObs { config_key: ck, base_row: &sorted_rows[ci], players: p, target: 18, y, se });
+                obs_u.push(PooledObs { config_key: ck, base_row: &unsorted_rows[ci], players: p, target: 18, y, se });
+                design_s_rows.push((ck.to_owned(), sorted_rows[ci].clone(), p));
+                design_u_rows.push((ck.to_owned(), unsorted_rows[ci].clone(), p));
+                hy.push(y);
+                hse.push(se);
+            }
+        }
+        let res_s = fit_hierarchical_ridge_and_project(&obs_s, &fp, 2.0, 10.0);
+        let res_u = fit_hierarchical_ridge_and_project(&obs_u, &fp, 2.0, 10.0);
+        let idx_all: Vec<usize> = (0..10).collect();
+        let dm_s = build_pooled_design_matrix(&design_s_rows, &fp);
+        let dm_u = build_pooled_design_matrix(&design_u_rows, &fp);
+        let dres_s = fit_hierarchical_ridge_from_design(&dm_s, &idx_all, &hy, &hse, &fp, 2.0, 10.0);
+        let dres_u = fit_hierarchical_ridge_from_design(&dm_u, &idx_all, &hy, &hse, &fp, 2.0, 10.0);
+
+        // Unsorted rows produce bit-identical projections and Sigma_tau
+        for pi in 0..5 {
+            for (a, b) in res_s.per_p_fits[pi].beta.iter().zip(res_u.per_p_fits[pi].beta.iter()) {
+                assert!((a - b).abs() < 1e-10, "hierarchical beta mismatch p={pi}: {a} vs {b}");
+            }
+            for (a, b) in dres_s.per_p_fits[pi].beta.iter().zip(dres_u.per_p_fits[pi].beta.iter()) {
+                assert!((a - b).abs() < 1e-10, "design beta mismatch p={pi}: {a} vs {b}");
+            }
+        }
+        // For n=10 (8 <= n < 12), cross-player residual covariance Sigma_tau[0][2] (2P vs 4P) MUST be > 0!
+        assert!(
+            res_s.sigma_tau[0][2] > 0.05,
+            "expected positive 2P-4P Sigma_tau at n=10 (non-zero loo_resids), got {}",
+            res_s.sigma_tau[0][2]
+        );
+        assert!(
+            (res_s.sigma_tau[0][2] - dres_s.sigma_tau[0][2]).abs() < 1e-10,
+            "direct vs design Sigma_tau diverged: {} vs {}",
+            res_s.sigma_tau[0][2],
+            dres_s.sigma_tau[0][2]
+        );
     }

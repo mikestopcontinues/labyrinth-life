@@ -678,3 +678,108 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         base_poll[0].best
     );
 }
+
+#[test]
+fn cqr_model_validator_rejects_non_monotonic_bag_offsets_bad_ridges_and_non_finite_scalars() {
+    let model_path = repo_root().join("data/audience/bgg-cqr-runtime-model.json");
+    let raw = std::fs::read_to_string(&model_path).expect("read runtime model");
+    let base: serde_json::Value = serde_json::from_str(&raw).expect("parse raw json");
+
+    // Baseline model passes strict validation.
+    let valid = parse_and_validate_cqr_model_v3(&raw).expect("valid canonical model");
+    assert_eq!(valid.voter_arrival_heads.len(), 6);
+
+    // 1. Non-monotonic bagTreeOffsets
+    let mut bad_bag = base.clone();
+    bad_bag["fullResidualGbdt"]["bagTreeOffsets"][1] = serde_json::json!(999_999);
+    assert!(parse_and_validate_cqr_model_v3(&bad_bag.to_string()).is_err());
+
+    // 2. Non-positive sd in voterArrivalHeads
+    let mut bad_voter_sd = base.clone();
+    bad_voter_sd["voterArrivalHeads"][0]["sds"][0] = serde_json::json!(0.0);
+    assert!(parse_and_validate_cqr_model_v3(&bad_voter_sd.to_string()).is_err());
+
+    // 3. Mismatched length in residualQ50Head.irlsRidge
+    let mut bad_q50 = base.clone();
+    bad_q50["residualQ50Head"]["irlsRidge"]["betaStd"]
+        .as_array_mut()
+        .expect("array")
+        .pop();
+    assert!(parse_and_validate_cqr_model_v3(&bad_q50.to_string()).is_err());
+
+    // 4. Negative sd in fullStddevRidge
+    let mut bad_std = base.clone();
+    bad_std["fullStddevRidge"]["sds"][0] = serde_json::json!(-0.1);
+    assert!(parse_and_validate_cqr_model_v3(&bad_std.to_string()).is_err());
+
+    // 5. Mismatched length in fullChurnRidge
+    let mut bad_churn = base.clone();
+    bad_churn["fullChurnRidge"]["means"]
+        .as_array_mut()
+        .expect("array")
+        .pop();
+    assert!(parse_and_validate_cqr_model_v3(&bad_churn.to_string()).is_err());
+
+    // 6. Direct struct check for NaN scalar in within_game_review_model & residual_gbdt_weight
+    let mut nan_weight = valid.clone();
+    nan_weight.residual_gbdt_weight = f64::NAN;
+    assert!(lablife_audience::cqr::validate_cqr_model_v3(&nan_weight).is_err());
+
+    let mut nan_rev = valid;
+    nan_rev.within_game_review_model.ap_downtime_beta = f64::INFINITY;
+    assert!(lablife_audience::cqr::validate_cqr_model_v3(&nan_rev).is_err());
+}
+
+#[test]
+fn coalition_social_46p_normalizes_over_supported_4p_and_5p_poll_rows() {
+    let deck = AvatarCohortDeck {
+        cohorts: vec![
+            AvatarCohortCard {
+                cohort_id: "C2_spatial_mischief_racers".to_owned(),
+                market_role: "core_target".to_owned(),
+                weight: 0.5,
+            },
+            AvatarCohortCard {
+                cohort_id: "C3_theme_seeking_card_comboists".to_owned(),
+                market_role: "core_target".to_owned(),
+                weight: 0.5,
+            },
+        ],
+    };
+    let rs = RulesetConfig::canonical();
+    let res = evaluate_single_permutation(
+        &AudienceInput {
+            permutation_id: "p-test",
+            label: "test",
+            ruleset: &rs,
+            slices: &[],
+        },
+        &deck,
+    );
+    let c2 = res
+        .cohorts
+        .iter()
+        .find(|c| c.0 == "C2_spatial_mischief_racers")
+        .expect("c2")
+        .1;
+    let c3 = res
+        .cohorts
+        .iter()
+        .find(|c| c.0 == "C3_theme_seeking_card_comboists")
+        .expect("c3")
+        .1;
+    let poll = lablife_audience::predict_bgg_player_count_poll(&rs, &[]);
+    let app4 = (poll.iter().find(|r| r.p == 4).expect("4P").best
+        + poll.iter().find(|r| r.p == 4).expect("4P").rec)
+        / 100.0;
+    let app5 = (poll.iter().find(|r| r.p == 5).expect("5P").best
+        + poll.iter().find(|r| r.p == 5).expect("5P").rec)
+        / 100.0;
+    let expected =
+        js_round4((0.52 * c2 + 0.48 * c3) * (0.7 + 0.3 * f64::midpoint(app4, app5)));
+    assert!(
+        (res.social_46p - expected).abs() < 1e-3,
+        "social_46p={} != expected 4P-5P normalized {expected}",
+        res.social_46p
+    );
+}

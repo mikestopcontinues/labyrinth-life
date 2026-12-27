@@ -147,8 +147,8 @@ pub fn synthesize_unmaterialized_config(
 ) -> Option<(Value, Value)> {
     let axes = parse_config_key_axes_strict(key).ok()?;
     let fp: &FeaturePlanSpec = engine.feature_plan();
-    let t_min = fp.target_min.clamp(6, 20);
-    let t_max = fp.target_max.clamp(t_min + 4, 48);
+    let t_min = fp.target_min;
+    let t_max = fp.target_max.max(t_min);
 
     // Evaluate real Ridge target curves across [t_min..=t_max] for active box counts (2P..=5P).
     let mut opt_targets: [i16; 5] = [24, 20, 18, 16, 16];
@@ -195,16 +195,15 @@ pub fn synthesize_unmaterialized_config(
     for (pi, pts) in per_player_curves.iter().enumerate() {
         let best_t = opt_targets[pi];
         for c in pts {
-            let se = c.turns_se.clamp(1.2, 6.0);
             target_curves.push(json!({
                 "players": c.players,
                 "target": c.target,
                 "n": 0,
                 "isOpt": c.target == best_t,
                 "pm": round2(c.ai.pm),
-                "se": round2(se),
-                "ci90Lo": round2((c.ai.pm - 1.645 * se).max(0.0)),
-                "ci90Hi": round2((c.ai.pm + 1.645 * se).min(100.0)),
+                "se": round2(c.pm_se),
+                "ci90Lo": round2(c.pm_ci90[0]),
+                "ci90Hi": round2(c.pm_ci90[1]),
                 "turns": round2(c.metrics[MetricId::Turns.index()]),
                 "p95": round2(c.metrics[MetricId::P95.index()]),
                 "sdPct": round2(c.metrics[MetricId::SdPlusDraw.index()] * 100.0),
@@ -213,7 +212,7 @@ pub fn synthesize_unmaterialized_config(
                 "arc": round2(c.ai.ar),
                 "fairness": round2(c.ai.fr),
                 "lossPct": round2(c.metrics[MetricId::UnclampLoss.index()] * 100.0),
-                "pOk": if c.ai.ok { 0.85 } else { 0.25 },
+                "pOk": round3(c.p_ok),
                 "bggDelta": 0.0,
                 "jointP": round2(0.55 * c.ai.pm + 0.45 * bgg_norm),
             }));
@@ -225,7 +224,6 @@ pub fn synthesize_unmaterialized_config(
         .iter()
         .enumerate()
         .map(|(pi, c)| {
-            let se = c.turns_se.clamp(1.2, 6.0);
             json!({
                 "p": c.players,
                 "t": opt_targets[pi],
@@ -242,9 +240,9 @@ pub fn synthesize_unmaterialized_config(
                 "vl": round3(c.metrics[MetricId::VoidLive.index()]),
                 "de": round3(c.metrics[MetricId::Ded.index()]),
                 "ok": c.ai.ok,
-                "se": round2(se),
-                "ci90": [round2((c.ai.pm - 1.645 * se).max(0.0)), round2((c.ai.pm + 1.645 * se).min(100.0))],
-                "pOk": if c.ai.ok { 0.85 } else { 0.25 },
+                "se": round2(c.pm_se),
+                "ci90": [round2(c.pm_ci90[0]), round2(c.pm_ci90[1])],
+                "pOk": round3(c.p_ok),
             })
         })
         .collect();
@@ -269,7 +267,7 @@ pub fn synthesize_unmaterialized_config(
     aud_map.insert("churnPct".to_owned(), json!(12.0));
     aud_map.insert("strategy24p".to_owned(), json!(round3(cqr_bgg)));
     aud_map.insert("social46p".to_owned(), json!(round3(cqr_bgg)));
-    aud_map.insert("lossAversion".to_owned(), json!(0.12));
+    aud_map.insert("lossAversion".to_owned(), json!(round3(eval.loss_aversion)));
     aud_map.insert("teachMin".to_owned(), json!(5.5));
     aud_map.insert("weight".to_owned(), json!(1.9));
     aud_map.insert("playTimeMin".to_owned(), json!(28.0));
@@ -296,6 +294,18 @@ pub fn synthesize_unmaterialized_config(
     let mean_m = |f: fn(&OnDemandCellPrediction) -> f64| -> f64 {
         eval.cells.iter().map(f).sum::<f64>() / (eval.cells.len().max(1) as f64)
     };
+    let max_p95 = eval
+        .cells
+        .iter()
+        .map(|c| c.metrics[MetricId::P95.index()])
+        .fold(0.0f64, f64::max);
+    let ai_eb5_sd = (eval.cells.iter().map(|c| c.pm_se * c.pm_se).sum::<f64>()).sqrt()
+        / (eval.cells.len().max(1) as f64);
+    let bgg_sd = eval
+        .cqr90
+        .map_or(0.18, |c| (0.5 * (c[1] - c[0])) / 1.644_853_6);
+    let joint5_sd = (0.55 * ai_eb5_sd).hypot(0.45 * bgg_sd * 20.0).max(0.2);
+    let p_gate_pass: f64 = eval.cells.iter().map(|c| c.p_ok).product();
     let coherent = !(axes.void_rule == "optional-swap" && is_zero_void_hazard(&axes.hazards));
     let synth_id = format!("synth-{:016x}", fnv1a64(key.as_bytes()));
     let record = json!({
@@ -317,7 +327,7 @@ pub fn synthesize_unmaterialized_config(
             "arc": round2(mean_m(|c| c.ai.ar)),
             "fairness": round2(mean_m(|c| c.ai.fr)),
             "turns": round2(mean_m(|c| c.metrics[MetricId::Turns.index()])),
-            "p95": round2(mean_m(|c| c.metrics[MetricId::P95.index()])),
+            "p95": round2(max_p95),
             "sdPct": round2(mean_m(|c| c.metrics[MetricId::SdPlusDraw.index()] * 100.0)),
             "lossPct": round2(mean_m(|c| c.metrics[MetricId::UnclampLoss.index()] * 100.0)),
             "ded": round3(mean_m(|c| c.metrics[MetricId::Ded.index()])),
@@ -332,14 +342,20 @@ pub fn synthesize_unmaterialized_config(
         "bayes": {
             "source": "surrogate",
             "joint5Mean": round2(j5),
-            "joint5Sd": 2.4,
-            "joint5Ci90": [round2((j5 - 3.9).max(0.0)), round2((j5 + 3.9).min(100.0))],
-            "joint5Ci95": [round2((j5 - 4.7).max(0.0)), round2((j5 + 4.7).min(100.0))],
+            "joint5Sd": round2(joint5_sd),
+            "joint5Ci90": [
+                round2((j5 - 1.645 * joint5_sd).max(0.0)),
+                round2((j5 + 1.645 * joint5_sd).min(100.0)),
+            ],
+            "joint5Ci95": [
+                round2((j5 - 1.96 * joint5_sd).max(0.0)),
+                round2((j5 + 1.96 * joint5_sd).min(100.0)),
+            ],
             "bggCi90": eval.cqr90.map_or_else(
                 || json!([round3(cqr_bgg - 0.3), round3(cqr_bgg + 0.3)]),
                 |c| json!([round3(c[0]), round3(c[1])]),
             ),
-            "pGatePass": if eval.ok_all { 0.8 } else { 0.2 },
+            "pGatePass": round3(p_gate_pass),
             "pPareto": 0.0,
             "pTopK": 0.0,
             "acquisitionScore": 0.0,

@@ -268,6 +268,77 @@ fn sample_svg_arc(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum SvgOp {
+    Move,
+    Line,
+    HLine,
+    VLine,
+    Cubic,
+    SmoothCubic,
+    Quad,
+    SmoothQuad,
+    Arc,
+    Close,
+}
+
+fn parse_svg_op(cmd: char) -> Option<(SvgOp, bool)> {
+    let op = match cmd {
+        'M' | 'm' => SvgOp::Move,
+        'L' | 'l' => SvgOp::Line,
+        'H' | 'h' => SvgOp::HLine,
+        'V' | 'v' => SvgOp::VLine,
+        'C' | 'c' => SvgOp::Cubic,
+        'S' | 's' => SvgOp::SmoothCubic,
+        'Q' | 'q' => SvgOp::Quad,
+        'T' | 't' => SvgOp::SmoothQuad,
+        'A' | 'a' => SvgOp::Arc,
+        'Z' | 'z' => SvgOp::Close,
+        _ => return None,
+    };
+    Some((op, cmd.is_ascii_lowercase()))
+}
+
+fn sample_cubic_bezier(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    p2: [f64; 2],
+    p3: [f64; 2],
+    out: &mut Vec<[f64; 2]>,
+) {
+    for s in 1..=8 {
+        let t = f64::from(s) / 8.0;
+        let mt = 1.0 - t;
+        let px = mt.powi(3) * p0[0]
+            + 3.0 * mt * mt * t * p1[0]
+            + 3.0 * mt * t * t * p2[0]
+            + t.powi(3) * p3[0];
+        let py = mt.powi(3) * p0[1]
+            + 3.0 * mt * mt * t * p1[1]
+            + 3.0 * mt * t * t * p2[1]
+            + t.powi(3) * p3[1];
+        out.push([px, py]);
+    }
+}
+
+fn sample_quad_bezier(
+    cx: f64,
+    cy: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    out: &mut Vec<[f64; 2]>,
+) {
+    for s in 1..=8 {
+        let t = f64::from(s) / 8.0;
+        let mt = 1.0 - t;
+        let px = mt * mt * cx + 2.0 * mt * t * x1 + t * t * x2;
+        let py = mt * mt * cy + 2.0 * mt * t * y1 + t * t * y2;
+        out.push([px, py]);
+    }
+}
+
 pub(crate) fn flatten_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
     let Some(segs) = parse_svg_path_segments(d) else {
         return Vec::new();
@@ -276,13 +347,17 @@ pub(crate) fn flatten_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
     let mut cur = Vec::new();
     let (mut cx, mut cy) = (0.0, 0.0);
     let (mut sx, mut sy) = (0.0, 0.0);
+    let mut last_cubic_ctrl: Option<[f64; 2]> = None;
+    let mut last_quad_ctrl: Option<[f64; 2]> = None;
 
     for seg in segs {
-        let rel = seg.cmd.is_ascii_lowercase();
+        let Some((op, rel)) = parse_svg_op(seg.cmd) else {
+            continue;
+        };
         let ox = if rel { cx } else { 0.0 };
         let oy = if rel { cy } else { 0.0 };
-        match seg.cmd {
-            'M' | 'm' => {
+        match op {
+            SvgOp::Move => {
                 if cur.len() >= 3 {
                     paths.push(std::mem::take(&mut cur));
                 } else {
@@ -293,54 +368,73 @@ pub(crate) fn flatten_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
                 sx = cx;
                 sy = cy;
                 cur.push([cx, cy]);
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            'L' | 'l' => {
+            SvgOp::Line => {
                 cx = ox + seg.args[0];
                 cy = oy + seg.args[1];
                 cur.push([cx, cy]);
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            'H' | 'h' => {
+            SvgOp::HLine => {
                 cx = ox + seg.args[0];
                 cur.push([cx, cy]);
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            'V' | 'v' => {
+            SvgOp::VLine => {
                 cy = oy + seg.args[0];
                 cur.push([cx, cy]);
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            'C' | 'c' => {
+            SvgOp::Cubic => {
                 let (x1, y1) = (ox + seg.args[0], oy + seg.args[1]);
                 let (x2, y2) = (ox + seg.args[2], oy + seg.args[3]);
                 let (x3, y3) = (ox + seg.args[4], oy + seg.args[5]);
-                for s in 1..=8 {
-                    let t = f64::from(s) / 8.0;
-                    let mt = 1.0 - t;
-                    let px = mt.powi(3) * cx
-                        + 3.0 * mt * mt * t * x1
-                        + 3.0 * mt * t * t * x2
-                        + t.powi(3) * x3;
-                    let py = mt.powi(3) * cy
-                        + 3.0 * mt * mt * t * y1
-                        + 3.0 * mt * t * t * y2
-                        + t.powi(3) * y3;
-                    cur.push([px, py]);
-                }
+                sample_cubic_bezier([cx, cy], [x1, y1], [x2, y2], [x3, y3], &mut cur);
                 cx = x3;
                 cy = y3;
+                last_cubic_ctrl = Some([x2, y2]);
+                last_quad_ctrl = None;
             }
-            'Q' | 'q' => {
+            SvgOp::SmoothCubic => {
+                let (x1, y1) = match last_cubic_ctrl {
+                    Some([px, py]) => (2.0 * cx - px, 2.0 * cy - py),
+                    None => (cx, cy),
+                };
+                let (x2, y2) = (ox + seg.args[0], oy + seg.args[1]);
+                let (x3, y3) = (ox + seg.args[2], oy + seg.args[3]);
+                sample_cubic_bezier([cx, cy], [x1, y1], [x2, y2], [x3, y3], &mut cur);
+                cx = x3;
+                cy = y3;
+                last_cubic_ctrl = Some([x2, y2]);
+                last_quad_ctrl = None;
+            }
+            SvgOp::Quad => {
                 let (x1, y1) = (ox + seg.args[0], oy + seg.args[1]);
                 let (x2, y2) = (ox + seg.args[2], oy + seg.args[3]);
-                for s in 1..=8 {
-                    let t = f64::from(s) / 8.0;
-                    let mt = 1.0 - t;
-                    let px = mt * mt * cx + 2.0 * mt * t * x1 + t * t * x2;
-                    let py = mt * mt * cy + 2.0 * mt * t * y1 + t * t * y2;
-                    cur.push([px, py]);
-                }
+                sample_quad_bezier(cx, cy, x1, y1, x2, y2, &mut cur);
                 cx = x2;
                 cy = y2;
+                last_quad_ctrl = Some([x1, y1]);
+                last_cubic_ctrl = None;
             }
-            'A' | 'a' => {
+            SvgOp::SmoothQuad => {
+                let (x1, y1) = match last_quad_ctrl {
+                    Some([px, py]) => (2.0 * cx - px, 2.0 * cy - py),
+                    None => (cx, cy),
+                };
+                let (x2, y2) = (ox + seg.args[0], oy + seg.args[1]);
+                sample_quad_bezier(cx, cy, x1, y1, x2, y2, &mut cur);
+                cx = x2;
+                cy = y2;
+                last_quad_ctrl = Some([x1, y1]);
+                last_cubic_ctrl = None;
+            }
+            SvgOp::Arc => {
                 let nx = ox + seg.args[5];
                 let ny = oy + seg.args[6];
                 sample_svg_arc(
@@ -357,8 +451,10 @@ pub(crate) fn flatten_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
                 );
                 cx = nx;
                 cy = ny;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            'Z' | 'z' => {
+            SvgOp::Close => {
                 cx = sx;
                 cy = sy;
                 if cur.len() >= 3 {
@@ -366,12 +462,65 @@ pub(crate) fn flatten_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
                 } else {
                     cur.clear();
                 }
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
             }
-            _ => {}
         }
     }
     if cur.len() >= 3 {
         paths.push(cur);
     }
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_paths_close(a: &[Vec<[f64; 2]>], b: &[Vec<[f64; 2]>]) {
+        assert_eq!(a.len(), b.len());
+        assert_ne!(a.len(), 0);
+        for (pa, pb) in a.iter().zip(b.iter()) {
+            assert_eq!(pa.len(), pb.len());
+            for (pt_a, pt_b) in pa.iter().zip(pb.iter()) {
+                assert!(
+                    (pt_a[0] - pt_b[0]).abs() < 1e-9 && (pt_a[1] - pt_b[1]).abs() < 1e-9,
+                    "point mismatch: {pt_a:?} vs {pt_b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_cubic_and_quadratic_beziers_match_explicit_curves() {
+        // Absolute S following C reflects (0.2, 0.8) across (0.5, 0.5) -> (0.8, 0.2)
+        let smooth_c = flatten_svg_subpaths("M 0 0 C 0.1 0.6 0.2 0.8 0.5 0.5 S 0.9 0.4 1.0 0.0 Z");
+        let explicit_c =
+            flatten_svg_subpaths("M 0 0 C 0.1 0.6 0.2 0.8 0.5 0.5 C 0.8 0.2 0.9 0.4 1.0 0.0 Z");
+        assert_paths_close(&smooth_c, &explicit_c);
+
+        // Relative s following c
+        let smooth_rel_c =
+            flatten_svg_subpaths("M 0 0 c 0.1 0.6 0.2 0.8 0.5 0.5 s 0.4 -0.1 0.5 -0.5 Z");
+        assert_paths_close(&smooth_rel_c, &explicit_c);
+
+        // Absolute T following Q reflects (0.25, 0.75) across (0.5, 0.5) -> (0.75, 0.25)
+        let smooth_q = flatten_svg_subpaths("M 0 0 Q 0.25 0.75 0.5 0.5 T 1.0 0.0 Z");
+        let explicit_q =
+            flatten_svg_subpaths("M 0 0 Q 0.25 0.75 0.5 0.5 Q 0.75 0.25 1.0 0.0 Z");
+        assert_paths_close(&smooth_q, &explicit_q);
+
+        // Relative t following q
+        let smooth_rel_q = flatten_svg_subpaths("M 0 0 q 0.25 0.75 0.5 0.5 t 0.5 -0.5 Z");
+        assert_paths_close(&smooth_rel_q, &explicit_q);
+
+        // S/T without preceding cubic/quad defaults reflected control point to current point
+        let standalone_s = flatten_svg_subpaths("M 0 0 S 0.5 1.0 1.0 0.0 Z");
+        let explicit_s0 = flatten_svg_subpaths("M 0 0 C 0 0 0.5 1.0 1.0 0.0 Z");
+        assert_paths_close(&standalone_s, &explicit_s0);
+
+        let standalone_t = flatten_svg_subpaths("M 0 0 T 1.0 0.5 L 0 1 Z");
+        let explicit_t0 = flatten_svg_subpaths("M 0 0 Q 0 0 1.0 0.5 L 0 1 Z");
+        assert_paths_close(&standalone_t, &explicit_t0);
+    }
 }

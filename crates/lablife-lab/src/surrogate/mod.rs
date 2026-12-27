@@ -13,6 +13,7 @@ mod scoring;
 mod space_core;
 mod space_index;
 mod space_sampling;
+mod space_validate;
 mod target_opt;
 mod types;
 

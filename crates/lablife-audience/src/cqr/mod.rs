@@ -12,7 +12,7 @@ pub use model::{
     BggCqrModelV3, FlatGbdtEnsemble, SerializedResidualQuantileHead, SerializedRidgeWeights,
     WithinGameReviewModel, exceedance_from_calibrated_quantiles, load_cqr_model_v3,
     parse_and_validate_cqr_model_v3, predict_flat_gbdt_mean, predict_residual_quantile_head,
-    predict_ridge_checked, predict_voter_arrival_shares6,
+    predict_ridge_checked, predict_voter_arrival_shares6, validate_cqr_model_v3,
 };
 pub use specs::{
     DENSE_FEATURE_SPECS, ExecutionDiagnostics, MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR,

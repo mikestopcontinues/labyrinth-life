@@ -3,6 +3,7 @@
 
 use crate::config::{LabdConfig, read_json_with_stat, safe_resolve, write_json_atomic};
 use crate::error::{LabdError, LabdResult};
+use crate::icon_api::load_overview_icon_summary;
 use jiff::Timestamp;
 use lablife_audience::BggCqrModelV3;
 use lablife_jury::{
@@ -10,9 +11,11 @@ use lablife_jury::{
     remove_human_role_rating, upsert_human_role_rating,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
 
-fn load_audience_file(cfg: &LabdConfig, filename: &str) -> Option<(Value, &'static str, String)> {
+pub(crate) fn load_audience_file(
+    cfg: &LabdConfig,
+    filename: &str,
+) -> Option<(Value, &'static str, String)> {
     // 1. Live drop dir (`data_dir/audience/<file>` then `data_dir/<file>`)
     for rel in [format!("audience/{filename}"), filename.to_owned()] {
         if let Some(p) = safe_resolve(&cfg.data_dir, &rel)
@@ -21,22 +24,22 @@ fn load_audience_file(cfg: &LabdConfig, filename: &str) -> Option<(Value, &'stat
             return Some((v, "drop", iso));
         }
     }
-    // 2. Repo-tracked `data/audience/<file>`
-    if let Some(p) = safe_resolve(&cfg.repo_audience_dir(), filename)
-        && let Some((v, _, iso)) = read_json_with_stat(&p)
-    {
-        return Some((v, "drop", iso));
-    }
-    // 3. Dedicated `LLLAB_AUDIENCE_DATA_DIR`
+    // 2. Dedicated `LLLAB_AUDIENCE_DATA_DIR`
     if let Some(p) = safe_resolve(&cfg.audience_dir, filename)
         && let Some((v, _, iso)) = read_json_with_stat(&p)
     {
         return Some((v, "sims-worktree", iso));
     }
+    // 3. Repo-tracked `data/audience/<file>`
+    if let Some(p) = safe_resolve(&cfg.repo_audience_dir(), filename)
+        && let Some((v, _, iso)) = read_json_with_stat(&p)
+    {
+        return Some((v, "drop", iso));
+    }
     None
 }
 
-fn pick_fields(obj: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {
+pub(crate) fn pick_fields(obj: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {
     let mut out = Map::new();
     for &f in fields {
         if let Some(v) = obj.get(f) {
@@ -323,7 +326,7 @@ pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<
 }
 
 fn load_ratings_store(cfg: &LabdConfig) -> HumanRoleRatingsStore {
-    let path = cfg.data_dir.join("audience/human-role-ratings.json");
+    let path = cfg.ratings_store_path();
     std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<HumanRoleRatingsStore>(&s).ok())
@@ -386,10 +389,10 @@ pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Val
     )
     .map_err(|e| LabdError::BadRequest(e.to_string()))?;
 
-    let aud_dir = cfg.data_dir.join("audience");
-    let target = aud_dir.join("human-role-ratings.json");
+    let target = cfg.ratings_store_path();
+    let backup = cfg.ratings_backup_path();
     if target.exists() {
-        let _ = std::fs::copy(&target, aud_dir.join("human-role-ratings.bak.json"));
+        let _ = std::fs::copy(&target, &backup);
     }
     write_json_atomic(&target, &next)?;
 
@@ -416,138 +419,45 @@ pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<V
 
     let current = load_ratings_store(cfg);
     let next = remove_human_role_rating(&current, rater_name, role_key, &now_iso);
-    let aud_dir = cfg.data_dir.join("audience");
-    let target = aud_dir.join("human-role-ratings.json");
+    let target = cfg.ratings_store_path();
+    let backup = cfg.ratings_backup_path();
     if target.exists() {
-        let _ = std::fs::copy(&target, aud_dir.join("human-role-ratings.bak.json"));
+        let _ = std::fs::copy(&target, &backup);
     }
     write_json_atomic(&target, &next)?;
     Ok(json!({ "store": next }))
 }
 
-fn project_icon_candidate(raw: &Value) -> Option<Value> {
-    let obj = raw.as_object()?;
-    let out = pick_fields(
-        obj,
-        &[
-            "id",
-            "power",
-            "title",
-            "svgPathD",
-            "totalScore100",
-            "rankWithinPower",
-            "balancedSvgPathD",
-        ],
-    );
-    out.get("id")?;
-    Some(Value::Object(out))
-}
-
-type IconIndex = (Value, String, HashMap<String, Vec<Value>>, Vec<Value>);
-
-fn build_icon_index(cfg: &LabdConfig) -> Option<IconIndex> {
-    let (perm, _, mtime) = load_audience_file(cfg, "icon-permutation-study.json")?;
-    let mut by_power: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut by_id: HashMap<String, Value> = HashMap::new();
-
-    if let Some(cands) = perm.get("candidates").and_then(Value::as_array) {
-        for raw in cands {
-            if let Some(proj) = project_icon_candidate(raw) {
-                if let Some(id) = proj.get("id").and_then(Value::as_str) {
-                    by_id.insert(id.to_owned(), proj.clone());
-                }
-                if let Some(p) = proj.get("power").and_then(Value::as_str) {
-                    by_power.entry(p.to_owned()).or_default().push(proj);
-                }
-            }
-        }
-    }
-
-    let mut ref_ids = HashSet::new();
-    if let Some(sel) = perm.get("mikeWorkingSelection").and_then(Value::as_object) {
-        for v in sel.values().filter_map(Value::as_str) {
-            ref_ids.insert(v.to_owned());
-        }
-    }
-    if let Some(sets) = perm.get("rankedSets").and_then(Value::as_array) {
-        for s in sets {
-            if let Some(ibp) = s.get("iconsByPower").and_then(Value::as_object) {
-                for v in ibp.values().filter_map(Value::as_str) {
-                    ref_ids.insert(v.to_owned());
-                }
-            }
-        }
-    }
-    let set_referenced: Vec<Value> = ref_ids
-        .into_iter()
-        .filter_map(|id| by_id.get(&id).cloned())
-        .collect();
-    Some((perm, mtime, by_power, set_referenced))
-}
-
-/// `GET /api/icons/studio`
-#[must_use]
-pub fn load_icon_studio_data(cfg: &LabdConfig, initial_power: Option<&str>) -> Value {
-    let icon_audit = load_audience_file(cfg, "icon-system-audit.json").map(|(v, _, _)| v);
-    let legibility = load_audience_file(cfg, "visual-legibility-audit.json").map(|(v, _, _)| v);
-    let icon_studies = json!({
-        "iconAudit": icon_audit,
-        "legibilityAudit": legibility,
-    });
-
-    let Some((perm, mtime, by_power, set_ref)) = build_icon_index(cfg) else {
-        return json!({
-            "permutations": null,
-            "permutationsMtime": null,
-            "iconStudies": icon_studies,
-        });
-    };
-
-    let active_power = initial_power
-        .filter(|p| by_power.contains_key(*p))
-        .or_else(|| by_power.contains_key("lust").then_some("lust"))
-        .or_else(|| by_power.keys().next().map(String::as_str))
-        .unwrap_or("lust")
-        .to_owned();
-
-    let mut seen = HashSet::new();
-    let mut candidates = Vec::new();
-    for c in set_ref
-        .into_iter()
-        .chain(by_power.get(&active_power).cloned().unwrap_or_default())
+fn extract_role_tier_counts(audit: &Value) -> Option<Value> {
+    if let Some(tc) = audit.get("tierCounts").and_then(Value::as_object)
+        && !tc.is_empty()
     {
-        if let Some(id) = c.get("id").and_then(Value::as_str)
-            && seen.insert(id.to_owned())
-        {
-            candidates.push(c);
+        return Some(Value::Object(tc.clone()));
+    }
+    let summary = audit.get("summary")?.as_object()?;
+    let mut out = Map::new();
+    for (src_key, dst_key) in [
+        ("topClassicsCount", "top_classic"),
+        ("solidKeepersCount", "solid_keeper"),
+        ("borderlinePolishCount", "borderline"),
+        ("consensusIterateCount", "iterate"),
+    ] {
+        if let Some(n) = summary.get(src_key).and_then(Value::as_u64) {
+            out.insert(dst_key.to_owned(), Value::from(n));
         }
     }
-
-    json!({
-        "permutations": {
-            "generatedAt": perm.get("generatedAt").cloned(),
-            "totalCandidates": perm.get("totalCandidates").cloned(),
-            "candidatesPerPower": perm.get("candidatesPerPower").cloned(),
-            "mikeWorkingSelection": perm.get("mikeWorkingSelection").cloned(),
-            "rankedSets": perm.get("rankedSets").cloned(),
-            "loadedPowers": [active_power],
-            "candidates": candidates,
-        },
-        "permutationsMtime": mtime,
-        "iconStudies": icon_studies,
-    })
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// `GET /api/icons/candidates/:power`
-#[must_use]
-pub fn load_icon_candidates_for_power(cfg: &LabdConfig, power: &str) -> Value {
-    let candidates = build_icon_index(cfg)
-        .and_then(|(_, _, mut by_power, _)| by_power.remove(power))
-        .unwrap_or_default();
-    json!({
-        "power": power,
-        "candidates": candidates,
-    })
+fn extract_working_baseline_objective(wb: &Value) -> Option<f64> {
+    wb.get("workingBaselineObjective")
+        .and_then(|o| o.get("totalObjective100"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            wb.get("summary")
+                .and_then(|s| s.get("totalDeckObjective100"))
+                .and_then(Value::as_f64)
+        })
 }
 
 /// Overview audience summary matching `loadOverviewAudienceSummary`.
@@ -556,7 +466,6 @@ pub fn load_overview_audience_summary(cfg: &LabdConfig) -> Value {
     let audit = load_audience_file(cfg, "all-120-roles-deck-audit.json").map(|(v, _, _)| v);
     let wb = load_audience_file(cfg, "working-baseline-v1-audit.json").map(|(v, _, _)| v);
     let backup = load_audience_file(cfg, "user-role-selections-live.json").map(|(v, _, _)| v);
-    let icon_idx = build_icon_index(cfg);
 
     let ranked = audit
         .as_ref()
@@ -591,28 +500,20 @@ pub fn load_overview_audience_summary(cfg: &LabdConfig) -> Value {
         .and_then(Value::as_object)
         .map_or(0, Map::len);
 
+    let tier_counts = audit.as_ref().and_then(extract_role_tier_counts);
+    let working_baseline_obj = wb.as_ref().and_then(extract_working_baseline_objective);
+
     json!({
         "roles": {
             "totalCards": ranked.map_or(120, Vec::len),
             "meanScore": mean_score,
-            "tierCounts": audit.as_ref().and_then(|a| a.get("tierCounts")).cloned(),
-            "workingBaselineObjective": wb
-                .as_ref()
-                .and_then(|w| w.get("summary"))
-                .and_then(|s| s.get("totalDeckObjective100"))
-                .cloned(),
+            "tierCounts": tier_counts,
+            "workingBaselineObjective": working_baseline_obj,
             "backupEditedCount": edited_cnt,
             "backupCustomCount": custom_cnt,
             "backupQueuedCount": queued_cnt,
             "backupSavedAt": backup.as_ref().and_then(|b| b.get("savedAt")).cloned(),
         },
-        "icons": icon_idx.map(|(perm, _, _, set_ref)| {
-            json!({
-                "totalCandidates": perm.get("totalCandidates").cloned(),
-                "mikeWorkingSelection": perm.get("mikeWorkingSelection").cloned(),
-                "rankedSets": perm.get("rankedSets").cloned(),
-                "setReferenced": set_ref,
-            })
-        }),
+        "icons": load_overview_icon_summary(cfg),
     })
 }

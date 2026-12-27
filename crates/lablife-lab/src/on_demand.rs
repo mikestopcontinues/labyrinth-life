@@ -5,8 +5,9 @@
 
 use crate::store::{LoadedSurrogateModel, SweepSqliteReader};
 use crate::surrogate::{
-    AiCellScore, FeaturePlanSpec, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId,
-    NUM_METRICS, PRIMARY_PLAYERS, RidgeFit, eval_feature_sparse_for_cell, predict_ridge_sparse,
+    AiCellScore, FeaturePlanSpec, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS,
+    METRIC_NAMES, MetricId, NUM_METRICS, NormalSampler, PRIMARY_PLAYERS, RidgeFit,
+    eval_feature_sparse_avg, eval_feature_sparse_for_cell, predict_ridge_sparse, quantile,
     score_cell_ai,
 };
 use anyhow::{Context, Result};
@@ -18,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+const ON_DEMAND_PM_MC_DRAWS: usize = 64;
+const FALLBACK_LOSS_AVERSION: f64 = 0.12;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnDemandCellPrediction {
@@ -25,6 +29,9 @@ pub struct OnDemandCellPrediction {
     pub target: i16,
     pub metrics: [f64; NUM_METRICS],
     pub turns_se: f64,
+    pub pm_se: f64,
+    pub pm_ci90: [f64; 2],
+    pub p_ok: f64,
     pub ai: AiCellScore,
 }
 
@@ -35,6 +42,7 @@ pub struct OnDemandEvaluation {
     pub ai_eb5: f64,
     pub ai_eb246: f64,
     pub ok_all: bool,
+    pub loss_aversion: f64,
     pub cqr_bgg: Option<f64>,
     pub cqr80: Option<[f64; 2]>,
     pub cqr90: Option<[f64; 2]>,
@@ -103,7 +111,8 @@ impl OnDemandSurrogateEngine {
         self.audience_models.contains_key(metric)
     }
 
-    /// Evaluates a single `(players, target)` cell using the loaded Ridge surrogate models.
+    /// Evaluates a single `(players, target)` cell using the loaded Ridge surrogate models,
+    /// propagating predictive variance across all 22 metrics into `pm_se`, `pm_ci90`, and `p_ok`.
     #[must_use]
     pub fn evaluate_cell(
         &self,
@@ -114,26 +123,70 @@ impl OnDemandSurrogateEngine {
         let pi = players.saturating_sub(2).min(4);
         let sp = eval_feature_sparse_for_cell(&self.feature_plan, axes, players, target);
         let mut raw_m = [0.0f64; NUM_METRICS];
+        let mut raw_sd = [0.0f64; NUM_METRICS];
         let mut turns_se = 0.0;
         for mi in 0..NUM_METRICS {
             let name = METRIC_NAMES[mi];
             let (lo, hi) = METRIC_BOUNDS[mi];
             if let Some(fit) = self.models_by_p[pi].get(name) {
                 let (mean, var) = predict_ridge_sparse(fit, &sp);
+                let sd = var.max(0.0).sqrt();
                 raw_m[mi] = mean.clamp(lo, hi);
+                raw_sd[mi] = sd;
                 if mi == MetricId::Turns.index() {
-                    turns_se = var.max(0.0).sqrt();
+                    turns_se = sd;
                 }
             } else {
                 raw_m[mi] = METRIC_DEFAULTS[mi];
+                raw_sd[mi] = METRIC_BASE_PRIOR_SD[mi];
             }
         }
         let ai = score_cell_ai(&raw_m, players);
+
+        let seed = (players as u32)
+            .wrapping_mul(0x9e37_79b1)
+            .wrapping_add((i32::from(target) as u32).wrapping_mul(0x85eb_ca77))
+            ^ 0x243f_6a88;
+        let mut sampler = NormalSampler::new(seed);
+        let mut pm_draws = [0.0f64; ON_DEMAND_PM_MC_DRAWS];
+        let mut sample_m = [0.0f64; NUM_METRICS];
+        let mut ok_count = 0usize;
+        for slot in &mut pm_draws {
+            for mi in 0..NUM_METRICS {
+                let (lo, hi) = METRIC_BOUNDS[mi];
+                sample_m[mi] = (raw_m[mi] + raw_sd[mi] * sampler.sample()).clamp(lo, hi);
+            }
+            let sc = score_cell_ai(&sample_m, players);
+            *slot = sc.pm;
+            if sc.ok {
+                ok_count += 1;
+            }
+        }
+        let pm_mean = pm_draws.iter().sum::<f64>() / (ON_DEMAND_PM_MC_DRAWS as f64);
+        let pm_var = pm_draws
+            .iter()
+            .map(|&v| {
+                let d = v - pm_mean;
+                d * d
+            })
+            .sum::<f64>()
+            / ((ON_DEMAND_PM_MC_DRAWS - 1) as f64);
+        let pm_se = pm_var.max(0.0).sqrt();
+        pm_draws.sort_by(f64::total_cmp);
+        let pm_ci90 = [
+            quantile(&pm_draws, 0.05).min(ai.pm).clamp(0.0, 100.0),
+            quantile(&pm_draws, 0.95).max(ai.pm).clamp(0.0, 100.0),
+        ];
+        let p_ok = (ok_count as f64) / (ON_DEMAND_PM_MC_DRAWS as f64);
+
         OnDemandCellPrediction {
             players,
             target,
             metrics: raw_m,
             turns_se,
+            pm_se,
+            pm_ci90,
+            p_ok,
             ai,
         }
     }
@@ -155,6 +208,23 @@ impl OnDemandSurrogateEngine {
         let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / n_p;
         let ai_eb246 = f64::midpoint(cells[0].ai.pm, cells[2].ai.pm);
         let ok_all = cells.iter().all(|c| c.ai.ok);
+
+        let targets_7 = [
+            0,
+            0,
+            targets_by_p[0],
+            targets_by_p[1],
+            targets_by_p[2],
+            targets_by_p[3],
+            targets_by_p[4],
+        ];
+        let aud_row = eval_feature_sparse_avg(&self.feature_plan, axes, &targets_7);
+        let loss_aversion = self
+            .audience_models
+            .get("aud:lossAversion")
+            .map_or(FALLBACK_LOSS_AVERSION, |fit| {
+                predict_ridge_sparse(fit, &aud_row).0.clamp(0.0, 1.0)
+            });
 
         let cqr_out: Option<CqrEvaluationOutput> = if let Some(model) = cqr_model {
             let ai_in = CqrTelemetryInput {
@@ -203,7 +273,7 @@ impl OnDemandSurrogateEngine {
                 ),
             };
             let aud_in = CqrAudienceSummaryInput {
-                loss_aversion: 0.12,
+                loss_aversion,
                 teach_min: None,
                 play_time_min: None,
             };
@@ -231,6 +301,7 @@ impl OnDemandSurrogateEngine {
             ai_eb5,
             ai_eb246,
             ok_all,
+            loss_aversion,
             cqr_bgg: cqr_out.map(|c| c.cqr_bgg),
             cqr80: cqr_out.map(|c| c.cqr80),
             cqr90: cqr_out.map(|c| c.cqr90),

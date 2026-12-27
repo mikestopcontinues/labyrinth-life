@@ -4,6 +4,7 @@ pub mod bayes_worker;
 pub mod calibration_gate;
 pub mod curriculum;
 pub mod eval;
+pub mod eval_dispatch;
 pub mod gpu_eval;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod metal_eval;

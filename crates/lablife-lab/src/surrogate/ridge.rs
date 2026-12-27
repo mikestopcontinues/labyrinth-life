@@ -171,11 +171,16 @@ pub fn fit_weighted_ridge_sparse(
                 let ia = usize::from(csr.idx_buf[p]);
                 let wva = w * csr.val_buf[p];
                 xtwy[ia] += wva * y;
-                let row_base = ia * d;
-                xtwx[row_base + ia] += wva * csr.val_buf[p];
+                xtwx[ia * d + ia] += wva * csr.val_buf[p];
                 for q in (p + 1)..end {
                     let ib = usize::from(csr.idx_buf[q]);
-                    xtwx[row_base + ib] += wva * csr.val_buf[q];
+                    let w_prod = wva * csr.val_buf[q];
+                    if ia == ib {
+                        xtwx[ia * d + ia] += 2.0 * w_prod;
+                    } else {
+                        let (lo, hi) = if ia < ib { (ia, ib) } else { (ib, ia) };
+                        xtwx[lo * d + hi] += w_prod;
+                    }
                 }
             }
         }

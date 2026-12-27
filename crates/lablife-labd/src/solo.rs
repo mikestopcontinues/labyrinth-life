@@ -1,11 +1,17 @@
-//! Solo (1P) SQLite dataset loader (`solo-*.sqlite`), rules report loader, and fingerprint helper.
+//! Solo (1P) SQLite dataset loader (`solo-*.sqlite`), cross-wave convergence builder,
+//! rules report loader, and fingerprint helper.
 
-use crate::config::{LabdConfig, read_json_with_stat, safe_resolve, stat_sqlite_with_wal};
+use crate::config::{
+    LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
+};
 use crate::error::LabdResult;
+use crate::solo_overlay::{
+    extract_common_solo_chips, load_solo_audience_overlay, solo_calibration_candidate_paths,
+};
 use serde_json::{Map, Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,9 +34,40 @@ const SOLO_DATASETS: &[(&str, &str, &str)] = &[
     ("phase0", "solo-sweep.sqlite", "Sweep · solo-sweep.sqlite"),
 ];
 
+const SOLO_CONVERGENCE_WAVES: &[(&str, &str)] = &[
+    ("phase1", "P1"),
+    ("phase15", "P1.5"),
+    ("wave2", "W2"),
+    ("wave25", "W2.5"),
+    ("phase2", "v5 AZ"),
+    ("wave3", "W3"),
+    ("wave35", "W3.5"),
+    ("v6", "v6 AZ"),
+    ("wave4", "W4"),
+    ("wave45", "W4.5"),
+    ("wave5", "W5"),
+    ("wave55", "W5.5"),
+    ("v7", "v7 AZ"),
+];
+
 const TIER_ORDER: &[&str] = &[
     "rnd", "grd", "clb32", "exp128", "pol", "az", "orc128", "orc384", "az_orc",
 ];
+
+fn is_oracle_tier(tier: &str) -> bool {
+    matches!(tier, "az_orc" | "orc128" | "orc384")
+}
+
+fn pick_primary_tier(tiers: &[(String, f64, Value)]) -> Option<&(String, f64, Value)> {
+    let imperfect: Vec<&(String, f64, Value)> =
+        tiers.iter().filter(|(t, _, _)| !is_oracle_tier(t)).collect();
+    for preferred in ["az", "pol", "exp128", "clb32"] {
+        if let Some(hit) = imperfect.iter().find(|(t, _, _)| t == preferred) {
+            return Some(*hit);
+        }
+    }
+    imperfect.last().copied().or_else(|| tiers.last())
+}
 
 fn resolve_solo_dbs(cfg: &LabdConfig) -> Vec<(&'static str, &'static str, &'static str, PathBuf)> {
     let dirs = [&cfg.data_dir, &cfg.solo_dir];
@@ -62,6 +99,22 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
             parts.push(format!("s/{key}:{sz}:{ms}"));
         }
     }
+    for (tag, path) in solo_calibration_candidate_paths(cfg) {
+        if let Ok(meta) = std::fs::metadata(&path)
+            && meta.is_file()
+        {
+            let (ms, _) = mtime_to_ms_iso(&meta);
+            parts.push(format!("{tag}:{}:{ms}", meta.len()));
+            break;
+        }
+    }
+    if let Some(p) = safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
+        && let Ok(meta) = std::fs::metadata(&p)
+        && meta.is_file()
+    {
+        let (ms, _) = mtime_to_ms_iso(&meta);
+        parts.push(format!("rules:{}:{ms}", meta.len()));
+    }
     if parts.is_empty() {
         "empty".to_owned()
     } else {
@@ -81,28 +134,197 @@ async fn open_ro(db_path: &Path) -> LabdResult<SqlitePool> {
         .await?)
 }
 
-fn load_solo_audience_overlay(cfg: &LabdConfig) -> (Option<String>, Value, Value, Value) {
-    for rel in [
-        "audience/solo-cqr-v3-calibration.json",
-        "audience/solo-cqr-v2-calibration.json",
-        "audience/solo_phase15_bgg_study.json",
-    ] {
-        if let Some(p) = safe_resolve(&cfg.data_dir, rel)
-            && let Some((doc, _, _)) = read_json_with_stat(&p)
-        {
-            let label = doc
-                .get("studyId")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            return (
-                label,
-                doc.get("byArchetype").cloned().unwrap_or_else(|| json!({})),
-                doc.get("byVariant").cloned().unwrap_or_else(|| json!({})),
-                doc.get("calibration").cloned().unwrap_or(Value::Null),
+struct BestArchRow {
+    config_id: String,
+    label: String,
+    total: f64,
+    sk: f64,
+    dr: f64,
+    tn: f64,
+    ae: f64,
+    sf: f64,
+    mn: f64,
+}
+
+async fn load_single_wave_convergence(
+    wave_key: &str,
+    wave_label: &str,
+    db_path: &Path,
+    wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
+) -> LabdResult<HashMap<String, Value>> {
+    let pool = open_ro(db_path).await?;
+    let run_row = sqlx::query(
+        "SELECT run_id, games_per_tier FROM solo_runs ORDER BY started_at DESC LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await?;
+
+    let (run_id, games_per_tier) = match run_row {
+        Some(r) => (
+            r.try_get::<String, _>("run_id").ok(),
+            r.try_get::<i64, _>("games_per_tier").unwrap_or(0),
+        ),
+        None => (None, 0),
+    };
+
+    let score_sql = format!(
+        "SELECT c.config_id, c.archetype, c.label, c.is_control, \
+         s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn \
+         FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
+         {} ORDER BY s.total DESC, c.config_id ASC",
+        if run_id.is_some() {
+            "WHERE s.run_id = ?"
+        } else {
+            ""
+        }
+    );
+    let mut sq = sqlx::query(&score_sql);
+    if let Some(ref rid) = run_id {
+        sq = sq.bind(rid);
+    }
+    let score_rows = sq.fetch_all(&pool).await?;
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut best_by_arch: HashMap<String, BestArchRow> = HashMap::new();
+    for r in &score_rows {
+        let Ok(arch) = r.try_get::<String, _>("archetype") else {
+            continue;
+        };
+        *counts.entry(arch.clone()).or_insert(0) += 1;
+        if r.try_get::<i64, _>("is_control").unwrap_or(0) != 0 {
+            continue;
+        }
+        let Ok(total) = r.try_get::<f64, _>("total") else {
+            continue;
+        };
+        let replace = best_by_arch
+            .get(&arch)
+            .is_none_or(|prev| total > prev.total);
+        if replace {
+            best_by_arch.insert(
+                arch,
+                BestArchRow {
+                    config_id: r.try_get("config_id")?,
+                    label: r.try_get("label")?,
+                    total,
+                    sk: r.try_get("sk")?,
+                    dr: r.try_get("dr")?,
+                    tn: r.try_get("tn")?,
+                    ae: r.try_get("ae")?,
+                    sf: r.try_get("sf")?,
+                    mn: r.try_get("mn")?,
+                },
             );
         }
     }
-    (None, json!({}), json!({}), Value::Null)
+
+    let mut out = HashMap::new();
+    for (arch, best) in best_by_arch {
+        let eval_sql = if run_id.is_some() {
+            "SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE run_id = ? AND config_id = ?"
+        } else {
+            "SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE config_id = ?"
+        };
+        let mut eq = sqlx::query(eval_sql);
+        if let Some(ref rid) = run_id {
+            eq = eq.bind(rid);
+        }
+        eq = eq.bind(&best.config_id);
+        let eval_rows = eq.fetch_all(&pool).await.unwrap_or_default();
+
+        let mut tiers: Vec<(String, f64, Value)> = Vec::new();
+        let mut has_neural = false;
+        for er in &eval_rows {
+            let Ok(tier) = er.try_get::<String, _>("agent_tier") else {
+                continue;
+            };
+            let Ok(win_rate) = er.try_get::<f64, _>("win_rate") else {
+                continue;
+            };
+            if tier == "az" || tier == "pol" {
+                has_neural = true;
+            }
+            let mm: Value = er
+                .try_get::<String, _>("mode_metrics_json")
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            tiers.push((tier, win_rate, mm));
+        }
+        tiers.sort_by_key(|(t, _, _)| {
+            TIER_ORDER
+                .iter()
+                .position(|&x| x == t)
+                .unwrap_or(TIER_ORDER.len())
+        });
+        let primary = pick_primary_tier(&tiers);
+        let primary_win = primary.map(|(_, wr, _)| *wr);
+        let vlap = primary.and_then(|(_, _, mm)| {
+            mm.get("victory_lap_frac").and_then(Value::as_f64)
+        });
+        let best_bgg = wave_best_bgg
+            .get(&arch)
+            .and_then(|m| m.get(wave_key))
+            .copied();
+
+        out.insert(
+            arch.clone(),
+            json!({
+                "waveKey": wave_key,
+                "waveLabel": wave_label,
+                "evalFamily": if has_neural { "neural" } else { "cpu" },
+                "gamesPerTier": games_per_tier,
+                "configCount": counts.get(&arch).copied().unwrap_or(0),
+                "bestConfigLabel": best.label,
+                "bestTotal": best.total,
+                "bestBgg": best_bgg,
+                "sk": best.sk,
+                "dr": best.dr,
+                "tn": best.tn,
+                "ae": best.ae,
+                "sf": best.sf,
+                "mn": best.mn,
+                "primaryWinRate": primary_win,
+                "victoryLapFrac": vlap,
+            }),
+        );
+    }
+
+    pool.close().await;
+    Ok(out)
+}
+
+async fn load_convergence_by_archetype(
+    found: &[(&'static str, &'static str, &'static str, PathBuf)],
+    wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
+) -> Value {
+    let by_key: HashMap<&str, &Path> = found.iter().map(|(k, _, _, p)| (*k, p.as_path())).collect();
+    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for &(wave_key, wave_label) in SOLO_CONVERGENCE_WAVES {
+        let Some(&db_path) = by_key.get(wave_key) else {
+            continue;
+        };
+        match load_single_wave_convergence(wave_key, wave_label, db_path, wave_best_bgg).await {
+            Ok(wave_map) => {
+                for (arch, pt) in wave_map {
+                    grouped.entry(arch).or_default().push(pt);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    wave = wave_key,
+                    path = %db_path.display(),
+                    error = %err,
+                    "failed loading solo wave convergence summary"
+                );
+            }
+        }
+    }
+    let out: Map<String, Value> = grouped
+        .into_iter()
+        .map(|(k, v)| (k, Value::Array(v)))
+        .collect();
+    Value::Object(out)
 }
 
 /// `GET /api/solo?dataset=<key>`
@@ -114,7 +336,8 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
         labels.insert(k.to_owned(), Value::from(l));
     }
     let rules_report = load_solo_rules_report(cfg);
-    let (study_label, by_arch, by_var, cal) = load_solo_audience_overlay(cfg);
+    let overlay = load_solo_audience_overlay(cfg);
+    let convergence = load_convergence_by_archetype(&found, &overlay.wave_best_bgg).await;
 
     let chosen = requested
         .and_then(|req| found.iter().find(|(k, _, _, _)| *k == req))
@@ -131,11 +354,11 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
             "run": null,
             "configs": [],
             "ablations": [],
-            "audienceStudyLabel": study_label,
-            "audienceByArchetype": by_arch,
-            "audienceByVariant": by_var,
-            "audienceCalibration": cal,
-            "convergenceByArchetype": {},
+            "audienceStudyLabel": overlay.study_label,
+            "audienceByArchetype": overlay.by_archetype,
+            "audienceByVariant": overlay.by_variant,
+            "audienceCalibration": overlay.calibration,
+            "convergenceByArchetype": convergence,
             "rulesReport": rules_report,
         }));
     };
@@ -267,6 +490,8 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
     let mut configs = Vec::with_capacity(score_rows.len());
     for r in &score_rows {
         let cid: String = r.try_get("config_id")?;
+        let cfg_json: String = r.try_get("config_json").unwrap_or_default();
+        let common_axes = extract_common_solo_chips(&cfg_json);
         let mut tiers = evals_by_cfg.remove(&cid).unwrap_or_default();
         tiers.sort_by_key(|t| {
             let k = t.get("agentTier").and_then(Value::as_str).unwrap_or("");
@@ -280,7 +505,7 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
             "archetype": r.try_get::<String, _>("archetype")?,
             "label": r.try_get::<String, _>("label")?,
             "isControl": r.try_get::<i64, _>("is_control")? != 0,
-            "commonAxes": [],
+            "commonAxes": common_axes,
             "score": {
                 "total": r.try_get::<f64, _>("total")?,
                 "sk": r.try_get::<f64, _>("sk")?,
@@ -337,11 +562,11 @@ pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> Lab
         "run": run_json,
         "configs": configs,
         "ablations": ablations,
-        "audienceStudyLabel": study_label,
-        "audienceByArchetype": by_arch,
-        "audienceByVariant": by_var,
-        "audienceCalibration": cal,
-        "convergenceByArchetype": {},
+        "audienceStudyLabel": overlay.study_label,
+        "audienceByArchetype": overlay.by_archetype,
+        "audienceByVariant": overlay.by_variant,
+        "audienceCalibration": overlay.calibration,
+        "convergenceByArchetype": convergence,
         "rulesReport": rules_report,
     }))
 }

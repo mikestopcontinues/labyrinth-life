@@ -26,6 +26,28 @@ use scoring::{round2, round4};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Provenance metadata stamped onto an upserted Writers' Room option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpsertOptionMetadata<'a> {
+    pub mechanism: &'a str,
+    pub author_model: &'a str,
+    pub is_user_custom: bool,
+}
+
+impl UpsertOptionMetadata<'static> {
+    #[must_use]
+    pub const fn user_custom() -> Self {
+        Self {
+            mechanism: "user_custom",
+            author_model: "custom",
+            is_user_custom: true,
+        }
+    }
+}
 
 fn majority_vote<T: Copy + Eq + std::hash::Hash>(votes: &[T; 4]) -> T {
     let mut counts: HashMap<T, usize> = HashMap::new();
@@ -173,14 +195,16 @@ pub fn build_evaluated_custom_option(
     }
 }
 
-/// Pure immutable upsert of an evaluated custom option into a `WritersRoomPayload`.
-pub fn upsert_evaluated_custom_option(
+/// Pure immutable upsert of an evaluated option into a `WritersRoomPayload` with explicit
+/// provenance (`mechanism`, `author_model`, `is_user_custom`).
+pub fn upsert_evaluated_option(
     wr_payload: &WritersRoomPayload,
     all120_audit: &All120Audit,
     card_id: &str,
     formatted: &FormattedCustomRoleText,
     panel: &FiveModelPanelResult,
     pooled_stats: Option<PooledModelStats>,
+    meta: UpsertOptionMetadata<'_>,
 ) -> JuryResult<(WritersRoomPayload, EvaluatedWritersRoomOption, WritersRoomCardEntry)> {
     let audit_card = all120_audit
         .ranked120
@@ -288,9 +312,9 @@ pub fn upsert_evaluated_custom_option(
         panel,
         &peer_flat_names,
         pooled_stats,
-        "user_custom",
-        "custom",
-        true,
+        meta.mechanism,
+        meta.author_model,
+        meta.is_user_custom,
     );
 
     let opt1 = card.options.first().cloned().ok_or_else(|| {
@@ -419,26 +443,40 @@ pub async fn evaluate_single_role_with_providers(
     })
 }
 
-/// Atomically writes pretty-printed JSON to disk via sibling temp file + rename.
+/// Atomically writes pretty-printed JSON to disk via unique sibling temp file + rename,
+/// cleaning up the temp file if writing or renaming fails.
 pub fn write_json_atomically<T: Serialize>(target: &Path, value: &T) -> JuryResult<()> {
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
         std::fs::create_dir_all(parent).map_err(|source| JuryError::Io {
             path: parent.display().to_string(),
             source,
         })?;
     }
-    let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("payload.json");
+    let tmp = parent.join(format!(
+        ".{file_name}.{}.{seq}.tmp",
+        std::process::id()
+    ));
     let mut payload = serde_json::to_string_pretty(value)?;
     payload.push('\n');
-    std::fs::write(&tmp, payload).map_err(|source| JuryError::Io {
-        path: tmp.display().to_string(),
-        source,
-    })?;
-    std::fs::rename(&tmp, target).map_err(|source| JuryError::Io {
-        path: target.display().to_string(),
-        source,
-    })?;
+    if let Err(source) = std::fs::write(&tmp, payload) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(JuryError::Io {
+            path: tmp.display().to_string(),
+            source,
+        });
+    }
+    if let Err(source) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(JuryError::Io {
+            path: target.display().to_string(),
+            source,
+        });
+    }
     Ok(())
 }
