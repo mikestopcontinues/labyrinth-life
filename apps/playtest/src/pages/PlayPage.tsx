@@ -21,7 +21,7 @@ import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
 import { useTabletopStaging } from '../controllers/useTabletopStaging';
 import { shouldIgnoreGlobalShortcut } from '../playHelpers';
-import { paths } from '../router';
+import { paths } from '../routes';
 import styles from './PlayPage.module.css';
 
 const HowToPlayModal = lazy(() => import('../components/HowToPlayModal'));

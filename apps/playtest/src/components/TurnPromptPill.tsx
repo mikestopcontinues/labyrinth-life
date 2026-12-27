@@ -1,4 +1,3 @@
-import { CANONICAL_POWER_META } from '@lablife/contract';
 import type {
   CoordKey,
   GameAction,
@@ -7,10 +6,16 @@ import type {
   PlayerState,
   StepOutcome,
 } from '@lablife/engine';
-import { CardSvg, PowerPill, SeatDot } from '@lablife/ui';
+import { SeatDot } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
-import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
 import type { AiSpeed } from '../search';
+import {
+  CardChoiceOption,
+  ChoosePowerPanel,
+  CreativityMarketPanel,
+  ResolvePowerPanel,
+  type CreativityMarketAction,
+} from './PowerPromptPanels';
 import styles from './TurnPromptPill.module.css';
 import ui from './ui.module.css';
 
@@ -89,12 +94,6 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
     ),
   );
 
-  const choosePowerActions = createMemo(() =>
-    props.legalActions.filter(
-      (a): a is Extract<GameAction, { type: 'choose-power' }> => a.type === 'choose-power',
-    ),
-  );
-
   const selectSwappedGoalActions = createMemo(() =>
     props.legalActions.filter(
       (a): a is Extract<GameAction, { type: 'select-swapped-goal' }> =>
@@ -133,35 +132,14 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
     return acts[0]!;
   });
 
-  const creativityMarketActions = createMemo(() => {
+  const creativityMarketActions = createMemo<readonly CreativityMarketAction[]>(() => {
     const acts = props.legalActions.filter(
-      (a): a is Extract<GameAction, { type: 'power-creativity-market' }> =>
-        a.type === 'power-creativity-market',
+      (a): a is CreativityMarketAction => a.type === 'power-creativity-market',
     );
     if (props.selectedHandCardId === null) return acts;
     const filtered = acts.filter((a) => a.handCardId === props.selectedHandCardId);
     return filtered.length > 0 ? filtered : acts;
   });
-
-  const curiosityActions = createMemo(() =>
-    props.legalActions.filter(
-      (a): a is Extract<GameAction, { type: 'power-curiosity' }> => a.type === 'power-curiosity',
-    ),
-  );
-
-  const charmOrCommandActions = createMemo(() =>
-    props.legalActions.filter(
-      (a): a is Extract<GameAction, { type: 'power-charm' | 'power-command' }> =>
-        a.type === 'power-charm' || a.type === 'power-command',
-    ),
-  );
-
-  const faithOrWitActions = createMemo(() =>
-    props.legalActions.filter(
-      (a): a is Extract<GameAction, { type: 'power-faith' | 'power-wit' }> =>
-        a.type === 'power-faith' || a.type === 'power-wit',
-    ),
-  );
 
   const exhaustionActions = createMemo(() =>
     props.legalActions.filter(
@@ -169,26 +147,6 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
         a.type === 'choose-exhaustion',
     ),
   );
-
-  const hasSanctuaryActions = createMemo(() =>
-    props.legalActions.some((a) => a.type === 'power-sanctuary'),
-  );
-
-  const onlyFizzle = createMemo(() => {
-    const acts = props.legalActions;
-    return acts.length === 1 && acts[0]!.type === 'power-fizzle';
-  });
-
-  const charmHasMultipleFacings = createMemo(() => {
-    const seen = new Set<number>();
-    for (const a of props.legalActions) {
-      if (a.type === 'power-charm') {
-        if (seen.has(a.targetPlayerId)) return true;
-        seen.add(a.targetPlayerId);
-      }
-    }
-    return false;
-  });
 
   return (
     <div class={styles.promptStack} aria-live="polite">
@@ -215,27 +173,15 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
           </div>
           <div class={styles.cardChoiceGrid}>
             <For each={selectSwappedGoalActions()}>
-              {(act) => {
-                const card = () => props.state.cardsById[act.cardId]!;
-                return (
-                  <button
-                    type="button"
-                    class={styles.cardChoiceBtn}
-                    onClick={() => props.onDispatch(act)}
-                  >
-                    <CardSvg
-                      roleText={getCardRolePrintText(card())}
-                      powers={card().powers}
-                      corridors={card().tiles}
-                      roleSpin={card().roleSpin}
-                      clipId={`swap-goal-${act.cardId}`}
-                      titleOverrides={props.titleOverrides}
-                      blurbOverrides={props.blurbOverrides}
-                      class={styles.cardChoiceSvg}
-                    />
-                  </button>
-                );
-              }}
+              {(act) => (
+                <CardChoiceOption
+                  card={props.state.cardsById[act.cardId]!}
+                  clipId={`swap-goal-${act.cardId}`}
+                  titleOverrides={props.titleOverrides}
+                  blurbOverrides={props.blurbOverrides}
+                  onSelect={() => props.onDispatch(act)}
+                />
+              )}
             </For>
           </div>
         </div>
@@ -253,23 +199,14 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
               {(act) => {
                 const card = () => props.state.cardsById[act.cardId]!;
                 return (
-                  <button
-                    type="button"
-                    class={styles.cardChoiceBtn}
-                    aria-label={`Draft ${card().roleName.replace(/\s+/g, ' ').trim()} from market`}
-                    onClick={() => props.onDispatch(act)}
-                  >
-                    <CardSvg
-                      roleText={getCardRolePrintText(card())}
-                      powers={card().powers}
-                      corridors={card().tiles}
-                      roleSpin={card().roleSpin}
-                      clipId={`draft-market-${act.cardId}`}
-                      titleOverrides={props.titleOverrides}
-                      blurbOverrides={props.blurbOverrides}
-                      class={styles.cardChoiceSvg}
-                    />
-                  </button>
+                  <CardChoiceOption
+                    card={card()}
+                    clipId={`draft-market-${act.cardId}`}
+                    ariaLabel={`Draft ${card().roleName.replace(/\s+/g, ' ').trim()} from market`}
+                    titleOverrides={props.titleOverrides}
+                    blurbOverrides={props.blurbOverrides}
+                    onSelect={() => props.onDispatch(act)}
+                  />
                 );
               }}
             </For>
@@ -296,42 +233,13 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
           creativityMarketActions().length > 0
         }
       >
-        <div
-          class={styles.cardChoicePanel}
-          role="dialog"
-          aria-label="Swap hand card with Open Market"
-        >
-          <div class={styles.cardChoiceHeader}>
-            <strong>Creativity — Swap with Open Market (or click a board card)</strong>
-            <span>Exchange your selected hand card directly with a face-up market card.</span>
-          </div>
-          <div class={styles.cardChoiceGrid}>
-            <For each={creativityMarketActions()}>
-              {(act) => {
-                const card = () => props.state.cardsById[act.marketCardId]!;
-                return (
-                  <button
-                    type="button"
-                    class={styles.cardChoiceBtn}
-                    aria-label={`Swap with market card ${card().roleName.replace(/\s+/g, ' ').trim()}`}
-                    onClick={() => props.onDispatch(act)}
-                  >
-                    <CardSvg
-                      roleText={getCardRolePrintText(card())}
-                      powers={card().powers}
-                      corridors={card().tiles}
-                      roleSpin={card().roleSpin}
-                      clipId={`creativity-market-${act.marketCardId}`}
-                      titleOverrides={props.titleOverrides}
-                      blurbOverrides={props.blurbOverrides}
-                      class={styles.cardChoiceSvg}
-                    />
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-        </div>
+        <CreativityMarketPanel
+          state={props.state}
+          actions={creativityMarketActions()}
+          titleOverrides={props.titleOverrides}
+          blurbOverrides={props.blurbOverrides}
+          onDispatch={props.onDispatch}
+        />
       </Show>
 
       <Show
@@ -579,275 +487,25 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                 </Show>
 
                 <Show when={props.state.phase.kind === 'choose-power'}>
-                  <div class={styles.btnRow}>
-                    <span>Choose a power:</span>
-                    <For each={choosePowerActions()}>
-                      {(act) => {
-                        const meta = CANONICAL_POWER_META[act.power];
-                        const copy = getActivePowerCopy(act.power, props.state.ruleset);
-                        return (
-                          <button
-                            type="button"
-                            class={styles.powerBtn}
-                            style={{ background: meta?.hex ?? '#dddddd' }}
-                            title={copy.description}
-                            onClick={() => props.onDispatch(act)}
-                          >
-                            <strong>{copy.label}</strong>
-                            <span>{copy.blurb}</span>
-                          </button>
-                        );
-                      }}
-                    </For>
-                    <Show when={props.legalActions.some((a) => a.type === 'decline-power')}>
-                      <button
-                        type="button"
-                        class={styles.pillBtn}
-                        onClick={() => props.onDispatch({ type: 'decline-power' })}
-                      >
-                        Skip
-                      </button>
-                    </Show>
-                  </div>
+                  <ChoosePowerPanel
+                    ruleset={props.state.ruleset}
+                    legalActions={props.legalActions}
+                    onDispatch={props.onDispatch}
+                  />
                 </Show>
 
                 <Show when={resolvePowerPhase()}>
                   {(rp) => (
-                    <div class={styles.btnRow}>
-                      <PowerPill
-                        power={rp().pending.power}
-                        label={getActivePowerCopy(rp().pending.power, props.state.ruleset).label}
-                        title={
-                          getActivePowerCopy(rp().pending.power, props.state.ruleset).description
-                        }
-                      />
-
-                      <Show
-                        when={!onlyFizzle()}
-                        fallback={
-                          <>
-                            <span>No legal targets.</span>
-                            <button
-                              type="button"
-                              class={styles.pillBtn}
-                              onClick={() => props.onDispatch({ type: 'power-fizzle' })}
-                            >
-                              Continue
-                            </button>
-                          </>
-                        }
-                      >
-                        <Show when={rp().pending.power === 'gusto'}>
-                          <button
-                            type="button"
-                            class={styles.pillPrimaryBtn}
-                            onClick={() => props.onDispatch({ type: 'power-gusto' })}
-                          >
-                            Move +5
-                          </button>
-                        </Show>
-
-                        <Show when={hasSanctuaryActions()}>
-                          <For
-                            each={props.legalActions.filter(
-                              (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
-                                a.type === 'power-sanctuary',
-                            )}
-                          >
-                            {(act) => {
-                              const sm = props.state.ruleset.sanctuaryMode ?? 'self-or-perimeter';
-                              const label =
-                                sm === 'self-and-perimeter'
-                                  ? 'Shield Self + 7-Card Ring'
-                                  : sm === 'perimeter-and-inhabitants'
-                                    ? 'Shield 7-Card Ring + Explorers'
-                                    : sm === 'self-only'
-                                      ? 'Shield Self'
-                                      : sm === 'perimeter-only'
-                                        ? 'Shield 7-Card Ring'
-                                        : act.protectPerimeter
-                                          ? 'Shield 7-Card Ring'
-                                          : 'Shield Self';
-                              return (
-                                <button
-                                  type="button"
-                                  class={styles.pillPrimaryBtn}
-                                  onClick={() => props.onDispatch(act)}
-                                >
-                                  {label}
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'luck'}>
-                          <Show when={props.legalActions.some((a) => a.type === 'power-luck')}>
-                            <button
-                              type="button"
-                              class={styles.pillPrimaryBtn}
-                              onClick={() => props.onDispatch({ type: 'power-luck' })}
-                            >
-                              {props.state.ruleset.luckMode === 'top-deck-power'
-                                ? 'Flip Top Card Power'
-                                : props.state.ruleset.luckMode === 'draw2-keep3'
-                                  ? 'Draw 2 (Keep 3)'
-                                  : props.state.ruleset.luckMode === 'draw3-keep3'
-                                    ? 'Draw 3 (Keep 3)'
-                                    : `Replace Hand (${props.state.ruleset.luckDrawCount ?? 3})`}
-                            </button>
-                          </Show>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'greed'}>
-                          <button
-                            type="button"
-                            class={styles.pillPrimaryBtn}
-                            onClick={() => props.onDispatch({ type: 'power-greed' })}
-                          >
-                            Draw &amp; Play Another
-                          </button>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'curiosity'}>
-                          <For each={curiosityActions()}>
-                            {(act) => (
-                              <button
-                                type="button"
-                                class={styles.pillPrimaryBtn}
-                                onClick={() => props.onDispatch(act)}
-                              >
-                                Face {act.facing}
-                              </button>
-                            )}
-                          </For>
-                        </Show>
-
-                        <Show
-                          when={rp().pending.power === 'charm' || rp().pending.power === 'command'}
-                        >
-                          <span>Choose target:</span>
-                          <For each={charmOrCommandActions()}>
-                            {(act) => {
-                              const target = props.state.players[act.targetPlayerId]!;
-                              const suffix =
-                                act.type === 'power-charm' && charmHasMultipleFacings()
-                                  ? ` (${act.facing})`
-                                  : '';
-                              return (
-                                <button
-                                  type="button"
-                                  class={styles.pillPrimaryBtn}
-                                  onClick={() => props.onDispatch(act)}
-                                >
-                                  {target.name}
-                                  {suffix}
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'faith' || rp().pending.power === 'wit'}>
-                          <For each={faithOrWitActions()}>
-                            {(act) => {
-                              const copy = getActivePowerCopy(act.power, props.state.ruleset);
-                              return (
-                                <button
-                                  type="button"
-                                  class={styles.powerBtn}
-                                  style={{
-                                    background: CANONICAL_POWER_META[act.power]?.hex ?? '#dddddd',
-                                  }}
-                                  title={copy.description}
-                                  onClick={() => props.onDispatch(act)}
-                                >
-                                  <strong>{copy.label}</strong>
-                                  <span>{copy.blurb}</span>
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'lust'}>
-                          <span>Pick a hand card &amp; power:</span>
-                          <For
-                            each={props.legalActions.filter(
-                              (a): a is Extract<GameAction, { type: 'power-lust' }> =>
-                                a.type === 'power-lust' &&
-                                a.handCardId === props.selectedHandCardId,
-                            )}
-                          >
-                            {(act) => {
-                              const copy = getActivePowerCopy(act.power, props.state.ruleset);
-                              return (
-                                <button
-                                  type="button"
-                                  class={styles.powerBtn}
-                                  style={{
-                                    background: CANONICAL_POWER_META[act.power]?.hex ?? '#dddddd',
-                                  }}
-                                  title={copy.description}
-                                  onClick={() => props.onDispatch(act)}
-                                >
-                                  <strong>{copy.label}</strong>
-                                  <span>{copy.blurb}</span>
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'philosophy'}>
-                          <span>Click a card in your hand to make it your new Goal.</span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'know-how' && !hasSanctuaryActions()}>
-                          <span>Click an uninhabited board card to remove it.</span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'stealth'}>
-                          <span>Click a highlighted tile across white space, then confirm.</span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'logic'}>
-                          <span>
-                            {props.selectedBoardKey1
-                              ? 'Rotate on the card and confirm.'
-                              : 'Click an uninhabited card to rotate.'}
-                          </span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'brawn'}>
-                          <span>
-                            {props.selectedBoardKey1
-                              ? 'Click a + slot to move the card.'
-                              : 'Click an uninhabited card to move.'}
-                          </span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'deviance' && !hasSanctuaryActions()}>
-                          <span>
-                            {props.selectedBoardKey1 && props.selectedBoardKey2
-                              ? 'Adjust rotations on the board and confirm swap.'
-                              : props.selectedBoardKey1
-                                ? 'Click a second uninhabited card to swap.'
-                                : 'Click two uninhabited cards to swap.'}
-                          </span>
-                        </Show>
-
-                        <Show when={rp().pending.power === 'creativity'}>
-                          <span>
-                            {props.selectedBoardKey1
-                              ? 'Rotate on the card and confirm exchange.'
-                              : creativityMarketActions().length > 0
-                                ? 'Pick a hand card, then swap with a market card or an uninhabited maze card.'
-                                : 'Pick a hand card, then click an uninhabited maze card.'}
-                          </span>
-                        </Show>
-                      </Show>
-                    </div>
+                    <ResolvePowerPanel
+                      power={rp().pending.power}
+                      state={props.state}
+                      legalActions={props.legalActions}
+                      selectedHandCardId={props.selectedHandCardId}
+                      selectedBoardKey1={props.selectedBoardKey1}
+                      selectedBoardKey2={props.selectedBoardKey2}
+                      hasCreativityMarketActions={creativityMarketActions().length > 0}
+                      onDispatch={props.onDispatch}
+                    />
                   )}
                 </Show>
 

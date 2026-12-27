@@ -16,7 +16,7 @@ import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucid
 import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'solid-js';
 import ui from '../components/ui.module.css';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
-import { paths } from '../router';
+import { paths } from '../routes';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import {
   buildPlayersForOpponentMode,
