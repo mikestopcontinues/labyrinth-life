@@ -362,11 +362,24 @@ fn extract_first_json_object(text: &str) -> Option<Value> {
         rest = &after_open[close + 3..];
     }
 
-    // Stream-parse from each `{` so stray leading/trailing braces and braces inside strings work
+    // Stream-parse from each `{` so stray leading/trailing braces and braces inside strings work.
+    // Abort immediately on EOF so truncated outer JSON never falls through to a nested `{...}`.
     for (idx, _) in trimmed.match_indices('{').take(128) {
         let mut stream = serde_json::Deserializer::from_str(&trimmed[idx..]).into_iter::<Value>();
-        if let Some(Ok(Value::Object(map))) = stream.next() {
-            return Some(Value::Object(map));
+        match stream.next() {
+            Some(Ok(Value::Object(map))) => return Some(Value::Object(map)),
+            Some(Err(e)) if e.is_eof() => return None,
+            Some(
+                Ok(
+                    Value::Null
+                    | Value::Bool(_)
+                    | Value::Number(_)
+                    | Value::String(_)
+                    | Value::Array(_),
+                )
+                | Err(_),
+            )
+            | None => {}
         }
     }
     None

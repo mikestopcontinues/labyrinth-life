@@ -423,8 +423,20 @@ fn parse_json_object_from_text_handles_fences_nesting_stray_braces_and_rejects_g
     let v_env = parse_json_object_from_text(envelope).unwrap();
     assert_eq!(v_env["inner"], 42);
 
-    // 4. Truncated / non-object outputs must fail loudly
+    // 4. Truncated / non-object outputs must fail loudly (including truncated outer JSON with
+    //    complete nested `{...}` sub-objects that must NEVER be returned silently!)
     assert!(parse_json_object_from_text("{\"unclosed\": 1").is_err());
+    assert!(
+        parse_json_object_from_text("{\"score\": 4, \"meta\": {\"ok\": true}, \"reason\": \"cut")
+            .is_err()
+    );
+    assert!(parse_json_object_from_text("{\"score\": 4, \"meta\": {\"ok\": true}").is_err());
+    assert!(
+        parse_json_object_from_text(
+            "```json\n{\"score\": 4, \"meta\": {\"ok\": true}, \"reason\": \"cut"
+        )
+        .is_err()
+    );
     assert!(parse_json_object_from_text("[1, 2, 3]").is_err());
     assert!(parse_json_object_from_text("plain prose without braces").is_err());
 }
@@ -589,4 +601,25 @@ fn calibration_rejects_empty_raters_out_of_range_ratings_and_ignores_unknown_rol
     let partial_summary = compute_human_ppi_calibration_summary(&with_unknown, &model_map);
     assert_eq!(partial_summary.total_ratings_count, 1);
     assert_eq!(partial_summary.distinct_roles_rated_count, 1);
+}
+
+#[test]
+fn map_model_composite100_matches_lllab_human_role_rater_formula() {
+    use lablife_jury::map_model_composite100_to_1to5;
+
+    let vectors = [
+        (0.0_f64, 1.15_f64),
+        (25.0, 1.15),
+        (50.0, 2.5103),
+        (59.0, 3.0),
+        (93.0, 4.85),
+        (100.0, 4.85),
+    ];
+    for (composite100, expected) in vectors {
+        let got = map_model_composite100_to_1to5(composite100);
+        assert!(
+            (got - expected).abs() < 1e-12,
+            "map_model_composite100_to_1to5({composite100}) = {got}, expected {expected}"
+        );
+    }
 }

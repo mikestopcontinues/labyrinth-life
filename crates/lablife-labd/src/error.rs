@@ -13,6 +13,9 @@ pub enum LabdError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     #[error("I/O error at {path}: {source}")]
     Io {
         path: String,
@@ -37,6 +40,7 @@ impl IntoResponse for LabdError {
         let status = match &self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Io { .. } | Self::Json(_) | Self::Sqlx(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }

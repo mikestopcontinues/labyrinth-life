@@ -1,6 +1,6 @@
 use super::config::{AsyncLeafEvaluator, MctsConfig};
-use super::session::{actor_val_sum, ego_team_val, MctsNode};
-use super::tree::{descend_and_eval_batch_async, DecisionTransTable, RootSlotPlan};
+use super::session::{MctsNode, actor_val_sum, ego_team_val};
+use super::tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
 use crate::encoder::MAX_PLAYERS;
 use lablife_core::next_rng;
 
@@ -91,7 +91,13 @@ pub(super) fn select_index_from_weights(
     }
     let weights: Vec<f32> = weights_in
         .iter()
-        .map(|&v| if v.is_finite() && v > 0.0 { (v / max_w).powf(inv_t) } else { 0.0 })
+        .map(|&v| {
+            if v.is_finite() && v > 0.0 {
+                (v / max_w).powf(inv_t)
+            } else {
+                0.0
+            }
+        })
         .collect();
     let wsum: f32 = weights.iter().sum();
     if !wsum.is_finite() || wsum <= 0.0 {
@@ -201,7 +207,10 @@ fn try_clinch_active_candidates(
 
     for (ai, &s) in active.iter().enumerate() {
         let (vv, ss) = nodes[root_idx].children[s].map_or((0u32, 0.0f32), |c| {
-            (nodes[c].visits, actor_val_sum(is_twin, &nodes[c].value_sum, actor_u))
+            (
+                nodes[c].visits,
+                actor_val_sum(is_twin, &nodes[c].value_sum, actor_u),
+            )
         });
         min_v = min_v.min(vv);
         max_v_now_u = max_v_now_u.max(vv);
@@ -218,18 +227,32 @@ fn try_clinch_active_candidates(
     }
 
     let (lead_s, lead_v, lead_sum, lead_q) = stats_buf[best_idx];
-    let exact_clinched = if min_v >= 4 {
-        let adv_rem = if active.len() == 2 { rem_rounds_left } else { rem_total_f };
+    let (exact_clinched, exact_lead_floor, exact_max_v_final) = if min_v >= 4 {
+        let adv_rem = if active.len() == 2 {
+            rem_rounds_left
+        } else {
+            rem_total_f
+        };
         let max_v_final = (max_v_now_u as f32) + adv_rem;
         let lead_q_min = lead_sum / ((lead_v as f32) + adv_rem);
         let lead_floor = root_logits[lead_s] + sigma_q(lead_q_min, max_v_final, eff_sides);
-        stats_buf[..active.len()].iter().enumerate().all(|(ai, &(ts, tv, tsum, _))| {
-            ai == best_idx
-                || lead_floor
-                    > root_logits[ts] + sigma_q((tsum + adv_rem) / ((tv as f32) + adv_rem), max_v_final, eff_sides)
-        })
+        let clinched =
+            stats_buf[..active.len()]
+                .iter()
+                .enumerate()
+                .all(|(ai, &(ts, tv, tsum, _))| {
+                    ai == best_idx
+                        || lead_floor
+                            > root_logits[ts]
+                                + sigma_q(
+                                    (tsum + adv_rem) / ((tv as f32) + adv_rem),
+                                    max_v_final,
+                                    eff_sides,
+                                )
+                });
+        (clinched, lead_floor, max_v_final)
     } else {
-        false
+        (false, f32::NEG_INFINITY, max_v_now)
     };
 
     let max_v_final_2p = (max_v_now_u as f32) + rem_rounds_left;
@@ -252,16 +275,26 @@ fn try_clinch_active_candidates(
         return None;
     }
 
-    let check_v_fin = if exact_clinched && active.len() > 2 {
-        (max_v_now_u as f32) + rem_total_f
+    let (check_v_fin, lead_fin) = if exact_clinched {
+        (exact_max_v_final, exact_lead_floor)
     } else {
-        max_v_final_2p
+        (
+            max_v_final_2p,
+            root_logits[lead_s] + sigma_q(lead_q, max_v_final_2p, eff_sides),
+        )
     };
     let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, eff_sides);
-    let lead_fin = root_logits[lead_s] + sigma_q(lead_q, check_v_fin, eff_sides);
     beats_all_visited_children(
-        nodes, root_idx, lead_s, root_logits, is_twin, actor_u, eff_sides,
-        Some((max_v_now, lead_now)), check_v_fin, lead_fin,
+        nodes,
+        root_idx,
+        lead_s,
+        root_logits,
+        is_twin,
+        actor_u,
+        eff_sides,
+        Some((max_v_now, lead_now)),
+        check_v_fin,
+        lead_fin,
     )
     .then_some(lead_s)
 }
@@ -280,16 +313,29 @@ fn solo_finalist_exact_clinched(
     let is_twin = nodes[root_idx].state.is_twin_explorers;
     let eff_sides = if is_twin { 2 } else { n };
     let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
-        (nodes[c].visits, actor_val_sum(is_twin, &nodes[c].value_sum, actor_u))
+        (
+            nodes[c].visits,
+            actor_val_sum(is_twin, &nodes[c].value_sum, actor_u),
+        )
     });
     if (lv as usize) < (simulations / 5).max(12) {
         return false;
     }
     let rem_f = (simulations - budget_used) as f32;
     let max_v_fin = (lv as f32) + rem_f;
-    let lead_floor = root_logits[lead_s] + sigma_q(lsum / ((lv as f32) + rem_f), max_v_fin, eff_sides);
+    let lead_floor =
+        root_logits[lead_s] + sigma_q(lsum / ((lv as f32) + rem_f), max_v_fin, eff_sides);
     beats_all_visited_children(
-        nodes, root_idx, lead_s, root_logits, is_twin, actor_u, eff_sides, None, max_v_fin, lead_floor,
+        nodes,
+        root_idx,
+        lead_s,
+        root_logits,
+        is_twin,
+        actor_u,
+        eff_sides,
+        None,
+        max_v_fin,
+        lead_floor,
     )
 }
 
@@ -342,7 +388,13 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                 && (2..=4).contains(&active.len())
                 && round >= 2
                 && let Some(lead_s) = try_clinch_active_candidates(
-                    nodes, root_idx, &active, root_logits, &ego_v, actor_u, n,
+                    nodes,
+                    root_idx,
+                    &active,
+                    root_logits,
+                    &ego_v,
+                    actor_u,
+                    n,
                     (visits_per_cand - round) as f32,
                     cfg.simulations.saturating_sub(budget_used) as f32,
                 )
@@ -377,13 +429,18 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                 })
                 .min()
                 .unwrap_or(1);
-            let sub_reps = if need_slots.len() <= 4 && need_slots.len() == active.len() && all_expanded {
-                let target_vl = (8 / need_slots.len()).clamp(1, 4);
-                let max_by_sims = (cfg.simulations - budget_used) / active.len();
-                target_vl.min(visits_per_cand - round).min(min_deficit).min(max_by_sims).max(1)
-            } else {
-                1
-            };
+            let sub_reps =
+                if need_slots.len() <= 4 && need_slots.len() == active.len() && all_expanded {
+                    let target_vl = (8 / need_slots.len()).clamp(1, 4);
+                    let max_by_sims = (cfg.simulations - budget_used) / active.len();
+                    target_vl
+                        .min(visits_per_cand - round)
+                        .min(min_deficit)
+                        .min(max_by_sims)
+                        .max(1)
+                } else {
+                    1
+                };
 
             if sub_reps > 1 {
                 sub_batch_slots.clear();
@@ -391,7 +448,8 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                     sub_batch_slots.extend_from_slice(&need_slots);
                 }
                 let plan = RootSlotPlan::Explicit(&sub_batch_slots);
-                descend_and_eval_batch_async(nodes, root_idx, plan, n, eval, cfg, rng_state, trans).await;
+                descend_and_eval_batch_async(nodes, root_idx, plan, n, eval, cfg, rng_state, trans)
+                    .await;
                 budget_used = (budget_used + active.len() * sub_reps).min(cfg.simulations);
                 round += sub_reps;
             } else {
@@ -402,7 +460,10 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                     }
                     let take = chunk.len().min(rem);
                     let plan = RootSlotPlan::Explicit(&chunk[..take]);
-                    descend_and_eval_batch_async(nodes, root_idx, plan, n, eval, cfg, rng_state, trans).await;
+                    descend_and_eval_batch_async(
+                        nodes, root_idx, plan, n, eval, cfg, rng_state, trans,
+                    )
+                    .await;
                     budget_used = (budget_used + take).min(cfg.simulations);
                 }
                 let cached_satisfied = active.len().saturating_sub(need_slots.len());
@@ -438,7 +499,14 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
         if can_fast_clinch
             && active.len() == 1
             && solo_finalist_exact_clinched(
-                nodes, root_idx, active[0], root_logits, actor_u, n, cfg.simulations, budget_used,
+                nodes,
+                root_idx,
+                active[0],
+                root_logits,
+                actor_u,
+                n,
+                cfg.simulations,
+                budget_used,
             )
         {
             break;
@@ -446,7 +514,13 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
         let rem = cfg.simulations - budget_used;
         let (plan, used) = if active.len() == 1 && rem > 1 {
             let b = rem.min(4);
-            (RootSlotPlan::Repeated { slot: active[0], count: b }, b)
+            (
+                RootSlotPlan::Repeated {
+                    slot: active[0],
+                    count: b,
+                },
+                b,
+            )
         } else if active.len() > 1 && rem >= active.len() {
             let take = active.len().min(GUMBEL_LEAF_CHUNK);
             (RootSlotPlan::Explicit(&active[..take]), take)
@@ -494,7 +568,11 @@ pub(super) fn build_gumbel_root_policy(
     let mut imp_logits = Vec::with_capacity(k);
     let mut lmax = f32::NEG_INFINITY;
     for i in 0..k {
-        let cq = if agg_q_cnt[i] > 0.0 { agg_q_sum[i] / agg_q_cnt[i] } else { v_mix };
+        let cq = if agg_q_cnt[i] > 0.0 {
+            agg_q_sum[i] / agg_q_cnt[i]
+        } else {
+            v_mix
+        };
         let l = root_logits[i] + sigma_q(cq - v_mix, max_v, eff_sides_root);
         lmax = lmax.max(l);
         imp_logits.push(l);
@@ -531,3 +609,7 @@ pub(super) fn build_gumbel_root_policy(
     };
     (policy, chosen)
 }
+
+#[cfg(test)]
+#[path = "gumbel_tests.rs"]
+mod tests;

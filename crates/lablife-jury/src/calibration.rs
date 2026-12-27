@@ -66,6 +66,10 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
+fn round4(x: f64) -> f64 {
+    (x * 10_000.0).round() / 10_000.0
+}
+
 fn mean_slice(xs: &[f64]) -> f64 {
     if xs.is_empty() {
         0.0
@@ -90,11 +94,12 @@ pub fn normalize_rater_slug(name: &str) -> String {
     out.trim_matches('-').to_owned()
 }
 
-/// Maps a model `composite100` score onto the 1..5 human rating scale.
+/// Maps a model `composite100` score onto the 1..5 human rating scale using the canonical
+/// empirically calibrated curve shared with `apps/lllab/src/lib/domain/humanRoleRater.ts`.
 #[must_use]
 pub fn map_model_composite100_to_1to5(composite100: f64) -> f64 {
-    let clamped = composite100.clamp(0.0, 100.0);
-    round2(1.0 + 4.0 * (clamped / 100.0))
+    let t = ((composite100 - 25.0) / 68.0).clamp(0.0, 1.0);
+    round4((1.15 + 3.7 * t).clamp(1.0, 5.0))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,7 +254,10 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
 
     let mut aligned_by_role: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for r in &valid {
-        let off = rater_offsets.get(r.rater_slug.as_str()).copied().unwrap_or(0.0);
+        let off = rater_offsets
+            .get(r.rater_slug.as_str())
+            .copied()
+            .unwrap_or(0.0);
         let adj = (f64::from(r.rating1_to5) - off).clamp(1.0, 5.0);
         aligned_by_role.entry(&r.role_key).or_default().push(adj);
     }
@@ -284,7 +292,11 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
         }
     }
 
-    let labeled_pairs: Vec<(f64, f64)> = labeled_y.iter().copied().zip(labeled_f.iter().copied()).collect();
+    let labeled_pairs: Vec<(f64, f64)> = labeled_y
+        .iter()
+        .copied()
+        .zip(labeled_f.iter().copied())
+        .collect();
     let unlabeled_f: Vec<f64> = model_composite100_by_role_key
         .values()
         .map(|&m100| map_model_composite100_to_1to5(m100))

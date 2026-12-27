@@ -1840,12 +1840,71 @@ async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_
     assert_eq!(body["addedCount"], 1);
     assert_eq!(body["pendingCount"], 1);
 
-    let backup_path = tmp.join("priority-requests.json.corrupt.bak");
-    assert!(
-        backup_path.is_file(),
-        "corrupt priority queue must be preserved to .corrupt.bak"
+    let find_corrupt_backups = || -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
+                    n.starts_with("priority-requests.json.corrupt.")
+                        && std::path::Path::new(n)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("bak"))
+                })
+            })
+            .collect();
+        out.sort();
+        out
+    };
+
+    let backups_after_first = find_corrupt_backups();
+    assert_eq!(
+        backups_after_first.len(),
+        1,
+        "corrupt priority queue must be preserved to timestamped .corrupt.<ms>.bak"
     );
-    assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), corrupt_raw);
+    assert_eq!(
+        std::fs::read_to_string(&backups_after_first[0]).unwrap(),
+        corrupt_raw
+    );
+
+    // Second corruption with invalid UTF-8 bytes must succeed without 500 AND preserve BOTH backups
+    let non_utf8_bytes: &[u8] = &[0xFF, 0xFE, 0x00, 0x7B, 0x80, 0x99];
+    std::fs::write(&prio_path, non_utf8_bytes).unwrap();
+    let got_non_utf8: Value = client
+        .get(format!("{base}/api/priority"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got_non_utf8, json!([]));
+    assert_eq!(std::fs::read(&prio_path).unwrap(), non_utf8_bytes);
+
+    let res_non_utf8 = client
+        .post(format!("{base}/api/priority/batch"))
+        .json(&json!([valid_item]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_non_utf8.status(), reqwest::StatusCode::OK);
+    let backups_after_second = find_corrupt_backups();
+    assert_eq!(
+        backups_after_second.len(),
+        2,
+        "second corruption must create a new non-overwriting .corrupt.<ms>.bak sibling"
+    );
+    let second_backup = backups_after_second
+        .iter()
+        .find(|p| *p != &backups_after_first[0])
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&backups_after_first[0]).unwrap(),
+        corrupt_raw.as_bytes()
+    );
+    assert_eq!(std::fs::read(second_backup).unwrap(), non_utf8_bytes);
 
     let after: Value = client
         .get(format!("{base}/api/priority"))
@@ -2506,6 +2565,256 @@ printf '{"ok":true}\n'
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(cleared, "worker heartbeat did not clear after cancel race");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn corrupt_ratings_and_browser_state_refuse_writes_and_preserve_live_and_backup_files() {
+    let tmp = std::env::temp_dir().join(format!("lablife-corrupt-stores-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let aud_dir = tmp.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+
+    // 1. Seed corrupt live human-role-ratings.json alongside valid human-role-ratings.bak.json
+    let ratings_live = aud_dir.join("human-role-ratings.json");
+    let ratings_bak = aud_dir.join("human-role-ratings.bak.json");
+    let corrupt_ratings_bytes: &[u8] =
+        b"{\"version\":1,\"ratings\":[{\"raterName\":\"Mike\",TRUNCATED";
+    let valid_ratings_bak_bytes = serde_json::to_vec(&json!({
+        "version": 1,
+        "updatedAt": "2026-12-27T00:00:00Z",
+        "ratings": [{
+            "raterName": "Mike",
+            "raterSlug": "mike",
+            "roleKey": "base-001::a trapped solipsist",
+            "cardId": "base-001",
+            "flatName": "a trapped solipsist",
+            "rating1To5": 5,
+            "ratedAt": "2026-12-27T00:00:00Z"
+        }]
+    }))
+    .unwrap();
+    std::fs::write(&ratings_live, corrupt_ratings_bytes).unwrap();
+    std::fs::write(&ratings_bak, &valid_ratings_bak_bytes).unwrap();
+
+    // 2. Seed corrupt live user-role-selections-live.json alongside valid .bak.json
+    let bs_live = aud_dir.join("user-role-selections-live.json");
+    let bs_bak = aud_dir.join("user-role-selections-live.bak.json");
+    let corrupt_bs_bytes: &[u8] = &[0xFF, 0xFE, b'{', b'"', b'c'];
+    let valid_bs_bak_bytes = serde_json::to_vec(&json!({
+        "savedAt": "2026-12-27T00:00:00Z",
+        "chosenOption": {
+            "base-001": 1, "base-002": 2, "base-003": 1,
+            "base-004": 2, "base-005": 1, "base-006": 2,
+            "base-007": 1, "base-008": 2
+        }
+    }))
+    .unwrap();
+    std::fs::write(&bs_live, corrupt_bs_bytes).unwrap();
+    std::fs::write(&bs_bak, &valid_bs_bak_bytes).unwrap();
+
+    let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // Read-only GET /api/roles/rater stays safe and leaves disk untouched
+    let get_rater = client
+        .get(format!("{base}/api/roles/rater"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_rater.status(), reqwest::StatusCode::OK);
+    let rater_body: Value = get_rater.json().await.unwrap();
+    assert_eq!(rater_body["store"]["ratings"], json!([]));
+    assert_eq!(std::fs::read(&ratings_live).unwrap(), corrupt_ratings_bytes);
+    assert_eq!(
+        std::fs::read(&ratings_bak).unwrap(),
+        valid_ratings_bak_bytes
+    );
+
+    // POST /api/roles/rater MUST refuse write (409) and keep BOTH live + .bak.json byte-identical
+    let post_rater = client
+        .post(format!("{base}/api/roles/rater"))
+        .json(&json!({
+            "raterName": "Mike",
+            "roleKey": "base-002::a calm judge",
+            "cardId": "base-002",
+            "flatName": "a calm judge",
+            "rating1To5": 4
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_rater.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&ratings_live).unwrap(), corrupt_ratings_bytes);
+    assert_eq!(
+        std::fs::read(&ratings_bak).unwrap(),
+        valid_ratings_bak_bytes
+    );
+
+    // DELETE /api/roles/rater MUST refuse write (409) and keep BOTH live + .bak.json byte-identical
+    let del_rater = client
+        .delete(format!("{base}/api/roles/rater"))
+        .json(&json!({
+            "raterName": "Mike",
+            "roleKey": "base-001::a trapped solipsist"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_rater.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&ratings_live).unwrap(), corrupt_ratings_bytes);
+    assert_eq!(
+        std::fs::read(&ratings_bak).unwrap(),
+        valid_ratings_bak_bytes
+    );
+
+    // POST /api/roles/browser-state MUST refuse write (409) and keep BOTH live + .bak.json byte-identical
+    let post_bs = client
+        .post(format!("{base}/api/roles/browser-state"))
+        .json(&json!({
+            "chosenOption": { "base-001": 1 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_bs.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&bs_live).unwrap(), corrupt_bs_bytes);
+    assert_eq!(std::fs::read(&bs_bak).unwrap(), valid_bs_bak_bytes);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn stat_file_cache_negative_caches_corrupt_files_and_invalidates_on_repair_or_new_candidate()
+{
+    use lablife_labd::cache::{StatFileCache, read_json_value_blocking};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-neg-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. `get_or_load_candidates`: all-corrupt negative cache + repair + new candidate invalidation
+    let c1 = tmp.join("cand-1.json");
+    let c2 = tmp.join("cand-2.json");
+    std::fs::write(&c1, "{corrupt-1").unwrap();
+    let candidates = vec![("drop", c1.clone()), ("sims-worktree", c2.clone())];
+
+    let cache = StatFileCache::<Value>::new();
+    let parse_calls = Arc::new(AtomicUsize::new(0));
+    let make_parser = || {
+        let counter = Arc::clone(&parse_calls);
+        move |p: &std::path::Path| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            read_json_value_blocking(p)
+        }
+    };
+
+    assert!(
+        cache
+            .get_or_load_candidates("neg-key", &candidates, make_parser())
+            .await
+            .is_none()
+    );
+    assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+    // Repeated calls with unchanged corrupt stamp hit negative cache (ZERO additional parser runs)
+    for _ in 0..4 {
+        assert!(
+            cache
+                .get_or_load_candidates("neg-key", &candidates, make_parser())
+                .await
+                .is_none()
+        );
+    }
+    assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+    // A new lower-priority valid candidate appears -> immediately invalidates negative cache
+    lablife_labd::config::write_json_atomic(&c2, &json!({ "ok": "from-c2" })).unwrap();
+    let (v_c2, src_c2, _) = cache
+        .get_or_load_candidates("neg-key", &candidates, make_parser())
+        .await
+        .expect("new valid candidate must invalidate negative cache");
+    assert_eq!(v_c2["ok"], "from-c2");
+    assert_eq!(src_c2, "sims-worktree");
+    assert_eq!(parse_calls.load(Ordering::SeqCst), 3); // tried c1 (corrupt) + c2 (valid)
+
+    // Make c2 corrupt too so ALL candidates are corrupt again
+    lablife_labd::config::write_json_atomic(&c2, &json!({})).unwrap();
+    std::fs::write(&c2, "{corrupt-2").unwrap();
+    assert!(
+        cache
+            .get_or_load_candidates("neg-key", &candidates, make_parser())
+            .await
+            .is_none()
+    );
+    let calls_all_corrupt = parse_calls.load(Ordering::SeqCst);
+    assert!(
+        cache
+            .get_or_load_candidates("neg-key", &candidates, make_parser())
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        parse_calls.load(Ordering::SeqCst),
+        calls_all_corrupt,
+        "all-corrupt multi-candidate set must stay negative-cached"
+    );
+
+    // Repair c1 atomically -> immediately invalidates negative cache and loads repaired value
+    lablife_labd::config::write_json_atomic(&c1, &json!({ "ok": "repaired-c1" })).unwrap();
+    let (v_c1, src_c1, _) = cache
+        .get_or_load_candidates("neg-key", &candidates, make_parser())
+        .await
+        .expect("repaired candidate must invalidate negative cache");
+    assert_eq!(v_c1["ok"], "repaired-c1");
+    assert_eq!(src_c1, "drop");
+
+    // 2. `get_or_load_path`: single-path negative cache + repair invalidation
+    let single = tmp.join("single.json");
+    std::fs::write(&single, "{bad-single").unwrap();
+    let single_calls = Arc::new(AtomicUsize::new(0));
+    let make_single_parser = || {
+        let counter = Arc::clone(&single_calls);
+        move |p: &std::path::Path| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            read_json_value_blocking(p)
+        }
+    };
+
+    assert!(
+        cache
+            .get_or_load_path(&single, make_single_parser())
+            .await
+            .is_none()
+    );
+    assert_eq!(single_calls.load(Ordering::SeqCst), 1);
+
+    for _ in 0..4 {
+        assert!(
+            cache
+                .get_or_load_path(&single, make_single_parser())
+                .await
+                .is_none()
+        );
+    }
+    assert_eq!(
+        single_calls.load(Ordering::SeqCst),
+        1,
+        "get_or_load_path must negative-cache unchanged corrupt file"
+    );
+
+    lablife_labd::config::write_json_atomic(&single, &json!({ "repaired": true })).unwrap();
+    let (v_single, _) = cache
+        .get_or_load_path(&single, make_single_parser())
+        .await
+        .expect("repaired single path must invalidate negative cache");
+    assert_eq!(v_single["repaired"], true);
+    assert_eq!(single_calls.load(Ordering::SeqCst), 2);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

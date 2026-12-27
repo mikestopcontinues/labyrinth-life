@@ -74,6 +74,7 @@ const roomSnapshotSchema = v.object({
 const roomEventsListSchema = v.object({
   roomId: v.string(),
   actionSeq: v.number(),
+  hasMore: v.boolean(),
   actions: v.array(
     v.object({
       seq: v.number(),
@@ -654,30 +655,68 @@ async function main() {
       `Unexpected WebSocket close error in workerd logs:\n${combinedLogs}`,
     );
 
-    // Room events pagination, blank afterSeq validation, unknown seat, and oversized HTTP bodies
+    // Room events pagination, blank/invalid afterSeq & limit validation, unknown seat, and oversized HTTP bodies
     const blankAfterSeqRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=`);
     assert.equal(blankAfterSeqRes.status, 400);
 
     const negativeAfterSeqRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=-1`);
     assert.equal(negativeAfterSeqRes.status, 400);
 
+    const badLimits = ['', '%20', '0', '-1', '2001', '1.5', 'abc'] as const;
+    const badLimitResults = await Promise.all(
+      badLimits.map(async (badLimit) => ({
+        badLimit,
+        res: await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=0&limit=${badLimit}`),
+      })),
+    );
+    for (const { badLimit, res } of badLimitResults) {
+      assert.equal(
+        res.status,
+        400,
+        `Expected 400 for invalid limit=${badLimit}, got ${String(res.status)}`,
+      );
+    }
+
     const allEventsRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`);
     assert.equal(allEventsRes.status, 200);
     const allEvents = v.parse(roomEventsListSchema, await allEventsRes.json());
     assert.equal(allEvents.roomId, 'smoke-room');
     assert.equal(allEvents.actionSeq, 2);
+    assert.equal(allEvents.hasMore, false);
     assert.equal(allEvents.actions.length, 2);
     assert.equal(allEvents.actions[0]?.seq, 1);
     assert.equal(allEvents.actions[1]?.seq, 2);
 
-    const pagedEventsRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=1`);
+    const limitedPage1Res = await fetch(
+      `${baseUrl}/api/rooms/smoke-room/events?afterSeq=0&limit=1`,
+    );
+    assert.equal(limitedPage1Res.status, 200);
+    const limitedPage1 = v.parse(roomEventsListSchema, await limitedPage1Res.json());
+    assert.equal(limitedPage1.actionSeq, 2);
+    assert.equal(limitedPage1.hasMore, true);
+    assert.equal(limitedPage1.actions.length, 1);
+    assert.equal(limitedPage1.actions[0]?.seq, 1);
+
+    const pagedEventsRes = await fetch(
+      `${baseUrl}/api/rooms/smoke-room/events?afterSeq=1&limit=10`,
+    );
     assert.equal(pagedEventsRes.status, 200);
     const pagedEvents = v.parse(roomEventsListSchema, await pagedEventsRes.json());
     assert.equal(pagedEvents.actionSeq, 2);
+    assert.equal(pagedEvents.hasMore, false);
     assert.equal(pagedEvents.actions.length, 1);
     assert.equal(pagedEvents.actions[0]?.seq, 2);
     assert.equal(pagedEvents.actions[0]?.seatIndex, 1);
     assert.deepEqual(pagedEvents.actions[0]?.action, { type: 'end-turn', turn: 2 });
+
+    const exactBoundaryRes = await fetch(
+      `${baseUrl}/api/rooms/smoke-room/events?afterSeq=1&limit=1`,
+    );
+    assert.equal(exactBoundaryRes.status, 200);
+    const exactBoundary = v.parse(roomEventsListSchema, await exactBoundaryRes.json());
+    assert.equal(exactBoundary.hasMore, false);
+    assert.equal(exactBoundary.actions.length, 1);
+    assert.equal(exactBoundary.actions[0]?.seq, 2);
 
     const unknownSeatRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',

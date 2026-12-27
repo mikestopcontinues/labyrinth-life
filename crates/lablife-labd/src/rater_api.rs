@@ -1,0 +1,186 @@
+//! Human Role Rater (via `lablife-jury`) and Role Browser State persistence endpoints.
+
+use crate::audience_api::{load_audience_file, load_audience_file_cached};
+use crate::cache::LabdCache;
+use crate::config::{LabdConfig, read_optional_json_strict, write_json_atomic_with_backup};
+use crate::error::{LabdError, LabdResult};
+use jiff::Timestamp;
+use lablife_jury::{
+    HumanRoleRatingsStore, UpsertHumanRatingInput, normalize_rater_slug, remove_human_role_rating,
+    upsert_human_role_rating,
+};
+use serde_json::{Map, Value, json};
+
+/// `POST /api/roles/browser-state`
+pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<Value> {
+    let Some(obj) = payload.as_object() else {
+        return Err(LabdError::BadRequest(
+            "invalid browser state payload".to_owned(),
+        ));
+    };
+    let get_map = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let chosen_option = get_map("chosenOption");
+    let chosen_flat = get_map("chosenFlatName");
+    let custom_print = get_map("customPrint");
+    let queued_map = get_map("queuedMap");
+
+    let incoming_chosen = chosen_option.len();
+    if incoming_chosen + chosen_flat.len() + custom_print.len() + queued_map.len() == 0 {
+        return Ok(json!({ "ok": true, "skippedEmpty": true }));
+    }
+
+    let target = cfg.role_browser_state_path();
+    let backup = cfg.role_browser_state_backup_path();
+    if let Some(existing) = read_optional_json_strict::<Map<String, Value>>(&target)? {
+        let existing_count = existing
+            .get("chosenOption")
+            .and_then(Value::as_object)
+            .map_or(0, Map::len);
+        if existing_count >= 6 && incoming_chosen <= (existing_count * 3) / 10 {
+            return Ok(
+                json!({ "ok": true, "skippedClobber": true, "path": target.display().to_string() }),
+            );
+        }
+    }
+
+    let doc = json!({
+        "savedAt": Timestamp::now().to_string(),
+        "filter": obj.get("filter").and_then(Value::as_str),
+        "sort": obj.get("sort").and_then(Value::as_str),
+        "query": obj.get("query").and_then(Value::as_str),
+        "viewMode": obj.get("viewMode").and_then(Value::as_str),
+        "chosenOption": chosen_option,
+        "chosenFlatName": chosen_flat,
+        "customPrint": custom_print,
+        "queuedMap": queued_map,
+    });
+    write_json_atomic_with_backup(&target, &backup, &doc)?;
+    Ok(json!({ "ok": true, "path": target.display().to_string() }))
+}
+
+fn load_ratings_store_strict(cfg: &LabdConfig) -> LabdResult<HumanRoleRatingsStore> {
+    Ok(
+        read_optional_json_strict::<HumanRoleRatingsStore>(&cfg.ratings_store_path())?
+            .unwrap_or_default(),
+    )
+}
+
+fn load_ratings_store(cfg: &LabdConfig) -> HumanRoleRatingsStore {
+    match load_ratings_store_strict(cfg) {
+        Ok(store) => store,
+        Err(err) => {
+            tracing::warn!(error = %err, "human-role-ratings.json unreadable or corrupt on read");
+            HumanRoleRatingsStore::default()
+        }
+    }
+}
+
+/// Zero-clone rater summary stats for `/api/overview`.
+pub async fn load_rater_overview_stats_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
+    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
+    let store = load_ratings_store(cfg);
+    let raters: std::collections::HashSet<&str> = store
+        .ratings
+        .iter()
+        .map(|r| r.rater_slug.as_str())
+        .collect();
+    let pool_size = pool
+        .as_ref()
+        .and_then(|(p, _, _)| p.get("roles"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    json!({
+        "poolSize": pool_size,
+        "totalRatings": store.ratings.len(),
+        "ratersCount": raters.len(),
+        "updatedAt": store.updated_at,
+    })
+}
+
+/// `GET /api/roles/rater` (cached calibration pool via `LabdCache`).
+pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
+    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
+    json!({ "pool": pool.as_ref().map(|(v, _, _)| v.as_ref()), "store": load_ratings_store(cfg) })
+}
+
+/// `GET /api/roles/rater`
+#[must_use]
+pub fn load_human_role_rater_bundle(cfg: &LabdConfig) -> Value {
+    let pool = load_audience_file(cfg, "human-role-calibration-pool.json").map(|(v, _, _)| v);
+    json!({ "pool": pool, "store": load_ratings_store(cfg) })
+}
+
+/// `POST /api/roles/rater`
+pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+    let rater_name = input
+        .get("raterName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing raterName".to_owned()))?;
+    let role_key = input
+        .get("roleKey")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing roleKey".to_owned()))?;
+    let card_id = input
+        .get("cardId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing cardId".to_owned()))?;
+    let flat_name = input
+        .get("flatName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing flatName".to_owned()))?;
+    let rating = input
+        .get("rating1To5")
+        .and_then(Value::as_u64)
+        .and_then(|v| u8::try_from(v).ok())
+        .ok_or_else(|| LabdError::BadRequest("rating1To5 must be 1..=5".to_owned()))?;
+    let response_ms = input.get("responseMs").and_then(Value::as_u64);
+    let now_iso = Timestamp::now().to_string();
+
+    let current = load_ratings_store_strict(cfg)?;
+    let next = upsert_human_role_rating(
+        &current,
+        &UpsertHumanRatingInput {
+            rater_name,
+            role_key,
+            card_id,
+            flat_name,
+            rating1_to5: rating,
+            response_ms,
+            now_iso: &now_iso,
+        },
+    )
+    .map_err(|e| LabdError::BadRequest(e.to_string()))?;
+
+    write_json_atomic_with_backup(&cfg.ratings_store_path(), &cfg.ratings_backup_path(), &next)?;
+
+    let slug = normalize_rater_slug(rater_name);
+    let entry = next
+        .ratings
+        .iter()
+        .find(|r| r.rater_slug == slug && r.role_key == role_key)
+        .cloned();
+    Ok(json!({ "store": next, "entry": entry }))
+}
+
+/// `DELETE /api/roles/rater`
+pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+    let rater_name = input
+        .get("raterName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing raterName".to_owned()))?;
+    let role_key = input
+        .get("roleKey")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LabdError::BadRequest("missing roleKey".to_owned()))?;
+    let now_iso = Timestamp::now().to_string();
+
+    let current = load_ratings_store_strict(cfg)?;
+    let next = remove_human_role_rating(&current, rater_name, role_key, &now_iso);
+    write_json_atomic_with_backup(&cfg.ratings_store_path(), &cfg.ratings_backup_path(), &next)?;
+    Ok(json!({ "store": next }))
+}

@@ -283,8 +283,7 @@ impl PoolCache {
     }
 }
 
-struct StatCacheEntry<T> {
-    skipped: Vec<(PathBuf, FileStamp)>,
+struct StatCacheHit<T> {
     path: PathBuf,
     stamp: FileStamp,
     source: &'static str,
@@ -292,8 +291,15 @@ struct StatCacheEntry<T> {
     value: Arc<T>,
 }
 
+struct StatCacheEntry<T> {
+    skipped: Vec<(PathBuf, FileStamp)>,
+    hit: Option<StatCacheHit<T>>,
+}
+
 /// Stat-validated in-memory cache of parsed `Arc<T>` payloads keyed by logical key +
-/// `(resolved_path, dev, ino, len, mtime_ns)`.
+/// `(resolved_path, dev, ino, len, mtime_ns)`, including negative-caching of unchanged corrupt
+/// files (`hit: None`) so repeated reads return `None` in `O(1)` until a file stamp changes or
+/// a new candidate appears.
 pub struct StatFileCache<T> {
     entries: StdMutex<HashMap<String, StatCacheEntry<T>>>,
 }
@@ -312,42 +318,69 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
         Self::default()
     }
 
-    /// Loads or returns a cached payload for one file path, parsing cold misses on `spawn_blocking`.
+    /// Loads or returns a cached payload for one file path, parsing cold misses on `spawn_blocking`
+    /// and negative-caching unchanged corrupt files until their stat stamp changes.
     pub async fn get_or_load_path<F>(&self, path: &Path, parser: F) -> Option<(Arc<T>, String)>
     where
         F: FnOnce(&Path) -> Option<T> + Send + 'static,
     {
-        let (stamp, mtime_iso) = stat_file(path)?;
         let key = path.to_string_lossy().into_owned();
-        if let Some(entry) = lock_unpoison(&self.entries).get(&key)
-            && entry.path == path
-            && entry.stamp == stamp
-        {
-            return Some((Arc::clone(&entry.value), entry.mtime_iso.clone()));
+        let Some((stamp, mtime_iso)) = stat_file(path) else {
+            lock_unpoison(&self.entries).remove(&key);
+            return None;
+        };
+        if let Some(entry) = lock_unpoison(&self.entries).get(&key) {
+            match &entry.hit {
+                Some(hit) => {
+                    if hit.path == path && hit.stamp == stamp {
+                        return Some((Arc::clone(&hit.value), hit.mtime_iso.clone()));
+                    }
+                }
+                None => {
+                    if entry.skipped.len() == 1
+                        && entry.skipped[0].0 == path
+                        && entry.skipped[0].1 == stamp
+                    {
+                        return None;
+                    }
+                }
+            }
         }
         let owned = path.to_path_buf();
         let parsed = tokio::task::spawn_blocking(move || parser(&owned))
             .await
-            .ok()
-            .flatten()?;
+            .ok()?;
+        let Some(parsed) = parsed else {
+            lock_unpoison(&self.entries).insert(
+                key,
+                StatCacheEntry {
+                    skipped: vec![(path.to_path_buf(), stamp)],
+                    hit: None,
+                },
+            );
+            return None;
+        };
         let arc = Arc::new(parsed);
         lock_unpoison(&self.entries).insert(
             key,
             StatCacheEntry {
                 skipped: Vec::new(),
-                path: path.to_path_buf(),
-                stamp,
-                source: "file",
-                mtime_iso: mtime_iso.clone(),
-                value: Arc::clone(&arc),
+                hit: Some(StatCacheHit {
+                    path: path.to_path_buf(),
+                    stamp,
+                    source: "file",
+                    mtime_iso: mtime_iso.clone(),
+                    value: Arc::clone(&arc),
+                }),
             },
         );
         Some((arc, mtime_iso))
     }
 
     /// Resolves candidate paths in priority order (detecting newly appearing higher-priority
-    /// files and falling through on corrupt/unparseable candidates), serving cached `Arc<T>` on
-    /// exact `(skipped, path, stamp)` match and using `spawn_blocking` on cold misses.
+    /// files, falling through on corrupt/unparseable candidates, and negative-caching unchanged
+    /// all-corrupt candidate sets), serving cached `Arc<T>` on exact `(skipped, path, stamp)`
+    /// match and using `spawn_blocking` on cold misses.
     pub async fn get_or_load_candidates<F>(
         &self,
         logical_key: &str,
@@ -372,29 +405,39 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
         }
 
         if let Some(entry) = lock_unpoison(&self.entries).get(logical_key) {
-            let idx = entry.skipped.len();
-            if existing.len() > idx
-                && existing[..idx]
-                    .iter()
-                    .zip(&entry.skipped)
-                    .all(|((_, p, st, _), (sp, sst))| p == sp && st == sst)
-                && existing[idx].1 == entry.path
-                && existing[idx].2 == entry.stamp
-            {
-                return Some((
-                    Arc::clone(&entry.value),
-                    entry.source,
-                    entry.mtime_iso.clone(),
-                ));
+            match &entry.hit {
+                Some(hit) => {
+                    let idx = entry.skipped.len();
+                    if existing.len() > idx
+                        && existing[..idx]
+                            .iter()
+                            .zip(&entry.skipped)
+                            .all(|((_, p, st, _), (sp, sst))| p == sp && st == sst)
+                        && existing[idx].1 == hit.path
+                        && existing[idx].2 == hit.stamp
+                    {
+                        return Some((Arc::clone(&hit.value), hit.source, hit.mtime_iso.clone()));
+                    }
+                }
+                None => {
+                    if existing.len() == entry.skipped.len()
+                        && existing
+                            .iter()
+                            .zip(&entry.skipped)
+                            .all(|((_, p, st, _), (sp, sst))| p == sp && st == sst)
+                    {
+                        return None;
+                    }
+                }
             }
         }
 
         let key_owned = logical_key.to_owned();
-        let loaded = tokio::task::spawn_blocking(move || {
+        let (skipped, maybe_hit) = tokio::task::spawn_blocking(move || {
             let mut skipped = Vec::new();
             for (source, path, stamp, mtime_iso) in existing {
                 if let Some(parsed) = parser(&path) {
-                    return Some((skipped, source, path, stamp, mtime_iso, parsed));
+                    return (skipped, Some((source, path, stamp, mtime_iso, parsed)));
                 }
                 tracing::warn!(
                     logical_key = %key_owned,
@@ -403,14 +446,16 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
                 );
                 skipped.push((path, stamp));
             }
-            None
+            (skipped, None)
         })
         .await
-        .ok()
-        .flatten();
+        .ok()?;
 
-        let Some((skipped, source, resolved_path, stamp, mtime_iso, parsed)) = loaded else {
-            lock_unpoison(&self.entries).remove(logical_key);
+        let Some((source, resolved_path, stamp, mtime_iso, parsed)) = maybe_hit else {
+            lock_unpoison(&self.entries).insert(
+                logical_key.to_owned(),
+                StatCacheEntry { skipped, hit: None },
+            );
             return None;
         };
 
@@ -419,11 +464,13 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
             logical_key.to_owned(),
             StatCacheEntry {
                 skipped,
-                path: resolved_path,
-                stamp,
-                source,
-                mtime_iso: mtime_iso.clone(),
-                value: Arc::clone(&arc),
+                hit: Some(StatCacheHit {
+                    path: resolved_path,
+                    stamp,
+                    source,
+                    mtime_iso: mtime_iso.clone(),
+                    value: Arc::clone(&arc),
+                }),
             },
         );
         Some((arc, source, mtime_iso))

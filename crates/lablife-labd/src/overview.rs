@@ -177,30 +177,64 @@ fn semantic_priority_cell_key_from_value(
     ))
 }
 
-fn parse_priority_requests_str(raw: &str) -> Result<Vec<Value>, String> {
-    let val: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+fn parse_priority_requests_bytes(raw: &[u8]) -> Result<Vec<Value>, String> {
+    let val: Value = serde_json::from_slice(raw).map_err(|e| format!("invalid JSON: {e}"))?;
     val.get("requests")
         .and_then(Value::as_array)
         .cloned()
         .ok_or_else(|| "missing or non-array `requests` field".to_owned())
 }
 
-fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
-    if !path.exists() {
-        return Ok(Vec::new());
+fn write_unique_corrupt_backup(path: &Path, raw: &[u8]) -> LabdResult<PathBuf> {
+    use std::io::Write;
+    let now_ms = Timestamp::now().as_millisecond();
+    let mut suffix = 0u64;
+    loop {
+        let candidate = if suffix == 0 {
+            PathBuf::from(format!("{}.corrupt.{now_ms}.bak", path.display()))
+        } else {
+            PathBuf::from(format!("{}.corrupt.{now_ms}.{suffix}.bak", path.display()))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                file.write_all(raw).map_err(|source| LabdError::Io {
+                    path: candidate.display().to_string(),
+                    source,
+                })?;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && suffix < 10_000 => {
+                suffix += 1;
+            }
+            Err(source) => {
+                return Err(LabdError::Io {
+                    path: candidate.display().to_string(),
+                    source,
+                });
+            }
+        }
     }
-    let raw = std::fs::read_to_string(path).map_err(|source| LabdError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    match parse_priority_requests_str(&raw) {
+}
+
+fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
+    let raw = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(LabdError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+    };
+    match parse_priority_requests_bytes(&raw) {
         Ok(reqs) => Ok(reqs),
         Err(detail) => {
-            let backup_path = PathBuf::from(format!("{}.corrupt.bak", path.display()));
-            std::fs::copy(path, &backup_path).map_err(|source| LabdError::Io {
-                path: backup_path.display().to_string(),
-                source,
-            })?;
+            let backup_path = write_unique_corrupt_backup(path, &raw)?;
             tracing::warn!(
                 path = %path.display(),
                 backup = %backup_path.display(),
@@ -216,10 +250,19 @@ fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
 #[must_use]
 pub fn load_priority_requests(cfg: &LabdConfig) -> Vec<Value> {
     let path = cfg.priority_requests_path();
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+    let raw = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(source) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %source,
+                "priority-requests.json unreadable; returning empty queue on read"
+            );
+            return Vec::new();
+        }
     };
-    match parse_priority_requests_str(&raw) {
+    match parse_priority_requests_bytes(&raw) {
         Ok(reqs) => reqs,
         Err(detail) => {
             tracing::warn!(
