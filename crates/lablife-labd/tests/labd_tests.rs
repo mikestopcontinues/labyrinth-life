@@ -1,9 +1,19 @@
 #![allow(clippy::unwrap_used)]
 
-use lablife_labd::{LabdConfig, LabdState, build_router};
+use lablife_labd::{LabdConfig, LabdState, build_router, ensure_pq_tls_provider};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use tokio::net::TcpListener;
+
+#[test]
+fn pq_tls_provider_prefers_x25519_mlkem768() {
+    ensure_pq_tls_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+    assert_eq!(
+        provider.kx_groups[0].name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+}
 
 async fn spawn_test_server(data_dir: PathBuf) -> (String, tokio::task::JoinHandle<()>) {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -31,6 +41,7 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
     .unwrap();
 
     let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
     let client = reqwest::Client::new();
 
     // 1. Health & Manifest

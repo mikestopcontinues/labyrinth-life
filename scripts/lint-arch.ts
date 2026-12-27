@@ -71,6 +71,7 @@ const FORBIDDEN_IN_PURE_CRATES = new Set([
   'sqlx',
   'tokio',
   'reqwest',
+  'rustls',
   'axum',
   'objc2',
   'objc2-metal',

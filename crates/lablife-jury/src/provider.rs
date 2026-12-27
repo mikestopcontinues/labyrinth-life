@@ -5,8 +5,19 @@ use crate::error::{JuryError, JuryResult};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Once;
 use std::time::Duration;
 use tokio::process::Command;
+
+static PQ_TLS_PROVIDER_INIT: Once = Once::new();
+
+/// Installs the hybrid post-quantum `aws-lc-rs` `rustls` crypto provider (`X25519MLKEM768`)
+/// once per process before constructing `reqwest` HTTP clients.
+pub fn ensure_pq_tls_provider() {
+    PQ_TLS_PROVIDER_INIT.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
 
 /// Structured JSON evaluation request dispatched to any `JudgeProvider`.
 #[derive(Debug, Clone)]
@@ -36,6 +47,7 @@ pub struct AnthropicJudgeProvider {
 
 impl AnthropicJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
+        ensure_pq_tls_provider();
         Self {
             client: reqwest::Client::new(),
             api_key: api_key.into(),
@@ -117,6 +129,7 @@ pub struct GeminiJudgeProvider {
 
 impl GeminiJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
+        ensure_pq_tls_provider();
         Self {
             client: reqwest::Client::new(),
             api_key: api_key.into(),
@@ -301,4 +314,20 @@ pub fn parse_json_object_from_text(raw: &str) -> JuryResult<Value> {
         provider: "json-parser".to_owned(),
         detail: format!("could not locate JSON object in output: {}", &trimmed[..trimmed.len().min(180)]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn pq_tls_provider_prefers_x25519_mlkem768() {
+        ensure_pq_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
 }

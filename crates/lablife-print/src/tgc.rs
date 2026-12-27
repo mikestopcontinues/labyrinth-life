@@ -5,6 +5,17 @@ use crate::raster::rasterize_svg_file_to_png;
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
+
+static PQ_TLS_PROVIDER_INIT: Once = Once::new();
+
+/// Installs the hybrid post-quantum `aws-lc-rs` `rustls` crypto provider (`X25519MLKEM768`)
+/// once per process before constructing `reqwest` HTTP clients.
+pub fn ensure_pq_tls_provider() {
+    PQ_TLS_PROVIDER_INIT.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
 
 pub const DEFAULT_TGC_BASE_URL: &str = "https://www.thegamecrafter.com/api";
 pub const TGC_CARD_PNG_WIDTH: u32 = 1200;
@@ -93,6 +104,7 @@ impl TgcClient {
         session_id: impl Into<String>,
         username: impl Into<String>,
     ) -> Self {
+        ensure_pq_tls_provider();
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
@@ -304,4 +316,20 @@ pub async fn ship_deck(config: &TgcConfig) -> PrintResult<usize> {
         rasterize_svg_file_to_png(svg_path, TGC_CARD_PNG_WIDTH, TGC_CARD_PNG_HEIGHT)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn pq_tls_provider_prefers_x25519_mlkem768() {
+        ensure_pq_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
 }

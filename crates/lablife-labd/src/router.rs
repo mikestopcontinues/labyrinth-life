@@ -33,6 +33,7 @@ pub struct LabdState {
 
 impl LabdState {
     pub async fn init(cfg: LabdConfig) -> LabdResult<Arc<Self>> {
+        crate::ensure_pq_tls_provider();
         let cqr_model = load_cqr_model(&cfg);
         let jobs = RoleJobManager::open(cfg.clone()).await?;
         Ok(Arc::new(Self {
