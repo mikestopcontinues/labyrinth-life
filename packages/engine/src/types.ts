@@ -214,6 +214,8 @@ export type GamePhase =
       readonly playedCardId: number;
       readonly isGreedBonus: boolean;
       readonly greedDepth: number;
+      readonly luckChainSources?: readonly string[];
+      readonly luckChainPowers?: readonly PowerName[];
     }
   | {
       readonly kind: 'resolve-power';
@@ -252,7 +254,16 @@ export type GamePhase =
         | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
         | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
     }
-  | { readonly kind: 'game-over'; readonly winnerIds: readonly number[]; readonly reason: string };
+  | {
+      readonly kind: 'game-over';
+      readonly winnerIds: readonly number[];
+      readonly reason: string;
+      readonly reasonKind?:
+        | 'target-reached'
+        | 'sudden-death-ended'
+        | 'draw-exhausted'
+        | 'deadlock-tie';
+    };
 
 export type GameAction =
   | { readonly type: 'setup-goal'; readonly cardId: number }
@@ -330,6 +341,7 @@ export type GameEvent = {
 
 export type EngineError = {
   readonly code:
+    | 'INVALID_CONFIG'
     | 'INVALID_PHASE'
     | 'INVALID_ACTION'
     | 'ILLEGAL_PLACEMENT'
@@ -447,11 +459,13 @@ export type GameState = {
   readonly activePlayerIndex: number;
   readonly turn: number;
   readonly suddenDeath: boolean;
+  readonly reshuffles?: number;
   readonly turnMoved?: boolean;
   readonly turnPlayedCard?: boolean;
   readonly turnUsedAvatar?: boolean;
   readonly bonusMoveSteps?: number;
   readonly pendingHandTrim?: boolean;
+  readonly turnScoredCoords?: readonly (readonly [number, HexCoord])[];
   readonly phase: GamePhase;
   readonly events: readonly GameEvent[];
 };

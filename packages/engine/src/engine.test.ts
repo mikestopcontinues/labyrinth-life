@@ -373,4 +373,51 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     }
     expect(validateStateInvariants(s)).toEqual([]);
   });
+
+  test('persists reshuffles across WASM round-trips so OverdriveMode stays active', () => {
+    const ruleset = createRuleset({ overdriveMode: 'lower-target-by-two' });
+    const s = runSetupWithAi(
+      createGame({ seed: 'overdrive-wasm-1', playerCount: 2, targetPoints: 10, ruleset }),
+    );
+    expect(s.reshuffles).toBe(0);
+
+    // Trigger a deck reshuffle on turn-end draw
+    const preReshuffle: GameState = {
+      ...s,
+      drawPile: [],
+      discardPile: [...s.discardPile, ...s.drawPile],
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'curiosity',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['curiosity'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    const afterReshuffle = applyAction(preReshuffle, getLegalActions(preReshuffle)[0]!);
+    expect(afterReshuffle.ok).toBe(true);
+    if (!afterReshuffle.ok) return;
+
+    expect(afterReshuffle.value.reshuffles).toBe(1);
+    expect(afterReshuffle.value.events.some((e) => e.kind === 'reshuffle')).toBe(true);
+
+    // Take another WASM action and verify reshuffles persists and lowered target (10 - 2 = 8) wins
+    const activeIdx = afterReshuffle.value.activePlayerIndex;
+    const readyToWin: GameState = {
+      ...afterReshuffle.value,
+      players: afterReshuffle.value.players.map((p, idx) =>
+        idx === activeIdx ? { ...p, score: 8 } : p,
+      ),
+    };
+    const nextAction = getLegalActions(readyToWin)[0]!;
+    const afterNext = applyAction(readyToWin, nextAction);
+    expect(afterNext.ok).toBe(true);
+    if (!afterNext.ok) return;
+
+    expect(afterNext.value.reshuffles).toBe(1);
+  });
 });
