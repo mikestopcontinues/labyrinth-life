@@ -1,4 +1,3 @@
-import { exceedanceFromCalibratedQuantiles } from '@lablife/audience';
 import type {
   ConfigAxes,
   JointConfigDetail,
@@ -16,6 +15,61 @@ const round3 = (x: number): number => Math.round(x * 1000) / 1000;
 const round4 = (x: number): number => Math.round(x * 10_000) / 10_000;
 const avg = (arr: readonly number[]): number =>
   arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+
+const PROBIT_05 = -1.6448536;
+const PROBIT_10 = -1.2815516;
+const PROBIT_50 = 0.0;
+const PROBIT_90 = 1.2815516;
+const PROBIT_95 = 1.6448536;
+
+function stdNormalCdf(z: number): number {
+  const sign = z < 0 ? -1 : 1;
+  const x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const erf =
+    1 -
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t *
+      Math.exp(-x * x);
+  return 0.5 * (1 + sign * erf);
+}
+
+/**
+ * Piecewise-linear probit-space exceedance `P(Y >= threshold)` across the 5 calibrated CQR knots
+ * `(Q05, Q10, Q50, Q90, Q95)`, matching `crates/lablife-audience` verbatim.
+ */
+function exceedanceFromCalibratedQuantiles(
+  threshold: number,
+  q05: number,
+  q10: number,
+  q50: number,
+  q90: number,
+  q95: number,
+): number {
+  const k05 = q05;
+  const k10 = Math.max(k05 + 0.015, q10);
+  const k50 = Math.max(k10 + 0.03, q50);
+  const k90 = Math.max(k50 + 0.03, q90);
+  const k95 = Math.max(k90 + 0.015, q95);
+
+  let z: number;
+  if (threshold <= k05) {
+    const tailSlope = (PROBIT_10 - PROBIT_05) / Math.max(0.02, k10 - k05);
+    z = PROBIT_05 + (threshold - k05) * Math.min(tailSlope, 12);
+  } else if (threshold <= k10) {
+    z = PROBIT_05 + ((threshold - k05) / (k10 - k05)) * (PROBIT_10 - PROBIT_05);
+  } else if (threshold <= k50) {
+    z = PROBIT_10 + ((threshold - k10) / (k50 - k10)) * (PROBIT_50 - PROBIT_10);
+  } else if (threshold <= k90) {
+    z = PROBIT_50 + ((threshold - k50) / (k90 - k50)) * (PROBIT_90 - PROBIT_50);
+  } else if (threshold <= k95) {
+    z = PROBIT_90 + ((threshold - k90) / (k95 - k90)) * (PROBIT_95 - PROBIT_90);
+  } else {
+    const tailSlope = (PROBIT_95 - PROBIT_90) / Math.max(0.02, k95 - k90);
+    z = PROBIT_95 + (threshold - k95) * Math.min(tailSlope, 12);
+  }
+  return clamp(1 - stdNormalCdf(z), 0, 1);
+}
 
 export type TargetOverrideMap = Partial<Record<number, number>>;
 

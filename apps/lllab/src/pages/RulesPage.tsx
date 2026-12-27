@@ -55,11 +55,13 @@ import {
   serializeTargetsParam,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
-import { fetchTunerNeighborhood } from '~/lib/server/rpc';
+import { fetchTunerNeighborhood } from '~/lib/client/api';
+import { buildPlaytestHref } from '~/lib/domain/playtestLink';
 import { paths } from '~/router';
 import {
   Badge,
   Button,
+  buttonClassName,
   DataTable,
   EmptyState,
   FilterBar,
@@ -634,17 +636,28 @@ export default function RulesPage() {
           <PageHeader
             title="Rules"
             actions={
-              <Show when={data().bayesianRun?.topConfigKey}>
-                {(topKey) => (
-                  <Button
-                    active={rec().key === topKey()}
-                    aria-pressed={rec().key === topKey() ? 'true' : 'false'}
-                    onClick={() => handleInspectGlobalBest(topKey())}
-                  >
-                    {rec().key === topKey() ? 'Viewing Best' : 'Inspect Best'}
-                  </Button>
-                )}
-              </Show>
+              <>
+                <a
+                  class={buttonClassName()}
+                  href={buildPlaytestHref(rec().axes, effectiveSelected()?.activeTargets)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open this ruleset in the interactive Playtest browser app"
+                >
+                  Playtest
+                </a>
+                <Show when={data().bayesianRun?.topConfigKey}>
+                  {(topKey) => (
+                    <Button
+                      active={rec().key === topKey()}
+                      aria-pressed={rec().key === topKey() ? 'true' : 'false'}
+                      onClick={() => handleInspectGlobalBest(topKey())}
+                    >
+                      {rec().key === topKey() ? 'Viewing Best' : 'Inspect Best'}
+                    </Button>
+                  )}
+                </Show>
+              </>
             }
           />
 

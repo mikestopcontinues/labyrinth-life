@@ -12,7 +12,7 @@ import { readStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
 import { parseRecordArray } from '~/lib/domain/narrow';
-import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
+import { fetchIconCandidatesForPower } from '~/lib/client/api';
 import { paths } from '~/router';
 import { LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
 import styles from './StyleOverviewPage.module.css';

@@ -14,7 +14,7 @@ import {
   SanctuarySlotAxisSchema,
   TurnOrderAxisSchema,
   VoidRuleAxisSchema,
-} from '@lablife/audience';
+} from './axisSchemas';
 import * as v from 'valibot';
 
 export const DatasetEpochSchema = v.picklist(['v9', 'v7']);

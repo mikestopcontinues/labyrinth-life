@@ -17,7 +17,7 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
-import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
+import { fetchIconCandidatesForPower } from '~/lib/client/api';
 import { paths } from '~/router';
 import {
   Button,

@@ -20,8 +20,9 @@
     "playtest": "vp -C apps/playtest dev",
     "playtest:build": "vp -C apps/playtest build",
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
-    "lllab": "pnpm --filter @lablife/lllab dev",
-    "lllab:worker": "pnpm --filter @lablife/lllab worker",
+    "dev": "cargo run --release --bin lablife-labd -- dev",
+    "lllab": "cargo run --release --bin lablife-labd -- dev",
+    "lllab:spa": "pnpm --filter @lablife/lllab dev",
     "lllab:build": "pnpm --filter @lablife/lllab build",
     "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
     "simulate": "pnpm --filter @lablife/engine simulate",
@@ -37,7 +38,6 @@
     "deps:dedupe": "pnpm dedupe"
   },
   "dependencies": {
-    "@lablife/audience": "workspace:*",
     "@lablife/engine": "workspace:*",
     "valibot": "1.6.0"
   },

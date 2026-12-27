@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@lablife/audience':
-        specifier: workspace:*
-        version: link:packages/audience
       '@lablife/engine':
         specifier: workspace:*
         version: link:packages/engine
@@ -57,9 +54,6 @@ importers:
       '@kobalte/core':
         specifier: ^2.1.1
         version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
-      '@lablife/audience':
-        specifier: workspace:*
-        version: link:../../packages/audience
       '@lablife/contract':
         specifier: workspace:*
         version: link:../../packages/contract
@@ -164,25 +158,6 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@22.13.10)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.13.10)(jiti@2.4.2)(tsx@4.19.3)(typescript@7.1.2))
-
-  packages/audience:
-    dependencies:
-      valibot:
-        specifier: 1.6.0
-        version: 1.6.0(typescript@7.1.2)
-    devDependencies:
-      '@types/node':
-        specifier: 22.13.10
-        version: 22.13.10
-      fast-check:
-        specifier: ^5.0.1
-        version: 5.0.1
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: 5.1.2
-        version: 5.1.2(@types/node@22.13.10)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.1(@types/node@22.13.10)(jiti@2.4.2)(tsx@4.19.3))
 
   packages/contract:
     dependencies:

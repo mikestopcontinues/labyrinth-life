@@ -24,7 +24,7 @@ import {
   type SweepAxisMeta,
   type SweepConfig,
 } from '~/lib/domain/sweep';
-import { saveSweepConfig } from '~/lib/server/rpc';
+import { saveSweepConfig } from '~/lib/client/api';
 import {
   Badge,
   type BadgeTone,

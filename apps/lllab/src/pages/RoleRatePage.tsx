@@ -24,7 +24,7 @@ import {
   type HumanRoleRatingEntry,
   type HumanRoleRatingsStore,
 } from '~/lib/domain/humanRoleRater';
-import { recordHumanRoleRating } from '~/lib/server/rpc';
+import { recordHumanRoleRating } from '~/lib/client/api';
 import { paths } from '~/router';
 import { Button, EmptyState, LinkButton, PageHeader, PageShell, Plate } from '~/ui';
 import styles from './RoleRatePage.module.css';

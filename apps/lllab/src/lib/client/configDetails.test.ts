@@ -4,7 +4,7 @@ import type { JointConfigDetail } from '~/lib/domain/schemas';
 
 const fetchConfigDetailsMock = vi.fn();
 
-vi.mock('~/lib/server/rpc', () => ({
+vi.mock('~/lib/client/api', () => ({
   fetchConfigDetails: (...args: unknown[]) => fetchConfigDetailsMock(...args),
 }));
 

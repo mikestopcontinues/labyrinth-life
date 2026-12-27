@@ -141,8 +141,9 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
 
   const rpcs: string[] = [];
   page.on('request', (req) => {
-    if (req.url().includes('/_server/')) {
-      rpcs.push(req.url().split('/').pop() ?? req.url());
+    const url = req.url();
+    if (url.includes('/api/rules/tuner') || url.includes('/api/rules/details')) {
+      rpcs.push(new URL(url).pathname);
     }
   });
   const beforeH = await page.evaluate(() => document.body.scrollHeight);
@@ -161,7 +162,7 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
     120,
   );
   const neighborDetailRpcs = rpcs.filter(
-    (name) => name.startsWith('fetchTunerNeighborhood-') || name.startsWith('fetchConfigDetails-'),
+    (pathname) => pathname === '/api/rules/tuner' || pathname === '/api/rules/details',
   );
   expect(
     neighborDetailRpcs.length,

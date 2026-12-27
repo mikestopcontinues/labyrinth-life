@@ -8,7 +8,7 @@ import {
   fetchPriorityRequests,
   submitPriorityTargetRequest,
   submitPriorityTargetRequests,
-} from '~/lib/server/rpc';
+} from '~/lib/client/api';
 
 const PENDING_POLL_INTERVAL_MS = 5000;
 

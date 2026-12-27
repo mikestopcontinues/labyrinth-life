@@ -14,7 +14,7 @@ import {
   fetchSoloData,
   fetchSoloRulesReport,
   fetchSweepData,
-} from '~/lib/server/rpc';
+} from '~/lib/client/api';
 import type { SoloDatasetKey } from '~/lib/domain/solo';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');

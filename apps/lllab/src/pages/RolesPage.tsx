@@ -78,7 +78,7 @@ import {
   enqueueGenerateRoleIdeas,
   listRoleJobs,
   saveRoleExplorerBrowserState,
-} from '~/lib/server/rpc';
+} from '~/lib/client/api';
 import { paths } from '~/router';
 import styles from './RolesPage.module.css';
 

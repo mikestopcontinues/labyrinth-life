@@ -7,7 +7,7 @@ const fetchPriorityRequestsMock = vi.fn();
 const submitSingleMock = vi.fn();
 const submitBatchMock = vi.fn();
 
-vi.mock('~/lib/server/rpc', () => ({
+vi.mock('~/lib/client/api', () => ({
   fetchPriorityRequests: (...args: unknown[]) => fetchPriorityRequestsMock(...args),
   submitPriorityTargetRequest: (...args: unknown[]) => submitSingleMock(...args),
   submitPriorityTargetRequests: (...args: unknown[]) => submitBatchMock(...args),

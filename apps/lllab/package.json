@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 4174",
-    "worker": "tsx scripts/job-worker.ts",
     "build": "vite build",
     "preview": "vite preview --port 4174",
     "type": "tsc --noEmit",
@@ -14,7 +13,6 @@
   },
   "dependencies": {
     "@kobalte/core": "^2.1.1",
-    "@lablife/audience": "workspace:*",
     "@lablife/contract": "workspace:*",
     "@lablife/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",

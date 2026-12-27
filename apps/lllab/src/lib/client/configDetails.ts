@@ -1,6 +1,6 @@
 import { createEffect, createSignal } from 'solid-js';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
-import { fetchConfigDetails } from '~/lib/server/rpc';
+import { fetchConfigDetails } from '~/lib/client/api';
 
 const cacheKey = (epoch: DatasetEpoch | undefined, key: string) => `${epoch ?? 'auto'}:${key}`;
 
