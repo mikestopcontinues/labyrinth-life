@@ -1005,6 +1005,9 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Luck => match state.ruleset.luck_mode {
+            LuckMode::Sanctuary => {
+                push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
+            }
             LuckMode::DiscardAndDraw => {
                 if !active.hand.is_empty()
                     || !state.draw_pile.is_empty()
@@ -1247,6 +1250,16 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     vec![GameAction::StepMove { branch: None }]
                 }
             };
+            if state.ruleset.mid_stride_play
+                && !state.turn_played_card
+                && mv.controller_player_id == mv.target_player_id
+                && actions.len() < limit
+            {
+                let active_hand = &state.players[state.active_player_index as usize].hand;
+                if !active_hand.is_empty() && has_any_placement_for_hand(state, active_hand) {
+                    actions.push(GameAction::PauseMoveToPlay);
+                }
+            }
             if can_use_avatar_ability(state) && actions.len() < limit {
                 actions.push(GameAction::UseAvatarAbility);
             }
@@ -1272,7 +1285,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 .map(|&card_id| GameAction::SelectSwappedGoal { card_id })
                 .collect()
         }
-        GamePhase::PlayCard { .. } => {
+        GamePhase::PlayCard { is_greed_bonus, .. } => {
             let active = &state.players[state.active_player_index as usize];
             let mut actions = Vec::new();
             if can_use_avatar_ability(state) && actions.len() < limit {
@@ -1281,6 +1294,13 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             let hand_len = active.hand.len();
             if hand_len == 0 || actions.len() >= limit {
                 return actions;
+            }
+            if *is_greed_bonus && state.ruleset.greed_reinvention {
+                for &card_id in &active.hand {
+                    if actions.len() < limit {
+                        actions.push(GameAction::GreedReinventGoal { card_id });
+                    }
+                }
             }
             let frontier = PlacementFrontier::compute(state);
             for (idx, &card_id) in active.hand.iter().enumerate() {
@@ -1323,8 +1343,17 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     chain_powers_mask: lc.chain_powers_mask,
                     greed_depth: *greed_depth,
                 };
+                let is_side_hustle = lc
+                    .chain_sources
+                    .contains(&PowerSourceKey::Played(*played_card_id));
                 for p in card.powers {
-                    if can_chain_into_power(&state.ruleset, &pseudo_parent, src, p) {
+                    let allowed = if is_side_hustle {
+                        !state.ruleset.is_power_disabled(p)
+                            && (lc.chain_powers_mask & p.bit()) == 0
+                    } else {
+                        can_chain_into_power(&state.ruleset, &pseudo_parent, src, p)
+                    };
+                    if allowed {
                         let mut chain_sources = lc.chain_sources.clone();
                         chain_sources.push(src);
                         let child = PendingPowerContext {

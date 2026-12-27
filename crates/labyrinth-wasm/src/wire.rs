@@ -2,14 +2,14 @@ use labyrinth_deck::{
     CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
 };
 use labyrinth_rules::types::{
-    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandMode,
-    ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
+    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, ChaptersMode,
+    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
     ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FreshHexMode, GameAction,
     GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapMode, GoalSwapSource,
     HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext,
     PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, PlaymatRimMode, Power,
-    PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode, StealthScoring, TilePos,
-    TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode, SideHustleMode, StealthScoring,
+    TilePos, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -239,6 +239,8 @@ pub struct WirePlayerState {
     pub perimeter_shield_until_turn: u32,
     #[serde(default)]
     pub perimeter_protects_inhabitants: bool,
+    #[serde(default)]
+    pub chapters_completed: u8,
 }
 
 fn default_playmat_rim_mode() -> PlaymatRimMode {
@@ -345,6 +347,16 @@ pub struct WireRulesetConfig {
     pub fresh_hex_mode: FreshHexMode,
     #[serde(default)]
     pub goal_swap_mode: GoalSwapMode,
+    #[serde(default)]
+    pub greed_reinvention: bool,
+    #[serde(default)]
+    pub chapters_mode: ChaptersMode,
+    #[serde(default)]
+    pub side_hustle_mode: SideHustleMode,
+    #[serde(default)]
+    pub last_lap_finale: bool,
+    #[serde(default)]
+    pub mid_stride_play: bool,
 }
 
 impl WireRulesetConfig {
@@ -395,6 +407,11 @@ impl WireRulesetConfig {
             optional_power: self.optional_power,
             fresh_hex_mode: self.fresh_hex_mode,
             goal_swap_mode: self.goal_swap_mode,
+            greed_reinvention: self.greed_reinvention,
+            chapters_mode: self.chapters_mode,
+            side_hustle_mode: self.side_hustle_mode,
+            last_lap_finale: self.last_lap_finale,
+            mid_stride_play: self.mid_stride_play,
         }
     }
 }
@@ -422,6 +439,7 @@ pub enum WireAfterMove {
     FinishPower,
     FinishGreedPower,
     EndTurn,
+    ChapterPivotEndTurn,
 }
 
 impl WireActiveMoveContext {
@@ -446,6 +464,9 @@ impl WireActiveMoveContext {
                     (WireAfterMove::FinishGreedPower, None, false, 0)
                 }
                 AfterMove::EndTurn => (WireAfterMove::EndTurn, None, false, 0),
+                AfterMove::ChapterPivotEndTurn => {
+                    (WireAfterMove::ChapterPivotEndTurn, None, false, 0)
+                }
             };
         Self {
             target_player_id: m.target_player_id,
@@ -469,6 +490,7 @@ impl WireActiveMoveContext {
             WireAfterMove::FinishPower => AfterMove::FinishPower { is_greed_bonus: false },
             WireAfterMove::FinishGreedPower => AfterMove::FinishPower { is_greed_bonus: true },
             WireAfterMove::EndTurn => AfterMove::EndTurn,
+            WireAfterMove::ChapterPivotEndTurn => AfterMove::ChapterPivotEndTurn,
         };
         ActiveMoveContext {
             target_player_id: self.target_player_id,
@@ -732,6 +754,14 @@ pub struct WireGameState {
     pub crossroads_cards: Vec<CardId>,
     #[serde(default)]
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
+    #[serde(default)]
+    pub final_round_triggered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_hustle_followup: Option<(CardId, Power, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_move: Option<WireActiveMoveContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_greed_depth: Option<u8>,
     pub phase: WireGamePhase,
     pub events: Vec<WireGameEvent>,
 }
@@ -802,6 +832,9 @@ pub enum WireGameAction {
     DiscardHandCard { card_id: CardId },
     #[serde(rename_all = "camelCase")]
     ChooseExhaustion { mode: WireExhaustionModeChoice },
+    #[serde(rename_all = "camelCase")]
+    GreedReinventGoal { card_id: CardId },
+    PauseMoveToPlay,
 }
 
 impl WireGameAction {
@@ -885,6 +918,8 @@ impl WireGameAction {
                     ExhaustionChoice::Armageddon => WireExhaustionModeChoice::Armageddon,
                 },
             },
+            GameAction::GreedReinventGoal { card_id } => Self::GreedReinventGoal { card_id },
+            GameAction::PauseMoveToPlay => Self::PauseMoveToPlay,
         }
     }
 
@@ -978,6 +1013,10 @@ impl WireGameAction {
                     WireExhaustionModeChoice::Armageddon => ExhaustionChoice::Armageddon,
                 },
             },
+            Self::GreedReinventGoal { card_id } => GameAction::GreedReinventGoal {
+                card_id: *card_id,
+            },
+            Self::PauseMoveToPlay => GameAction::PauseMoveToPlay,
         })
     }
 }
@@ -1041,6 +1080,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             perimeter_shield_coord: p.perimeter_shield_coord,
             perimeter_shield_until_turn: p.perimeter_shield_until_turn,
             perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
+            chapters_completed: p.chapters_completed,
         });
     }
     let phase = match &ws.phase {
@@ -1167,6 +1207,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         move_start_had_safe_neg_path: false,
         turn_scored_coords: ws.turn_scored_coords.clone(),
         crossroads_cards: ws.crossroads_cards.clone(),
+        final_round_triggered: ws.final_round_triggered,
+        side_hustle_followup: ws.side_hustle_followup,
+        paused_move: ws.paused_move.as_ref().map(WireActiveMoveContext::to_core),
+        deferred_greed_depth: ws.deferred_greed_depth,
         phase,
         telemetry,
     })
@@ -1208,6 +1252,7 @@ pub fn core_state_to_wire(
                 perimeter_shield_coord: p.perimeter_shield_coord,
                 perimeter_shield_until_turn: p.perimeter_shield_until_turn,
                 perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
+                chapters_completed: p.chapters_completed,
             }
         })
         .collect();
@@ -1347,6 +1392,10 @@ pub fn core_state_to_wire(
         bonus_move_steps: core.bonus_move_steps,
         crossroads_cards: core.crossroads_cards.clone(),
         turn_scored_coords: core.turn_scored_coords.clone(),
+        final_round_triggered: core.final_round_triggered,
+        side_hustle_followup: core.side_hustle_followup,
+        paused_move: core.paused_move.map(WireActiveMoveContext::from_core),
+        deferred_greed_depth: core.deferred_greed_depth,
         phase,
         events,
     }
