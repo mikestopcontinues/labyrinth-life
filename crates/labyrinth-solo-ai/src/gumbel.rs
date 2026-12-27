@@ -1159,15 +1159,20 @@ fn simulate_from_root_edge(
             let parent_visits = arena[node_idx].visits.max(1) as f32;
             let parent_sqrt = parent_visits.sqrt();
             let v_mean = arena[node_idx].v_sum / parent_visits;
-            // KataGo `sqrt(visited_prior_sum)` interior FPU (`solo-v7` Bug #4 fix): eliminates
-            // interior `K = 64` sibling starvation!
+            // Carbon High `[solo-v7b]` Point #4: cure interior `K = 64` board-scrambler optimism
+            // (`Deviance`/`Creativity`/`Brawn`/`Logic` `ResolvePower` scattering 1-visit shallow
+            // swaps before `Move`!): use steeper FPU reduction (`0.28`) and tighter `c_puct`
+            // (`0.85`) when `k_int > 12` so visits deepen top 3..5 candidates through real `Move`!
             let visited_prior_sum: f32 = arena[node_idx]
                 .edges
                 .iter()
                 .filter(|e| e.visits > 0)
                 .map(|e| e.prior)
                 .sum();
-            let fpu = (v_mean - 0.14 * visited_prior_sum.sqrt()).clamp(-1.0, 1.0);
+            let is_wide_int = arena[node_idx].edges.len() > 12;
+            let fpu_scale = if is_wide_int { 0.28 } else { 0.14 };
+            let int_c_puct = if is_wide_int { c_puct.min(0.85) } else { c_puct };
+            let fpu = (v_mean - fpu_scale * visited_prior_sum.sqrt()).clamp(-1.0, 1.0);
             let mut best_ei = 0usize;
             let mut best_ucb = f32::NEG_INFINITY;
             for (ei, e) in arena[node_idx].edges.iter().enumerate() {
@@ -1176,7 +1181,7 @@ fn simulate_from_root_edge(
                 } else {
                     fpu
                 };
-                let u = c_puct * e.prior * parent_sqrt / (1.0 + e.visits as f32);
+                let u = int_c_puct * e.prior * parent_sqrt / (1.0 + e.visits as f32);
                 let sc = q + u;
                 if sc > best_ucb {
                     best_ucb = sc;

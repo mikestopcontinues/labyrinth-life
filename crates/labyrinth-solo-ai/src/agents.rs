@@ -631,6 +631,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     }
                 }
                 if *diva_selfie
+                    && !pt.patron_locked_this_turn
                     && !pt.patron_command_moved_this_turn
                     && !state.is_sanctuary_active()
                 {
@@ -869,30 +870,61 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
                         s -= 0.03;
                     }
                 } else {
-                    let taste_comm_mask = pt.taste_persona.map_or(0u16, |tp| {
-                        let tp_mask = state.card(tp).power_mask();
-                        pt.commissions
-                            .iter()
-                            .flatten()
-                            .map(|&cid| state.card(cid).power_mask())
-                            .filter(|&m| (m & tp_mask) != 0)
-                            .fold(0u16, |acc, m| acc | m)
-                    });
-                    let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
-                    let mut weighted_hits = 0usize;
-                    for &c in ray.as_slice() {
-                        if let Some(p) = state.board.get(&c) {
-                            let cm = state.card(p.card_id).power_mask();
-                            if (cm & comm_mask) != 0 {
-                                weighted_hits += if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
-                                    1 + usize::from(*taste_bonus_pts)
-                                } else {
-                                    1
-                                };
+                    // Carbon High `[solo-v7b]` Point #2: Panorama-scaled (`dist.min(cap)` + Taste)
+                    // & proximity-aware `PowerCharmHunterDir` scoring in `greedy_action_score`!
+                    let pc = pt.patron.pos.coord;
+                    let exp_c = state.explorer.pos.coord;
+                    let patron_mask = state
+                        .board
+                        .get(&pc)
+                        .map_or(0u16, |p| state.card(p.card_id).power_mask());
+                    let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+                    let (ray, _) = sightline_ray(&state.board, pc, edge);
+                    let mut best_near = 0u8;
+                    let mut best_any = 0u8;
+                    for (ri, &c) in ray.as_slice().iter().enumerate() {
+                        let dist = (ri + 1) as u8;
+                        let Some(p) = state.board.get(&c) else {
+                            continue;
+                        };
+                        let cm = state.card(p.card_id).power_mask();
+                        if (cm & comm_mask) == 0 {
+                            continue;
+                        }
+                        let mut c_best = 0u8;
+                        for &cid in pt.commissions.iter().flatten() {
+                            let c_m = state.card(cid).power_mask();
+                            if (cm & c_m) == 0 {
+                                continue;
                             }
+                            let is_dual = *scoring == PatronScoring::DualLens
+                                && (patron_mask & c_m) != 0
+                                && ((cm | patron_mask) & c_m) == c_m;
+                            let base = match scoring {
+                                PatronScoring::StrictSightline
+                                | PatronScoring::ReverseLantern => {
+                                    if dist >= 2 { 2u8 } else { 1u8 }
+                                }
+                                PatronScoring::DualLens => {
+                                    if is_dual {
+                                        3u8
+                                    } else if dist >= 2 {
+                                        2u8
+                                    } else {
+                                        1u8
+                                    }
+                                }
+                                PatronScoring::DistanceScaled { cap } => dist.min(*cap).max(1),
+                            };
+                            let is_taste = taste_mask != 0 && (c_m & taste_mask) != 0;
+                            c_best = c_best.max(base + if is_taste { *taste_bonus_pts } else { 0 });
+                        }
+                        best_any = best_any.max(c_best);
+                        if hex_distance(exp_c, c) <= 2 {
+                            best_near = best_near.max(c_best);
                         }
                     }
-                    s += (weighted_hits.min(4) as f32) * 0.032;
+                    s += f32::from(best_near) * 0.045 + f32::from(best_any) * 0.015;
                 }
             }
             (
@@ -1604,14 +1636,10 @@ fn run_so_ismcts_inner(
     };
 
     let policy = if full_k_shrinkage {
-        // Calibrated Unweighted-Baseline Empirical-Bayes Logit Shrinkage:
-        // Uses UNWEIGHTED mean `q_baseline` across visited candidates (fixes visit-weighted
-        // `v_root` inflation when a dominant winner hogs 70% of visits!), pairs a moderate
-        // geometric prior `base = (sc - max_s) / 0.095` (NEVER drowns MCTS like `0.035` did!)
-        // with shrinkage MCTS evidence `(v / (v + 10.0)) * ((q - q_baseline) / 0.055)`:
-        // - Genuine tactical MCTS discoveries override `base` by +2.5..+6 logits cleanly.
-        // - Near-tied 256-sim rollouts shrink smoothly to deterministic `action_feats` ties
-        //   (eliminating the unlearnable Monte Carlo coin-flip spikes that wrecked `smoke5`/`smoke6`!).
+        // Carbon High `[solo-v7b]` Point #3: True Convex Empirical-Bayes Shrinkage with
+        // variance-normalized MCTS evidence so `PatronTour`'s smaller 22-step rollout Q spread
+        // (`~0.04..0.07`) cleanly overrides `Greedy` (`1.6%` win rate) while tied rollouts still
+        // break smoothly via deterministic `base` (`KL ~ 0.30–0.40`)!
         let max_s = quick_scores
             .iter()
             .copied()
@@ -1628,20 +1656,38 @@ fn run_so_ismcts_inner(
         } else {
             0.0
         };
+        let q_var = if q_cnt >= 2 {
+            arena[0]
+                .edges
+                .iter()
+                .filter(|e| e.visits > 0)
+                .map(|e| {
+                    let dq = (e.value_sum / e.visits as f32) - q_baseline;
+                    dq * dq
+                })
+                .sum::<f32>()
+                / q_cnt as f32
+        } else {
+            0.045 * 0.045
+        };
+        let q_std = q_var.sqrt().clamp(0.030, 0.060);
+        let best_visits = ranked.first().map_or(0, |x| x.1);
+
         let mut logits = Vec::with_capacity(all_root_legal.len());
         let mut max_l = f32::NEG_INFINITY;
         for (&a, &sc) in all_root_legal.iter().zip(&quick_scores) {
-            let base = (sc - max_s) / 0.095;
-            let delta = arena[0]
-                .edges
-                .iter()
-                .find(|e| e.action == a && e.visits > 0)
-                .map_or(0.0, |e| {
-                    let v = e.visits as f32;
-                    let q = e.value_sum / v;
-                    (v / (v + 10.0)) * ((q - q_baseline) / 0.055)
-                });
-            let l = base + delta;
+            let base = (sc - max_s) / 0.115;
+            let mut l = if let Some(e) = arena[0].edges.iter().find(|e| e.action == a && e.visits > 0) {
+                let v = e.visits as f32;
+                let q = e.value_sum / v;
+                let w = v / (v + 8.0);
+                (1.0 - 0.55 * w) * base + w * ((q - q_baseline) / q_std)
+            } else {
+                base
+            };
+            if a == best_act && best_visits >= 24 {
+                l += 0.35;
+            }
             if l > max_l {
                 max_l = l;
             }
