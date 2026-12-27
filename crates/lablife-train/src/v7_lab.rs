@@ -2485,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unknown sanctuary_mode")]
+    #[should_panic(expected = "invalid `sanctuary_mode` axis value")]
     fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
         let ax = V7Axes {
             board: "open".to_string(),

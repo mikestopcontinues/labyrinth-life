@@ -651,7 +651,7 @@ pub fn card_outer_portal_mask(cards: &[CardDef], card_id: CardId) -> u8 {
 
 #[inline]
 pub const fn rotate_portal_mask(local_mask: u8, rotation: EdgeIdx) -> u8 {
-    ((local_mask << rotation) | (local_mask >> (6 - rotation))) & 0x3F
+    ((local_mask << (rotation % 6)) | (local_mask >> (6 - (rotation % 6)))) & 0x3F
 }
 
 /// 6-bit world-edge mask of neighbors around `coord` (excluding `excluded`) that expose an outer

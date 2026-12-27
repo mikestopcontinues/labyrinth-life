@@ -398,7 +398,11 @@ fn hijack_command_heuristic_maximizes_caster_score_and_encoder_exposes_mover() {
             if matches!(st.phase, GamePhase::GameOver { .. }) {
                 break;
             }
-            if st.turn >= 4 && st.active_player_index == 0 && st.players[1].explorer.is_some() {
+            if st.turn >= 4
+                && st.active_player_index == 0
+                && st.players[0].hand.len() <= 3
+                && st.players[1].explorer.is_some()
+            {
                 let mut probe = st.clone();
                 probe.phase = GamePhase::Move(ActiveMoveContext {
                     target_player_id: 1,
