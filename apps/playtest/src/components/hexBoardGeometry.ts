@@ -1,0 +1,149 @@
+import {
+  ALL_EDGES,
+  CANONICAL_THEME,
+  coordKey,
+  getCoordsWithinRadius,
+  getThemeBoldColors,
+  getTileVisualAnchor,
+  hexToPixel,
+  neighborCoord,
+  type CoordKey,
+  type EdgeIdx,
+  type Facing,
+  type GameState,
+  type HexCoord,
+  type PlacedCard,
+  type TilePos,
+} from '@lablife/engine';
+import { CARD_INNER_R, CARD_OUTER_R } from '@lablife/ui';
+import type { computeShieldVisuals } from '../shieldVisuals';
+
+export const HEX_GRID_R = CARD_OUTER_R;
+
+export const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
+  (c) => c.hex,
+);
+
+export const parseCoordKey = (key: CoordKey): HexCoord => {
+  const [qStr, rStr] = key.split(',');
+  return { q: Number(qStr), r: Number(rStr) };
+};
+
+const edgeMidpoint = (coord: HexCoord, edge: EdgeIdx): readonly [number, number] => {
+  const [cx, cy] = hexToPixel(coord, HEX_GRID_R);
+  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
+  const apothem = (HEX_GRID_R * Math.sqrt(3)) / 2;
+  return [cx + Math.cos(angleRad) * apothem, cy + Math.sin(angleRad) * apothem];
+};
+
+const edgeOutNormal = (edge: EdgeIdx): readonly [number, number] => {
+  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
+  return [Math.cos(angleRad), Math.sin(angleRad)];
+};
+
+export const computeRimLoopPath = (loop: {
+  readonly coordA: HexCoord;
+  readonly edgeA: EdgeIdx;
+  readonly coordB: HexCoord;
+  readonly edgeB: EdgeIdx;
+}): string => {
+  const [ax, ay] = edgeMidpoint(loop.coordA, loop.edgeA);
+  const [bx, by] = edgeMidpoint(loop.coordB, loop.edgeB);
+  const [nax, nay] = edgeOutNormal(loop.edgeA);
+  const [nbx, nby] = edgeOutNormal(loop.edgeB);
+  const tuck = 8;
+  const sx = ax - nax * tuck;
+  const sy = ay - nay * tuck;
+  const ex = bx - nbx * tuck;
+  const ey = by - nby * tuck;
+  const r = HEX_GRID_R / 2;
+  const cross = nax * (by - ay) - nay * (bx - ax);
+  const sweep = cross > 0 ? 1 : 0;
+  return `M ${sx.toFixed(2)} ${sy.toFixed(2)} L ${ax.toFixed(2)} ${ay.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${sweep} ${bx.toFixed(2)} ${by.toFixed(2)} L ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+};
+
+export const computeBgGridKeys = (
+  playmatRadius: number | null,
+  placedCards: readonly PlacedCard[],
+): CoordKey[] => {
+  if (playmatRadius !== null) {
+    return getCoordsWithinRadius(playmatRadius).map((c) => coordKey(c));
+  }
+  const keySet = new Set<CoordKey>();
+  for (const c of getCoordsWithinRadius(1)) {
+    keySet.add(coordKey(c));
+  }
+  for (const placed of placedCards) {
+    keySet.add(coordKey(placed.coord));
+    for (const edge of ALL_EDGES) {
+      keySet.add(coordKey(neighborCoord(placed.coord, edge)));
+    }
+  }
+  return Array.from(keySet);
+};
+
+export interface ExplorerGeometry {
+  readonly x: number;
+  readonly y: number;
+  readonly angleDeg: number;
+  readonly color: string;
+  readonly isActive: boolean;
+  readonly isShielded: boolean;
+}
+
+export const computeExplorerGeometryMap = (
+  state: GameState,
+  shieldVisuals: ReturnType<typeof computeShieldVisuals>,
+): ReadonlyMap<number, ExplorerGeometry> => {
+  const groups = new Map<string, number[]>();
+  for (const p of state.players) {
+    if (!p.explorer) continue;
+    const k = `${p.explorer.pos.cardKey}:${p.explorer.pos.worldEdge}:${p.explorer.pos.portal}`;
+    const list = groups.get(k) ?? [];
+    list.push(p.id);
+    groups.set(k, list);
+  }
+
+  const map = new Map<number, ExplorerGeometry>();
+  const badges = shieldVisuals.playerBadges;
+  for (const p of state.players) {
+    if (!p.explorer) continue;
+    const exp = p.explorer;
+    const placed = state.board[exp.pos.cardKey];
+    const [cx, cy] = placed ? hexToPixel(placed.coord, HEX_GRID_R) : [0, 0];
+    const anchor = getTileVisualAnchor(exp.pos.worldEdge, exp.pos.portal, exp.facing, CARD_INNER_R);
+    const canonicalAnchor = getTileVisualAnchor(
+      exp.pos.worldEdge,
+      exp.pos.portal,
+      'out',
+      CARD_INNER_R,
+    );
+    const k = `${exp.pos.cardKey}:${exp.pos.worldEdge}:${exp.pos.portal}`;
+    const siblings = groups.get(k) ?? [p.id];
+    const idx = siblings.indexOf(p.id);
+    const offset = siblings.length > 1 ? (idx - (siblings.length - 1) / 2) * 14 : 0;
+    const perpRad = ((canonicalAnchor.angleDeg + 90) * Math.PI) / 180;
+
+    map.set(p.id, {
+      x: cx + anchor.x + Math.cos(perpRad) * offset,
+      y: cy + anchor.y + Math.sin(perpRad) * offset,
+      angleDeg: anchor.angleDeg,
+      color: p.color,
+      isActive: p.id === state.activePlayerIndex,
+      isShielded: Boolean(badges.get(p.id)?.isExplorerShielded),
+    });
+  }
+  return map;
+};
+
+export const getTileWorldPos = (
+  board: GameState['board'],
+  pos: TilePos,
+  facing: Facing = 'out',
+): { readonly x: number; readonly y: number; readonly angleDeg: number } => {
+  const placed = board[pos.cardKey];
+  if (!placed) return { x: 0, y: 0, angleDeg: 0 };
+  const [cx, cy] = hexToPixel(placed.coord, HEX_GRID_R);
+  const a = getTileVisualAnchor(pos.worldEdge, pos.portal, facing, CARD_INNER_R);
+  return { x: cx + a.x, y: cy + a.y, angleDeg: a.angleDeg };
+};

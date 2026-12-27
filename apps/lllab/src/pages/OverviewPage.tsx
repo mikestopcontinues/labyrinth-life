@@ -3,8 +3,18 @@ import { CANONICAL_POWER_META, CardSvg, EIGHT_SHOWCASE_PAIRS, HUE_PAIRED_ORDER }
 import { createDeferred, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
+import {
+  buildProductionDefaultIconIds,
+  ICON_STUDIO_STORAGE_KEY,
+  IconStorageSchema,
+  resolveIconSvgPath,
+  type IconCandidate,
+  type RankedIconSet,
+  type StoredIconState,
+} from '~/lib/client/iconStudioState';
 import { readStorage } from '~/lib/client/persisted';
 import { getOverviewQuery } from '~/lib/client/queries';
+import { ROLE_EXPLORER_STORAGE_KEY } from '~/lib/client/roleStudioState';
 import { PlayerCountStrip } from '~/lib/components/PlayerCountStrip';
 import {
   formatIconPresetLabel,
@@ -39,8 +49,6 @@ import styles from './OverviewPage.module.css';
 
 const FRONTIER_STORAGE_KEY = 'lllab-frontier-state-v1';
 const TUNER_STORAGE_KEY = 'lllab-tuner-state-v1';
-const ROLES_STORAGE_KEY = 'lllab-role-explorer-state-v1';
-const ICONS_STORAGE_KEY = 'lllab-icon-explorer-state-v1';
 
 const SavedKeySchema = v.object({
   selectedKey: v.optional(v.string()),
@@ -52,27 +60,6 @@ const SavedRolesSchema = v.object({
   customPrint: v.optional(v.record(v.string(), v.string())),
   queuedMap: v.optional(v.record(v.string(), v.boolean())),
 });
-
-const SavedIconsSchema = v.object({
-  activeSetId: v.optional(v.string()),
-  selectedByPower: v.optional(v.record(v.string(), v.string())),
-});
-
-interface OverviewIconCandidate {
-  id: string;
-  power: string;
-  svgPathD: string;
-  balancedSvgPathD?: string;
-  totalScore100: number;
-  rankWithinPower: number;
-}
-
-interface OverviewRankedSet {
-  setId: string;
-  name: string;
-  iconsByPower: Record<string, string>;
-  totalSetScore100?: number;
-}
 
 const PREVIEW_CARDS = EIGHT_SHOWCASE_PAIRS.slice(0, 4);
 
@@ -87,9 +74,7 @@ export default function OverviewPage() {
   const [savedRoles, setSavedRoles] = createSignal<v.InferOutput<typeof SavedRolesSchema> | null>(
     null,
   );
-  const [savedIcons, setSavedIcons] = createSignal<v.InferOutput<typeof SavedIconsSchema> | null>(
-    null,
-  );
+  const [savedIcons, setSavedIcons] = createSignal<StoredIconState | null>(null);
 
   onSettled(() => {
     const frontierSaved = readStorage(FRONTIER_STORAGE_KEY, v.nullable(SavedKeySchema), null);
@@ -97,8 +82,8 @@ export default function OverviewPage() {
     setSavedRulesetKey(
       frontierSaved?.selectedKey || tunerSaved?.selectedKey || tunerSaved?.key || null,
     );
-    setSavedRoles(readStorage(ROLES_STORAGE_KEY, v.nullable(SavedRolesSchema), null));
-    setSavedIcons(readStorage(ICONS_STORAGE_KEY, v.nullable(SavedIconsSchema), null));
+    setSavedRoles(readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(SavedRolesSchema), null));
+    setSavedIcons(readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null));
   });
 
   const selectedRecord = createMemo(() => {
@@ -156,9 +141,9 @@ export default function OverviewPage() {
   const iconOverview = createMemo(() => {
     const icons = data().audience.icons;
     if (!icons) return null;
-    const rankedSets = parseRecordArray<OverviewRankedSet>(icons.rankedSets);
+    const rankedSets = parseRecordArray<RankedIconSet>(icons.rankedSets);
     const working = parseStringRecord(icons.mikeWorkingSelection);
-    const candidates = parseRecordArray<OverviewIconCandidate>(icons.setReferenced);
+    const candidates = parseRecordArray<IconCandidate>(icons.setReferenced);
     const byId = new Map(candidates.map((c) => [c.id, c]));
 
     const loc = savedIcons();
@@ -173,7 +158,7 @@ export default function OverviewPage() {
     );
     const useLockedCanonicalDefaults = activeSetId === 'LOCKED_CANONICAL' && !hasExplicitSelection;
     const selectedByPower: Record<string, string> = useLockedCanonicalDefaults
-      ? { ...working, deviance: 'deviance__carbon_baseline__00' }
+      ? buildProductionDefaultIconIds(working)
       : {
           ...working,
           ...setObj?.iconsByPower,
@@ -193,7 +178,7 @@ export default function OverviewPage() {
       const cand = id ? byId.get(id) : undefined;
       if (cand) {
         if (!useLockedCanonicalDefaults) {
-          customOverrides[p] = cand.balancedSvgPathD ?? cand.svgPathD;
+          customOverrides[p] = resolveIconSvgPath(p, selectedByPower, byId);
         }
         scoreSum += cand.totalScore100;
         scoreCount += 1;

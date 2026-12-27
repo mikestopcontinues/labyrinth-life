@@ -1,0 +1,27 @@
+.dlgHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.dlgTitle {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dlgActions {
+  padding: 10px 0;
+}
+
+.exportPre {
+  margin: 0;
+  padding: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  max-height: 440px;
+  overflow: auto;
+}

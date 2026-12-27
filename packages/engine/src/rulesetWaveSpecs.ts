@@ -1,4 +1,4 @@
-import type { RulesetVariationSpec } from './rulesetCatalog';
+import type { RulesetVariationSpec } from './rulesetCatalogTypes';
 
 export const WAVE_AND_TABLE_VARIATION_SPECS = {
   greedReinvention: {
