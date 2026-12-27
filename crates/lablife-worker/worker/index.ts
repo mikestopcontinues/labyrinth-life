@@ -75,6 +75,7 @@ interface GeneratedDeckPayload {
   readonly powers: readonly string[];
   readonly config: {
     readonly maxDelta: number;
+    readonly maxTries: number;
     readonly spanValue: number;
     readonly exitValue: number;
   };
@@ -304,6 +305,21 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const exceedsCap =
+      typeof message === 'string'
+        ? message.length > MAX_ROOM_BODY_BYTES ||
+          new TextEncoder().encode(message).byteLength > MAX_ROOM_BODY_BYTES
+        : message.byteLength > MAX_ROOM_BODY_BYTES;
+    if (exceedsCap) {
+      ws.send(
+        JSON.stringify({
+          type: 'room-error',
+          status: 413,
+          error: `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
+        }),
+      );
+      return;
+    }
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
     const outcome = this.applyEvent(text);
     if (!outcome.ok) {
@@ -448,6 +464,7 @@ export default {
             powers: JSON.parse(existing.powers_json) as readonly string[],
             config: {
               maxDelta: existing.max_delta,
+              maxTries: 10,
               spanValue: existing.span_value,
               exitValue: existing.exit_value,
             },

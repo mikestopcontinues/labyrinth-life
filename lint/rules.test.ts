@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
+import { parseCargoNormalDepsText } from '../scripts/lint-arch';
 import boundariesPlugin from './boundaries.js';
 import labyrinthPlugin from './labyrinth-plugin.js';
+import solid2Plugin from './solid2-plugin.js';
 
 type ReportEntry = {
   readonly messageId: string;
@@ -106,5 +108,293 @@ describe('custom Oxlint architecture & boundary plugins', () => {
         ['ImportDeclaration', { source: { value: '../search' } }],
       ]),
     ).toHaveLength(1);
+  });
+});
+
+describe('solid2 Oxlint plugin rules', () => {
+  test('solid2/no-module-scope-signal flags top-level signals and allows component-scoped ones', () => {
+    const rule = solid2Plugin.rules['no-module-scope-signal'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/App.tsx', [
+        ['CallExpression', { callee: { type: 'Identifier', name: 'createSignal' } }],
+        ['FunctionDeclaration', {}],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'createSignal' } }],
+        ['FunctionDeclaration:exit', {}],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'createMemo' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'moduleScope', data: { name: 'createSignal' } }),
+      expect.objectContaining({ messageId: 'moduleScope', data: { name: 'createMemo' } }),
+    ]);
+  });
+
+  test('solid2/no-removed-v1-api flags solid-js/store and removed Solid 1.x APIs', () => {
+    const rule = solid2Plugin.rules['no-removed-v1-api'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/App.tsx', [
+        ['ImportDeclaration', { source: { value: 'solid-js/store' }, specifiers: [] }],
+        [
+          'ImportDeclaration',
+          {
+            source: { value: 'solid-js' },
+            specifiers: [
+              { type: 'ImportSpecifier', imported: { type: 'Identifier', name: 'onMount' } },
+              { type: 'ImportSpecifier', imported: { type: 'Identifier', name: 'createSignal' } },
+              { type: 'ImportSpecifier', imported: { type: 'Identifier', name: 'Suspense' } },
+            ],
+          },
+        ],
+        [
+          'ImportDeclaration',
+          {
+            source: { value: 'other-pkg' },
+            specifiers: [
+              { type: 'ImportSpecifier', imported: { type: 'Identifier', name: 'onMount' } },
+            ],
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/store' } }),
+      expect.objectContaining({ messageId: 'removedApi', data: { name: 'onMount' } }),
+      expect.objectContaining({ messageId: 'removedApi', data: { name: 'Suspense' } }),
+    ]);
+  });
+
+  test('solid2/split-create-effect requires 2 args and rejects literal dummy compute', () => {
+    const rule = solid2Plugin.rules['split-create-effect'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/App.tsx', [
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: { type: 'Literal', value: true },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'CallExpression' } },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'requireSplit' }),
+      expect.objectContaining({ messageId: 'useOnSettled' }),
+    ]);
+  });
+
+  test('solid2/no-undefined-server-arg flags explicit or fallback undefined passed to API functions', () => {
+    const rule = solid2Plugin.rules['no-undefined-server-arg'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/pages/RulesPage.tsx', [
+        [
+          'ImportDeclaration',
+          {
+            source: { value: '~/lib/client/api' },
+            specifiers: [{ type: 'ImportSpecifier', local: { name: 'fetchRulesData' } }],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchRulesData' },
+            arguments: [{ type: 'Identifier', name: 'undefined' }],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchRulesData' },
+            arguments: [
+              {
+                type: 'LogicalExpression',
+                operator: '??',
+                left: { type: 'Identifier', name: 'epoch' },
+                right: { type: 'Identifier', name: 'undefined' },
+              },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchRulesData' },
+            arguments: [{ type: 'Literal', value: null }],
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchRulesData' } }),
+      expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchRulesData' } }),
+    ]);
+  });
+
+  test('solid2/no-lowercase-jsx-events flags lowercase DOM events and allows camelCase', () => {
+    const rule = solid2Plugin.rules['no-lowercase-jsx-events'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/App.tsx', [
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onclick' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onClick' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onpointerdown' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'onclick' } }),
+      expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'onpointerdown' } }),
+    ]);
+  });
+
+  test('solid2/no-props-destructure flags destructured PascalCase Solid components in .tsx only', () => {
+    const rule = solid2Plugin.rules['no-props-destructure'] as unknown as RuleObject;
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/pages/RoleInsightsPage.tsx', [
+        ['FunctionDeclaration', { id: { name: 'PpiTable' }, params: [{ type: 'ObjectPattern' }] }],
+        [
+          'FunctionDeclaration',
+          { id: { name: 'GoodComp' }, params: [{ type: 'Identifier', name: 'props' }] },
+        ],
+        ['FunctionDeclaration', { id: { name: 'helperFn' }, params: [{ type: 'ObjectPattern' }] }],
+        [
+          'VariableDeclarator',
+          {
+            id: { type: 'Identifier', name: 'ArrowComp' },
+            init: { type: 'ArrowFunctionExpression', params: [{ type: 'ObjectPattern' }] },
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'noDestructure', data: { name: 'PpiTable' } }),
+      expect.objectContaining({ messageId: 'noDestructure', data: { name: 'ArrowComp' } }),
+    ]);
+
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/lib/domain/helper.ts', [
+        ['FunctionDeclaration', { id: { name: 'NotJsx' }, params: [{ type: 'ObjectPattern' }] }],
+      ]),
+    ).toEqual([]);
+  });
+
+  test('solid2/no-oncleanup-in-effect-apply flags onCleanup inside onSettled/createEffect apply', () => {
+    const rule = solid2Plugin.rules['no-oncleanup-in-effect-apply'] as unknown as RuleObject;
+
+    const settledCb: Record<string, unknown> = { type: 'ArrowFunctionExpression' };
+    settledCb.parent = {
+      type: 'CallExpression',
+      callee: { type: 'Identifier', name: 'onSettled' },
+      arguments: [settledCb],
+    };
+
+    const computeCb: Record<string, unknown> = { type: 'ArrowFunctionExpression' };
+    const applyCb: Record<string, unknown> = { type: 'ArrowFunctionExpression' };
+    const effectCall = {
+      type: 'CallExpression',
+      callee: { type: 'Identifier', name: 'createEffect' },
+      arguments: [computeCb, applyCb],
+    };
+    computeCb.parent = effectCall;
+    applyCb.parent = effectCall;
+
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/App.tsx', [
+        // Top-level onCleanup is valid
+        ['CallExpression', { callee: { type: 'Identifier', name: 'onCleanup' } }],
+        // Inside onSettled apply -> invalid
+        ['ArrowFunctionExpression', settledCb],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'onCleanup' } }],
+        ['ArrowFunctionExpression:exit', settledCb],
+        // Inside createEffect compute (arg 0) -> valid
+        ['ArrowFunctionExpression', computeCb],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'onCleanup' } }],
+        ['ArrowFunctionExpression:exit', computeCb],
+        // Inside createEffect apply (arg 1) -> invalid
+        ['ArrowFunctionExpression', applyCb],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'onCleanup' } }],
+        ['ArrowFunctionExpression:exit', applyCb],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'returnCleanup', data: { parent: 'onSettled' } }),
+      expect.objectContaining({ messageId: 'returnCleanup', data: { parent: 'createEffect' } }),
+    ]);
+  });
+});
+
+describe('lint-arch Cargo.toml dependency parser', () => {
+  test('parses standard, target-scoped, inline subtable, and package-aliased normal deps', () => {
+    const sampleCargoToml = `
+[package]
+name = "lablife-sample"
+version = "0.1.0"
+
+[dependencies]
+serde = "1"
+renamed = { package = "burn", version = "0.22" }
+
+[dependencies.lablife-core]
+path = "../lablife-core"
+
+[dependencies."lablife-train"]
+path = "../lablife-train"
+
+[dependencies.alias_dep]
+package = "sqlx"
+version = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-metal]
+version = "0.3"
+
+[target.'cfg(unix)'.dependencies."tokio"]
+version = "1"
+
+[dev-dependencies]
+proptest = "1"
+
+[dev-dependencies.reqwest]
+version = "0.13"
+
+[build-dependencies]
+cc = "1"
+`;
+    const deps = parseCargoNormalDepsText(sampleCargoToml);
+    expect(deps).toEqual(
+      expect.arrayContaining([
+        'serde',
+        'renamed',
+        'burn',
+        'lablife-core',
+        'lablife-train',
+        'alias_dep',
+        'sqlx',
+        'core-foundation',
+        'objc2-metal',
+        'tokio',
+      ]),
+    );
+    expect(deps).not.toContain('proptest');
+    expect(deps).not.toContain('reqwest');
+    expect(deps).not.toContain('cc');
   });
 });

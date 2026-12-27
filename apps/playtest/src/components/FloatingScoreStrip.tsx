@@ -3,6 +3,7 @@ import type { GameState } from '@lablife/engine';
 import { PowerPill, SeatDot } from '@lablife/ui';
 import { Shield } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
+import { getEffectiveTargetPoints, getTwinTeamSummaries } from '../playHelpers';
 import { getPowerPillLabel } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './FloatingScoreStrip.module.css';
@@ -16,6 +17,9 @@ export type FloatingScoreStripProps = {
 
 export function FloatingScoreStrip(props: FloatingScoreStripProps) {
   const shieldVisuals = createMemo(() => computeShieldVisuals(props.state));
+  const effectiveTarget = createMemo(() => getEffectiveTargetPoints(props.state));
+  const isOverdriveTargetLowered = createMemo(() => effectiveTarget() !== props.state.targetPoints);
+  const twinTeams = createMemo(() => getTwinTeamSummaries(props.state));
 
   return (
     <div class={styles.scoreHud} aria-label="Players and scores">
@@ -50,8 +54,27 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
               }}
             </For>
           </div>
-          <span class={styles.targetChip} title="Winning target score">
-            /{props.state.targetPoints}
+          <Show when={twinTeams()}>
+            {(teams) => (
+              <span
+                class={styles.twinSummaryChip}
+                title={`Twin Explorers (${teams()[0].mode}) team scores`}
+                data-twin-team-summary={teams()[0].mode}
+              >
+                T1 {teams()[0].aggregateScore} · T2 {teams()[1].aggregateScore} ({teams()[0].mode})
+              </span>
+            )}
+          </Show>
+          <span
+            class={styles.targetChip}
+            title={
+              isOverdriveTargetLowered()
+                ? `Overdrive active: winning target lowered from ${props.state.targetPoints} to ${effectiveTarget()}`
+                : 'Winning target score'
+            }
+            data-effective-target={effectiveTarget()}
+          >
+            /{effectiveTarget()}
           </span>
         </Popover.Trigger>
 
@@ -61,7 +84,10 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
               <div>
                 <strong>Table Overview</strong>
                 <span class={styles.popoverMeta}>
-                  Turn {props.state.turn} · Target {props.state.targetPoints} pts
+                  Turn {props.state.turn} · Target {effectiveTarget()} pts
+                  {isOverdriveTargetLowered()
+                    ? ` (Overdrive −2 from ${props.state.targetPoints})`
+                    : ''}
                 </span>
               </div>
               <span class={styles.deckMeta}>
@@ -70,13 +96,52 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
               </span>
             </div>
 
+            <Show when={twinTeams()}>
+              {(teams) => (
+                <div class={styles.twinTeamList} aria-label="Twin Explorer team scores">
+                  <For each={teams()}>
+                    {(team) => {
+                      const pct = () =>
+                        Math.max(0, Math.min(100, (team.aggregateScore / effectiveTarget()) * 100));
+                      return (
+                        <div class={styles.twinTeamRow}>
+                          <div class={styles.detailTop}>
+                            <div class={styles.detailIdentity}>
+                              <SeatDot color={team.color} />
+                              <strong>
+                                {team.label} ({team.mode})
+                              </strong>
+                            </div>
+                            <span class={styles.detailScore}>
+                              {team.aggregateScore} / {effectiveTarget()}
+                            </span>
+                          </div>
+                          <div class={styles.progressTrack}>
+                            <div
+                              class={styles.progressFill}
+                              style={{ width: `${pct()}%`, background: team.color }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              )}
+            </Show>
+
             <div class={styles.detailList}>
               <For each={props.state.players.map((p) => p.id)}>
                 {(playerId) => {
                   const p = () => props.state.players[playerId]!;
                   const isActive = () => playerId === props.state.activePlayerIndex;
+                  const teamForSeat = () => {
+                    const teams = twinTeams();
+                    return teams ? teams[playerId % 2]! : null;
+                  };
+                  const progressScore = () => teamForSeat()?.aggregateScore ?? p().score;
                   const pct = () =>
-                    Math.max(0, Math.min(100, (p().score / props.state.targetPoints) * 100));
+                    Math.max(0, Math.min(100, (progressScore() / effectiveTarget()) * 100));
                   const goalCard = () =>
                     p().goalCardId !== null ? props.state.cardsById[p().goalCardId!]! : null;
                   const shield = () => shieldVisuals().playerBadges.get(playerId) ?? null;
@@ -90,7 +155,21 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
                           <span class={styles.controlTag}>{p().control}</span>
                         </div>
                         <span class={styles.detailScore}>
-                          {p().score} / {props.state.targetPoints}
+                          <Show
+                            when={teamForSeat()}
+                            fallback={
+                              <>
+                                {p().score} / {effectiveTarget()}
+                              </>
+                            }
+                          >
+                            {(team) => (
+                              <>
+                                {p().score} ({team().label} {team().mode}: {team().aggregateScore}/
+                                {effectiveTarget()})
+                              </>
+                            )}
+                          </Show>
                         </span>
                       </div>
                       <div class={styles.progressTrack}>
@@ -144,6 +223,9 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
         </Popover.Portal>
       </Popover>
 
+      <Show when={isOverdriveTargetLowered()}>
+        <span class={styles.statusTag}>Overdrive</span>
+      </Show>
       <Show when={props.state.suddenDeath}>
         <span class={styles.statusTag}>Sudden Death</span>
       </Show>

@@ -9,7 +9,7 @@ import {
 } from '@lablife/engine';
 import { CardSvg, PowerPill, SeatDot } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
-import { getActivePowerCopy } from '../rulesetCardCopy';
+import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
 import type { AiSpeed } from '../search';
 import styles from './TurnPromptPill.module.css';
 import ui from './ui.module.css';
@@ -224,7 +224,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                     onClick={() => props.onDispatch(act)}
                   >
                     <CardSvg
-                      roleText={card().roleName}
+                      roleText={getCardRolePrintText(card())}
                       powers={card().powers}
                       corridors={card().tiles}
                       roleSpin={card().roleSpin}
@@ -260,7 +260,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                     onClick={() => props.onDispatch(act)}
                   >
                     <CardSvg
-                      roleText={card().roleName}
+                      roleText={getCardRolePrintText(card())}
                       powers={card().powers}
                       corridors={card().tiles}
                       roleSpin={card().roleSpin}
@@ -317,7 +317,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                     onClick={() => props.onDispatch(act)}
                   >
                     <CardSvg
-                      roleText={card().roleName}
+                      roleText={getCardRolePrintText(card())}
                       powers={card().powers}
                       corridors={card().tiles}
                       roleSpin={card().roleSpin}

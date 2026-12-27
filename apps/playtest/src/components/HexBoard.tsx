@@ -22,7 +22,8 @@ import {
 } from '@lablife/engine';
 import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
 import { Check, FlipHorizontal2, RotateCcw, RotateCw, X } from '@lucide/solid';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
 
@@ -156,6 +157,7 @@ export function HexBoard(props: HexBoardProps) {
   );
 
   const pointers = new Map<number, { x: number; y: number }>();
+  const capturedPointerIds = new Set<number>();
   let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
   let pinchStart: {
     dist: number;
@@ -166,7 +168,37 @@ export function HexBoard(props: HexBoardProps) {
     panY: number;
   } | null = null;
   let movedDistance = 0;
-  let capturedPointerId: number | null = null;
+  let windowPointerListenersAttached = false;
+
+  const capturePointer = (pointerId: number) => {
+    if (capturedPointerIds.has(pointerId)) return;
+    const el = svgEl();
+    if (!el) return;
+    try {
+      el.setPointerCapture(pointerId);
+      capturedPointerIds.add(pointerId);
+    } catch {
+      // ignore if pointer cannot be captured
+    }
+  };
+
+  const releasePointer = (pointerId: number) => {
+    capturedPointerIds.delete(pointerId);
+    const el = svgEl();
+    if (el && el.hasPointerCapture(pointerId)) {
+      try {
+        el.releasePointerCapture(pointerId);
+      } catch {
+        // ignore if already released
+      }
+    }
+  };
+
+  const releaseAllCapturedPointers = () => {
+    for (const id of Array.from(capturedPointerIds)) {
+      releasePointer(id);
+    }
+  };
 
   const placedCards = createMemo(() => Object.values(props.state.board));
   const boardKeys = createMemo<CoordKey[]>(() => placedCards().map((c) => coordKey(c.coord)));
@@ -287,12 +319,59 @@ export function HexBoard(props: HexBoardProps) {
     zoomAtClientPoint(e.clientX, e.clientY, factor);
   };
 
+  const handlePointerUp = (e: PointerEvent) => {
+    if (!pointers.has(e.pointerId) && !capturedPointerIds.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    releasePointer(e.pointerId);
+
+    if (pointers.size < 2) {
+      pinchStart = null;
+    }
+
+    if (pointers.size === 1) {
+      const remaining = pointers.values().next().value;
+      if (remaining) {
+        const curr = pan();
+        dragStart = { x: remaining.x, y: remaining.y, panX: curr.x, panY: curr.y };
+      }
+      return;
+    }
+
+    if (pointers.size === 0) {
+      dragStart = null;
+      setIsDragging(false);
+      releaseAllCapturedPointers();
+      detachWindowPointerListeners();
+    }
+  };
+
+  const attachWindowPointerListeners = () => {
+    if (windowPointerListenersAttached || typeof window === 'undefined') return;
+    windowPointerListenersAttached = true;
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+  };
+
+  const detachWindowPointerListeners = () => {
+    if (!windowPointerListenersAttached || typeof window === 'undefined') return;
+    windowPointerListenersAttached = false;
+    window.removeEventListener('pointerup', handlePointerUp);
+    window.removeEventListener('pointercancel', handlePointerUp);
+  };
+
+  onCleanup(() => {
+    detachWindowPointerListeners();
+    releaseAllCapturedPointers();
+    pointers.clear();
+  });
+
   const handlePointerDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    movedDistance = 0;
+    attachWindowPointerListeners();
 
     if (pointers.size === 1) {
+      movedDistance = 0;
       const curr = pan();
       dragStart = { x: e.clientX, y: e.clientY, panX: curr.x, panY: curr.y };
       pinchStart = null;
@@ -309,14 +388,8 @@ export function HexBoard(props: HexBoardProps) {
         panY: curr.y,
       };
       dragStart = null;
-      const el = svgEl();
-      if (el) {
-        try {
-          el.setPointerCapture(e.pointerId);
-          capturedPointerId = e.pointerId;
-        } catch {
-          // ignore if pointer cannot be captured
-        }
+      for (const id of pointers.keys()) {
+        capturePointer(id);
       }
     }
   };
@@ -351,36 +424,12 @@ export function HexBoard(props: HexBoardProps) {
       const dy = e.clientY - dragStart.y;
       movedDistance = Math.max(movedDistance, Math.hypot(dx, dy));
       if (movedDistance > 5) {
-        if (capturedPointerId === null) {
-          const el = svgEl();
-          if (el) {
-            try {
-              el.setPointerCapture(e.pointerId);
-              capturedPointerId = e.pointerId;
-            } catch {
-              // ignore
-            }
-          }
+        if (!capturedPointerIds.has(e.pointerId)) {
+          capturePointer(e.pointerId);
           setIsDragging(true);
         }
         setPan({ x: dragStart.panX + dx, y: dragStart.panY + dy });
       }
-    }
-  };
-
-  const handlePointerUp = (e: PointerEvent) => {
-    pointers.delete(e.pointerId);
-    if (capturedPointerId === e.pointerId) {
-      const el = svgEl();
-      if (el && el.hasPointerCapture(e.pointerId)) {
-        el.releasePointerCapture(e.pointerId);
-      }
-      capturedPointerId = null;
-    }
-    if (pointers.size < 2) pinchStart = null;
-    if (pointers.size === 0) {
-      dragStart = null;
-      setIsDragging(false);
     }
   };
 
@@ -665,7 +714,7 @@ export function HexBoard(props: HexBoardProps) {
                           class={canInspect() ? styles.inspectableCard : undefined}
                         >
                           <CardSvgGroup
-                            roleText={def().roleName}
+                            roleText={getCardRolePrintText(def())}
                             powers={def().powers}
                             corridors={def().tiles}
                             roleSpin={def().roleSpin}
@@ -765,7 +814,7 @@ export function HexBoard(props: HexBoardProps) {
                       return (
                         <g transform={`translate(${pos()[0].toFixed(2)} ${pos()[1].toFixed(2)})`}>
                           <CardSvgGroup
-                            roleText={def().roleName}
+                            roleText={getCardRolePrintText(def())}
                             powers={def().powers}
                             corridors={def().tiles}
                             roleSpin={def().roleSpin}

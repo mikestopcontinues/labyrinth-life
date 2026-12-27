@@ -205,4 +205,49 @@ describe('playtest AI worker', () => {
     await expect(promise).rejects.toSatisfy((err: unknown) => isAbortError(err));
     expect(terminatedCount).toBe(1);
   });
+
+  it('ignores late cancel-batch messages for already-completed request IDs without leaking state', async () => {
+    const responses: AiWorkerResponse[] = [];
+    const handler = createAiWorkerHandler({
+      ensureEngineReady: () => initEngine(),
+      hasWeights: () => false,
+      chooseAction: (state, difficulty, rngSeed) =>
+        chooseAiAction(state, difficulty, createAiRng(rngSeed), 0),
+      runSimChunk: runSimulation,
+      postMessage: (response) => {
+        responses.push(response);
+      },
+    });
+
+    const state = createGame({
+      seed: 'worker-late-cancel',
+      players: [
+        { name: 'AI 1', control: 'easy', color: PLAYER_COLORS[0]! },
+        { name: 'AI 2', control: 'easy', color: PLAYER_COLORS[1]! },
+      ],
+      ruleset: RULESET_PRESETS[0],
+    });
+
+    await handler.handleMessage({
+      type: 'choose-ai-action',
+      requestId: 42,
+      state,
+      difficulty: 'easy',
+      rngSeed: 'late-1',
+    });
+    expect(responses[0]?.type).toBe('ai-action-result');
+
+    // Late cancel for finished requestId 42 must NOT linger in cancelledIds
+    await handler.handleMessage({ type: 'cancel-batch', requestId: 42 });
+
+    // Reusing requestId 42 later must succeed rather than being falsely cancelled
+    await handler.handleMessage({
+      type: 'choose-ai-action',
+      requestId: 42,
+      state,
+      difficulty: 'easy',
+      rngSeed: 'late-2',
+    });
+    expect(responses[1]?.type).toBe('ai-action-result');
+  });
 });

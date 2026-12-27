@@ -10,10 +10,12 @@ import {
   buildPlayersForOpponentMode,
   buildPlayersFromSearch,
   DEFAULT_RULESET,
+  encodeNamesParam,
   getPlayConfigKey,
   inferUniformAiTier,
   parseAiDifficulty,
   parseAiSpeed,
+  parseNamesParam,
   parsePlayerControl,
   playSearchSchema,
   resolveRulesetFromSearch,
@@ -43,6 +45,7 @@ describe('playtest URL search schemas & helpers', () => {
       players: 4,
       ai: 'az-club',
       seats: undefined,
+      names: undefined,
       target: 18,
       speed: 'fast',
       goals: false,
@@ -65,6 +68,7 @@ describe('playtest URL search schemas & helpers', () => {
       players: undefined,
       ai: undefined,
       seats: undefined,
+      names: undefined,
       target: undefined,
       speed: undefined,
       goals: undefined,
@@ -93,6 +97,7 @@ describe('playtest URL search schemas & helpers', () => {
       players: undefined,
       ai: undefined,
       seats: undefined,
+      names: undefined,
       target: undefined,
       speed: undefined,
       goals: undefined,
@@ -184,5 +189,48 @@ describe('playtest URL search schemas & helpers', () => {
     expect(serialized.speed).toBe('paused');
     expect(serialized.goals).toBe(false);
     expect(serialized.target).toBe(20);
+  });
+
+  test('preserves custom non-default player names safely in /play URL search params', () => {
+    const basePlayers = buildPlayersForOpponentMode(3, 'standard');
+    expect(encodeNamesParam(basePlayers)).toBeUndefined();
+
+    const customPlayers = [
+      { ...basePlayers[0]!, name: 'Mike, Sr.' },
+      basePlayers[1]!, // stays default -> omitted slot
+      { ...basePlayers[2]!, name: 'Captain %100' },
+    ];
+    const encoded = serializePlaySearch({
+      seed: 'named-seed',
+      ruleset: DEFAULT_RULESET,
+      players: customPlayers,
+      targetPoints: 20,
+    });
+    expect(encoded.names).toBe('Mike%2C%20Sr.,,Captain%20%25100');
+
+    const parsed = v.parse(playSearchSchema, encoded);
+    const restored = buildPlayersFromSearch(parsed);
+    expect(restored.map((p) => p.name)).toEqual([
+      'Mike, Sr.',
+      basePlayers[1]!.name,
+      'Captain %100',
+    ]);
+
+    // Malformed percent encoding and overlong names are bounded cleanly without throwing
+    expect(parseNamesParam('%E0%A4%A,' + 'x'.repeat(60))).toEqual(['%E0%A4%A', 'x'.repeat(32)]);
+
+    const keyDefault = getPlayConfigKey({
+      seed: 'named-seed',
+      ruleset: DEFAULT_RULESET,
+      players: basePlayers,
+      targetPoints: 20,
+    });
+    const keyNamed = getPlayConfigKey({
+      seed: 'named-seed',
+      ruleset: DEFAULT_RULESET,
+      players: customPlayers,
+      targetPoints: 20,
+    });
+    expect(keyNamed).not.toBe(keyDefault);
   });
 });

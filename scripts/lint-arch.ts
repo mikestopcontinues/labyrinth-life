@@ -156,27 +156,82 @@ function countLines(filePath: string): number {
   return content.endsWith('\n') ? parts.length - 1 : parts.length;
 }
 
-function parseCargoNormalDeps(cargoTomlPath: string): string[] {
-  const text = fs.readFileSync(cargoTomlPath, 'utf8');
-  const deps: string[] = [];
-  let inDeps = false;
+function unquoteTomlKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+export function parseCargoNormalDepsText(text: string): string[] {
+  const deps = new Set<string>();
+  let inDepsTable = false;
+  let inDepSubtable = false;
+
   for (const rawLine of text.split('\n')) {
     const line = rawLine.replace(/#.*$/, '').trim();
     if (line.length === 0) continue;
+
     if (line.startsWith('[')) {
-      const section = line.slice(1, line.indexOf(']')).trim();
-      inDeps =
-        section === 'dependencies' ||
-        (section.startsWith('target.') && section.endsWith('.dependencies'));
+      if (line.startsWith('[[')) {
+        inDepsTable = false;
+        inDepSubtable = false;
+        continue;
+      }
+      const closeIdx = line.lastIndexOf(']');
+      if (closeIdx === -1) continue;
+      const section = line.slice(1, closeIdx).trim();
+
+      if (section === 'dependencies' || /^target\..+\.dependencies$/.test(section)) {
+        inDepsTable = true;
+        inDepSubtable = false;
+        continue;
+      }
+
+      const subtableMatch =
+        /^(?:target\..+\.)?dependencies\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)$/.exec(section);
+      if (subtableMatch?.[1]) {
+        deps.add(unquoteTomlKey(subtableMatch[1]));
+        inDepsTable = false;
+        inDepSubtable = true;
+        continue;
+      }
+
+      inDepsTable = false;
+      inDepSubtable = false;
       continue;
     }
-    if (!inDeps) continue;
-    const match = /^([A-Za-z0-9_-]+)\s*=/.exec(line);
-    if (match?.[1]) {
-      deps.push(match[1]);
+
+    if (inDepsTable) {
+      const match = /^("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*=(.*)$/.exec(line);
+      if (match?.[1]) {
+        deps.add(unquoteTomlKey(match[1]));
+        const rhs = match[2] ?? '';
+        const pkgMatch = /\bpackage\s*=\s*["']([A-Za-z0-9_-]+)["']/.exec(rhs);
+        if (pkgMatch?.[1]) {
+          deps.add(pkgMatch[1]);
+        }
+      }
+      continue;
+    }
+
+    if (inDepSubtable) {
+      const pkgMatch = /^package\s*=\s*["']([A-Za-z0-9_-]+)["']/.exec(line);
+      if (pkgMatch?.[1]) {
+        deps.add(pkgMatch[1]);
+      }
     }
   }
-  return deps;
+
+  return [...deps];
+}
+
+function parseCargoNormalDeps(cargoTomlPath: string): string[] {
+  return parseCargoNormalDepsText(fs.readFileSync(cargoTomlPath, 'utf8'));
 }
 
 type ManifestEntry = {
@@ -434,4 +489,8 @@ function main() {
   );
 }
 
-main();
+const isDirectRun =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  main();
+}

@@ -17,6 +17,18 @@ export type CompactRulesetDiff = {
   readonly overrides: Readonly<Partial<Record<AxisId, string>>>;
 };
 
+export type CompactRulesetEncodeOptions = {
+  /**
+   * Optional per-axis baseline values for `diff.kit`.
+   * When provided, an override is omitted only when it equals the kit's baseline value.
+   * When omitted, overrides are only elided against global catalog defaults for `defaultKit`
+   * (`'kit1'`); for any other kit (e.g. `'pm9'`), explicit overrides are preserved even when
+   * they happen to equal a global catalog default (such as `{ kit: 'pm9', overrides: { board: 'open' } }`).
+   */
+  readonly baselineDefaults?: Readonly<Partial<Record<AxisId, string>>>;
+  readonly defaultKit?: string;
+};
+
 const kitSchema = v.pipe(
   v.string(),
   v.trim(),
@@ -27,19 +39,31 @@ const kitSchema = v.pipe(
 
 /**
  * Encodes a preset kit + sparse axis overrides into compact, human-readable URL query params
- * (e.g. `?kit=pm9&ch=midlife-50`), omitting any override that equals the axis default.
+ * (e.g. `?kit=pm9&ch=midlife-50`), eliding overrides only when they match the kit's baseline default.
  */
-export function encodeCompactRulesetParams(diff: CompactRulesetDiff): URLSearchParams {
+export function encodeCompactRulesetParams(
+  diff: CompactRulesetDiff,
+  options?: CompactRulesetEncodeOptions,
+): URLSearchParams {
   const params = new URLSearchParams();
   params.set('kit', diff.kit);
+  const defaultKit = options?.defaultKit ?? 'kit1';
+  const baselineDefaults = options?.baselineDefaults;
   for (const axis of AXIS_CATALOG.axes) {
     const val = diff.overrides[axis.id];
-    if (val !== undefined && val !== axis.defaultValue) {
-      const valid = axis.options.some((opt) => opt.value === val);
-      if (valid) {
-        params.set(axis.shortKey, val);
-      }
+    if (val === undefined) continue;
+    const valid = axis.options.some((opt) => opt.value === val);
+    if (!valid) continue;
+    const baselineDefault =
+      baselineDefaults !== undefined
+        ? baselineDefaults[axis.id]
+        : diff.kit === defaultKit
+          ? axis.defaultValue
+          : undefined;
+    if (baselineDefault !== undefined && val === baselineDefault) {
+      continue;
     }
+    params.set(axis.shortKey, val);
   }
   return params;
 }

@@ -325,6 +325,74 @@ export const getEffectivePlaymatRadius = (ruleset: RulesetConfig): number | null
 export const getEffectivePlaymatRimMode = (ruleset: RulesetConfig): PlaymatRimMode =>
   ruleset.playmatRimMode ?? 'full18-loops';
 
+export type RulesetCoherenceViolation = {
+  readonly code:
+    | 'MULTIPLE_SANCTUARY_SLOTS'
+    | 'MARKET_AND_CROSSROADS_CONFLICT'
+    | 'CREATIVITY_REQUIRES_OPEN_MARKET';
+  readonly fields: readonly (keyof RulesetConfig)[];
+  readonly message: string;
+};
+
+export type RulesetCoherenceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly violations: readonly RulesetCoherenceViolation[] };
+
+/**
+ * Enforces the cross-field algebraic invariants from Rust `RulesetSpec::try_from_config`:
+ * 1. At most one power slot (`devianceMode`, `knowHowMode`, `luckMode`) may be `'sanctuary'`.
+ * 2. Open Market (`marketMode !== 'blind-deck'`) cannot be combined with `goalSwapMode: 'crossroads3'`.
+ * 3. `creativityMode: 'board-or-market'` requires an Open Market (`marketMode !== 'blind-deck'`).
+ */
+export const validateRulesetCoherence = (
+  ruleset: Partial<RulesetConfig>,
+): RulesetCoherenceResult => {
+  const violations: RulesetCoherenceViolation[] = [];
+
+  const sanctuaryFields: (keyof RulesetConfig)[] = [];
+  const sanctuaryNames: string[] = [];
+  if (ruleset.devianceMode === 'sanctuary') {
+    sanctuaryFields.push('devianceMode');
+    sanctuaryNames.push('deviance');
+  }
+  if (ruleset.knowHowMode === 'sanctuary') {
+    sanctuaryFields.push('knowHowMode');
+    sanctuaryNames.push('know-how');
+  }
+  if (ruleset.luckMode === 'sanctuary') {
+    sanctuaryFields.push('luckMode');
+    sanctuaryNames.push('luck');
+  }
+  if (sanctuaryFields.length > 1) {
+    violations.push({
+      code: 'MULTIPLE_SANCTUARY_SLOTS',
+      fields: sanctuaryFields,
+      message: `At most one power may hold Sanctuary (conflicting slots: ${sanctuaryNames.join(' + ')}).`,
+    });
+  }
+
+  const marketMode = ruleset.marketMode ?? 'blind-deck';
+  const goalSwapMode = ruleset.goalSwapMode ?? 'blind-top';
+  if (marketMode !== 'blind-deck' && goalSwapMode === 'crossroads3') {
+    violations.push({
+      code: 'MARKET_AND_CROSSROADS_CONFLICT',
+      fields: ['marketMode', 'goalSwapMode'],
+      message: 'Open Market (open2/open3) cannot be combined with Crossroads 3 goal swaps.',
+    });
+  }
+
+  const creativityMode = ruleset.creativityMode ?? 'board-only';
+  if (marketMode === 'blind-deck' && creativityMode === 'board-or-market') {
+    violations.push({
+      code: 'CREATIVITY_REQUIRES_OPEN_MARKET',
+      fields: ['creativityMode', 'marketMode'],
+      message: 'Creativity "board-or-market" requires an Open Market (open2 or open3).',
+    });
+  }
+
+  return violations.length === 0 ? { ok: true } : { ok: false, violations };
+};
+
 export const createRuleset = (overrides: Partial<RulesetConfig> = {}): RulesetConfig => {
   const infinitePlaymat = overrides.infinitePlaymat ?? CANONICAL_RULESET.infinitePlaymat;
   const boardRadiusLimit =

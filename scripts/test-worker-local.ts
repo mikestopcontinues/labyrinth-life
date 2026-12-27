@@ -29,6 +29,12 @@ const deckSchema = v.object({
   seed: v.string(),
   specHash: v.string(),
   source: v.string(),
+  config: v.object({
+    maxDelta: v.number(),
+    maxTries: v.number(),
+    spanValue: v.number(),
+    exitValue: v.number(),
+  }),
   cards: v.array(v.unknown()),
 });
 
@@ -66,6 +72,12 @@ const roomSnapshotSchema = v.object({
 const wsFrameSchema = v.object({
   type: v.string(),
   snapshot: roomSnapshotSchema,
+});
+
+const wsErrorFrameSchema = v.object({
+  type: v.literal('room-error'),
+  status: v.number(),
+  error: v.string(),
 });
 
 function parseJsonString<T extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
@@ -257,6 +269,8 @@ async function main() {
     const deck2 = v.parse(deckSchema, await deck2Res.json());
     assert.equal(deck2.source, 'store');
     assert.equal(deck2.specHash, deck1.specHash);
+    assert.deepEqual(deck2.config, deck1.config);
+    assert.equal(deck2.config.maxTries, 10);
 
     const listRes = await fetch(`${baseUrl}/api/decks`);
     assert.equal(listRes.status, 200);
@@ -420,6 +434,12 @@ async function main() {
     const broadcastFrame = parseJsonString(wsFrameSchema, await nextBroadcastPromise);
     assert.equal(broadcastFrame.type, 'room-snapshot');
     assert.equal(broadcastFrame.snapshot.actionSeq, 1);
+
+    // Oversized WebSocket frame (>16 KiB) must be rejected with status 413 before WASM/SQLite
+    const oversizeWsPromise = nextWsMessage(ws);
+    ws.send('x'.repeat(16 * 1024 + 64));
+    const oversizeWsFrame = parseJsonString(wsErrorFrameSchema, await oversizeWsPromise);
+    assert.equal(oversizeWsFrame.status, 413);
     ws.close();
 
     const persistedSnapRes = await fetch(`${baseUrl}/api/rooms/smoke-room`);

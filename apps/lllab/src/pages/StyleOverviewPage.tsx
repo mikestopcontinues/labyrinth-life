@@ -39,6 +39,21 @@ export default function StyleOverviewPage() {
   );
   const [initialized, setInitialized] = createSignal(false);
   const inFlightPowers = new Set<string>();
+  const attemptedPowers = new Set<string>();
+
+  const loadedPowers = createMemo(() => {
+    const raw = data().permutations?.loadedPowers;
+    const set = new Set<string>();
+    if (Array.isArray(raw)) {
+      for (const p of raw) {
+        if (typeof p === 'string') set.add(p);
+      }
+    }
+    for (const p of Object.keys(extraByPower())) {
+      set.add(p);
+    }
+    return set;
+  });
 
   onSettled(() => {
     const parsed = readStorage(STORAGE_KEY, v.nullable(IconSelectionStorageSchema), null);
@@ -62,15 +77,33 @@ export default function StyleOverviewPage() {
 
   const candidateById = createMemo(() => new Map(candidates().map((c) => [c.id, c])));
 
+  function pruneStalePowerSelection(power: string, validIds: ReadonlySet<string>) {
+    setSelectedByPower((prev) => {
+      const cid = prev[power];
+      if (!cid || validIds.has(cid)) return prev;
+      const next = { ...prev };
+      delete next[power];
+      return next;
+    });
+  }
+
   function ensurePowerLoaded(power: string) {
-    if (!HUE_PAIRED_ORDER.includes(power) || inFlightPowers.has(power)) return;
+    if (!HUE_PAIRED_ORDER.includes(power)) return;
+    if (loadedPowers().has(power) || inFlightPowers.has(power) || attemptedPowers.has(power)) {
+      return;
+    }
     inFlightPowers.add(power);
+    attemptedPowers.add(power);
     void fetchIconCandidatesForPower(power)
       .then((res) => {
         const list = parseRecordArray<IconCandidate>(res.candidates);
         setExtraByPower((prev) => ({ ...prev, [power]: list }));
+        const validIds = new Set(list.map((c) => c.id));
+        pruneStalePowerSelection(power, validIds);
       })
-      .catch(() => {})
+      .catch(() => {
+        // Leave in attemptedPowers so transient failures do not spin an infinite refetch loop.
+      })
       .finally(() => {
         inFlightPowers.delete(power);
       });
@@ -81,13 +114,32 @@ export default function StyleOverviewPage() {
       init: initialized(),
       sel: selectedByPower(),
       byId: candidateById(),
+      loaded: loadedPowers(),
     }),
-    ({ init, sel, byId }) => {
+    ({ init, sel, byId, loaded }) => {
       if (!init) return;
+      const stalePowers: string[] = [];
       for (const [pow, cid] of Object.entries(sel)) {
-        if (cid && !byId.has(cid)) {
+        if (!cid || byId.has(cid)) continue;
+        if (loaded.has(pow)) {
+          stalePowers.push(pow);
+        } else {
           ensurePowerLoaded(pow);
         }
+      }
+      if (stalePowers.length > 0) {
+        setSelectedByPower((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const pow of stalePowers) {
+            const cid = prev[pow];
+            if (cid && !byId.has(cid)) {
+              delete next[pow];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
     },
   );

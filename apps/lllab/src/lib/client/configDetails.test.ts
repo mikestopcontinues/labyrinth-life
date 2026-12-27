@@ -127,4 +127,105 @@ describe('useConfigDetails', () => {
       dispose();
     }
   });
+
+  it('discards stale responses from an earlier dataset version so they cannot overwrite newer data', async () => {
+    let resolveV1!: (val: Record<string, JointConfigDetail>) => void;
+    let resolveV2!: (val: Record<string, JointConfigDetail>) => void;
+    fetchConfigDetailsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Record<string, JointConfigDetail>>((resolve) => {
+            resolveV1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Record<string, JointConfigDetail>>((resolve) => {
+            resolveV2 = resolve;
+          }),
+      );
+
+    const { lookup, setVersion, dispose } = createRoot((d) => {
+      const [version, setVer] = createSignal('v1');
+      const l = useConfigDetails(
+        () => ({}),
+        () => ['cfg-race'],
+        () => 'mp',
+        version,
+      );
+      return { lookup: l, setVersion: setVer, dispose: d };
+    });
+
+    try {
+      flush();
+      setVersion('v2');
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(2);
+
+      // v2 resolves first with fresh n=32
+      resolveV2({ 'cfg-race': makeDetail('cfg-race', 32) });
+      await flushMicrotasks();
+      flush();
+      expect(lookup('cfg-race')?.cells[0]?.n).toBe(32);
+
+      // Stale v1 resolves later with old n=4 -> MUST be ignored
+      resolveV1({ 'cfg-race': makeDetail('cfg-race', 4) });
+      await flushMicrotasks();
+      flush();
+      expect(lookup('cfg-race')?.cells[0]?.n).toBe(32);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('tracks not-found keys without infinite refetching and surfaces RPC errors cleanly', async () => {
+    fetchConfigDetailsMock
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('labd unavailable'))
+      .mockResolvedValueOnce({ 'cfg-err': makeDetail('cfg-err', 20) });
+
+    const { lookup, setWanted, setVersion, dispose } = createRoot((d) => {
+      const [wanted, setW] = createSignal<readonly string[]>(['cfg-missing']);
+      const [version, setVer] = createSignal('v1');
+      const l = useConfigDetails(
+        () => ({}),
+        wanted,
+        () => 'mp',
+        version,
+      );
+      return { lookup: l, setWanted: setW, setVersion: setVer, dispose: d };
+    });
+
+    try {
+      flush();
+      await flushMicrotasks();
+      flush();
+      // Missing key was fetched ONCE, recorded as not-found, and NOT refetched infinitely
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(1);
+      expect(lookup('cfg-missing')).toBeNull();
+      expect(lookup.isNotFound('cfg-missing')).toBe(true);
+      expect(lookup.lastError()).toBeNull();
+
+      // Network failure records error and does NOT refetch infinitely within the same version
+      setWanted(['cfg-err']);
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(2);
+      expect(lookup.errorFor('cfg-err')).toBe('labd unavailable');
+      expect(lookup.lastError()).toBe('labd unavailable');
+
+      // Advancing dataset version retries cleanly and clears the error once resolved
+      setVersion('v2');
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(3);
+      expect(lookup('cfg-err')?.cells[0]?.n).toBe(20);
+      expect(lookup.errorFor('cfg-err')).toBeNull();
+      expect(lookup.lastError()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
 });

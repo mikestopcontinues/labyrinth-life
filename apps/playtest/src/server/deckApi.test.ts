@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
+import { CANONICAL_ONLINE_RULESET } from '@lablife/engine';
 import { createClient } from '@libsql/client';
 import { describe, expect, test } from 'vitest';
 import { createDeckApiApp } from './deckApi';
@@ -87,6 +88,98 @@ describe('playtest Hono deck API', () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toContain('empty');
+  });
+
+  test('POST /api/replays returns 400 on invalid JSON, 413 over 256 KiB, and 400 on incoherent rulesets', async () => {
+    const repo = createSqlitePlaytestDeckRepository(':memory:');
+    const app = createDeckApiApp(repo);
+
+    const invalidJsonRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not-valid-json',
+    });
+    expect(invalidJsonRes.status).toBe(400);
+
+    const oversizedRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'x'.repeat(256 * 1024 + 16),
+    });
+    expect(oversizedRes.status).toBe(413);
+
+    const dualSanctuaryRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'coherence-test',
+        playerCount: 2,
+        targetPoints: 20,
+        ruleset: {
+          ...CANONICAL_ONLINE_RULESET,
+          devianceMode: 'sanctuary',
+          knowHowMode: 'sanctuary',
+        },
+        actions: [],
+      }),
+    });
+    expect(dualSanctuaryRes.status).toBe(400);
+    const dualErr = (await dualSanctuaryRes.json()) as { error: string };
+    expect(dualErr.error).toContain('Sanctuary');
+
+    const creativityNoMarketRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'coherence-test-2',
+        playerCount: 2,
+        targetPoints: 20,
+        ruleset: {
+          ...CANONICAL_ONLINE_RULESET,
+          marketMode: 'blind-deck',
+          creativityMode: 'board-or-market',
+        },
+        actions: [],
+      }),
+    });
+    expect(creativityNoMarketRes.status).toBe(400);
+
+    const marketCrossroadsRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'coherence-test-3',
+        playerCount: 2,
+        targetPoints: 20,
+        ruleset: {
+          marketMode: 'open2',
+          goalSwapMode: 'crossroads3',
+        },
+        actions: [],
+      }),
+    });
+    expect(marketCrossroadsRes.status).toBe(400);
+
+    const validFullRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'coherence-valid',
+        playerCount: 2,
+        targetPoints: 20,
+        ruleset: {
+          ...CANONICAL_ONLINE_RULESET,
+          marketMode: 'open2',
+          creativityMode: 'board-or-market',
+        },
+        actions: [],
+      }),
+    });
+    expect(validFullRes.status).toBe(201);
   });
 
   test('refuses to drop a mismatched engine_deck table and fails loudly with schema details', async () => {

@@ -1,7 +1,7 @@
 import type { CardDef, RulesetConfig } from '@lablife/engine';
 import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
 import { Show } from 'solid-js';
-import { getActivePowerCopy, getPowerPillLabel } from '../rulesetCardCopy';
+import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
 import styles from './InspectCardModal.module.css';
 import ui from './ui.module.css';
 
@@ -32,7 +32,7 @@ export function InspectCardModal(props: InspectCardModalProps) {
       </Show>
 
       <CardSvg
-        roleText={props.card.roleName}
+        roleText={getCardRolePrintText(props.card)}
         powers={props.card.powers}
         corridors={props.card.tiles}
         roleSpin={props.card.roleSpin}

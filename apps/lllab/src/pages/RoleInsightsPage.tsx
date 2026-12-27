@@ -47,18 +47,18 @@ function formatSigned(val: number, digits = 2): string {
   return `${val >= 0 ? '+' : ''}${val.toFixed(digits)}`;
 }
 
-function renderPpiTable(
-  title: string,
-  rows: readonly CategoryPpiShift[],
-  labelFn: (cat: string) => string,
-) {
+function PpiTable(props: {
+  readonly title: string;
+  readonly rows: readonly CategoryPpiShift[];
+  readonly labelFn: (cat: string) => string;
+}) {
   return (
     <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
-        <h3>{title}</h3>
+        <h3>{props.title}</h3>
       </div>
       <Show
-        when={rows.length > 0}
+        when={props.rows.length > 0}
         fallback={
           <p class={`prose-muted ${styles.emptyNote}`}>No human ratings in this breakdown yet.</p>
         }
@@ -75,7 +75,7 @@ function renderPpiTable(
               </tr>
             </thead>
             <tbody>
-              <For each={rows} keyed={(row) => row.category}>
+              <For each={props.rows} keyed={(row) => row.category}>
                 {(row) => {
                   const deltaTone = () =>
                     row().ppiResidualHumanMinusModel >= 0.2
@@ -85,7 +85,7 @@ function renderPpiTable(
                         : styles.deltaNeutral;
                   return (
                     <tr>
-                      <td>{labelFn(row().category)}</td>
+                      <td>{props.labelFn(row().category)}</td>
                       <td class="num mono">{row().humanSampleCount}</td>
                       <td class="num mono">{row().meanNormalizedHuman1To5.toFixed(2)}</td>
                       <td class="num mono">{row().meanModelImplied1To5.toFixed(2)}</td>
@@ -105,23 +105,23 @@ function renderPpiTable(
   );
 }
 
-function renderDisagreementList(
-  title: string,
-  items: readonly RoleDisagreementItem[],
-  emptyText: string,
-  tone: 'pos' | 'neg',
-) {
+function DisagreementList(props: {
+  readonly title: string;
+  readonly items: readonly RoleDisagreementItem[];
+  readonly emptyText: string;
+  readonly tone: 'pos' | 'neg';
+}) {
   return (
     <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
-        <h3>{title}</h3>
+        <h3>{props.title}</h3>
       </div>
       <Show
-        when={items.length > 0}
-        fallback={<p class={`prose-muted ${styles.emptyNote}`}>{emptyText}</p>}
+        when={props.items.length > 0}
+        fallback={<p class={`prose-muted ${styles.emptyNote}`}>{props.emptyText}</p>}
       >
         <ul class={styles.disagreeList}>
-          <For each={items} keyed={(item) => item.roleKey}>
+          <For each={props.items} keyed={(item) => item.roleKey}>
             {(item) => (
               <li class={styles.disagreeItem}>
                 <div class={styles.disagreeMain}>
@@ -133,7 +133,9 @@ function renderDisagreementList(
                   </div>
                 </div>
                 <div class={styles.disagreeScores}>
-                  <span class={cx('mono', tone === 'pos' ? styles.deltaPos : styles.deltaNeg)}>
+                  <span
+                    class={cx('mono', props.tone === 'pos' ? styles.deltaPos : styles.deltaNeg)}
+                  >
                     Human {item().humanMean1To5.toFixed(2)}/5
                   </span>
                   <span class={`mono ${styles.modelMuted}`}>
@@ -162,34 +164,34 @@ function formatRaterScoresLine(
     .join(' · ');
 }
 
-function renderConsensusCard(params: {
-  title: string;
-  items: readonly ConsensusMatrixItem[];
-  raters: readonly RaterProfileSummary[];
-  emptyText: string;
-  tone: 'pos' | 'neg' | 'neutral';
-  twoColGrid?: boolean;
+function ConsensusCard(props: {
+  readonly title: string;
+  readonly items: readonly ConsensusMatrixItem[];
+  readonly raters: readonly RaterProfileSummary[];
+  readonly emptyText: string;
+  readonly tone: 'pos' | 'neg' | 'neutral';
+  readonly twoColGrid?: boolean;
 }) {
-  const toneClass =
-    params.tone === 'pos'
+  const toneClass = () =>
+    props.tone === 'pos'
       ? styles.deltaPos
-      : params.tone === 'neg'
+      : props.tone === 'neg'
         ? styles.deltaNeg
         : styles.deltaNeutral;
   return (
     <Plate class={styles.insightCard}>
       <div class={styles.insightCardHeadRow}>
-        <h3>{params.title}</h3>
-        <Show when={params.items.length > 0}>
-          <Badge>{params.items.length}</Badge>
+        <h3>{props.title}</h3>
+        <Show when={props.items.length > 0}>
+          <Badge>{props.items.length}</Badge>
         </Show>
       </div>
       <Show
-        when={params.items.length > 0}
-        fallback={<p class={`prose-muted ${styles.emptyNote}`}>{params.emptyText}</p>}
+        when={props.items.length > 0}
+        fallback={<p class={`prose-muted ${styles.emptyNote}`}>{props.emptyText}</p>}
       >
-        <ul class={cx(styles.disagreeList, params.twoColGrid && styles.consensusTwoColList)}>
-          <For each={params.items} keyed={(item) => item.roleKey}>
+        <ul class={cx(styles.disagreeList, props.twoColGrid && styles.consensusTwoColList)}>
+          <For each={props.items} keyed={(item) => item.roleKey}>
             {(item) => (
               <li class={styles.disagreeItem}>
                 <div class={styles.disagreeMain}>
@@ -201,8 +203,8 @@ function renderConsensusCard(params: {
                   </div>
                 </div>
                 <div class={styles.disagreeScores}>
-                  <span class={cx('mono', toneClass)}>
-                    {formatRaterScoresLine(item(), params.raters)}
+                  <span class={cx('mono', toneClass())}>
+                    {formatRaterScoresLine(item(), props.raters)}
                   </span>
                   <span class={`mono ${styles.modelMuted}`}>
                     Avg {item().humanMean1To5.toFixed(1)}★ · Model{' '}
@@ -472,77 +474,89 @@ export default function RoleInsightsPage() {
           <Show when={hasConsensusMatrix()}>
             <>
               <div class={styles.twoCol}>
-                {renderConsensusCard({
-                  title: 'Consensus Classics',
-                  items: summary().consensusClassics,
-                  raters: summary().raters,
-                  emptyText: 'No original roles averaged ≥ 4.0★ across both raters yet.',
-                  tone: 'pos',
-                })}
-                {renderConsensusCard({
-                  title: 'Consensus AI Breakthroughs',
-                  items: summary().consensusAiBreakthroughs,
-                  raters: summary().raters,
-                  emptyText: 'No AI candidates rated ≥ 3★ by every rater (avg ≥ 3.5★) yet.',
-                  tone: 'pos',
-                })}
+                <ConsensusCard
+                  title="Consensus Classics"
+                  items={summary().consensusClassics}
+                  raters={summary().raters}
+                  emptyText="No original roles averaged ≥ 4.0★ across both raters yet."
+                  tone="pos"
+                />
+                <ConsensusCard
+                  title="Consensus AI Breakthroughs"
+                  items={summary().consensusAiBreakthroughs}
+                  raters={summary().raters}
+                  emptyText="No AI candidates rated ≥ 3★ by every rater (avg ≥ 3.5★) yet."
+                  tone="pos"
+                />
               </div>
 
               <div class={styles.twoCol}>
-                {renderConsensusCard({
-                  title: 'Cold-Reader Blind Spots',
-                  items: summary().coldReaderBlindSpots,
-                  raters: summary().raters,
-                  emptyText: 'No author-liked originals rated ≤ 2★ by the cold reader yet.',
-                  tone: 'neutral',
-                })}
-                {renderConsensusCard({
-                  title: 'Cold-Reader Sleepers',
-                  items: summary().coldReaderSleepers,
-                  raters: summary().raters,
-                  emptyText: 'No cold-reader favorites (≥ 4★) rated ≤ 2★ by the author yet.',
-                  tone: 'pos',
-                })}
+                <ConsensusCard
+                  title="Cold-Reader Blind Spots"
+                  items={summary().coldReaderBlindSpots}
+                  raters={summary().raters}
+                  emptyText="No author-liked originals rated ≤ 2★ by the cold reader yet."
+                  tone="neutral"
+                />
+                <ConsensusCard
+                  title="Cold-Reader Sleepers"
+                  items={summary().coldReaderSleepers}
+                  raters={summary().raters}
+                  emptyText="No cold-reader favorites (≥ 4★) rated ≤ 2★ by the author yet."
+                  tone="pos"
+                />
               </div>
 
-              {renderConsensusCard({
-                title: 'Unanimous AI Slop (1★ / 1★)',
-                items: summary().unanimousAiSlop,
-                raters: summary().raters,
-                emptyText: 'No unanimous 1★ AI rejections yet.',
-                tone: 'neg',
-                twoColGrid: true,
-              })}
+              <ConsensusCard
+                title="Unanimous AI Slop (1★ / 1★)"
+                items={summary().unanimousAiSlop}
+                raters={summary().raters}
+                emptyText="No unanimous 1★ AI rejections yet."
+                tone="neg"
+                twoColGrid={true}
+              />
             </>
           </Show>
 
           <div class={styles.twoCol}>
-            {renderPpiTable('Comedy Tone Shifts', summary().ppiByRegister, humanRaterCategory)}
-            {renderPpiTable('Syntactic Shifts', summary().ppiBySyntacticFrame, humanSyntacticFrame)}
+            <PpiTable
+              title="Comedy Tone Shifts"
+              rows={summary().ppiByRegister}
+              labelFn={humanRaterCategory}
+            />
+            <PpiTable
+              title="Syntactic Shifts"
+              rows={summary().ppiBySyntacticFrame}
+              labelFn={humanSyntacticFrame}
+            />
           </div>
 
           <div class={styles.twoCol}>
-            {renderPpiTable('Ontology Shifts', summary().ppiByOntology, humanRaterCategory)}
-            {renderPpiTable(
-              'World & Setting Shifts',
-              summary().ppiByWorldLayer,
-              humanRaterCategory,
-            )}
+            <PpiTable
+              title="Ontology Shifts"
+              rows={summary().ppiByOntology}
+              labelFn={humanRaterCategory}
+            />
+            <PpiTable
+              title="World & Setting Shifts"
+              rows={summary().ppiByWorldLayer}
+              labelFn={humanRaterCategory}
+            />
           </div>
 
           <div class={styles.twoCol}>
-            {renderDisagreementList(
-              'Human-Loved Sleepers',
-              summary().humanLovedSleepers,
-              'No sleepers detected yet.',
-              'pos',
-            )}
-            {renderDisagreementList(
-              'Model-Overrated Roles',
-              summary().modelOverratedFalsePositives,
-              'No overrated roles detected yet.',
-              'neg',
-            )}
+            <DisagreementList
+              title="Human-Loved Sleepers"
+              items={summary().humanLovedSleepers}
+              emptyText="No sleepers detected yet."
+              tone="pos"
+            />
+            <DisagreementList
+              title="Model-Overrated Roles"
+              items={summary().modelOverratedFalsePositives}
+              emptyText="No overrated roles detected yet."
+              tone="neg"
+            />
           </div>
         </div>
       </Show>

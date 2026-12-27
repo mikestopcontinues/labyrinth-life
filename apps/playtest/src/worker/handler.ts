@@ -33,6 +33,7 @@ const defaultYield = (): Promise<void> =>
   });
 
 export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
+  const activeRequestIds = new Set<number>();
   const cancelledIds = new Set<number>();
   const yieldStep = deps.yieldToEventLoop ?? defaultYield;
   const now = deps.now ?? (() => performance.now());
@@ -98,10 +99,13 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
 
   const handleMessage = async (req: AiWorkerRequest): Promise<void> => {
     if (req.type === 'cancel-batch') {
-      cancelledIds.add(req.requestId);
+      if (activeRequestIds.has(req.requestId)) {
+        cancelledIds.add(req.requestId);
+      }
       return;
     }
 
+    activeRequestIds.add(req.requestId);
     try {
       await deps.ensureEngineReady();
 
@@ -144,7 +148,6 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
           seedPrefix: req.seedPrefix,
         });
         if (!reportA) {
-          cancelledIds.delete(req.requestId);
           deps.postMessage({ type: 'cancelled', requestId: req.requestId });
           return;
         }
@@ -161,13 +164,11 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
             seedPrefix: req.seedPrefix,
           });
           if (!reportB) {
-            cancelledIds.delete(req.requestId);
             deps.postMessage({ type: 'cancelled', requestId: req.requestId });
             return;
           }
         }
 
-        cancelledIds.delete(req.requestId);
         deps.postMessage({
           type: 'balance-result',
           requestId: req.requestId,
@@ -180,12 +181,14 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
 
       req satisfies never;
     } catch (err: unknown) {
-      cancelledIds.delete(req.requestId);
       deps.postMessage({
         type: 'error',
         requestId: req.requestId,
         message: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      activeRequestIds.delete(req.requestId);
+      cancelledIds.delete(req.requestId);
     }
   };
 

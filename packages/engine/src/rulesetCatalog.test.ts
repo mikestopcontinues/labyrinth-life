@@ -11,6 +11,7 @@ import {
   getEffectivePlaymatRadius,
   getEffectivePlaymatRimMode,
   rulesetSchema,
+  validateRulesetCoherence,
 } from './ruleset';
 import { createDefaultPlayers, runSimulation, runSingleGame } from './simulate';
 import {
@@ -204,5 +205,77 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
       deckGenerator: gen,
     });
     expect(batch.gamesRequested).toBe(1);
+  });
+
+  it('enforces all RulesetSpec cross-field coherence invariants', () => {
+    expect(validateRulesetCoherence(CANONICAL_ONLINE_RULESET)).toEqual({ ok: true });
+    expect(validateRulesetCoherence(CANONICAL_RULESET)).toEqual({ ok: true });
+    expect(
+      validateRulesetCoherence({
+        devianceMode: 'swap-cards',
+        knowHowMode: 'remove-only',
+        luckMode: 'sanctuary',
+        marketMode: 'open2',
+        goalSwapMode: 'draw2-pick1',
+        creativityMode: 'board-or-market',
+      }),
+    ).toEqual({ ok: true });
+
+    const dualSanc = validateRulesetCoherence({
+      devianceMode: 'sanctuary',
+      knowHowMode: 'sanctuary',
+    });
+    expect(dualSanc.ok).toBe(false);
+    if (!dualSanc.ok) {
+      expect(dualSanc.violations).toHaveLength(1);
+      expect(dualSanc.violations[0]?.code).toBe('MULTIPLE_SANCTUARY_SLOTS');
+      expect(dualSanc.violations[0]?.fields).toEqual(['devianceMode', 'knowHowMode']);
+    }
+
+    const tripleSanc = validateRulesetCoherence({
+      devianceMode: 'sanctuary',
+      knowHowMode: 'sanctuary',
+      luckMode: 'sanctuary',
+    });
+    expect(tripleSanc.ok).toBe(false);
+    if (!tripleSanc.ok) {
+      expect(tripleSanc.violations[0]?.fields).toEqual(['devianceMode', 'knowHowMode', 'luckMode']);
+    }
+
+    const marketCrossroads = validateRulesetCoherence({
+      marketMode: 'open3',
+      goalSwapMode: 'crossroads3',
+    });
+    expect(marketCrossroads.ok).toBe(false);
+    if (!marketCrossroads.ok) {
+      expect(marketCrossroads.violations.map((v) => v.code)).toEqual([
+        'MARKET_AND_CROSSROADS_CONFLICT',
+      ]);
+    }
+
+    const creativityNoMarket = validateRulesetCoherence({
+      marketMode: 'blind-deck',
+      creativityMode: 'board-or-market',
+    });
+    expect(creativityNoMarket.ok).toBe(false);
+    if (!creativityNoMarket.ok) {
+      expect(creativityNoMarket.violations.map((v) => v.code)).toEqual([
+        'CREATIVITY_REQUIRES_OPEN_MARKET',
+      ]);
+    }
+
+    // Multiple simultaneous violations are all reported
+    const combined = validateRulesetCoherence({
+      devianceMode: 'sanctuary',
+      luckMode: 'sanctuary',
+      creativityMode: 'board-or-market',
+    });
+    expect(combined.ok).toBe(false);
+    if (!combined.ok) {
+      expect(combined.violations.map((v) => v.code)).toEqual([
+        'MULTIPLE_SANCTUARY_SLOTS',
+        'CREATIVITY_REQUIRES_OPEN_MARKET',
+      ]);
+    }
   });
 });

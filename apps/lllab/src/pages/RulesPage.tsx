@@ -172,6 +172,7 @@ export default function RulesPage() {
   const [neighborhoodDetails, setNeighborhoodDetails] = createSignal<
     Record<string, JointConfigDetail>
   >({});
+  const [neighborhoodError, setNeighborhoodError] = createSignal<string | null>(null);
 
   const filter = createMemo<EligibilityFilter>(() => {
     const parsedMinN = searchParams.minN ? Number(searchParams.minN) : 0;
@@ -376,6 +377,7 @@ export default function RulesPage() {
   );
 
   let neighborhoodSeq = 0;
+  let lastNeighborhoodDatasetSig = '';
   createEffect(
     () => ({
       ready: data().ready,
@@ -385,26 +387,40 @@ export default function RulesPage() {
       ak: activeKey(),
       bk: baselineKey(),
     }),
-    ({ ready, sourceFile, epoch, ak, bk }) => {
+    ({ ready, sourceFile, epoch, genAt, ak, bk }) => {
+      const datasetSig = `${epoch ?? ''}:${genAt ?? ''}`;
+      if (datasetSig !== lastNeighborhoodDatasetSig) {
+        lastNeighborhoodDatasetSig = datasetSig;
+        neighborhoodSeq += 1;
+        setNeighborhoodRecords([]);
+        setNeighborhoodDetails({});
+        setNeighborhoodError(null);
+      }
       if (typeof window === 'undefined' || !ready || sourceFile !== 'mp-sweep.sqlite') return;
       const focus = [ak, bk].filter((k): k is string => Boolean(k && k.length > 0));
       if (focus.length === 0) return;
       const seq = ++neighborhoodSeq;
       void fetchTunerNeighborhood(focus, epoch)
         .then((res) => {
-          if (seq !== neighborhoodSeq) return;
+          if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
+          setNeighborhoodError(null);
           if (res.records.length > 0) setNeighborhoodRecords(res.records);
           if (Object.keys(res.details).length > 0) {
             setNeighborhoodDetails((prev) => ({ ...prev, ...res.details }));
           }
         })
-        .catch(() => {});
+        .catch((err: unknown) => {
+          if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
+          setNeighborhoodError(
+            err instanceof Error ? err.message : 'Failed to load ruleset neighborhood details.',
+          );
+        });
     },
   );
 
   const combinedInitialDetails = createMemo(() => ({
-    ...data().initialDetails,
     ...neighborhoodDetails(),
+    ...data().initialDetails,
   }));
 
   const detailFor = useConfigDetails(
@@ -414,6 +430,8 @@ export default function RulesPage() {
     () => data().epoch,
     () => data().generatedAt,
   );
+
+  const detailLoadError = createMemo(() => neighborhoodError() ?? detailFor.lastError());
 
   const gpuQueue = usePriorityGpuQueue(() => ({
     ready: data().ready,
@@ -654,6 +672,14 @@ export default function RulesPage() {
               </>
             }
           />
+
+          <Show when={detailLoadError()}>
+            {(err) => (
+              <Plate variant="danger" role="alert">
+                <span>Could not load ruleset details: {err()}</span>
+              </Plate>
+            )}
+          </Show>
 
           <FilterBar
             aria-label="Ruleset filters"

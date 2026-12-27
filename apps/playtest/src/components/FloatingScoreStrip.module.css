@@ -96,6 +96,33 @@
     padding-inline-start: 2px;
   }
 
+  .twinSummaryChip {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--ink-primary);
+    padding: 2px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-surface-soft);
+    border: 1px solid var(--border-subtle);
+    white-space: nowrap;
+  }
+
+  .twinTeamList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .twinTeamRow {
+    padding: 7px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
   .statusTag {
     padding: 4px 10px;
     border-radius: var(--radius-pill);

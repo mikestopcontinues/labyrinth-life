@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   getActivePowerCopy,
   getCardFacePowerOverrides,
+  getCardRolePrintText,
   getPowerPillLabel,
+  isSanctuarySlot,
 } from './rulesetCardCopy';
 
 describe('rulesetCardCopy', () => {
@@ -74,5 +76,36 @@ describe('rulesetCardCopy', () => {
       command: 'move other (safe)',
     });
     expect(getActivePowerCopy('command', custom).blurb).toContain('no hazard penalties');
+  });
+
+  it('handles luckMode === sanctuary uniformly across copy, card face, and pill helpers', () => {
+    const luckSanc = createRuleset({
+      devianceMode: 'swap-cards',
+      knowHowMode: 'remove-only',
+      luckMode: 'sanctuary',
+      sanctuaryMode: 'perimeter-and-inhabitants',
+    });
+
+    expect(isSanctuarySlot('luck', luckSanc)).toBe(true);
+    expect(isSanctuarySlot('deviance', luckSanc)).toBe(false);
+    expect(isSanctuarySlot('know-how', luckSanc)).toBe(false);
+
+    expect(getPowerPillLabel('luck', luckSanc)).toBe('SANCTUARY');
+    expect(getActivePowerCopy('luck', luckSanc).label).toBe('LUCK → SANCTUARY');
+    expect(getActivePowerCopy('luck', luckSanc).blurb).toContain('7-card ring');
+
+    const overrides = getCardFacePowerOverrides(luckSanc);
+    expect(overrides.titleOverrides).toEqual({ luck: 'SANCTUARY' });
+    expect(overrides.blurbOverrides).toEqual({ luck: 'shield ring + foes' });
+  });
+
+  it('prefers rolePrintName over roleName when rendering Role Hexagon text', () => {
+    expect(
+      getCardRolePrintText({
+        roleName: 'midnight cartographer',
+        rolePrintName: 'midnight\ncartographer',
+      }),
+    ).toBe('midnight\ncartographer');
+    expect(getCardRolePrintText({ roleName: 'quiet archivist' })).toBe('quiet archivist');
   });
 });

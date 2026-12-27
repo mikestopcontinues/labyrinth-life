@@ -1,4 +1,4 @@
-import { useSearchParams } from '@solidjs/router';
+import { revalidate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, ArrowRight, BarChart3, Check, Sparkles, UserPlus } from '@lucide/solid';
 import { CardSvg } from '@lablife/ui';
 import {
@@ -52,7 +52,9 @@ export default function RoleRatePage() {
   const data = createDeferred(() => getHumanRoleRaterQuery());
   const [searchParams, setSearchParams] = useSearchParams(paths.roles.rater);
 
-  const [raterName, setRaterName] = createSignal(untrack(() => searchParams.rater?.trim() ?? ''));
+  const initialRaterName = untrack(() => searchParams.rater?.trim() ?? '');
+  const [raterName, setRaterName] = createSignal(initialRaterName);
+  const [draftRaterName, setDraftRaterName] = createSignal(initialRaterName);
   const [hydrated, setHydrated] = createSignal(false);
 
   // Optimistic overlay keyed by `${raterSlug}::${roleKey}` so rapid keyboard ratings
@@ -168,7 +170,9 @@ export default function RoleRatePage() {
   onSettled(() => {
     const saved = readStorage(STORAGE_KEY, v.nullable(RaterStorageSchema), null);
     if (!searchParams.rater && saved?.raterName) {
-      setRaterName(saved.raterName);
+      const restored = saved.raterName.trim();
+      setRaterName(restored);
+      setDraftRaterName(restored);
     }
     setHydrated(true);
 
@@ -251,8 +255,20 @@ export default function RoleRatePage() {
     return { count, avg, medianMs };
   });
 
+  function commitRaterName(rawName: string): string {
+    const clean = rawName.trim();
+    setDraftRaterName(clean);
+    if (clean !== untrack(raterName)) {
+      setRaterName(clean);
+    }
+    if (clean) {
+      setNameAlert(false);
+    }
+    return clean;
+  }
+
   function requireNameOrPrompt(): string | null {
-    const clean = raterName().trim();
+    const clean = commitRaterName(draftRaterName());
     if (!clean || !normalizeRaterSlug(clean)) {
       setNameAlert(true);
       nameInputEl?.focus();
@@ -321,11 +337,12 @@ export default function RoleRatePage() {
       responseMs,
     })
       .then((res) => {
-        // Keep optimistic overlay aligned with server timestamp
+        // Keep optimistic overlay aligned with server timestamp and revalidate shared cache
         setOptimisticMap((prev) => ({
           ...prev,
           [`${res.entry.raterSlug}::${res.entry.roleKey}`]: res.entry,
         }));
+        revalidate(getHumanRoleRaterQuery.key);
       })
       .catch((err: unknown) => {
         setSaveError(err instanceof Error ? err.message : 'Failed to save rating to disk.');
@@ -348,6 +365,7 @@ export default function RoleRatePage() {
 
   function handleSelectExistingRater(name: string) {
     setNameAlert(false);
+    setDraftRaterName(name);
     setRaterName(name);
     dealAllRemainingForRater(name, 1);
     stageEl?.focus();
@@ -355,6 +373,7 @@ export default function RoleRatePage() {
 
   function handleNewPerson() {
     setNameAlert(false);
+    setDraftRaterName('');
     setRaterName('');
     dealAllRemainingForRater('', 1);
     queueMicrotask(() => {
@@ -373,10 +392,8 @@ export default function RoleRatePage() {
   function handleNameKeyDown(e: KeyboardEvent) {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const clean = raterName().trim();
-      setRaterName(clean);
+      const clean = commitRaterName(draftRaterName());
       if (clean) {
-        setNameAlert(false);
         nameInputEl?.blur();
         stageEl?.focus();
       }
@@ -414,11 +431,14 @@ export default function RoleRatePage() {
             type="text"
             autocomplete="name"
             class={cx(styles.nameInput, nameAlert() && styles.nameInputAlert)}
-            value={raterName()}
+            value={draftRaterName()}
             placeholder="Type your name, press Enter…"
             onInput={(e) => {
-              setRaterName(e.currentTarget.value);
+              setDraftRaterName(e.currentTarget.value);
               if (e.currentTarget.value.trim()) setNameAlert(false);
+            }}
+            onBlur={() => {
+              commitRaterName(draftRaterName());
             }}
             onKeyDown={handleNameKeyDown}
           />

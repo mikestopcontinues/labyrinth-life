@@ -1,4 +1,4 @@
-import { POWER_META, type PowerName, type RulesetConfig } from '@lablife/engine';
+import { POWER_META, type CardDef, type PowerName, type RulesetConfig } from '@lablife/engine';
 
 export type ActivePowerCopy = {
   readonly label: string;
@@ -10,6 +10,23 @@ export type CardFacePowerOverrides = {
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
 };
+
+/**
+ * Returns the formatted role title preserving intentional `\n` print line breaks
+ * whenever available so every in-game `Card_N` Role Hexagon wraps cleanly.
+ */
+export const getCardRolePrintText = (card: Pick<CardDef, 'roleName' | 'rolePrintName'>): string =>
+  card.rolePrintName ?? card.roleName;
+
+/**
+ * True when `power` is repurposed as the Sanctuary defensive slot under `rs`.
+ */
+export const isSanctuarySlot = (power: PowerName, rs: RulesetConfig): boolean =>
+  (power === 'deviance' && rs.devianceMode === 'sanctuary') ||
+  (power === 'know-how' && rs.knowHowMode === 'sanctuary') ||
+  (power === 'luck' && rs.luckMode === 'sanctuary');
+
+const SANCTUARY_ELIGIBLE_POWERS = ['deviance', 'know-how', 'luck'] as const;
 
 const getSanctuaryCopy = (
   mode: RulesetConfig['sanctuaryMode'],
@@ -57,22 +74,20 @@ const getSanctuaryCopy = (
  */
 export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActivePowerCopy => {
   const base = POWER_META[power];
-  if (power === 'know-how') {
-    if (rs.knowHowMode === 'sanctuary') {
-      const s = getSanctuaryCopy(rs.sanctuaryMode);
-      return { label: 'KNOW-HOW → SANCTUARY', blurb: s.blurb, description: s.description };
-    }
-    if (rs.knowHowMode === 'remove-and-draw') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: 'Remove card & draw 1 (keep 3)',
-        description: 'Remove an unoccupied board card, then draw 1 card and trim down to 3.',
-      };
-    }
-  }
-  if (power === 'deviance' && rs.devianceMode === 'sanctuary') {
+  if (isSanctuarySlot(power, rs)) {
     const s = getSanctuaryCopy(rs.sanctuaryMode);
-    return { label: 'DEVIANCE → SANCTUARY', blurb: s.blurb, description: s.description };
+    return {
+      label: `${base.name.toUpperCase()} → SANCTUARY`,
+      blurb: s.blurb,
+      description: s.description,
+    };
+  }
+  if (power === 'know-how' && rs.knowHowMode === 'remove-and-draw') {
+    return {
+      label: base.name.toUpperCase(),
+      blurb: 'Remove card & draw 1 (keep 3)',
+      description: 'Remove an unoccupied board card, then draw 1 card and trim down to 3.',
+    };
   }
   if (power === 'luck') {
     if (rs.luckMode === 'draw2-keep3') {
@@ -127,26 +142,28 @@ export const getCardFacePowerOverrides = (rs: RulesetConfig): CardFacePowerOverr
   const titleOverrides: Record<string, string> = {};
   const blurbOverrides: Record<string, string> = {};
 
-  if (rs.devianceMode === 'sanctuary') {
-    titleOverrides.deviance = 'SANCTUARY';
-    blurbOverrides.deviance = getSanctuaryCopy(rs.sanctuaryMode).cardBlurb;
+  const sanctuaryCardBlurb = getSanctuaryCopy(rs.sanctuaryMode).cardBlurb;
+  for (const power of SANCTUARY_ELIGIBLE_POWERS) {
+    if (isSanctuarySlot(power, rs)) {
+      titleOverrides[power] = 'SANCTUARY';
+      blurbOverrides[power] = sanctuaryCardBlurb;
+    }
   }
 
-  if (rs.knowHowMode === 'sanctuary') {
-    titleOverrides['know-how'] = 'SANCTUARY';
-    blurbOverrides['know-how'] = getSanctuaryCopy(rs.sanctuaryMode).cardBlurb;
-  } else if (rs.knowHowMode === 'remove-and-draw') {
+  if (!isSanctuarySlot('know-how', rs) && rs.knowHowMode === 'remove-and-draw') {
     blurbOverrides['know-how'] = 'remove & draw 1';
   }
 
-  if (rs.luckMode === 'draw2-keep3') {
-    blurbOverrides.luck = 'draw 2, keep 3';
-  } else if (rs.luckMode === 'draw3-keep3') {
-    blurbOverrides.luck = 'draw 3, keep 3';
-  } else if (rs.luckMode === 'top-deck-power') {
-    blurbOverrides.luck = 'flip top card power';
-  } else if (rs.luckDrawCount !== undefined && rs.luckDrawCount !== 3) {
-    blurbOverrides.luck = `draw ${rs.luckDrawCount} new`;
+  if (!isSanctuarySlot('luck', rs)) {
+    if (rs.luckMode === 'draw2-keep3') {
+      blurbOverrides.luck = 'draw 2, keep 3';
+    } else if (rs.luckMode === 'draw3-keep3') {
+      blurbOverrides.luck = 'draw 3, keep 3';
+    } else if (rs.luckMode === 'top-deck-power') {
+      blurbOverrides.luck = 'flip top card power';
+    } else if (rs.luckDrawCount !== undefined && rs.luckDrawCount !== 3) {
+      blurbOverrides.luck = `draw ${rs.luckDrawCount} new`;
+    }
   }
 
   if (rs.commandMode === 'hijack-score') {
@@ -163,8 +180,5 @@ export const getCardFacePowerOverrides = (rs: RulesetConfig): CardFacePowerOverr
 /**
  * Optional compact pill label override for Goal / PowerPill displays when a power is swapped.
  */
-export const getPowerPillLabel = (power: PowerName, rs: RulesetConfig): string | undefined => {
-  if (power === 'deviance' && rs.devianceMode === 'sanctuary') return 'SANCTUARY';
-  if (power === 'know-how' && rs.knowHowMode === 'sanctuary') return 'SANCTUARY';
-  return undefined;
-};
+export const getPowerPillLabel = (power: PowerName, rs: RulesetConfig): string | undefined =>
+  isSanctuarySlot(power, rs) ? 'SANCTUARY' : undefined;

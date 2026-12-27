@@ -13,7 +13,14 @@ const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v11.laz';
 let readyPromise: Promise<void> | null = null;
 
 const ensureEngineReady = (): Promise<void> => {
-  readyPromise ??= initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL });
+  if (!readyPromise) {
+    readyPromise = initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL }).catch(
+      (err: unknown) => {
+        readyPromise = null;
+        throw err;
+      },
+    );
+  }
   return readyPromise;
 };
 
