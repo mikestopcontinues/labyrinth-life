@@ -21,8 +21,10 @@ COPY packages/ui/ packages/ui/
 COPY apps/playtest/ apps/playtest/
 
 RUN pnpm --filter @labyrinth-life/playtest build \
- && rm -rf node_modules packages/audience/node_modules packages/engine/node_modules packages/ui/node_modules apps/playtest/node_modules apps/lllab/node_modules \
- && pnpm_config_node_linker=hoisted pnpm install --prod --frozen-lockfile --ignore-scripts
+ && pnpm_config_node_linker=hoisted pnpm --filter @labyrinth-life/playtest deploy --prod --legacy --ignore-scripts /deploy \
+ && rm -rf /deploy/node_modules/@labyrinth-life /build/packages/engine/node_modules \
+ && mkdir -p /deploy/node_modules/@labyrinth-life \
+ && ln -s ../../packages/engine /deploy/node_modules/@labyrinth-life/engine
 
 
 FROM node:26-trixie-slim AS runtime
@@ -44,18 +46,12 @@ RUN groupadd -g 2000 butler \
 
 WORKDIR /app
 
-COPY --from=builder /build/package.json ./package.json
-COPY --from=builder /build/node_modules ./node_modules
+COPY --from=builder /deploy/node_modules ./node_modules
 COPY --from=builder /build/data ./data
 COPY --from=builder /build/packages/engine ./packages/engine
 COPY --from=builder /build/apps/playtest/package.json ./apps/playtest/package.json
 COPY --from=builder /build/apps/playtest/dist ./apps/playtest/dist
 COPY --from=builder /build/apps/playtest/src/server ./apps/playtest/src/server
-
-# Resolve workspace package symlink cleanly inside hoisted node_modules
-RUN rm -rf /app/node_modules/@labyrinth-life \
- && mkdir -p /app/node_modules/@labyrinth-life \
- && ln -s ../../packages/engine /app/node_modules/@labyrinth-life/engine
 
 ARG LABLIFE_VERSION=0.1.0
 ARG LABLIFE_COMMIT=unknown

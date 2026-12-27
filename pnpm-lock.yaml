@@ -157,33 +157,15 @@ importers:
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@5.0.4)
-      '@kobalte/core':
-        specifier: ^2.1.1
-        version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
       '@labyrinth-life/engine':
         specifier: workspace:*
         version: link:../../packages/engine
-      '@labyrinth-life/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
       '@libsql/client':
         specifier: 0.15.0
         version: 0.15.0
-      '@lucide/solid':
-        specifier: ^1.94.0
-        version: 1.94.0(solid-js@2.0.6)
-      '@solidjs/router':
-        specifier: 2.0.1
-        version: 2.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
-      '@solidjs/web':
-        specifier: 2.0.6
-        version: 2.0.6(solid-js@2.0.6)
       hono:
         specifier: 5.0.4
         version: 5.0.4
-      solid-js:
-        specifier: 2.0.6
-        version: 2.0.6
       tsx:
         specifier: 4.19.3
         version: 4.19.3
@@ -191,12 +173,30 @@ importers:
         specifier: 1.6.0
         version: 1.6.0(typescript@7.1.2)
     devDependencies:
+      '@kobalte/core':
+        specifier: ^2.1.1
+        version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
+      '@labyrinth-life/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      '@lucide/solid':
+        specifier: ^1.94.0
+        version: 1.94.0(solid-js@2.0.6)
+      '@solidjs/router':
+        specifier: 2.0.1
+        version: 2.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
       '@solidjs/vite-plugin':
         specifier: 3.0.1
         version: 3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.13.10)(jiti@2.4.2)(tsx@4.19.3)(typescript@7.1.2))(solid-js@2.0.6)
+      '@solidjs/web':
+        specifier: 2.0.6
+        version: 2.0.6(solid-js@2.0.6)
       '@types/node':
         specifier: 22.13.10
         version: 22.13.10
+      solid-js:
+        specifier: 2.0.6
+        version: 2.0.6
       typescript:
         specifier: 7.1.2
         version: 7.1.2
@@ -234,9 +234,6 @@ importers:
       chroma-js:
         specifier: 3.1.2
         version: 3.1.2
-      seed-random:
-        specifier: 2.2.0
-        version: 2.2.0
       valibot:
         specifier: 1.6.0
         version: 1.6.0(typescript@7.1.2)
@@ -247,9 +244,6 @@ importers:
       '@types/node':
         specifier: 22.13.10
         version: 22.13.10
-      '@types/seed-random':
-        specifier: 2.2.4
-        version: 2.2.4
       everystate:
         specifier: 0.4.6
         version: 0.4.6
