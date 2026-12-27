@@ -45,7 +45,10 @@ pub struct SqliteWalStamp {
 fn metadata_to_stamp(meta: &std::fs::Metadata) -> FileStamp {
     use std::os::unix::fs::MetadataExt;
     FileStamp {
-        inode: InodeId { dev: meta.dev(), ino: meta.ino() },
+        inode: InodeId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        },
         len: meta.len(),
         mtime_sec: meta.mtime(),
         mtime_nsec: meta.mtime_nsec(),
@@ -129,11 +132,26 @@ impl SqliteSchemaCaps {
     const PURE_ROTARY: u8 = 1 << 3;
     const STALL_ROTARY: u8 = 1 << 4;
 
-    #[must_use] pub const fn has_target_curves(self) -> bool { self.0 & Self::TARGET_CURVES != 0 }
-    #[must_use] pub const fn has_p95(self) -> bool { self.0 & Self::P95 != 0 }
-    #[must_use] pub const fn has_bgg_delta(self) -> bool { self.0 & Self::BGG_DELTA != 0 }
-    #[must_use] pub const fn has_pure_rotary_rate(self) -> bool { self.0 & Self::PURE_ROTARY != 0 }
-    #[must_use] pub const fn has_stall_rotary_rate(self) -> bool { self.0 & Self::STALL_ROTARY != 0 }
+    #[must_use]
+    pub const fn has_target_curves(self) -> bool {
+        self.0 & Self::TARGET_CURVES != 0
+    }
+    #[must_use]
+    pub const fn has_p95(self) -> bool {
+        self.0 & Self::P95 != 0
+    }
+    #[must_use]
+    pub const fn has_bgg_delta(self) -> bool {
+        self.0 & Self::BGG_DELTA != 0
+    }
+    #[must_use]
+    pub const fn has_pure_rotary_rate(self) -> bool {
+        self.0 & Self::PURE_ROTARY != 0
+    }
+    #[must_use]
+    pub const fn has_stall_rotary_rate(self) -> bool {
+        self.0 & Self::STALL_ROTARY != 0
+    }
 }
 
 /// Read-only `SqlitePool` paired with its inode identity and probed schema capabilities.
@@ -241,7 +259,11 @@ impl PoolCache {
             .await
             .map_err(LabdError::Internal)?;
         let caps = probe_schema_caps(&pool).await;
-        let fresh = CachedSqlitePool { inode: stamp.inode, pool, caps };
+        let fresh = CachedSqlitePool {
+            inode: stamp.inode,
+            pool,
+            caps,
+        };
 
         let (chosen, dup) = {
             let mut guard = lock_unpoison(&self.pools);
@@ -262,6 +284,7 @@ impl PoolCache {
 }
 
 struct StatCacheEntry<T> {
+    skipped: Vec<(PathBuf, FileStamp)>,
     path: PathBuf,
     stamp: FileStamp,
     source: &'static str,
@@ -277,7 +300,9 @@ pub struct StatFileCache<T> {
 
 impl<T> Default for StatFileCache<T> {
     fn default() -> Self {
-        Self { entries: StdMutex::new(HashMap::new()) }
+        Self {
+            entries: StdMutex::new(HashMap::new()),
+        }
     }
 }
 
@@ -309,6 +334,7 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
         lock_unpoison(&self.entries).insert(
             key,
             StatCacheEntry {
+                skipped: Vec::new(),
                 path: path.to_path_buf(),
                 stamp,
                 source: "file",
@@ -320,37 +346,79 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
     }
 
     /// Resolves candidate paths in priority order (detecting newly appearing higher-priority
-    /// files), serving cached `Arc<T>` on exact `(path, stamp)` match and using `spawn_blocking`
-    /// on cold misses.
+    /// files and falling through on corrupt/unparseable candidates), serving cached `Arc<T>` on
+    /// exact `(skipped, path, stamp)` match and using `spawn_blocking` on cold misses.
     pub async fn get_or_load_candidates<F>(
         &self,
         logical_key: &str,
         candidates: &[(&'static str, PathBuf)],
-        parser: F,
+        mut parser: F,
     ) -> Option<(Arc<T>, &'static str, String)>
     where
-        F: FnOnce(&Path) -> Option<T> + Send + 'static,
+        F: FnMut(&Path) -> Option<T> + Send + 'static,
     {
-        let (source, resolved_path, stamp, mtime_iso) = resolve_candidate(candidates)?;
-        if let Some(entry) = lock_unpoison(&self.entries).get(logical_key)
-            && entry.path == resolved_path
-            && entry.stamp == stamp
-        {
-            return Some((
-                Arc::clone(&entry.value),
-                entry.source,
-                entry.mtime_iso.clone(),
-            ));
+        let mut seen_paths = HashSet::with_capacity(candidates.len());
+        let mut existing: Vec<(&'static str, PathBuf, FileStamp, String)> = Vec::new();
+        for (source, path) in candidates {
+            if seen_paths.insert(path.clone())
+                && let Some((stamp, iso)) = stat_file(path)
+            {
+                existing.push((*source, path.clone(), stamp, iso));
+            }
         }
-        let owned = resolved_path.clone();
-        let parsed = tokio::task::spawn_blocking(move || parser(&owned))
-            .await
-            .ok()
-            .flatten()?;
+        if existing.is_empty() {
+            lock_unpoison(&self.entries).remove(logical_key);
+            return None;
+        }
+
+        if let Some(entry) = lock_unpoison(&self.entries).get(logical_key) {
+            let idx = entry.skipped.len();
+            if existing.len() > idx
+                && existing[..idx]
+                    .iter()
+                    .zip(&entry.skipped)
+                    .all(|((_, p, st, _), (sp, sst))| p == sp && st == sst)
+                && existing[idx].1 == entry.path
+                && existing[idx].2 == entry.stamp
+            {
+                return Some((
+                    Arc::clone(&entry.value),
+                    entry.source,
+                    entry.mtime_iso.clone(),
+                ));
+            }
+        }
+
+        let key_owned = logical_key.to_owned();
+        let loaded = tokio::task::spawn_blocking(move || {
+            let mut skipped = Vec::new();
+            for (source, path, stamp, mtime_iso) in existing {
+                if let Some(parsed) = parser(&path) {
+                    return Some((skipped, source, path, stamp, mtime_iso, parsed));
+                }
+                tracing::warn!(
+                    logical_key = %key_owned,
+                    path = %path.display(),
+                    "candidate JSON file is corrupt or unparseable; falling back to next candidate"
+                );
+                skipped.push((path, stamp));
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some((skipped, source, resolved_path, stamp, mtime_iso, parsed)) = loaded else {
+            lock_unpoison(&self.entries).remove(logical_key);
+            return None;
+        };
+
         let arc = Arc::new(parsed);
         lock_unpoison(&self.entries).insert(
             logical_key.to_owned(),
             StatCacheEntry {
+                skipped,
                 path: resolved_path,
                 stamp,
                 source,
@@ -447,11 +515,7 @@ impl LabdCache {
     }
 
     #[must_use]
-    pub fn get_solo_wave(
-        &self,
-        db_path: &Path,
-        stamp: SqliteWalStamp,
-    ) -> Option<Arc<SoloWaveMap>> {
+    pub fn get_solo_wave(&self, db_path: &Path, stamp: SqliteWalStamp) -> Option<Arc<SoloWaveMap>> {
         lock_unpoison(&self.solo_waves)
             .get(db_path)
             .filter(|(s, _)| *s == stamp)

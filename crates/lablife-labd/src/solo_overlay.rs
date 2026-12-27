@@ -47,13 +47,18 @@ fn infer_archetype_from_engine_label(label: &str) -> String {
         | "v6-devil" | "w4-devil" | "w45-devil" | "w5-devil" | "w55-devil" | "v7-devil" => {
             "devils-arithmetic"
         }
-        "shadow-hunt" | "shadow-final" | "w3-shadow" | "w35-shadow" | "v6-shadow"
-        | "w4-shadow" | "w45-shadow" | "w5-shadow" | "w55-shadow" | "v7-shadow" => "shadow-hunt",
+        "shadow-hunt" | "shadow-final" | "w3-shadow" | "w35-shadow" | "v6-shadow" | "w4-shadow"
+        | "w45-shadow" | "w5-shadow" | "w55-shadow" | "v7-shadow" => "shadow-hunt",
         "patron-tour" | "w3-patron" | "w35-patron" | "v6-patron" | "w4-patron" | "w45-patron"
         | "w5-patron" | "w55-patron" | "v7-patron" | "w4-sleepwalk" => "patron-tour",
         "ferryman" | "the-ferryman" => "the-ferryman",
-        "no-honor" | "no-honor-among-thieves" | "w4-heist" | "w45-heist" | "w5-heist"
-        | "w55-heist" | "v7-heist" => "no-honor-among-thieves",
+        "no-honor"
+        | "no-honor-among-thieves"
+        | "w4-heist"
+        | "w45-heist"
+        | "w5-heist"
+        | "w55-heist"
+        | "v7-heist" => "no-honor-among-thieves",
         other => other,
     }
     .to_owned()
@@ -248,8 +253,14 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
             .total_cmp(&a.portfolio_1p_solo_bgg_v3)
     });
 
-    let sb_r = &doc.validation_summary.rating_and_split_conformal_slices.shared_boxes_2p_plus;
-    let sb_p = &doc.validation_summary.poll_rec_plus_slices.shared_boxes_2p_plus;
+    let sb_r = &doc
+        .validation_summary
+        .rating_and_split_conformal_slices
+        .shared_boxes_2p_plus;
+    let sb_p = &doc
+        .validation_summary
+        .poll_rec_plus_slices
+        .shared_boxes_2p_plus;
     let loocv = &doc.empirical_decision2_benchmark_anchor.loocv_metrics;
     let hype = &doc.hype_immunity_negative_control_audit;
 
@@ -387,14 +398,25 @@ fn parse_solo_overlay_from_path(path: &Path) -> Option<SoloAudienceOverlay> {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
-    if let Ok(doc) = serde_json::from_str::<SoloCqrCalibrationFile>(&text) {
-        return Some(build_cqr_overlay(doc));
-    }
-    if let Ok(legacy) = serde_json::from_str::<LegacyAudienceStudyFile>(&text)
-        && let Some(overlay) = build_legacy_overlay(legacy)
-    {
-        return Some(overlay);
-    }
+    let cqr_err = match serde_json::from_str::<SoloCqrCalibrationFile>(&text) {
+        Ok(doc) => return Some(build_cqr_overlay(doc)),
+        Err(err) => err,
+    };
+    let legacy_err = match serde_json::from_str::<LegacyAudienceStudyFile>(&text) {
+        Ok(legacy) => {
+            if let Some(overlay) = build_legacy_overlay(legacy) {
+                return Some(overlay);
+            }
+            "legacy study contained no ranked solo modes".to_owned()
+        }
+        Err(err) => err.to_string(),
+    };
+    tracing::warn!(
+        path = %path.display(),
+        cqr_error = %cqr_err,
+        legacy_error = %legacy_err,
+        "failed to parse solo calibration candidate JSON"
+    );
     None
 }
 
@@ -514,11 +536,7 @@ pub fn extract_common_solo_chips(config_json: &str) -> Vec<String> {
         };
         chips.push(label.to_owned());
     }
-    if common
-        .get("restless_labyrinth")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if common.get("restless_labyrinth").and_then(Value::as_bool) == Some(true) {
         chips.push("Restless Labyrinth".to_owned());
     }
     chips

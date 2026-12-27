@@ -1,7 +1,9 @@
 //! Overview aggregator, discovery loops, ablations, sweep config editor, and priority queue
 //! endpoints matching `apps/lllab` contracts verbatim.
 
-use crate::audience_api::{load_overview_audience_summary_cached, load_rater_overview_stats_cached};
+use crate::audience_api::{
+    load_overview_audience_summary_cached, load_rater_overview_stats_cached,
+};
 use crate::cache::LabdCache;
 use crate::config::{
     LabdConfig, format_bytes, read_json_with_stat, safe_resolve, write_json_atomic,
@@ -14,6 +16,7 @@ use jiff::Timestamp;
 use lablife_audience::BggCqrModelV3;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 pub const PRIORITY_REQUESTS_FILENAME: &str = "priority-requests.json";
 const MAX_PENDING_PRIORITY: usize = 24;
@@ -70,8 +73,8 @@ fn default_sweep_config() -> Value {
 #[must_use]
 pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
     let cfg_hit = read_json_with_stat(&cfg.sweep_config_path());
-    let status_hit = safe_resolve(&cfg.data_dir, "sweep-status.json")
-        .and_then(|p| read_json_with_stat(&p));
+    let status_hit =
+        safe_resolve(&cfg.data_dir, "sweep-status.json").and_then(|p| read_json_with_stat(&p));
     let (config, config_exists, config_mtime) = match cfg_hit {
         Some((v, _, iso)) => (v, true, Some(iso)),
         None => (default_sweep_config(), false, None),
@@ -93,7 +96,9 @@ pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
 /// `POST /api/sweep`
 pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value> {
     let Some(obj) = input.as_object_mut() else {
-        return Err(LabdError::BadRequest("sweep config must be a JSON object".to_owned()));
+        return Err(LabdError::BadRequest(
+            "sweep config must be a JSON object".to_owned(),
+        ));
     };
     obj.remove("targetLadders");
     if let Some(axes) = obj.get_mut("axes").and_then(Value::as_object_mut) {
@@ -159,7 +164,11 @@ fn canonicalize_and_validate_priority_axes(
     Ok((axes, val))
 }
 
-fn semantic_priority_cell_key_from_value(axes: &Value, players: i64, target: i64) -> Option<String> {
+fn semantic_priority_cell_key_from_value(
+    axes: &Value,
+    players: i64,
+    target: i64,
+) -> Option<String> {
     let parsed: lablife_audience::RulesetAxes = serde_json::from_value(axes.clone()).ok()?;
     Some(lablife_lab::surrogate::semantic_cell_key(
         &parsed,
@@ -168,12 +177,59 @@ fn semantic_priority_cell_key_from_value(axes: &Value, players: i64, target: i64
     ))
 }
 
+fn parse_priority_requests_str(raw: &str) -> Result<Vec<Value>, String> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    val.get("requests")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| "missing or non-array `requests` field".to_owned())
+}
+
+fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|source| LabdError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    match parse_priority_requests_str(&raw) {
+        Ok(reqs) => Ok(reqs),
+        Err(detail) => {
+            let backup_path = PathBuf::from(format!("{}.corrupt.bak", path.display()));
+            std::fs::copy(path, &backup_path).map_err(|source| LabdError::Io {
+                path: backup_path.display().to_string(),
+                source,
+            })?;
+            tracing::warn!(
+                path = %path.display(),
+                backup = %backup_path.display(),
+                detail = %detail,
+                "existing priority-requests.json is corrupt; preserved backup before resetting queue"
+            );
+            Ok(Vec::new())
+        }
+    }
+}
+
 /// `GET /api/priority`
 #[must_use]
 pub fn load_priority_requests(cfg: &LabdConfig) -> Vec<Value> {
-    read_json_with_stat(&cfg.priority_requests_path())
-        .and_then(|(v, _, _)| v.get("requests").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
+    let path = cfg.priority_requests_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match parse_priority_requests_str(&raw) {
+        Ok(reqs) => reqs,
+        Err(detail) => {
+            tracing::warn!(
+                path = %path.display(),
+                detail = %detail,
+                "priority-requests.json is corrupt; returning empty queue on read"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// `POST /api/priority/batch`
@@ -183,7 +239,8 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
             "priority batch must contain 1..={MAX_PENDING_PRIORITY} entries"
         )));
     }
-    let mut existing = load_priority_requests(cfg);
+    let target_path = cfg.priority_requests_path();
+    let mut existing = load_priority_requests_for_write(&target_path)?;
     let now_ms = Timestamp::now().as_millisecond();
     let now_iso = Timestamp::now().to_string();
 
@@ -193,7 +250,9 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
 
     for (i, item) in inputs.iter().enumerate() {
         let Some(axes_raw) = item.get("axes") else {
-            return Err(LabdError::BadRequest("priority item missing `axes`".to_owned()));
+            return Err(LabdError::BadRequest(
+                "priority item missing `axes`".to_owned(),
+            ));
         };
         let players = item
             .get("players")
@@ -255,7 +314,6 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
         existing.drain(0..drop_n);
     }
 
-    let target_path = cfg.priority_requests_path();
     write_json_atomic(&target_path, &json!({ "version": 1, "requests": existing }))?;
 
     Ok(json!({
@@ -267,8 +325,7 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
 }
 
 fn assemble_loops_data(cfg: &LabdConfig, manifest: &Value) -> Value {
-    let loops_hit =
-        safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
+    let loops_hit = safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
     let datasets: Vec<Value> = manifest
         .get("datasets")
         .and_then(Value::as_array)

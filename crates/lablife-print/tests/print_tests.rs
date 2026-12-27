@@ -32,7 +32,11 @@ fn canonical_layout_matches_120_cards_and_384_tiles_per_card() {
 
     assert!(is_point_in_logo_cutout([0.0, 0.0], 0.0));
     assert!(!is_point_in_logo_cutout([0.0, 6.0], 0.0));
-    assert!(does_segment_intersect_logo_cutout([0.0, -5.0], [0.0, 5.0], 0.0));
+    assert!(does_segment_intersect_logo_cutout(
+        [0.0, -5.0],
+        [0.0, 5.0],
+        0.0
+    ));
 }
 
 #[test]
@@ -49,7 +53,10 @@ fn deterministic_120_card_maze_has_unique_chip_loops_shared_joints_and_valid_svg
     let mut spin_counts = [0usize; 6];
     let mut card_by_coord = HashMap::new();
     for card in &maze_a.cards {
-        assert!(keys.insert(chip_loop_key(card.chip_loop)), "duplicate chip loop!");
+        assert!(
+            keys.insert(chip_loop_key(card.chip_loop)),
+            "duplicate chip loop!"
+        );
         let unique_in_card: HashSet<u8> = card.chip_loop.iter().copied().collect();
         assert_eq!(unique_in_card.len(), 6);
         let missing = missing_maze_chips(card.chip_loop).unwrap();
@@ -226,8 +233,8 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
 
 #[tokio::test]
 async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote_cards() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -274,7 +281,9 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
         ..cfg_missing
     };
     let err2 = ship_deck_with_rasterizer(&cfg_broken, |_| {
-        Err(lablife_print::PrintError::Raster("missing rsvg-convert".to_owned()))
+        Err(lablife_print::PrintError::Raster(
+            "missing rsvg-convert".to_owned(),
+        ))
     })
     .await
     .unwrap_err();
@@ -283,4 +292,423 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
 
     server.abort();
     let _ = std::fs::remove_dir_all(&ok_dir);
+}
+
+#[test]
+fn global_120_card_maze_graph_is_connected_acyclic_spanning_tree_with_single_entry_and_longest_exit()
+ {
+    use lablife_print::{Edge, HexCoord};
+    use std::collections::VecDeque;
+
+    const SQRT3: f64 = 1.732_050_807_568_877_2;
+    const CARD_SUBDIV: i32 = 24;
+
+    let xy_to_hex = |x: f64, y: f64| -> HexCoord {
+        let q = (x / 1.5).round() as i32;
+        let r = (y / SQRT3 - f64::from(q) * 0.5).round() as i32;
+        let h = HexCoord::new(q, r);
+        let [rx, ry] = h.to_xy();
+        assert!(
+            (rx - x).abs() < 1e-6 && (ry - y).abs() < 1e-6,
+            "xy roundtrip failed"
+        );
+        h
+    };
+
+    let seed = Seed::new("phase4-global-bfs-maze").unwrap();
+    let maze = generate_maze(&seed).unwrap();
+    let layout_cards = build_layout_cards();
+    let layout_tiles = build_layout_tiles();
+    assert_eq!(maze.cards.len(), 120);
+
+    // 1. Build exact global non-cutout vertex set `V` mapped to owning card index
+    let mut tile_owner: HashMap<HexCoord, usize> = HashMap::new();
+    for (card_idx, card) in maze.cards.iter().enumerate() {
+        assert_eq!(card.coord, layout_cards[card_idx].coord);
+        let rot_deg = f64::from(card.logo_spin) * 60.0;
+        for &local in &layout_tiles {
+            if is_point_in_logo_cutout(local.to_xy(), rot_deg) {
+                continue;
+            }
+            let global = HexCoord::new(
+                local.q + card.coord.q * CARD_SUBDIV,
+                local.r + card.coord.r * CARD_SUBDIV,
+            );
+            assert!(
+                tile_owner.insert(global, card_idx).is_none(),
+                "duplicate global tile {global:?}"
+            );
+        }
+    }
+
+    // 2. Reconstruct undirected global adjacency + verify symmetry, cutout clearance, and single entry/exit
+    let mut adj: HashMap<HexCoord, Vec<HexCoord>> = HashMap::with_capacity(tile_owner.len());
+    let mut internal_edges: HashSet<(HexCoord, HexCoord)> = HashSet::new();
+    let mut directed_cross_card: HashSet<(HexCoord, HexCoord)> = HashSet::new();
+    let mut open_entries: Vec<(usize, HexCoord)> = Vec::new();
+    let mut open_exits: Vec<(usize, HexCoord)> = Vec::new();
+
+    for (card_idx, card) in maze.cards.iter().enumerate() {
+        let rot_deg = f64::from(card.logo_spin) * 60.0;
+        for seg in &card.segments {
+            assert!(
+                !does_segment_intersect_logo_cutout([seg.x1, seg.y1], [seg.x2, seg.y2], rot_deg),
+                "card {card_idx} corridor intersects rotated logo cutout"
+            );
+            let l1 = xy_to_hex(seg.x1, seg.y1);
+            let l2 = xy_to_hex(seg.x2, seg.y2);
+            let dir = Edge::ALL
+                .into_iter()
+                .find(|&e| l1.neighbor(e) == l2)
+                .expect("segment endpoints must be hex neighbors");
+            let g1 = HexCoord::new(
+                l1.q + card.coord.q * CARD_SUBDIV,
+                l1.r + card.coord.r * CARD_SUBDIV,
+            );
+            let g2 = HexCoord::new(
+                l2.q + card.coord.q * CARD_SUBDIV,
+                l2.r + card.coord.r * CARD_SUBDIV,
+            );
+            assert_eq!(tile_owner.get(&g1), Some(&card_idx));
+
+            if let Some(&nb_card) = tile_owner.get(&g2) {
+                if nb_card != card_idx {
+                    directed_cross_card.insert((g1, g2));
+                }
+                let canonical = if g1 <= g2 { (g1, g2) } else { (g2, g1) };
+                if internal_edges.insert(canonical) {
+                    adj.entry(g1).or_default().push(g2);
+                    adj.entry(g2).or_default().push(g1);
+                }
+            } else {
+                match layout_cards[card_idx].edge_kinds[dir.index()] {
+                    Some(EdgeKind::Entry) => open_entries.push((card_idx, g1)),
+                    Some(EdgeKind::Exit) => open_exits.push((card_idx, g1)),
+                    None => panic!(
+                        "card {card_idx} leaks open corridor across sealed outer edge {dir:?}"
+                    ),
+                }
+            }
+        }
+    }
+
+    // Every cross-card corridor segment must have an exact symmetric counterpart on its neighbor card
+    for &(u, v) in &directed_cross_card {
+        assert!(
+            directed_cross_card.contains(&(v, u)),
+            "asymmetric cross-card corridor segment between {u:?} and {v:?}"
+        );
+    }
+
+    // Single open entry & single open exit matching reported card indices
+    assert_eq!(open_entries.len(), 1, "expected exactly 1 open entry");
+    assert_eq!(open_exits.len(), 1, "expected exactly 1 open exit");
+    assert_eq!(open_entries[0].0, maze.entry_card_index);
+    assert_eq!(open_exits[0].0, maze.exit_card_index);
+    assert_ne!(maze.entry_card_index, maze.exit_card_index);
+
+    // 3. Full BFS from the unique entry tile proving connectivity, solvability, and acyclicity
+    let entry_tile = open_entries[0].1;
+    let exit_tile = open_exits[0].1;
+    let mut dist: HashMap<HexCoord, usize> = HashMap::with_capacity(tile_owner.len());
+    let mut q = VecDeque::new();
+    dist.insert(entry_tile, 0);
+    q.push_back(entry_tile);
+    while let Some(u) = q.pop_front() {
+        let d = dist[&u];
+        if let Some(nbs) = adj.get(&u) {
+            for &v in nbs {
+                if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(v) {
+                    e.insert(d + 1);
+                    q.push_back(v);
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        dist.len(),
+        tile_owner.len(),
+        "maze must visit 100% of non-cutout tiles across all 120 cards"
+    );
+    assert_eq!(
+        internal_edges.len(),
+        tile_owner.len() - 1,
+        "connected graph with |E| = |V| - 1 proves strict spanning-tree acyclicity"
+    );
+    assert_eq!(maze.total_open_paths, internal_edges.len() + 2);
+
+    // Verify exit is solvable and is the longest path among every exit card's minimum-boundary exit
+    let exit_dist = dist[&exit_tile];
+    assert!(
+        exit_dist > 200,
+        "expected long solvable path to exit, got {exit_dist}"
+    );
+    for (card_idx, card) in layout_cards.iter().enumerate() {
+        if let Some(exit_dir_idx) = card
+            .edge_kinds
+            .iter()
+            .position(|k| *k == Some(EdgeKind::Exit))
+        {
+            let exit_dir = Edge::ALL[exit_dir_idx];
+            let rot_deg = f64::from(maze.cards[card_idx].logo_spin) * 60.0;
+            let min_card_exit_dist = layout_tiles
+                .iter()
+                .filter(|&&local| {
+                    !is_point_in_logo_cutout(local.to_xy(), rot_deg)
+                        && !does_segment_intersect_logo_cutout(
+                            local.to_xy(),
+                            local.neighbor(exit_dir).to_xy(),
+                            rot_deg,
+                        )
+                })
+                .filter_map(|&local| {
+                    let g = HexCoord::new(
+                        local.q + card.coord.q * CARD_SUBDIV,
+                        local.r + card.coord.r * CARD_SUBDIV,
+                    );
+                    let g_nb = g.neighbor(exit_dir);
+                    (!tile_owner.contains_key(&g_nb)).then(|| dist[&g])
+                })
+                .min()
+                .unwrap();
+            assert!(
+                exit_dist >= min_card_exit_dist,
+                "chosen exit (dist {exit_dist}) shorter than exit card {card_idx} min dist {min_card_exit_dist}"
+            );
+        }
+    }
+}
+
+fn assert_well_formed_svg_xml(svg: &str, label: &str) {
+    let trimmed = svg.trim();
+    assert!(
+        trimmed.starts_with("<svg ") && trimmed.ends_with("</svg>"),
+        "{label}: must have single <svg> root"
+    );
+    assert!(
+        trimmed.contains(r#"xmlns="http://www.w3.org/2000/svg""#),
+        "{label}: missing SVG namespace"
+    );
+
+    let check_entities = |text: &str, ctx: &str| {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'&' {
+                let tail = &text[i..];
+                let ok = tail.starts_with("&amp;")
+                    || tail.starts_with("&lt;")
+                    || tail.starts_with("&gt;")
+                    || tail.starts_with("&quot;")
+                    || tail.starts_with("&apos;")
+                    || (tail.starts_with("&#") && tail[2..].contains(';'));
+                assert!(ok, "{label}: unescaped '&' in {ctx}: {tail:.24}");
+            }
+            i += 1;
+        }
+    };
+
+    let mut stack: Vec<String> = Vec::new();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            let mut in_quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if let Some(q) = in_quote {
+                    if b == q {
+                        in_quote = None;
+                    } else if b == b'<' {
+                        panic!("{label}: unescaped '<' inside attribute value");
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    in_quote = Some(b);
+                } else if b == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            assert!(
+                j < bytes.len() && in_quote.is_none(),
+                "{label}: unclosed tag or attribute quote"
+            );
+            let tag_inner = &trimmed[i + 1..j];
+            if let Some(closing) = tag_inner.strip_prefix('/') {
+                let name = closing.trim();
+                let popped = stack
+                    .pop()
+                    .unwrap_or_else(|| panic!("{label}: unexpected </{name}>"));
+                assert_eq!(
+                    popped, name,
+                    "{label}: mismatched closing tag </{name}> for <{popped}>"
+                );
+            } else {
+                let self_closing = tag_inner.ends_with('/');
+                let body = tag_inner.strip_suffix('/').unwrap_or(tag_inner).trim();
+                let name = body
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or("");
+                assert!(!name.is_empty(), "{label}: empty tag name");
+                check_entities(body, &format!("tag <{name}>"));
+                if !self_closing {
+                    stack.push(name.to_owned());
+                }
+            }
+            i = j + 1;
+        } else {
+            let next_lt = trimmed[i..].find('<').map_or(bytes.len(), |off| i + off);
+            let text_node = &trimmed[i..next_lt];
+            assert!(
+                !text_node.contains('>'),
+                "{label}: unescaped '>' in text node: {text_node}"
+            );
+            check_entities(text_node, "text node");
+            i = next_lt;
+        }
+    }
+    assert!(stack.is_empty(), "{label}: unclosed XML tags: {stack:?}");
+}
+
+#[test]
+fn svg_renderers_produce_well_formed_xml_and_escape_all_xml_entities() {
+    let seed = Seed::new("phase4-xml-escape").unwrap();
+    let powers: Vec<String> = Power::ALL.iter().map(|p| p.id().to_owned()).collect();
+    let mut role_pool = Vec::with_capacity(120);
+    for i in 0..powers.len() {
+        for j in (i + 1)..powers.len() {
+            let name = if role_pool.is_empty() {
+                "a & b <c>\n\"quoted\" 'single' > all".to_owned()
+            } else {
+                format!("the {}\n{}", powers[i], powers[j])
+            };
+            role_pool.push(RoleCandidate {
+                id: format!("base-{:03}", role_pool.len() + 1),
+                powers: [powers[i].clone(), powers[j].clone()],
+                name,
+                canon: true,
+            });
+        }
+    }
+    let deck = generate_deck(&DeckSpec {
+        seed: seed.as_str().to_owned(),
+        powers,
+        role_pool,
+        config: DeckGenerationConfig::default(),
+    })
+    .unwrap();
+
+    // Find the card with our 5-character XML-escaping stress role name
+    let escaped_card = deck
+        .cards
+        .iter()
+        .find(|c| c.role_print_name.contains('&'))
+        .expect("special-character role card");
+    let escaped_svg = render_game_card_svg(escaped_card);
+    assert!(escaped_svg.contains("a &amp; b &lt;c&gt;"));
+    assert!(escaped_svg.contains("&quot;quoted&quot; &apos;single&apos; &gt; all"));
+    assert_well_formed_svg_xml(&escaped_svg, "escaped game card");
+
+    // Validate well-formedness across normal game cards, maze cards (all 6 spins), and style guide
+    for card in deck.cards.iter().take(16) {
+        assert_well_formed_svg_xml(&render_game_card_svg(card), "game card");
+    }
+    let maze = generate_maze(&seed).unwrap();
+    let mut seen_spins = HashSet::new();
+    for mc in &maze.cards {
+        if seen_spins.insert(mc.logo_spin) {
+            let maze_svg = render_maze_card_svg(mc).unwrap();
+            assert_well_formed_svg_xml(&maze_svg, &format!("maze card spin {}", mc.logo_spin));
+        }
+        if seen_spins.len() == 6 {
+            break;
+        }
+    }
+    assert_eq!(seen_spins.len(), 6);
+    assert_well_formed_svg_xml(&render_style_guide_svg(), "style guide");
+}
+
+#[tokio::test]
+async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_errors() {
+    use std::sync::{Arc, Mutex};
+
+    let build_dir =
+        std::env::temp_dir().join(format!("lablife-tgc-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+
+    // Cards 1 and 2 exist, card 3 has game SVG but is MISSING maze-003.svg!
+    for idx in 1..=3 {
+        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+    for idx in 1..=2 {
+        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen);
+    let secret_session = "super-secret-session-token-777";
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("").to_owned();
+            seen_srv.lock().unwrap().push(first.clone());
+            // Echo back session_id in an HTTP 500 body to verify redaction
+            let body = format!(r#"{{"error":"upstream failed for session_id={secret_session}"}}"#);
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let cfg = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: secret_session.to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: build_dir.clone(),
+        card_count: 3,
+    };
+
+    // Partial build failure must abort BEFORE any remote GET/DELETE call
+    let preflight_err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3]))
+        .await
+        .unwrap_err();
+    assert!(preflight_err.to_string().contains("maze-003.svg"));
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "partial build preflight failure must issue zero remote calls: {:?}",
+        seen.lock().unwrap()
+    );
+
+    // Completing card 3 passes preflight, hits server 500, and MUST redact session_id from error
+    std::fs::write(build_dir.join("maze/maze-003.svg"), "<svg/>").unwrap();
+    let api_err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3]))
+        .await
+        .unwrap_err();
+    let err_str = api_err.to_string();
+    assert!(
+        err_str.contains("500"),
+        "expected TGC 500 error, got: {err_str}"
+    );
+    assert!(
+        !err_str.contains(secret_session),
+        "session_id leaked into error: {err_str}"
+    );
+    assert!(err_str.contains("[REDACTED]"));
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&build_dir);
 }

@@ -14,6 +14,29 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
+pub const DEFAULT_ROLE_JOB_TIMEOUT_SECS: u64 = 1800;
+
+pub(crate) fn parse_role_job_timeout_secs(raw: Option<&str>) -> Duration {
+    if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        match s.parse::<u64>() {
+            Ok(secs) if secs > 0 => return Duration::from_secs(secs),
+            _ => {
+                tracing::warn!(
+                    value = %s,
+                    default_secs = DEFAULT_ROLE_JOB_TIMEOUT_SECS,
+                    "invalid LABLIFE_ROLE_JOB_TIMEOUT_SECS; falling back to default"
+                );
+            }
+        }
+    }
+    Duration::from_secs(DEFAULT_ROLE_JOB_TIMEOUT_SECS)
+}
+
+pub(crate) fn resolve_role_job_timeout() -> Duration {
+    let raw = std::env::var("LABLIFE_ROLE_JOB_TIMEOUT_SECS").ok();
+    parse_role_job_timeout_secs(raw.as_deref())
+}
+
 /// Typed lifecycle status stored in `lllab-jobs.sqlite` and returned on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,7 +130,17 @@ pub(crate) fn job_row_to_json(r: &sqlx::sqlite::SqliteRow) -> Option<Value> {
     let updated_at: String = r.try_get("updated_at").ok()?;
     let finished_at: Option<String> = r.try_get("finished_at").ok().flatten();
 
-    let payload: Value = serde_json::from_str(&payload_json).ok()?;
+    let payload: Value = match serde_json::from_str(&payload_json) {
+        Ok(v) => v,
+        Err(err) => {
+            tracing::warn!(
+                job_id = %id,
+                error = %err,
+                "skipping role job row with corrupt payload_json"
+            );
+            return None;
+        }
+    };
     let progress = progress_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let result = result_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
 
@@ -128,7 +161,10 @@ pub(crate) fn job_row_to_json(r: &sqlx::sqlite::SqliteRow) -> Option<Value> {
     }))
 }
 
-pub(crate) fn resolve_jury_command(cfg: &LabdConfig, sub_args: &[String]) -> (PathBuf, Vec<String>) {
+pub(crate) fn resolve_jury_command(
+    cfg: &LabdConfig,
+    sub_args: &[String],
+) -> (PathBuf, Vec<String>) {
     if let Ok(bin) = std::env::var("LABLIFE_JURY_BIN")
         && !bin.trim().is_empty()
     {
@@ -197,15 +233,23 @@ pub(crate) fn prepare_jury_args(
     })
 }
 
-/// Spawns `lablife-jury`, drains stdout/stderr concurrently, polls atomic status updates,
-/// and enforces cooperative subprocess cancellation via `cancel_rx`.
+/// Spawns `lablife-jury`, drains stdout/stderr concurrently, refreshes worker heartbeat and
+/// offloads atomic progress polling off Tokio worker threads, and enforces cooperative
+/// cancellation plus a bounded subprocess timeout.
 pub(crate) async fn run_jury_subprocess(
     cfg: &LabdConfig,
     pool: &SqlitePool,
     job_id: &str,
     prepared: &PreparedJuryCommand,
+    timeout: Duration,
     cancel_rx: &mut oneshot::Receiver<()>,
 ) -> JuryExecOutcome {
+    enum WaitOutcome {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        Cancelled,
+        TimedOut,
+    }
+
     let (bin, args) = resolve_jury_command(cfg, &prepared.sub_args);
     let mut child = match Command::new(&bin)
         .args(&args)
@@ -242,42 +286,82 @@ pub(crate) async fn run_jury_subprocess(
     let status_path = prepared.status_tmp.as_ref().map(TempFileGuard::path);
     let mut status_poll = tokio::time::interval(Duration::from_millis(400));
     status_poll.tick().await;
-    let wait_res = loop {
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    let wait_outcome = loop {
         tokio::select! {
-            st = child.wait() => break Some(st),
+            st = child.wait() => break WaitOutcome::Exited(st),
             _ = &mut *cancel_rx => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                break None;
+                break WaitOutcome::Cancelled;
             }
-            _ = status_poll.tick(), if status_path.is_some() => {
-                if let Some(sp) = status_path
-                    && let Some((prog, _, _)) = read_json_with_stat(sp)
-                    && let Ok(prog_str) = serde_json::to_string(&prog)
-                {
-                    let ts = Timestamp::now().to_string();
-                    let _ = sqlx::query(
-                        "UPDATE jobs SET progress_json = ?, updated_at = ? WHERE id = ? AND status = ?",
-                    )
-                    .bind(prog_str)
-                    .bind(ts)
-                    .bind(job_id)
-                    .bind(JobStatus::Running.as_str())
-                    .execute(pool)
-                    .await;
+            () = &mut deadline => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                break WaitOutcome::TimedOut;
+            }
+            _ = status_poll.tick() => {
+                let hb_ts = Timestamp::now().to_string();
+                let _ = sqlx::query(
+                    "UPDATE worker_heartbeat SET heartbeat_at = ? WHERE id = 1 AND current_job_id = ?",
+                )
+                .bind(&hb_ts)
+                .bind(job_id)
+                .execute(pool)
+                .await;
+
+                if let Some(sp) = status_path {
+                    let sp_owned = sp.to_path_buf();
+                    let prog_opt = tokio::task::spawn_blocking(move || read_json_with_stat(&sp_owned))
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Some((prog, _, _)) = prog_opt
+                        && let Ok(prog_str) = serde_json::to_string(&prog)
+                    {
+                        let ts = Timestamp::now().to_string();
+                        let _ = sqlx::query(
+                            "UPDATE jobs SET progress_json = ?, updated_at = ? WHERE id = ? AND status = ?",
+                        )
+                        .bind(prog_str)
+                        .bind(ts)
+                        .bind(job_id)
+                        .bind(JobStatus::Running.as_str())
+                        .execute(pool)
+                        .await;
+                    }
                 }
             }
         }
     };
 
-    let Some(wait_status) = wait_res else {
-        if let Some(t) = stdout_task {
-            t.abort();
+    let wait_status = match wait_outcome {
+        WaitOutcome::Exited(st) => st,
+        WaitOutcome::Cancelled => {
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            return JuryExecOutcome::Cancelled;
         }
-        if let Some(t) = stderr_task {
-            t.abort();
+        WaitOutcome::TimedOut => {
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let detail = if timeout.subsec_millis() == 0 {
+                format!("lablife-jury timed out after {}s", timeout.as_secs())
+            } else {
+                format!("lablife-jury timed out after {}ms", timeout.as_millis())
+            };
+            return JuryExecOutcome::Failed { detail };
         }
-        return JuryExecOutcome::Cancelled;
     };
 
     let stdout = match stdout_task {
@@ -308,11 +392,84 @@ pub(crate) async fn run_jury_subprocess(
     }
 }
 
-pub(crate) fn extract_last_json_line(stdout: &[u8]) -> String {
+pub(crate) fn extract_last_json_line(stdout: &[u8]) -> Result<String, String> {
     let text = String::from_utf8_lossy(stdout);
-    text.lines()
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("lablife-jury exited 0 with empty stdout (expected JSON object)".to_owned());
+    }
+    if let Some(line) = text
+        .lines()
         .map(str::trim)
-        .rfind(|l| l.starts_with('{'))
-        .unwrap_or("{}")
-        .to_owned()
+        .rfind(|l| !l.is_empty() && l.starts_with('{'))
+    {
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(_)) => return Ok(line.to_owned()),
+            Ok(_) => {
+                return Err("lablife-jury stdout JSON must be an object".to_owned());
+            }
+            Err(line_err) => {
+                // Allow valid pretty-printed multi-line JSON objects as a clean fallback
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+                    && let Ok(compact) = serde_json::to_string(&Value::Object(map))
+                {
+                    return Ok(compact);
+                }
+                let preview: String = line.chars().take(160).collect();
+                return Err(format!(
+                    "lablife-jury exited 0 with malformed JSON stdout ({line_err}): {preview}"
+                ));
+            }
+        }
+    }
+    let preview: String = trimmed.chars().take(160).collect();
+    Err(format!(
+        "lablife-jury exited 0 without JSON object stdout: {preview}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_timeout_env_handles_valid_invalid_and_missing_values() {
+        assert_eq!(
+            parse_role_job_timeout_secs(None),
+            Duration::from_secs(DEFAULT_ROLE_JOB_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            parse_role_job_timeout_secs(Some("45")),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            parse_role_job_timeout_secs(Some("0")),
+            Duration::from_secs(DEFAULT_ROLE_JOB_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            parse_role_job_timeout_secs(Some("not-a-number")),
+            Duration::from_secs(DEFAULT_ROLE_JOB_TIMEOUT_SECS)
+        );
+    }
+
+    #[test]
+    fn extract_last_json_line_rejects_empty_garbage_and_truncated_stdout() {
+        assert!(extract_last_json_line(b"").is_err());
+        assert!(extract_last_json_line(b"   \n\t ").is_err());
+        assert!(extract_last_json_line(b"plain text output\n").is_err());
+        assert!(extract_last_json_line(b"{\"truncated\": 1").is_err());
+        assert!(extract_last_json_line(b"[1, 2, 3]").is_err());
+        assert_eq!(
+            extract_last_json_line(b"log line\n{\"ok\":true}\n")
+                .ok()
+                .as_deref(),
+            Some("{\"ok\":true}")
+        );
+        assert_eq!(
+            extract_last_json_line(b"{\n  \"ok\": true\n}\n")
+                .ok()
+                .as_deref(),
+            Some("{\"ok\":true}")
+        );
+    }
 }

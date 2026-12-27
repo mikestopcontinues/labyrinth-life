@@ -10,9 +10,9 @@ use lablife_jury::{
     compute_human_ppi_calibration_summary, compute_syntactic_compression_gate_z,
     compute_unified_set_fit_score_100, evaluate_canonical_icon_system,
     evaluate_single_role_with_providers, interleave_seeds_across_writers,
-    measure_multiline_role_clearance_mm, parse_svg_path_segments,
-    pointy_top_hex_half_width_at_y, remove_human_role_rating, resolve_custom_role_formatting,
-    transform_svg_path_uniform, upsert_evaluated_option, upsert_human_role_rating,
+    measure_multiline_role_clearance_mm, parse_svg_path_segments, pointy_top_hex_half_width_at_y,
+    remove_human_role_rating, resolve_custom_role_formatting, transform_svg_path_uniform,
+    upsert_evaluated_option, upsert_human_role_rating,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -42,10 +42,17 @@ fn linguistics_and_set_fit_penalize_ai_slop_and_enforce_zero_rule_blurbs() {
         RoleSyntacticFrame::ParticipialOrRelativeClause
     );
 
-    let slop_z = compute_syntactic_compression_gate_z("lola, invoicing the moonlight of pun-parish", false);
+    let slop_z =
+        compute_syntactic_compression_gate_z("lola, invoicing the moonlight of pun-parish", false);
     let clean_z = compute_syntactic_compression_gate_z("a nihilist with a five-year plan", false);
-    assert!(slop_z < -1.5, "expected steep AI-slop penalty, got {slop_z}");
-    assert!(clean_z >= 0.0, "expected clean archetype >= 0, got {clean_z}");
+    assert!(
+        slop_z < -1.5,
+        "expected steep AI-slop penalty, got {slop_z}"
+    );
+    assert!(
+        clean_z >= 0.0,
+        "expected clean archetype >= 0, got {clean_z}"
+    );
 
     let raw10 = RawModelScores10 {
         grok: 8.2,
@@ -80,7 +87,10 @@ fn linguistics_and_set_fit_penalize_ai_slop_and_enforce_zero_rule_blurbs() {
         plackett_luce_log_worth: -0.4,
         pooled_stats: None,
     });
-    assert!(good > bad + 25.0, "expected strong separation: good={good} vs bad={bad}");
+    assert!(
+        good > bad + 25.0,
+        "expected strong separation: good={good} vs bad={bad}"
+    );
 
     assert!(assert_zero_rule_blurbs("clean character prompt", "test").is_ok());
     assert!(assert_zero_rule_blurbs("players may take shortcut here", "test").is_err());
@@ -228,22 +238,58 @@ async fn mock_five_model_panel_upserts_custom_option_without_shifting_numbers() 
 #[test]
 fn human_ppi_calibration_and_writer_interleaving() {
     let mut store = HumanRoleRatingsStore::default();
-    store = upsert_human_role_rating(&store, &UpsertHumanRatingInput {
-        rater_name: "Mike", role_key: "base-001::a", card_id: "base-001", flat_name: "a",
-        rating1_to5: 5, response_ms: Some(1200), now_iso: "2026-12-27T00:00:00Z",
-    }).unwrap();
-    store = upsert_human_role_rating(&store, &UpsertHumanRatingInput {
-        rater_name: "Mike", role_key: "base-002::b", card_id: "base-002", flat_name: "b",
-        rating1_to5: 2, response_ms: Some(900), now_iso: "2026-12-27T00:01:00Z",
-    }).unwrap();
-    store = upsert_human_role_rating(&store, &UpsertHumanRatingInput {
-        rater_name: "Alvaro", role_key: "base-001::a", card_id: "base-001", flat_name: "a",
-        rating1_to5: 4, response_ms: None, now_iso: "2026-12-27T00:02:00Z",
-    }).unwrap();
-    store = upsert_human_role_rating(&store, &UpsertHumanRatingInput {
-        rater_name: "Alvaro", role_key: "base-002::b", card_id: "base-002", flat_name: "b",
-        rating1_to5: 1, response_ms: None, now_iso: "2026-12-27T00:03:00Z",
-    }).unwrap();
+    store = upsert_human_role_rating(
+        &store,
+        &UpsertHumanRatingInput {
+            rater_name: "Mike",
+            role_key: "base-001::a",
+            card_id: "base-001",
+            flat_name: "a",
+            rating1_to5: 5,
+            response_ms: Some(1200),
+            now_iso: "2026-12-27T00:00:00Z",
+        },
+    )
+    .unwrap();
+    store = upsert_human_role_rating(
+        &store,
+        &UpsertHumanRatingInput {
+            rater_name: "Mike",
+            role_key: "base-002::b",
+            card_id: "base-002",
+            flat_name: "b",
+            rating1_to5: 2,
+            response_ms: Some(900),
+            now_iso: "2026-12-27T00:01:00Z",
+        },
+    )
+    .unwrap();
+    store = upsert_human_role_rating(
+        &store,
+        &UpsertHumanRatingInput {
+            rater_name: "Alvaro",
+            role_key: "base-001::a",
+            card_id: "base-001",
+            flat_name: "a",
+            rating1_to5: 4,
+            response_ms: None,
+            now_iso: "2026-12-27T00:02:00Z",
+        },
+    )
+    .unwrap();
+    store = upsert_human_role_rating(
+        &store,
+        &UpsertHumanRatingInput {
+            rater_name: "Alvaro",
+            role_key: "base-002::b",
+            card_id: "base-002",
+            flat_name: "b",
+            rating1_to5: 1,
+            response_ms: None,
+            now_iso: "2026-12-27T00:03:00Z",
+        },
+    )
+    .unwrap();
 
     let model_map = HashMap::from([
         ("base-001::a".to_owned(), 88.0),
@@ -253,16 +299,34 @@ fn human_ppi_calibration_and_writer_interleaving() {
     let summary = compute_human_ppi_calibration_summary(&store, &model_map);
     assert_eq!(summary.total_ratings_count, 4);
     assert_eq!(summary.distinct_raters_count, 2);
-    assert_eq!(summary.overall_human_model_pairwise_concordance_pct, Some(100.0));
+    assert_eq!(
+        summary.overall_human_model_pairwise_concordance_pct,
+        Some(100.0)
+    );
     assert!(summary.ppi_mean_human_rating_1_to_5.is_some());
 
     let pruned = remove_human_role_rating(&store, "Alvaro", "base-002::b", "2026-12-27T00:04:00Z");
     assert_eq!(pruned.ratings.len(), 3);
 
     let interleaved = interleave_seeds_across_writers(&[
-        RawWriterSeed { card_id: "base-001".into(), writer: "a".into(), slot_tag: "t".into(), raw_line: "1".into() },
-        RawWriterSeed { card_id: "base-001".into(), writer: "a".into(), slot_tag: "t".into(), raw_line: "2".into() },
-        RawWriterSeed { card_id: "base-001".into(), writer: "b".into(), slot_tag: "t".into(), raw_line: "3".into() },
+        RawWriterSeed {
+            card_id: "base-001".into(),
+            writer: "a".into(),
+            slot_tag: "t".into(),
+            raw_line: "1".into(),
+        },
+        RawWriterSeed {
+            card_id: "base-001".into(),
+            writer: "a".into(),
+            slot_tag: "t".into(),
+            raw_line: "2".into(),
+        },
+        RawWriterSeed {
+            card_id: "base-001".into(),
+            writer: "b".into(),
+            slot_tag: "t".into(),
+            raw_line: "3".into(),
+        },
     ]);
     assert_eq!(interleaved[0].writer, "a");
     assert_eq!(interleaved[1].writer, "b");
@@ -336,4 +400,193 @@ fn pointy_top_hex_clearance_matches_vertical_walls_and_slanted_apex_bounds() {
         tall_wide_4_line < wide_2_line - 1.5,
         "slanted pointy-top edges must tighten clearance on tall wide 4-line text: 4-line={tall_wide_4_line} vs 2-line={wide_2_line}"
     );
+}
+
+#[test]
+fn parse_json_object_from_text_handles_fences_nesting_stray_braces_and_rejects_garbage() {
+    use lablife_jury::parse_json_object_from_text;
+
+    // 1. Markdown fenced nested JSON with surrounding prose
+    let fenced = "Here is the score:\n```json\n{\"score\": 8.5, \"nested\": {\"tags\": [\"wit\", \"clean\"]}}\n```\nThanks!";
+    let v_fenced = parse_json_object_from_text(fenced).unwrap();
+    assert_eq!(v_fenced["score"], 8.5);
+    assert_eq!(v_fenced["nested"]["tags"][0], "wit");
+
+    // 2. Stray leading `{` and trailing `}` in prose around valid JSON object
+    let stray = "Note: format uses {placeholder} syntax.\n{\"note\": \"keeps { and } inside string\", \"ok\": true}\nextra closing brace }";
+    let v_stray = parse_json_object_from_text(stray).unwrap();
+    assert_eq!(v_stray["ok"], true);
+    assert_eq!(v_stray["note"], "keeps { and } inside string");
+
+    // 3. CLI result envelope wrapping a fenced JSON object
+    let envelope = r#"{"result": "```json\n{\"inner\": 42}\n```", "usage": {"tokens": 12}}"#;
+    let v_env = parse_json_object_from_text(envelope).unwrap();
+    assert_eq!(v_env["inner"], 42);
+
+    // 4. Truncated / non-object outputs must fail loudly
+    assert!(parse_json_object_from_text("{\"unclosed\": 1").is_err());
+    assert!(parse_json_object_from_text("[1, 2, 3]").is_err());
+    assert!(parse_json_object_from_text("plain prose without braces").is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
+    use lablife_jury::{CliJudgeProvider, JudgeProvider, JudgeRequest, JuryError};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jury-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Timeout script (`exec sleep 10`) with 1s timeout
+    let slow_script = tmp.join("slow-judge.sh");
+    std::fs::write(&slow_script, "#!/bin/sh\nexec sleep 10\n").unwrap();
+    std::fs::set_permissions(&slow_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let slow_provider =
+        CliJudgeProvider::new("slow-cli", slow_script.display().to_string(), vec![]);
+    let req = JudgeRequest {
+        model: "test-model".to_owned(),
+        system_prompt: "sys".to_owned(),
+        user_prompt: "usr".to_owned(),
+        json_schema: None,
+        max_tokens: 128,
+        timeout_secs: 1,
+    };
+    let timeout_err = slow_provider
+        .judge_json(&req)
+        .await
+        .expect_err("slow CLI must time out");
+    assert!(
+        matches!(timeout_err, JuryError::ProviderFailed { ref detail, .. } if detail.contains("timed out")),
+        "unexpected timeout error: {timeout_err}"
+    );
+
+    // 2. Non-zero exit with >300 multi-byte UTF-8 chars on stderr (no panic on char boundary)
+    let err_script = tmp.join("err-utf8-judge.sh");
+    let multibyte_err = format!("{}—🔥{}", "a".repeat(298), "—🔥".repeat(80));
+    std::fs::write(
+        &err_script,
+        format!("#!/bin/sh\nprintf '%s' '{multibyte_err}' >&2\nexit 17\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&err_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err_provider = CliJudgeProvider::new("err-cli", err_script.display().to_string(), vec![]);
+    let exit_err = err_provider
+        .judge_json(&req)
+        .await
+        .expect_err("non-zero CLI exit must fail");
+    assert!(
+        matches!(exit_err, JuryError::ProviderFailed { ref detail, .. } if detail.contains("17") && detail.contains('—')),
+        "unexpected non-zero exit error: {exit_err}"
+    );
+
+    // 3. Valid CLI script emitting JSON envelope with stray trailing prose
+    let ok_script = tmp.join("ok-judge.sh");
+    std::fs::write(
+        &ok_script,
+        "#!/bin/sh\nprintf 'Note {meta}: {\"score\": 9, \"ok\": true} trailing }\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ok_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ok_provider = CliJudgeProvider::new("ok-cli", ok_script.display().to_string(), vec![]);
+    let parsed = ok_provider.judge_json(&req).await.unwrap();
+    assert_eq!(parsed["score"], 9);
+    assert_eq!(parsed["ok"], true);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn calibration_rejects_empty_raters_out_of_range_ratings_and_ignores_unknown_role_keys() {
+    use lablife_jury::JuryError;
+
+    let store = HumanRoleRatingsStore::default();
+
+    // Empty, whitespace-only, and punctuation-only rater names all fail
+    for bad_rater in ["", "   ", "---!!!"] {
+        let res = upsert_human_role_rating(
+            &store,
+            &UpsertHumanRatingInput {
+                rater_name: bad_rater,
+                role_key: "base-001::a",
+                card_id: "base-001",
+                flat_name: "a",
+                rating1_to5: 3,
+                response_ms: None,
+                now_iso: "2026-12-27T00:00:00Z",
+            },
+        );
+        assert!(
+            matches!(res, Err(JuryError::InvalidInput(ref msg)) if msg.contains("rater name")),
+            "expected empty-rater error for {bad_rater:?}, got {res:?}"
+        );
+    }
+
+    // Ratings 0 and 6 (outside 1..=5) fail
+    for bad_rating in [0u8, 6u8, 255u8] {
+        let res = upsert_human_role_rating(
+            &store,
+            &UpsertHumanRatingInput {
+                rater_name: "Mike",
+                role_key: "base-001::a",
+                card_id: "base-001",
+                flat_name: "a",
+                rating1_to5: bad_rating,
+                response_ms: None,
+                now_iso: "2026-12-27T00:00:00Z",
+            },
+        );
+        assert!(
+            matches!(res, Err(JuryError::InvalidInput(ref msg)) if msg.contains("1..=5")),
+            "expected range error for rating {bad_rating}, got {res:?}"
+        );
+    }
+
+    // Ratings whose `role_key` is unknown to `model_composite100_by_role_key` are safely ignored
+    let mut with_unknown = upsert_human_role_rating(
+        &store,
+        &UpsertHumanRatingInput {
+            rater_name: "Mike",
+            role_key: "base-999::unknown role",
+            card_id: "base-999",
+            flat_name: "unknown role",
+            rating1_to5: 5,
+            response_ms: None,
+            now_iso: "2026-12-27T00:00:00Z",
+        },
+    )
+    .unwrap();
+    let model_map = HashMap::from([
+        ("base-001::a".to_owned(), 82.0),
+        ("base-002::b".to_owned(), 41.0),
+    ]);
+    let empty_summary = compute_human_ppi_calibration_summary(&with_unknown, &model_map);
+    assert_eq!(empty_summary.total_ratings_count, 0);
+    assert_eq!(empty_summary.distinct_raters_count, 0);
+    assert!(
+        empty_summary
+            .overall_human_model_pairwise_concordance_pct
+            .is_none()
+    );
+    assert!(empty_summary.ppi_mean_human_rating_1_to_5.is_none());
+
+    with_unknown = upsert_human_role_rating(
+        &with_unknown,
+        &UpsertHumanRatingInput {
+            rater_name: "Mike",
+            role_key: "base-001::a",
+            card_id: "base-001",
+            flat_name: "a",
+            rating1_to5: 5,
+            response_ms: None,
+            now_iso: "2026-12-27T00:01:00Z",
+        },
+    )
+    .unwrap();
+    let partial_summary = compute_human_ppi_calibration_summary(&with_unknown, &model_map);
+    assert_eq!(partial_summary.total_ratings_count, 1);
+    assert_eq!(partial_summary.distinct_roles_rated_count, 1);
 }
