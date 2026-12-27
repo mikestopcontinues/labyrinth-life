@@ -2,12 +2,12 @@ use lablife_core::{
     GameReplay, ModelManifest, RulesetConfig, RulesetSpec, Seed, RULESET_SCHEMA_VERSION,
 };
 use lablife_worker::{
-    canonical_model_manifest, canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag,
-    evaluate_if_none_match, handle_request, is_immutable_model_id, list_canonical_models,
-    list_canonical_models_json, replay_etag, resolve_canonical_model, resolve_canonical_model_json,
-    validate_room_id, IfNoneMatch, InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta,
-    RoomMutation, WorkerRequest, IMMUTABLE_CACHE_CONTROL, MAX_REPLAY_BYTES,
-    REVALIDATE_CACHE_CONTROL,
+    canonical_deck_etag_for_seed, canonical_model_manifest, canonical_spec_hash,
+    canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match, handle_request,
+    is_immutable_model_id, list_canonical_models, list_canonical_models_json, replay_etag,
+    resolve_canonical_model, resolve_canonical_model_json, validate_room_id, IfNoneMatch,
+    InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta, RoomMutation, WorkerRequest,
+    IMMUTABLE_CACHE_CONTROL, MAX_PLAYER_NAME_LEN, MAX_REPLAY_BYTES, REVALIDATE_CACHE_CONTROL,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -493,4 +493,239 @@ fn room_meta_append_only_persistence_and_constant_turn_writes() {
         .expect_err("unknown seat");
     assert_eq!(bad_seat.status_code(), 404);
     assert_eq!(restored.action_seq, 50);
+}
+
+#[test]
+fn is_immutable_model_id_edge_cases() {
+    for valid in [
+        "mp.alphazero.v1",
+        "mp.alphazero.v10",
+        "mp.alphazero.v12",
+        "foo.v1.v2",
+    ] {
+        assert!(
+            is_immutable_model_id(valid),
+            "expected '{valid}' to be treated as immutable"
+        );
+    }
+
+    for mutable_or_invalid in [
+        "",
+        ".v1",
+        "   .v1",
+        "v1",
+        "foo.v",
+        "foo.v0",
+        "foo.v01",
+        "foo.v00",
+        "foo.v1.active",
+        "mp.alphazero.active",
+        "audience.cqr.mp",
+    ] {
+        assert!(
+            !is_immutable_model_id(mutable_or_invalid),
+            "expected '{mutable_or_invalid}' NOT to be treated as immutable"
+        );
+    }
+}
+
+#[test]
+fn room_meta_rejects_duplicate_and_oversized_player_names() {
+    let mut room = RoomMeta::new("name-check-room", "  room-seed  ", 4).expect("create room");
+    assert_eq!(room.seed.as_str(), "room-seed");
+
+    // Empty / whitespace-only rejected with 400
+    let empty_err = room
+        .apply(RoomEvent::Join {
+            player_name: "   ".to_owned(),
+        })
+        .expect_err("empty name");
+    assert_eq!(empty_err.status_code(), 400);
+
+    // Oversized ASCII (> MAX_PLAYER_NAME_LEN) rejected with 400
+    let long_ascii_err = room
+        .apply(RoomEvent::Join {
+            player_name: "a".repeat(MAX_PLAYER_NAME_LEN + 1),
+        })
+        .expect_err("oversized ASCII name");
+    assert_eq!(long_ascii_err.status_code(), 400);
+
+    // Oversized multibyte Unicode (> MAX_PLAYER_NAME_LEN chars) rejected with 400
+    let long_unicode_err = room
+        .apply(RoomEvent::Join {
+            player_name: "é".repeat(MAX_PLAYER_NAME_LEN + 1),
+        })
+        .expect_err("oversized Unicode name");
+    assert_eq!(long_unicode_err.status_code(), 400);
+    assert_eq!(room.seats.len(), 0);
+
+    // Exact MAX_PLAYER_NAME_LEN boundary (including outer whitespace that trims to 64) succeeds
+    let max_ascii = "a".repeat(MAX_PLAYER_NAME_LEN);
+    room.apply(RoomEvent::Join {
+        player_name: format!("  {max_ascii}  "),
+    })
+    .expect("64-char trimmed name succeeds");
+    assert_eq!(room.seats.len(), 1);
+    assert_eq!(room.seats[0].player_name, max_ascii);
+
+    // Exact MAX_PLAYER_NAME_LEN multibyte Unicode succeeds
+    let max_unicode = "é".repeat(MAX_PLAYER_NAME_LEN);
+    room.apply(RoomEvent::Join {
+        player_name: max_unicode.clone(),
+    })
+    .expect("64-char Unicode name succeeds");
+    assert_eq!(room.seats.len(), 2);
+
+    // Join normal player, then verify duplicate exact & whitespace-padded joins fail with 409
+    room.apply(RoomEvent::Join {
+        player_name: "Mike".to_owned(),
+    })
+    .expect("join Mike");
+    assert_eq!(room.seats.len(), 3);
+
+    let dup_exact = room
+        .apply(RoomEvent::Join {
+            player_name: "Mike".to_owned(),
+        })
+        .expect_err("duplicate exact player_name");
+    assert_eq!(dup_exact.status_code(), 409);
+
+    let dup_trimmed = room
+        .apply(RoomEvent::Join {
+            player_name: "  Mike  ".to_owned(),
+        })
+        .expect_err("duplicate trimmed player_name");
+    assert_eq!(dup_trimmed.status_code(), 409);
+
+    // Disconnected seat still owns player_name (must use Reconnect, not duplicate Join)
+    room.apply(RoomEvent::Leave { seat_index: 2 })
+        .expect("leave Mike");
+    let dup_while_disconnected = room
+        .apply(RoomEvent::Join {
+            player_name: "Mike".to_owned(),
+        })
+        .expect_err("duplicate player_name after leave");
+    assert_eq!(dup_while_disconnected.status_code(), 409);
+    assert_eq!(room.seats.len(), 3);
+
+    // Distinct case-sensitive name succeeds into remaining seat
+    room.apply(RoomEvent::Join {
+        player_name: "mike".to_owned(),
+    })
+    .expect("distinct case name succeeds");
+    assert_eq!(room.seats.len(), 4);
+}
+
+#[test]
+fn missing_model_object_returns_404_on_if_none_match_and_wildcard() {
+    let manifest_toml = include_str!("../../../data/models/manifest.toml");
+    let manifest = ModelManifest::from_toml_str(manifest_toml).expect("parse manifest");
+    let v12_entry = manifest
+        .get("mp.alphazero.v12")
+        .expect("mp.alphazero.v12 in manifest")
+        .clone();
+    let active_entry = manifest
+        .get("mp.alphazero.active")
+        .expect("mp.alphazero.active in manifest")
+        .clone();
+
+    let mut store = InMemoryStore::with_manifest(manifest);
+
+    for (model_id, sha256) in [
+        ("mp.alphazero.v12", v12_entry.sha256.as_str()),
+        ("mp.alphazero.active", active_entry.sha256.as_str()),
+    ] {
+        let path = format!("/api/models/{model_id}");
+        let etag = format!("\"{sha256}\"");
+        let weak_etag = format!("W/{etag}");
+
+        let plain = handle_request(&req("GET", &path, Vec::new()), &mut store);
+        assert_eq!(plain.status, 404, "plain GET on missing {model_id}");
+
+        let inm_match = handle_request(&req_with_if_none_match(&path, &etag), &mut store);
+        assert_eq!(
+            inm_match.status, 404,
+            "If-None-Match exact ETag on missing {model_id} must return 404, not 304"
+        );
+
+        let inm_weak = handle_request(&req_with_if_none_match(&path, &weak_etag), &mut store);
+        assert_eq!(
+            inm_weak.status, 404,
+            "If-None-Match weak ETag on missing {model_id} must return 404, not 304"
+        );
+
+        let inm_wild = handle_request(&req_with_if_none_match(&path, "*"), &mut store);
+        assert_eq!(
+            inm_wild.status, 404,
+            "If-None-Match wildcard on missing {model_id} must return 404, not 304"
+        );
+    }
+
+    // Once present in store, both exact ETag and wildcard return 304 with proper Cache-Control
+    store
+        .models
+        .insert(v12_entry.path.clone(), b"LLNN-V12-BYTES".to_vec());
+    let v12_etag = format!("\"{}\"", v12_entry.sha256);
+    for inm in [v12_etag.as_str(), "*"] {
+        let res = handle_request(
+            &req_with_if_none_match("/api/models/mp.alphazero.v12", inm),
+            &mut store,
+        );
+        assert_eq!(res.status, 304);
+        assert_eq!(res.body, Vec::<u8>::new());
+        assert_eq!(res.headers.get("ETag"), Some(&v12_etag));
+        assert_eq!(
+            res.headers.get("Cache-Control").map(String::as_str),
+            Some(IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(res.headers.get("X-Model-Sha256"), Some(&v12_entry.sha256));
+    }
+}
+
+#[test]
+fn trimmed_seed_deck_etag_and_cache_parity() {
+    let spec_hash = canonical_spec_hash().expect("spec hash");
+    let clean_etag = deck_etag("cf-trim-seed", spec_hash);
+    let padded_etag = deck_etag("  cf-trim-seed  ", spec_hash);
+    assert_eq!(clean_etag, padded_etag);
+
+    let canonical_clean = canonical_deck_etag_for_seed("cf-trim-seed").expect("clean etag");
+    let canonical_padded = canonical_deck_etag_for_seed("  cf-trim-seed\t\n").expect("padded etag");
+    assert_eq!(canonical_clean, clean_etag);
+    assert_eq!(canonical_padded, clean_etag);
+    assert!(canonical_deck_etag_for_seed("   ").is_err());
+
+    let mut store = InMemoryStore::default();
+    let d1 = handle_request(
+        &req("GET", "/api/decks/cf-trim-seed", Vec::new()),
+        &mut store,
+    );
+    assert_eq!(d1.status, 200);
+    assert_eq!(d1.headers.get("ETag"), Some(&clean_etag));
+    let d1_json: Value = serde_json::from_slice(&d1.body).expect("d1 json");
+    assert_eq!(d1_json["source"], "generated");
+    assert_eq!(d1_json["seed"], "cf-trim-seed");
+
+    // Whitespace-padded seed hits the exact same store key and returns the exact same ETag
+    let d2 = handle_request(
+        &req("GET", "/api/decks/  cf-trim-seed  ", Vec::new()),
+        &mut store,
+    );
+    assert_eq!(d2.status, 200);
+    assert_eq!(d2.headers.get("ETag"), Some(&clean_etag));
+    let d2_json: Value = serde_json::from_slice(&d2.body).expect("d2 json");
+    assert_eq!(d2_json["source"], "store");
+    assert_eq!(d2_json["seed"], "cf-trim-seed");
+
+    let d3 = handle_request(
+        &req_with_if_none_match("/api/decks/  cf-trim-seed  ", &clean_etag),
+        &mut store,
+    );
+    assert_eq!(d3.status, 304);
+    assert_eq!(d3.body, Vec::<u8>::new());
+    assert_eq!(d3.headers.get("ETag"), Some(&clean_etag));
+    assert_eq!(
+        d3.headers.get("Cache-Control").map(String::as_str),
+        Some(REVALIDATE_CACHE_CONTROL)
+    );
 }

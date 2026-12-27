@@ -26,6 +26,7 @@ import {
   checkIfNoneMatch,
   decodeSegment,
   isImmutableModelId,
+  isSendableWebSocketCloseCode,
   jsonResponse,
   methodNotAllowed,
   notModifiedResponse,
@@ -297,7 +298,15 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const snap = this.getSnapshot();
     if (snap.ok) {
-      server.send(JSON.stringify({ type: 'room-snapshot', snapshot: snap.snapshot }));
+      try {
+        server.send(JSON.stringify({ type: 'room-snapshot', snapshot: snap.snapshot }));
+      } catch {
+        try {
+          server.close(1011, 'initial snapshot send failed');
+        } catch {
+          // Ignore already-closed sockets
+        }
+      }
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -309,24 +318,44 @@ export class GameRoom extends DurableObject<Env> {
           new TextEncoder().encode(message).byteLength > MAX_ROOM_BODY_BYTES
         : message.byteLength > MAX_ROOM_BODY_BYTES;
     if (exceedsCap) {
-      ws.send(
-        JSON.stringify({
-          type: 'room-error',
-          status: 413,
-          error: `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
-        }),
-      );
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'room-error',
+            status: 413,
+            error: `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
+          }),
+        );
+      } catch {
+        // Ignore already-closed sockets
+      }
       return;
     }
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
     const outcome = this.applyEvent(text);
     if (!outcome.ok) {
-      ws.send(JSON.stringify({ type: 'room-error', status: outcome.status, error: outcome.error }));
+      try {
+        ws.send(JSON.stringify({ type: 'room-error', status: outcome.status, error: outcome.error }));
+      } catch {
+        // Ignore already-closed sockets
+      }
     }
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    ws.close(code, reason);
+    try {
+      if (isSendableWebSocketCloseCode(code)) {
+        ws.close(code, reason);
+      } else {
+        ws.close();
+      }
+    } catch {
+      try {
+        ws.close();
+      } catch {
+        // Ignore already-closed sockets
+      }
+    }
   }
 }
 
@@ -541,10 +570,7 @@ export default {
           ? IMMUTABLE_CACHE_CONTROL
           : REVALIDATE_CACHE_CONTROL;
         const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
-        if (inm === 'match') {
-          return notModifiedResponse(etag, cacheControl, { 'X-Model-Sha256': entry.sha256 });
-        }
-        if (inm === 'wildcard') {
+        if (inm === 'match' || inm === 'wildcard') {
           const head = await env.MODELS_BUCKET.head(entry.r2Key);
           if (!head) {
             return jsonResponse({ error: `Model weights missing in R2 for '${entry.id}'` }, 404);
