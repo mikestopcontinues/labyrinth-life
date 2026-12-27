@@ -1,3 +1,4 @@
+import { CANONICAL_SEAT_COLORS } from '@lablife/contract';
 import {
   CANONICAL_ONLINE_RULESET,
   createRuleset,
@@ -6,7 +7,6 @@ import {
   getDefaultTargetPoints,
   INFINITE_PLAYMAT_RADIUS,
   ONLINE_RULESET_POLICY,
-  PLAYER_COLORS,
   RULESET_PRESETS,
   validateOnlineRuleset,
   validateRulesetCoherence,
@@ -268,7 +268,7 @@ export const buildPlayersForOpponentMode = (
     return {
       name: defaultNameForSeat(idx, seatControl),
       control: seatControl,
-      color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
     };
   });
 };
@@ -317,7 +317,7 @@ export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfi
     return parsedSeats.map((control, idx) => ({
       name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
-      color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
     }));
   }
 
@@ -327,7 +327,7 @@ export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfi
     return {
       name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
-      color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
     };
   });
 };

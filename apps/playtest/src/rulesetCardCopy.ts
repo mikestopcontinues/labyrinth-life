@@ -1,4 +1,5 @@
-import { POWER_META, type CardDef, type PowerName, type RulesetConfig } from '@lablife/engine';
+import { CANONICAL_POWER_META } from '@lablife/contract';
+import type { CardDef, PowerName, RulesetConfig } from '@lablife/engine';
 
 export type ActivePowerCopy = {
   readonly label: string;
@@ -73,18 +74,19 @@ const getSanctuaryCopy = (
  * Full action-bar / tooltip copy for a power under the active ruleset.
  */
 export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActivePowerCopy => {
-  const base = POWER_META[power];
+  const base = CANONICAL_POWER_META[power];
+  const displayName = base?.displayName ?? power;
   if (isSanctuarySlot(power, rs)) {
     const s = getSanctuaryCopy(rs.sanctuaryMode);
     return {
-      label: `${base.name.toUpperCase()} → SANCTUARY`,
+      label: `${displayName.toUpperCase()} → SANCTUARY`,
       blurb: s.blurb,
       description: s.description,
     };
   }
   if (power === 'know-how' && rs.knowHowMode === 'remove-and-draw') {
     return {
-      label: base.name.toUpperCase(),
+      label: displayName.toUpperCase(),
       blurb: 'Remove card & draw 1 (keep 3)',
       description: 'Remove an unoccupied board card, then draw 1 card and trim down to 3.',
     };
@@ -92,21 +94,21 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActiveP
   if (power === 'luck') {
     if (rs.luckMode === 'draw2-keep3') {
       return {
-        label: base.name.toUpperCase(),
+        label: displayName.toUpperCase(),
         blurb: 'Draw 2, keep 3',
         description: 'Draw 2 cards from the deck, then discard back down to 3 cards.',
       };
     }
     if (rs.luckMode === 'draw3-keep3') {
       return {
-        label: base.name.toUpperCase(),
+        label: displayName.toUpperCase(),
         blurb: 'Draw 3, keep 3',
         description: 'Draw 3 cards from the deck, then discard back down to 3 cards.',
       };
     }
     if (rs.luckMode === 'top-deck-power') {
       return {
-        label: base.name.toUpperCase(),
+        label: displayName.toUpperCase(),
         blurb: 'Flip top card & use either power',
         description: 'Flip the top card of the deck and resolve either of its two powers.',
       };
@@ -115,23 +117,23 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActiveP
   if (power === 'command') {
     if (rs.commandMode === 'hijack-score') {
       return {
-        label: base.name.toUpperCase(),
+        label: displayName.toUpperCase(),
         blurb: `Move foe ${rs.commandSteps} steps — YOU score the walk`,
         description: `Move another explorer ${rs.commandSteps} steps; you score matches and penalties against your goal, and voids do not swap goals.`,
       };
     }
     if (rs.commandMode === 'positional-only') {
       return {
-        label: base.name.toUpperCase(),
+        label: displayName.toUpperCase(),
         blurb: `Move foe ${rs.commandSteps} steps (no hazard penalties)`,
         description: `Move another player ${rs.commandSteps} steps without hazard penalties (matches still score).`,
       };
     }
   }
   return {
-    label: base.name.toUpperCase(),
-    blurb: base.blurb,
-    description: base.description,
+    label: displayName.toUpperCase(),
+    blurb: base?.blurb ?? '',
+    description: base?.description ?? '',
   };
 };
 

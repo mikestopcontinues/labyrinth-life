@@ -14,7 +14,7 @@ import {
   type PowerName,
   type TilePos,
 } from '@lablife/engine';
-import { CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
+import { CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
@@ -97,6 +97,15 @@ export function HexBoard(props: HexBoardProps) {
   const playmatRim = createMemo(() => {
     const r = playmatRadius();
     return r !== null ? getPlaymatRimFeatures(r, playmatRimMode()) : null;
+  });
+  const playmatRimPaths = createMemo(() => {
+    const rim = playmatRim();
+    if (!rim) return [];
+    return rim.loops.map((loop) => ({
+      id: loop.id,
+      d: computeRimLoopPath(loop),
+      stroke: PLAYMAT_BOLD_COLORS[loop.colorIndex],
+    }));
   });
 
   const camera = useHexBoardCamera({
@@ -183,30 +192,33 @@ export function HexBoard(props: HexBoardProps) {
         onPointerUp={camera.handlePointerUp}
         onPointerCancel={camera.handlePointerUp}
       >
+        <defs>
+          <clipPath id="ll-board-in">
+            <path d={STANDARD_CARD_LAYOUT.innerMaskPath} />
+          </clipPath>
+          <clipPath id="ll-board-trim">
+            <path d={STANDARD_CARD_LAYOUT.trimOuterPath} />
+          </clipPath>
+        </defs>
         <g
           transform={`translate(${(camera.viewport().w / 2 + camera.pan().x).toFixed(2)} ${(camera.viewport().h / 2 + camera.pan().y).toFixed(2)}) scale(${camera.zoom().toFixed(4)})`}
         >
           {/* Infinite Play Mat perimeter connector loops */}
-          <Show when={playmatRim()}>
-            {(rim) => (
-              <g pointer-events="none">
-                <For each={rim().loops.map((l) => l.id)}>
-                  {(id) => {
-                    const loop = () => rim().loops.find((l) => l.id === id)!;
-                    return (
-                      <path
-                        d={computeRimLoopPath(loop())}
-                        fill="none"
-                        stroke={PLAYMAT_BOLD_COLORS[loop().colorIndex]}
-                        stroke-width="15"
-                        stroke-linecap="round"
-                        class={styles.playmatRimLoop}
-                      />
-                    );
-                  }}
-                </For>
-              </g>
-            )}
+          <Show when={playmatRimPaths().length > 0}>
+            <g pointer-events="none">
+              <For each={playmatRimPaths()}>
+                {(loop) => (
+                  <path
+                    d={loop.d}
+                    fill="none"
+                    stroke={loop.stroke}
+                    stroke-width="15"
+                    stroke-linecap="round"
+                    class={styles.playmatRimLoop}
+                  />
+                )}
+              </For>
+            </g>
           </Show>
 
           {/* Subtle table hex grid */}
@@ -267,8 +279,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Placed cards with tactile tabletop elevation */}
-          <g class={styles.placedCardsLayer}>
+          {/* Placed cards with flat vector tabletop elevation */}
+          <g>
             <For each={boardKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -285,6 +297,12 @@ export function HexBoard(props: HexBoardProps) {
                           transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
                           class={canInspect() ? styles.inspectableCard : undefined}
                         >
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="translate(0 3.5)"
+                            class={styles.cardFlatShadow}
+                            pointer-events="none"
+                          />
                           <CardSvgGroup
                             roleText={getCardRolePrintText(def())}
                             powers={def().powers}
@@ -292,6 +310,7 @@ export function HexBoard(props: HexBoardProps) {
                             roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`board-card-${key.replace(',', '_')}`}
+                            sharedClipPrefix="ll-board"
                             titleOverrides={props.cardTitleOverrides}
                             blurbOverrides={props.cardBlurbOverrides}
                             highlight={cardHighlightFor(p())}
@@ -342,16 +361,24 @@ export function HexBoard(props: HexBoardProps) {
                         >
                           <path
                             d={OUTER_HEX_PATH}
+                            fill="none"
+                            stroke="rgb(255 255 255 / 72%)"
+                            stroke-width={sh().isAnchor ? '7.2' : '5.6'}
+                            stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
+                            stroke-linejoin="round"
+                          />
+                          <path
+                            d={OUTER_HEX_PATH}
                             fill={sh().primaryColor}
                             fill-opacity={sh().isAnchor ? '0.13' : '0.07'}
                             stroke={sh().primaryColor}
                             stroke-width={sh().isAnchor ? '4.5' : '3.2'}
                             stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
                             stroke-linejoin="round"
-                            class={styles.sanctuaryHexRing}
                           />
                           <Show when={sh().isAnchor}>
-                            <g transform="translate(-62, -62)" class={styles.sanctuaryAnchorBadge}>
+                            <g transform="translate(-62, -62)">
+                              <circle cy="1.5" r="13.6" fill="rgb(14 14 17 / 24%)" />
                               <circle
                                 r="13"
                                 fill={sh().primaryColor}
@@ -374,7 +401,7 @@ export function HexBoard(props: HexBoardProps) {
           </g>
 
           {/* Live snapped card preview(s) */}
-          <g pointer-events="none" class={styles.previewCardsLayer}>
+          <g pointer-events="none">
             <For each={Array.from({ length: props.previews.length }, (_, i) => i)}>
               {(idx) => {
                 const prev = () => props.previews[idx];
@@ -385,6 +412,11 @@ export function HexBoard(props: HexBoardProps) {
                       const def = () => props.state.cardsById[p().cardId]!;
                       return (
                         <g transform={`translate(${pos()[0].toFixed(2)} ${pos()[1].toFixed(2)})`}>
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="translate(0 7)"
+                            class={styles.previewFlatShadow}
+                          />
                           <CardSvgGroup
                             roleText={getCardRolePrintText(def())}
                             powers={def().powers}
@@ -392,6 +424,7 @@ export function HexBoard(props: HexBoardProps) {
                             roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`preview-card-${idx}`}
+                            sharedClipPrefix="ll-board"
                             titleOverrides={props.cardTitleOverrides}
                             blurbOverrides={props.cardBlurbOverrides}
                             ghost={true}

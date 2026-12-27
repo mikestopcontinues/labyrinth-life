@@ -47,9 +47,61 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     midY: number;
     panX: number;
     panY: number;
+    centerX: number;
+    centerY: number;
   } | null = null;
   let movedDistance = 0;
   let windowPointerListenersAttached = false;
+  let moveRafId: number | null = null;
+  let pendingCameraUpdate: {
+    readonly pan: { readonly x: number; readonly y: number };
+    readonly zoom?: number;
+  } | null = null;
+
+  const cancelPendingCameraRaf = () => {
+    if (moveRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(moveRafId);
+    }
+    moveRafId = null;
+    pendingCameraUpdate = null;
+  };
+
+  const flushPendingCameraUpdate = () => {
+    if (moveRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(moveRafId);
+    }
+    moveRafId = null;
+    const pending = pendingCameraUpdate;
+    if (!pending) return;
+    pendingCameraUpdate = null;
+    if (pending.zoom !== undefined) {
+      setZoom(pending.zoom);
+    }
+    setPan(pending.pan);
+  };
+
+  const scheduleCameraUpdate = (
+    nextPan: { readonly x: number; readonly y: number },
+    nextZoom?: number,
+  ) => {
+    pendingCameraUpdate =
+      nextZoom !== undefined ? { pan: nextPan, zoom: nextZoom } : { pan: nextPan };
+    if (moveRafId !== null) return;
+    if (typeof requestAnimationFrame === 'undefined') {
+      flushPendingCameraUpdate();
+      return;
+    }
+    moveRafId = requestAnimationFrame(() => {
+      moveRafId = null;
+      const pending = pendingCameraUpdate;
+      if (!pending) return;
+      pendingCameraUpdate = null;
+      if (pending.zoom !== undefined) {
+        setZoom(pending.zoom);
+      }
+      setPan(pending.pan);
+    });
+  };
 
   const capturePointer = (pointerId: number) => {
     if (capturedPointerIds.has(pointerId)) return;
@@ -82,6 +134,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   };
 
   const fitBoard = (maxZoom = 1.4) => {
+    cancelPendingCameraRaf();
     const el = svgEl();
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -150,6 +203,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   );
 
   const zoomAtClientPoint = (clientX: number, clientY: number, factor: number) => {
+    flushPendingCameraUpdate();
     const el = svgEl();
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -187,6 +241,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
 
   const handlePointerUp = (e: PointerEvent) => {
     if (!pointers.has(e.pointerId) && !capturedPointerIds.has(e.pointerId)) return;
+    flushPendingCameraUpdate();
     pointers.delete(e.pointerId);
     releasePointer(e.pointerId);
 
@@ -226,6 +281,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   };
 
   onCleanup(() => {
+    cancelPendingCameraRaf();
     detachWindowPointerListeners();
     releaseAllCapturedPointers();
     pointers.clear();
@@ -233,6 +289,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
 
   const handlePointerDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    flushPendingCameraUpdate();
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     attachWindowPointerListeners();
 
@@ -242,16 +299,22 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
       dragStart = { x: e.clientX, y: e.clientY, panX: curr.x, panY: curr.y };
       pinchStart = null;
     } else if (pointers.size === 2) {
+      const el = svgEl();
+      const rect = el?.getBoundingClientRect();
       const pts = Array.from(pointers.values());
       const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
       const curr = pan();
+      const midX = (pts[0]!.x + pts[1]!.x) / 2;
+      const midY = (pts[0]!.y + pts[1]!.y) / 2;
       pinchStart = {
         dist: Math.max(10, dist),
         zoom: zoom(),
-        midX: (pts[0]!.x + pts[1]!.x) / 2,
-        midY: (pts[0]!.y + pts[1]!.y) / 2,
+        midX,
+        midY,
         panX: curr.x,
         panY: curr.y,
+        centerX: rect ? midX - rect.left - rect.width / 2 : 0,
+        centerY: rect ? midY - rect.top - rect.height / 2 : 0,
       };
       dragStart = null;
       for (const id of pointers.keys()) {
@@ -265,23 +328,26 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointers.size === 2 && pinchStart) {
-      const el = svgEl();
-      if (!el) return;
       const pts = Array.from(pointers.values());
       const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
       const midX = (pts[0]!.x + pts[1]!.x) / 2;
       const midY = (pts[0]!.y + pts[1]!.y) / 2;
-      const rect = el.getBoundingClientRect();
-      const cx = pinchStart.midX - rect.left - rect.width / 2;
-      const cy = pinchStart.midY - rect.top - rect.height / 2;
       const nextZoom = Math.min(2.6, Math.max(0.18, pinchStart.zoom * (dist / pinchStart.dist)));
       const ratio = nextZoom / pinchStart.zoom;
-      setZoom(nextZoom);
-      setPan({
-        x: cx - (cx - pinchStart.panX) * ratio + (midX - pinchStart.midX),
-        y: cy - (cy - pinchStart.panY) * ratio + (midY - pinchStart.midY),
-      });
       movedDistance = 99;
+      scheduleCameraUpdate(
+        {
+          x:
+            pinchStart.centerX -
+            (pinchStart.centerX - pinchStart.panX) * ratio +
+            (midX - pinchStart.midX),
+          y:
+            pinchStart.centerY -
+            (pinchStart.centerY - pinchStart.panY) * ratio +
+            (midY - pinchStart.midY),
+        },
+        nextZoom,
+      );
       return;
     }
 
@@ -294,7 +360,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
           capturePointer(e.pointerId);
           setIsDragging(true);
         }
-        setPan({ x: dragStart.panX + dx, y: dragStart.panY + dy });
+        scheduleCameraUpdate({ x: dragStart.panX + dx, y: dragStart.panY + dy });
       }
     }
   };

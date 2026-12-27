@@ -45,24 +45,16 @@
     opacity: 1;
   }
 
-  .placedCardsLayer {
-    filter: drop-shadow(0 3px 6px oklch(0.11 0.005 180 / 12%));
+  .cardFlatShadow {
+    fill: oklch(0.11 0.005 180 / 12%);
   }
 
-  .previewCardsLayer {
-    filter: drop-shadow(0 8px 18px oklch(0.11 0.005 180 / 22%));
+  .previewFlatShadow {
+    fill: oklch(0.11 0.005 180 / 18%);
   }
 
   .inspectableCard {
     cursor: zoom-in;
-  }
-
-  .sanctuaryHexRing {
-    filter: drop-shadow(0 0 3px rgb(255 255 255 / 72%));
-  }
-
-  .sanctuaryAnchorBadge {
-    filter: drop-shadow(0 1px 3px rgb(14 14 17 / 35%));
   }
 
   .snapSlot {

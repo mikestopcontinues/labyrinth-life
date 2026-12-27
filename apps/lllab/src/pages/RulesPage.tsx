@@ -7,6 +7,7 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
@@ -217,12 +218,17 @@ export default function RulesPage() {
     };
   });
 
+  const baseRecordsByKey = createMemo(() => {
+    const map = new Map<string, JointRecord>();
+    for (const r of data().records) map.set(r.key, r);
+    return map;
+  });
+
   const mergedRecords = createMemo<readonly JointRecord[]>(() => {
     const base = data().records;
     const extra = neighborhoodRecords();
     if (extra.length === 0) return base;
-    const byKey = new Map<string, JointRecord>();
-    for (const r of base) byKey.set(r.key, r);
+    const byKey = new Map(baseRecordsByKey());
     for (const r of extra) {
       const existing = byKey.get(r.key);
       if (!existing || existing.bayes?.source === 'surrogate' || r.bayes?.source === 'measured') {
@@ -378,6 +384,7 @@ export default function RulesPage() {
 
   let neighborhoodSeq = 0;
   let lastNeighborhoodDatasetSig = '';
+  const fetchedFocusKeys = new Set<string>();
   createEffect(
     () => ({
       ready: data().ready,
@@ -392,21 +399,56 @@ export default function RulesPage() {
       if (datasetSig !== lastNeighborhoodDatasetSig) {
         lastNeighborhoodDatasetSig = datasetSig;
         neighborhoodSeq += 1;
+        fetchedFocusKeys.clear();
         setNeighborhoodRecords([]);
         setNeighborhoodDetails({});
         setNeighborhoodError(null);
       }
       if (typeof window === 'undefined' || !ready || sourceFile !== 'mp-sweep.sqlite') return;
-      const focus = [ak, bk].filter((k): k is string => Boolean(k && k.length > 0));
-      if (focus.length === 0) return;
+      const missingFocus: string[] = [];
+      for (const k of [ak, bk]) {
+        if (k && k.length > 0 && !fetchedFocusKeys.has(k) && !missingFocus.includes(k)) {
+          missingFocus.push(k);
+        }
+      }
+      if (missingFocus.length === 0) return;
       const seq = ++neighborhoodSeq;
-      void fetchTunerNeighborhood(focus, epoch)
+      void fetchTunerNeighborhood(missingFocus, epoch)
         .then((res) => {
           if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
+          for (const k of missingFocus) fetchedFocusKeys.add(k);
           setNeighborhoodError(null);
-          if (res.records.length > 0) setNeighborhoodRecords(res.records);
-          if (Object.keys(res.details).length > 0) {
-            setNeighborhoodDetails((prev) => ({ ...prev, ...res.details }));
+          if (res.records.length > 0) {
+            const baseByKey = untrack(baseRecordsByKey);
+            setNeighborhoodRecords((prev) => {
+              const byKey = new Map<string, JointRecord>();
+              for (const r of prev) byKey.set(r.key, r);
+              let changed = false;
+              for (const r of res.records) {
+                const existing = byKey.get(r.key) ?? baseByKey.get(r.key);
+                if (
+                  !existing ||
+                  (existing.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')
+                ) {
+                  byKey.set(r.key, r);
+                  changed = true;
+                }
+              }
+              return changed ? [...byKey.values()] : prev;
+            });
+          }
+          const detailEntries = Object.entries(res.details);
+          if (detailEntries.length > 0) {
+            setNeighborhoodDetails((prev) => {
+              let changed = false;
+              for (const [k] of detailEntries) {
+                if (!Object.hasOwn(prev, k)) {
+                  changed = true;
+                  break;
+                }
+              }
+              return changed ? { ...prev, ...res.details } : prev;
+            });
           }
         })
         .catch((err: unknown) => {

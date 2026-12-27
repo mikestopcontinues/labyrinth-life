@@ -1,9 +1,8 @@
+import { THEME_CATALOG } from '@lablife/contract';
 import {
   ALL_EDGES,
-  CANONICAL_THEME,
   coordKey,
   getCoordsWithinRadius,
-  getThemeBoldColors,
   getTileVisualAnchor,
   hexToPixel,
   neighborCoord,
@@ -20,9 +19,9 @@ import type { computeShieldVisuals } from '../shieldVisuals';
 
 export const HEX_GRID_R = CARD_OUTER_R;
 
-export const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
-  (c) => c.hex,
-);
+export const PLAYMAT_BOLD_COLORS: readonly string[] = THEME_CATALOG.powers
+  .filter((p) => p.tone === 'bold')
+  .map((p) => p.hex);
 
 export const parseCoordKey = (key: CoordKey): HexCoord => {
   const [qStr, rStr] = key.split(',');

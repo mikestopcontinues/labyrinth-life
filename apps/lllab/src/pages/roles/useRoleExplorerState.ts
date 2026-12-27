@@ -1,5 +1,13 @@
 import { useSearchParams } from '@solidjs/router';
-import { createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  untrack,
+  type Accessor,
+} from 'solid-js';
 import * as v from 'valibot';
 import { saveRoleExplorerBrowserState } from '~/lib/client/api';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
@@ -38,6 +46,7 @@ const EMPTY_REPEATED_STEMS: LiveRepeatedStemsResult = {
 
 export interface UseRoleExplorerStateOptions {
   readonly ws: ReturnType<typeof useRoleStudioWorkingSet>;
+  readonly exportOpen: Accessor<boolean>;
   readonly onHydrated: () => void;
   readonly onClearEvalError: (roleId: string) => void;
 }
@@ -88,6 +97,31 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
   const [topClassicSnapshot, setTopClassicSnapshot] = createSignal<ReadonlySet<string> | null>(
     null,
   );
+  const [debouncedStems, setDebouncedStems] =
+    createSignal<LiveRepeatedStemsResult>(EMPTY_REPEATED_STEMS);
+
+  let pendingStorageState: Record<string, unknown> | null = null;
+  let storageTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushPendingStorage = () => {
+    if (storageTimer !== null) {
+      clearTimeout(storageTimer);
+      storageTimer = null;
+    }
+    if (pendingStorageState !== null) {
+      const snapshot = pendingStorageState;
+      pendingStorageState = null;
+      writeStorage(ROLE_EXPLORER_STORAGE_KEY, snapshot);
+    }
+  };
+
+  const scheduleStorageWrite = (nextState: Record<string, unknown>) => {
+    pendingStorageState = nextState;
+    if (storageTimer !== null) clearTimeout(storageTimer);
+    storageTimer = setTimeout(flushPendingStorage, 250);
+  };
+
+  onCleanup(flushPendingStorage);
 
   onSettled(() => {
     const parsed = readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(RoleStorageSchema), null);
@@ -148,6 +182,14 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
 
     setHydratedStorage(true);
     options.onHydrated();
+
+    window.addEventListener('pagehide', flushPendingStorage);
+    window.addEventListener('beforeunload', flushPendingStorage);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingStorage);
+      window.removeEventListener('beforeunload', flushPendingStorage);
+      flushPendingStorage();
+    };
   });
 
   createEffect(
@@ -166,7 +208,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     }),
     ({ h, ...state }) => {
       if (!h) return;
-      writeStorage(ROLE_EXPLORER_STORAGE_KEY, state);
+      scheduleStorageWrite(state);
       const nextFilter = state.filter === 'all' ? undefined : state.filter;
       const df = state.dimFilters;
       const nextStem = state.stem;
@@ -430,12 +472,33 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     return { upgradedCount, meanComp: sum / list.length };
   });
 
-  const liveRepeatedStems = createMemo(() => {
-    if (stemFilter() === null) return EMPTY_REPEATED_STEMS;
-    return computeLiveRepeatedStems(
-      ws.roles().map((r) => ({ id: r.id, activeText: ws.activeText(r) })),
-    );
-  });
+  const liveStemInputs = createMemo(() =>
+    ws.roles().map((r) => ({ id: r.id, activeText: ws.activeText(r) })),
+  );
+
+  let hasComputedInitialStems = false;
+  createEffect(
+    () => liveStemInputs(),
+    (inputs) => {
+      if (inputs.length === 0) {
+        setDebouncedStems(EMPTY_REPEATED_STEMS);
+        return undefined;
+      }
+      if (!hasComputedInitialStems) {
+        hasComputedInitialStems = true;
+        setDebouncedStems(computeLiveRepeatedStems(inputs));
+        return undefined;
+      }
+      const timer = setTimeout(() => {
+        setDebouncedStems(computeLiveRepeatedStems(inputs));
+      }, 200);
+      return () => clearTimeout(timer);
+    },
+  );
+
+  const liveRepeatedStems = createMemo(() =>
+    stemFilter() === null ? EMPTY_REPEATED_STEMS : debouncedStems(),
+  );
 
   const counts = createMemo<Record<FilterKey, number>>(() => {
     const list = ws.roles();
@@ -461,9 +524,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
   const liveDeckScore = createMemo(() => {
     const list = ws.roles();
     if (list.length === 0) return null;
-    const stems = computeLiveRepeatedStems(
-      list.map((r) => ({ id: r.id, activeText: ws.activeText(r) })),
-    );
+    const stems = debouncedStems();
     const objective = computeLiveDeckHealthObjective({
       meanQuality100: baselineSummary().meanComp,
       distributions: ws.liveDistributions(),
@@ -599,16 +660,17 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     },
   );
 
-  const exportPayload = createMemo(() =>
-    buildRoleExportPayload({
+  const exportPayload = createMemo(() => {
+    if (!options.exportOpen()) return '';
+    return buildRoleExportPayload({
       roles: ws.roles(),
       queuedMap: queuedMap(),
       queuedCount: counts().queued,
       getActiveText: (r) => ws.activeText(r),
       getActiveOption: (r) => ws.activeOption(r),
       isQueued,
-    }),
-  );
+    });
+  });
 
   function queuedRolesSortedWeakest(): readonly RoleItem[] {
     return ws

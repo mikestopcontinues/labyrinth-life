@@ -14,7 +14,7 @@ import {
 } from './protocol';
 
 export type AiWorkerHandlerDeps = {
-  readonly ensureEngineReady: () => Promise<void>;
+  readonly ensureEngineReady: (needAlphaZeroWeights?: boolean) => Promise<void>;
   readonly hasWeights: () => boolean;
   readonly chooseAction: (
     state: GameState,
@@ -107,7 +107,8 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
 
     activeRequestIds.add(req.requestId);
     try {
-      await deps.ensureEngineReady();
+      const needAlphaZeroWeights = req.type === 'warm-up' || isAlphaZeroDifficulty(req.difficulty);
+      await deps.ensureEngineReady(needAlphaZeroWeights);
 
       if (req.type === 'warm-up') {
         deps.postMessage({
