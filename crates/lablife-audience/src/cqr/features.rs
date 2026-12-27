@@ -1,4 +1,5 @@
 use super::specs::{ExecutionDiagnostics, MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR};
+use super::wave_features::compute_wave_cqr_deltas;
 use super::{CqrAudienceSummaryInput, CqrTelemetryInput, js_round, round4};
 use crate::axes::{RulesetAxes, resolve_effective_know_how, resolve_hazard_channels};
 use crate::error::{AudienceError, AudienceResult};
@@ -158,6 +159,7 @@ pub fn project_ruleset_internal(
         };
 
     let (neg_mismatch, neg_dead_end, neg_void) = resolve_hazard_channels(&axes.hazards)?;
+    let wave = compute_wave_cqr_deltas(axes)?;
     let neg_channels = f64::from(neg_mismatch + neg_dead_end + neg_void);
     let deduction_mag_sum = neg_channels;
     let has_sanctuary = axes.sanctuary_slot != "none";
@@ -204,7 +206,8 @@ pub fn project_ruleset_internal(
         None => ((90.0 - ai.pacing.clamp(30.0, 100.0)) / 180.0).clamp(0.0, 0.25),
     };
 
-    let sec_per_turn_4p: f64 = base_sec_4p + steps_sec + if infinite_playmat { -2.0 } else { 0.0 };
+    let sec_per_turn_4p: f64 =
+        base_sec_4p + steps_sec + wave.sec_4p + if infinite_playmat { -2.0 } else { 0.0 };
     let est_turns_4p = (ai.turns * 0.93).clamp(10.0, 160.0);
     let play_time_minutes = js_round(((est_turns_4p * sec_per_turn_4p) / 60.0).clamp(10.0, 120.0));
     let brisk_pacing = round4(
@@ -212,14 +215,27 @@ pub fn project_ruleset_internal(
             .clamp(0.0, 1.0),
     );
 
+    // Canonical 1-5P + 8 Bold-Hue Minis box framing:
+    // - Loop strictly over supported multiplayer seats 2..=5 (fixes hardcoded 6P downtime leak!).
+    // - Anchor 1P seat curve empirically from Wave-5.5 crowned solo champions (best=0.34, notRec=0.11).
+    let max_box_players = 5usize;
     let mut best_share_by_seat = [0.0f64; 7];
     let mut not_rec_by_seat = [0.0f64; 7];
+    best_share_by_seat[1] = 0.34;
+    not_rec_by_seat[1] = 0.11;
     let mut sum_24 = 0.0;
     let mut sum_56 = 0.0;
+    let mut cnt_56 = 0usize;
     let mut sweet_max = 2usize;
-    for p_count in 2usize..=6usize {
+    for p_count in 2usize..=max_box_players {
         let turns_scale = match p_count {
-            2 => 0.84,
+            2 => {
+                if wave.is_twin_2p {
+                    0.98
+                } else {
+                    0.84
+                }
+            }
             3 => 0.93,
             4 => 1.0,
             5 => 1.06,
@@ -233,7 +249,7 @@ pub fn project_ruleset_internal(
         let duration_pen = ((seat_min - 45.0) / 40.0).clamp(0.0, 1.0);
         let sd_pen = (1.85 * sd_frac).clamp(0.0, 1.0);
         let two_p_solitaire = if p_count == 2 {
-            0.1 - 0.35 * fresh_spatial
+            (if wave.is_twin_2p { 0.02f64 } else { 0.10f64 } - 0.35 * fresh_spatial).max(0.0)
         } else {
             0.0
         };
@@ -249,7 +265,7 @@ pub fn project_ruleset_internal(
             - 0.48 * sd_pen
             - two_p_solitaire
             - crowd_chaos
-            - 0.35 * swap_ap_tax)
+            - 0.35 * (swap_ap_tax + wave.ap_tax))
             .clamp(0.04, 0.96);
         let not_rec_pct = ((1.0 - quality) * 100.0 * 0.92).clamp(2.0, 92.0);
         let remaining = 100.0 - not_rec_pct;
@@ -271,18 +287,20 @@ pub fn project_ruleset_internal(
             sum_24 += seat_approval;
         } else {
             sum_56 += seat_approval;
+            cnt_56 += 1;
         }
         best_share_by_seat[p_count] = best_pct / 100.0;
         not_rec_by_seat[p_count] = not_rec_pct / 100.0;
     }
 
     let approval_2to4 = round4(sum_24 / 3.0);
-    let approval_5to6 = round4(sum_56 / 2.0);
-    let scale_overclaim = round4(((6usize.saturating_sub(sweet_max) as f64) / 4.0).clamp(0.0, 1.0));
+    let approval_5to6 = round4(sum_56 / (cnt_56.max(1) as f64));
+    let scale_overclaim =
+        round4(((max_box_players.saturating_sub(sweet_max) as f64) / 4.0).clamp(0.0, 1.0));
 
     let mut seat_curve_18 = [0.0f64; 18];
     for n in 1usize..=6usize {
-        let is_sup = usize::from((2..=6).contains(&n));
+        let is_sup = usize::from((1..=max_box_players).contains(&n));
         seat_curve_18[n - 1] = is_sup as f64;
         if is_sup == 1 {
             seat_curve_18[6 + n - 1] = round4(best_share_by_seat[n].clamp(0.0, 1.0));
@@ -331,6 +349,7 @@ pub fn project_ruleset_internal(
         + fresh_teach
         + swap_teach
         + deck_teach
+        + wave.teach_min
         + 0.16 * (neg_channels - 2.0).max(0.0))
     .max(2.5);
     let teach_extra = (computed_teach_min - 4.64).max(0.0);
@@ -342,7 +361,8 @@ pub fn project_ruleset_internal(
         0.0
     } + hm_legib_tax
         + fresh_clutter
-        + swap_legib_tax;
+        + swap_legib_tax
+        + wave.legib_tax;
     let unprinted_hesit_tax = if know_how_mode == "remove-and-draw" {
         0.016
     } else {
@@ -375,6 +395,7 @@ pub fn project_ruleset_internal(
             + power_agency
             + fresh_agency
             + swap_agency
+            + wave.agency
             + luck_filter
             + hm_blind_void
             + hm_soft_wall
@@ -396,6 +417,7 @@ pub fn project_ruleset_internal(
             + 0.07 * (5usize.saturating_sub(sweet_max) as f64)
             + 0.14 * excess_live_void_ratio
             + swap_ap_tax
+            + wave.ap_tax
             + unprinted_hesit_tax)
             .clamp(0.02, 0.95),
     );
@@ -429,6 +451,7 @@ pub fn project_ruleset_internal(
             + deck_chaos
             + steps_chaos
             + swap_chaos
+            + wave.chaos
             - luck_filter)
             .clamp(0.03, 0.88),
     );
@@ -475,7 +498,7 @@ pub fn project_ruleset_internal(
             .clamp(0.0, 1.0),
     );
     let tactical_combo_crispness_centered = round4(
-        (empirical_skill - 0.58 + 1.1 * luck_filter + turn_crisp
+        (empirical_skill - 0.58 + 1.1 * luck_filter + turn_crisp + wave.crisp
             + if has_sanctuary { 0.04 } else { -0.04 }
             + 0.8 * swap_agency
             - 0.4 * mean_fizzle
@@ -578,12 +601,17 @@ pub fn project_ruleset_internal(
         "c:Humor",
         "f:Components: Hexagonal Tiles",
         "f:Components: Multi-Use Cards",
+        "f:Components: Miniatures",
+        "m:Solo / Solitaire Game",
     ]);
     if axes.board == "open" {
         active_tags.insert("m:Modular Board");
     }
     if know_how_mode != "sanctuary" {
         active_tags.insert("m:Map Reduction");
+    }
+    if wave.has_open_drafting {
+        active_tags.insert("m:Open Drafting");
     }
 
     let exec = ExecutionDiagnostics {

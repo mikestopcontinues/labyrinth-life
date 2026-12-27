@@ -1,8 +1,9 @@
 use crate::error::{AudienceError, AudienceResult};
 use lablife_core::{
-    BoardModifyScope, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GoalSwapMode,
-    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
-    TurnOrderMode, VoidBehavior,
+    BoardModifyScope, ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode,
+    FaithMode, FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode,
+    PlaymatRimMode, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode,
+    VoidBehavior,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,24 @@ pub struct RulesetAxes {
     pub fresh_hex: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub goal_swap: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub market_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chapters_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub side_hustle_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub greed_reinvention: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_lap_finale: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mid_stride_play: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub creativity_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub faith_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub two_player_mode: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -134,6 +153,33 @@ pub fn count_rules_weight(a: &RulesetAxes) -> u8 {
     if a.void_rule == "optional-swap" && !a.goal_swap.is_empty() && a.goal_swap != "blind-top" {
         w += 1;
     }
+    if !a.market_mode.is_empty() && a.market_mode != "blind-deck" {
+        w += 1;
+    }
+    if !a.chapters_mode.is_empty() && a.chapters_mode != "off" {
+        w += 1;
+    }
+    if !a.side_hustle_mode.is_empty() && a.side_hustle_mode != "off" {
+        w += 1;
+    }
+    if a.greed_reinvention == "on" {
+        w += 1;
+    }
+    if !a.last_lap_finale.is_empty() && a.last_lap_finale != "off" {
+        w += 1;
+    }
+    if a.mid_stride_play == "on" {
+        w += 1;
+    }
+    if a.creativity_mode == "board-or-market" {
+        w += 1;
+    }
+    if a.faith_mode == "table-goal-fallback" {
+        w += 1;
+    }
+    if !a.two_player_mode.is_empty() && a.two_player_mode != "standard" {
+        w += 1;
+    }
     w
 }
 
@@ -210,6 +256,13 @@ pub fn try_build_ruleset_from_axes(axes: &RulesetAxes) -> AudienceResult<Ruleset
             });
         }
     };
+
+    if axes.luck == "sanctuary" && axes.sanctuary_slot != "luck" {
+        return Err(AudienceError::InvalidAxisCombination(format!(
+            "luck=sanctuary requires sanctuary_slot=luck, got {}",
+            axes.sanctuary_slot
+        )));
+    }
 
     match axes.sanctuary_slot.as_str() {
         "know-how" => {
@@ -371,6 +424,124 @@ pub fn try_build_ruleset_from_axes(axes: &RulesetAxes) -> AudienceResult<Ruleset
         other => {
             return Err(AudienceError::InvalidAxisValue {
                 axis: "goal_swap",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.market_mode = match axes.market_mode.as_str() {
+        "" | "blind-deck" => MarketMode::BlindDeck,
+        "open2" | "open-2" => MarketMode::Open2,
+        "open3" | "open-3" => MarketMode::Open3,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "market_mode",
+                value: other.to_owned(),
+            });
+        }
+    };
+    if r.market_mode != MarketMode::BlindDeck && r.goal_swap_mode == GoalSwapMode::Crossroads3 {
+        return Err(AudienceError::InvalidAxisCombination(
+            "OpenMarket (open2/open3) cannot be combined with goal_swap=crossroads3".to_owned(),
+        ));
+    }
+
+    r.chapters_mode = match axes.chapters_mode.as_str() {
+        "" | "off" => ChaptersMode::Off,
+        "midlife-50" => ChaptersMode::Midlife50,
+        "late-twist-66" => ChaptersMode::LateTwist66,
+        "three-act-33-66" => ChaptersMode::ThreeAct33_66,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "chapters_mode",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.side_hustle_mode = match axes.side_hustle_mode.as_str() {
+        "" | "off" => SideHustleMode::Off,
+        "luck-only" => SideHustleMode::LuckOnly,
+        "know-how-only" => SideHustleMode::KnowHowOnly,
+        "greed-only" => SideHustleMode::GreedOnly,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "side_hustle_mode",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.greed_reinvention = match axes.greed_reinvention.as_str() {
+        "" | "off" => false,
+        "on" => true,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "greed_reinvention",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.last_lap_finale = match axes.last_lap_finale.as_str() {
+        "" | "off" => false,
+        "on" | "earliest-tie" => true,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "last_lap_finale",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.mid_stride_play = match axes.mid_stride_play.as_str() {
+        "" | "off" => false,
+        "on" => true,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "mid_stride_play",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.creativity_mode = match axes.creativity_mode.as_str() {
+        "" | "board-only" => CreativityMode::BoardOnly,
+        "board-or-market" => {
+            if r.market_mode == MarketMode::BlindDeck {
+                return Err(AudienceError::InvalidAxisCombination(
+                    "creativity_mode=board-or-market requires an active OpenMarket (open2/open3)"
+                        .to_owned(),
+                ));
+            }
+            CreativityMode::BoardOrMarket
+        }
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "creativity_mode",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.faith_mode = match axes.faith_mode.as_str() {
+        "" | "own-goal-only" => FaithMode::OwnGoalOnly,
+        "table-goal-fallback" => FaithMode::TableGoalFallback,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "faith_mode",
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    r.two_player_mode = match axes.two_player_mode.as_str() {
+        "" | "standard" => TwoPlayerMode::Standard,
+        "twin-explorers-min" => TwoPlayerMode::TwinExplorersMin,
+        "twin-explorers-sum" => TwoPlayerMode::TwinExplorersSum,
+        other => {
+            return Err(AudienceError::InvalidAxisValue {
+                axis: "two_player_mode",
                 value: other.to_owned(),
             });
         }

@@ -75,6 +75,24 @@ struct GoldenAxes {
     fresh_hex: String,
     #[serde(default)]
     goal_swap: String,
+    #[serde(default)]
+    market_mode: String,
+    #[serde(default)]
+    chapters_mode: String,
+    #[serde(default)]
+    side_hustle_mode: String,
+    #[serde(default)]
+    greed_reinvention: String,
+    #[serde(default)]
+    last_lap_finale: String,
+    #[serde(default)]
+    mid_stride_play: String,
+    #[serde(default)]
+    creativity_mode: String,
+    #[serde(default)]
+    faith_mode: String,
+    #[serde(default)]
+    two_player_mode: String,
 }
 
 impl GoldenAxes {
@@ -97,6 +115,15 @@ impl GoldenAxes {
             power_use: self.power_use.clone(),
             fresh_hex: self.fresh_hex.clone(),
             goal_swap: self.goal_swap.clone(),
+            market_mode: self.market_mode.clone(),
+            chapters_mode: self.chapters_mode.clone(),
+            side_hustle_mode: self.side_hustle_mode.clone(),
+            greed_reinvention: self.greed_reinvention.clone(),
+            last_lap_finale: self.last_lap_finale.clone(),
+            mid_stride_play: self.mid_stride_play.clone(),
+            creativity_mode: self.creativity_mode.clone(),
+            faith_mode: self.faith_mode.clone(),
+            two_player_mode: self.two_player_mode.clone(),
         }
     }
 }
@@ -477,4 +504,135 @@ fn coalition_recalibration_and_solo_ppi_estimators_are_consistent() {
     )
     .expect("ppi estimate");
     assert!(ppi.lambda > 0.5 && ppi.ci95[0] < ppi.mean && ppi.mean < ppi.ci95[1]);
+}
+
+#[test]
+fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
+    let root = repo_root();
+    let model = load_cqr_model_v3(&root.join("data/audience/bgg-cqr-runtime-model.json"))
+        .expect("load CQR v3 model");
+    let base_axes = RulesetAxes {
+        board: "open".into(),
+        turn_order: "choice".into(),
+        hazards: "physical-only".into(),
+        void_rule: "optional-swap".into(),
+        hazard_move: "stop".into(),
+        luck: "draw2-keep3".into(),
+        sanctuary_slot: "know-how".into(),
+        sanctuary_mode: "self-or-perim".into(),
+        command: "hijack3".into(),
+        move_steps: "5".into(),
+        power_use: "optional".into(),
+        fresh_hex: "once-per-turn".into(),
+        goal_swap: "draw2-pick1".into(),
+        ..Default::default()
+    };
+    let ai = CqrTelemetryInput {
+        skill: 85.0,
+        pacing: 98.0,
+        arc: 86.0,
+        fairness: 86.0,
+        turns: 38.0,
+        p95: 62.0,
+        sd_pct: 0.4,
+        loss_pct: 7.5,
+        ded: 0.0,
+        vl: 0.2,
+        avg_n: 60.0,
+        scoring_rate: Some(0.62),
+    };
+    let aud = CqrAudienceSummaryInput {
+        loss_aversion: 0.03,
+        teach_min: None,
+        play_time_min: None,
+    };
+
+    // 1. 1-5P + 8 Bold-Hue Minis baseline framing + active tags
+    let (base_out, base_dbg) =
+        evaluate_cqr_ruleset_with_debug(&model, &base_axes, &ai, &aud, None).expect("base eval");
+    assert!(
+        base_dbg.active_tags_sorted.iter().any(|t| t == "f:Components: Miniatures"),
+        "expected miniatures tag"
+    );
+    assert!(
+        base_dbg.active_tags_sorted.iter().any(|t| t == "m:Solo / Solitaire Game"),
+        "expected solo tag"
+    );
+    assert!(
+        !base_dbg.active_tags_sorted.iter().any(|t| t == "m:Open Drafting"),
+        "blind deck must not activate Open Drafting"
+    );
+    assert!(
+        base_out.cqr_bgg >= 7.35 && base_out.cqr_bgg <= 7.65,
+        "1-5P + 8 Minis baseline CQR BGG out of calibrated band: {}",
+        base_out.cqr_bgg
+    );
+
+    // 2. OpenMarket activates `m:Open Drafting` and yields meaningful BGG lift (~+0.043)
+    let mut market_axes = base_axes.clone();
+    market_axes.market_mode = "open-3".into();
+    let (mkt_out, mkt_dbg) =
+        evaluate_cqr_ruleset_with_debug(&model, &market_axes, &ai, &aud, None)
+            .expect("open-3 eval");
+    assert!(
+        mkt_dbg.active_tags_sorted.iter().any(|t| t == "m:Open Drafting"),
+        "open-3 must activate Open Drafting"
+    );
+    let mkt_delta = mkt_out.cqr_bgg - base_out.cqr_bgg;
+    let mkt_cat_delta = mkt_out.cqr_catalog_bgg - base_out.cqr_catalog_bgg;
+    assert!(
+        mkt_cat_delta > 0.035 && mkt_cat_delta < 0.065,
+        "expected calibrated m:Open Drafting catalog lift (~+0.043), got {mkt_cat_delta:+.4}"
+    );
+    assert!(
+        mkt_delta > 0.010 && mkt_delta < 0.08,
+        "expected positive net OpenMarket BGG lift on fixed telemetry, got {mkt_delta:+.4}"
+    );
+
+    // 3. Twin Explorers lifts 2P in-box desirability (`in_box_best_2p` index in DENSE_FEATURE_SPECS)
+    let mut twin_axes = base_axes.clone();
+    twin_axes.two_player_mode = "twin-explorers-sum".into();
+    let (twin_out, twin_dbg) =
+        evaluate_cqr_ruleset_with_debug(&model, &twin_axes, &ai, &aud, None).expect("twin eval");
+    let best_2p_idx = DENSE_FEATURE_SPECS
+        .iter()
+        .position(|(name, _)| *name == "in_box_best_2p")
+        .expect("in_box_best_2p feature");
+    assert!(
+        twin_dbg.dense76[best_2p_idx] > base_dbg.dense76[best_2p_idx] + 0.03,
+        "expected Twin Explorers to lift in_box_best_2p ({} vs {})",
+        twin_dbg.dense76[best_2p_idx],
+        base_dbg.dense76[best_2p_idx]
+    );
+    assert!(twin_out.cqr_bgg >= base_out.cqr_bgg);
+
+    // 4. Coherence guards: dual-sanctuary, OpenMarket+Crossroads3, Creativity=BoardOrMarket+BlindDeck
+    let mut luck_sanc = base_axes.clone();
+    luck_sanc.sanctuary_slot = "luck".into();
+    luck_sanc.luck = "sanctuary".into();
+    let built_ls = try_build_ruleset_from_axes(&luck_sanc).expect("valid Luck=Sanctuary");
+    assert_eq!(built_ls.luck_mode, lablife_core::LuckMode::Sanctuary);
+    assert_eq!(built_ls.know_how_mode, lablife_core::KnowHowMode::RemoveOnly);
+
+    let mut bad_dual_sanc = base_axes.clone();
+    bad_dual_sanc.luck = "sanctuary".into();
+    bad_dual_sanc.sanctuary_slot = "know-how".into();
+    assert!(matches!(
+        try_build_ruleset_from_axes(&bad_dual_sanc),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
+
+    let mut bad_mkt_cr3 = market_axes.clone();
+    bad_mkt_cr3.goal_swap = "crossroads3".into();
+    assert!(matches!(
+        try_build_ruleset_from_axes(&bad_mkt_cr3),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
+
+    let mut bad_creat = base_axes;
+    bad_creat.creativity_mode = "board-or-market".into();
+    assert!(matches!(
+        try_build_ruleset_from_axes(&bad_creat),
+        Err(AudienceError::InvalidAxisCombination(_))
+    ));
 }

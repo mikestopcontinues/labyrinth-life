@@ -5,6 +5,7 @@ mod features;
 mod model;
 mod specs;
 pub mod train;
+mod wave_features;
 
 pub use features::project_ruleset_internal;
 pub use model::{
