@@ -167,6 +167,10 @@ pub struct TargetSlopeInteractionSpec {
     pub val: String,
 }
 
+fn default_rbf_length_scale() -> f64 {
+    5.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeaturePlanSpec {
@@ -196,11 +200,15 @@ pub struct FeaturePlanSpec {
     pub cont_target_scale: f64,
     pub target_min: i16,
     pub target_max: i16,
+    #[serde(default)]
     pub target_rbf_knots: Vec<f64>,
+    #[serde(default = "default_rbf_length_scale")]
     pub target_rbf_length_scale: f64,
     #[serde(default)]
     pub target_rbf_in_z_space: bool,
+    #[serde(default)]
     pub interactions: Vec<FeatureInteractionSpec>,
+    #[serde(default)]
     pub target_slope_interactions: Vec<TargetSlopeInteractionSpec>,
 }
 

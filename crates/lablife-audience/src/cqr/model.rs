@@ -64,6 +64,26 @@ pub struct BggCqrModelV3 {
     pub generated_at: String,
     pub feature_spec_hash: String,
     pub feature_names: Vec<String>,
+    #[serde(default)]
+    pub corpus_size: usize,
+    #[serde(default)]
+    pub transfer_catalog_size: usize,
+    #[serde(default)]
+    pub standalone_competitive_count: usize,
+    #[serde(default)]
+    pub cv_pearson_r: f64,
+    #[serde(default)]
+    pub cv_spearman_rho: f64,
+    #[serde(default)]
+    pub cv_r_squared: f64,
+    #[serde(default)]
+    pub cv_mae: f64,
+    #[serde(default)]
+    pub cv_rmse: f64,
+    #[serde(default)]
+    pub oof_coverage_80_pct: f64,
+    #[serde(default)]
+    pub oof_coverage_90_pct: f64,
     pub residual_gbdt_weight: f64,
     pub cqr_pad80_pts: f64,
     pub cqr_pad90_pts: f64,

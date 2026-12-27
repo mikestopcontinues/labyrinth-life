@@ -1,0 +1,33 @@
+[package]
+name = "lablife-labd"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lablife-labd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+jiff = { workspace = true }
+lablife-audience = { path = "../lablife-audience" }
+lablife-core = { path = "../lablife-core" }
+lablife-jury = { path = "../lablife-jury" }
+lablife-lab = { path = "../lablife-lab" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "process", "rt-multi-thread", "sync"] }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+
+[lints]
+workspace = true

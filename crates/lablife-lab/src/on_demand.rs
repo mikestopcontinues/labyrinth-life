@@ -93,6 +93,41 @@ impl OnDemandSurrogateEngine {
         self.audience_models.contains_key(metric)
     }
 
+    /// Evaluates a single `(players, target)` cell using the loaded Ridge surrogate models.
+    #[must_use]
+    pub fn evaluate_cell(
+        &self,
+        axes: &RulesetAxes,
+        players: usize,
+        target: i16,
+    ) -> OnDemandCellPrediction {
+        let pi = players.saturating_sub(2).min(4);
+        let sp = eval_feature_sparse_for_cell(&self.feature_plan, axes, players, target);
+        let mut raw_m = [0.0f64; NUM_METRICS];
+        let mut turns_se = 0.0;
+        for mi in 0..NUM_METRICS {
+            let name = METRIC_NAMES[mi];
+            let (lo, hi) = METRIC_BOUNDS[mi];
+            if let Some(fit) = self.models_by_p[pi].get(name) {
+                let (mean, var) = predict_ridge_sparse(fit, &sp);
+                raw_m[mi] = mean.clamp(lo, hi);
+                if mi == 4 {
+                    turns_se = var.max(0.0).sqrt();
+                }
+            } else {
+                raw_m[mi] = METRIC_DEFAULTS[mi];
+            }
+        }
+        let ai = score_cell_ai(&raw_m, players);
+        OnDemandCellPrediction {
+            players,
+            target,
+            metrics: raw_m,
+            turns_se,
+            ai,
+        }
+    }
+
     /// Evaluates an arbitrary ruleset + `[2P..6P]` target vector on demand across all 5 player counts,
     /// failing loud if a `BggCqrModelV3` is supplied and rejects the ruleset/axes.
     pub fn evaluate(
@@ -103,31 +138,7 @@ impl OnDemandSurrogateEngine {
     ) -> Result<OnDemandEvaluation> {
         let mut cells = Vec::with_capacity(5);
         for (pi, &p) in PLAYERS.iter().enumerate() {
-            let target = targets_by_p[pi];
-            let sp = eval_feature_sparse_for_cell(&self.feature_plan, axes, p, target);
-            let mut raw_m = [0.0f64; NUM_METRICS];
-            let mut turns_se = 0.0;
-            for mi in 0..NUM_METRICS {
-                let name = METRIC_NAMES[mi];
-                let (lo, hi) = METRIC_BOUNDS[mi];
-                if let Some(fit) = self.models_by_p[pi].get(name) {
-                    let (mean, var) = predict_ridge_sparse(fit, &sp);
-                    raw_m[mi] = mean.clamp(lo, hi);
-                    if mi == 4 {
-                        turns_se = var.max(0.0).sqrt();
-                    }
-                } else {
-                    raw_m[mi] = METRIC_DEFAULTS[mi];
-                }
-            }
-            let ai = score_cell_ai(&raw_m, p);
-            cells.push(OnDemandCellPrediction {
-                players: p,
-                target,
-                metrics: raw_m,
-                turns_se,
-                ai,
-            });
+            cells.push(self.evaluate_cell(axes, p, targets_by_p[pi]));
         }
 
         let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / 5.0;

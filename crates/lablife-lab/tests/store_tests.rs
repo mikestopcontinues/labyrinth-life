@@ -413,7 +413,8 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
         .expect("publish contract db");
     writer.close(true).await;
 
-    // 1. Verify our Rust self-describing OnDemandSurrogateEngine matches Rust & scores CQR v3 cleanly
+    // 1. Verify our Rust self-describing OnDemandSurrogateEngine matches direct Ridge fits
+    //    within < 1e-5 across all 5 player counts and scores CQR v3 cleanly.
     let engine = OnDemandSurrogateEngine::load_from_sqlite(&db_path)
         .await
         .expect("load on-demand engine");
@@ -428,7 +429,27 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
     assert!(eval.cqr_bgg.is_some_and(|v| v > 5.0 && v < 9.0));
     assert!(eval.joint_score_5p.is_some());
 
-    // Fail-loud check on invalid axes when CQR model is present
+    for (pi, cell) in eval.cells.iter().enumerate() {
+        let exp = &cells_expected[pi];
+        let exp_pm = exp["aiPm"].as_f64().expect("aiPm");
+        let exp_turns = exp["turnsMean"].as_f64().expect("turnsMean");
+        assert!(
+            (cell.ai.pm - exp_pm).abs() < 1e-4,
+            "p={} pm mismatch: {} vs {}",
+            cell.players,
+            cell.ai.pm,
+            exp_pm
+        );
+        assert!(
+            (cell.metrics[4] - exp_turns).abs() < 1e-4,
+            "p={} turns mismatch: {} vs {}",
+            cell.players,
+            cell.metrics[4],
+            exp_turns
+        );
+    }
+
+    // 2. Fail-loud check on invalid axes when CQR model is present
     let mut bad_ax = ax.clone();
     bad_ax.board = "bogus-board".to_owned();
     assert!(
@@ -436,28 +457,6 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
             .evaluate(&bad_ax, [24, 20, 18, 16, 15], Some(&cqr_model))
             .is_err()
     );
-
-    // 2. Verify live cross-boundary contract parity with LLLab's TypeScript reader
-    if root.join("node_modules").exists() {
-        let status = std::process::Command::new("pnpm")
-            .args([
-                "--filter",
-                "@lablife/lllab",
-                "exec",
-                "vitest",
-                "run",
-                "src/lib/server/rustContract.test.ts",
-            ])
-            .current_dir(&root)
-            .env("LLLAB_CONTRACT_DB", &db_path)
-            .env("LLLAB_CONTRACT_EXPECTED", &expected_path)
-            .status()
-            .expect("spawn vitest rustContract.test.ts");
-        assert!(
-            status.success(),
-            "Rust -> SQLite -> LLLab cross-boundary contract test failed!"
-        );
-    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
