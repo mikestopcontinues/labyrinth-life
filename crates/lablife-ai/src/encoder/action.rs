@@ -130,7 +130,11 @@ fn encode_actions_with_ctx_inner(
     });
     let my_goal_match_frac = matches_before[actor_id as usize] / board_denom;
 
-    let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
+    let opp_cnt = if state.is_twin_explorers {
+        2.0f32
+    } else {
+        (n.saturating_sub(1)).max(1) as f32
+    };
     let mut out = Vec::with_capacity(actions.len());
 
     // Hoist per-leaf invariants OUT of the per-action loop (computed once per leaf instead of K times!)
@@ -376,7 +380,9 @@ fn encode_actions_with_ctx_inner(
             });
             let mut matching_opps = 0.0f32;
             for p in &state.players {
-                if p.id != actor_id && shares_power_with_goal(state, p, cid) {
+                if !lablife_rules::engine::is_teammate(state, p.id, actor_id)
+                    && shares_power_with_goal(state, p, cid)
+                {
                     matching_opps += 1.0;
                 }
             }
@@ -1177,7 +1183,7 @@ fn encode_actions_with_ctx_inner(
                 if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
                     if pending.power == Power::Command && !rs.is_power_disabled(Power::Command))
                     && (target_player_id as usize) < state.players.len()
-                    && target_player_id != actor_id
+                    && !lablife_rules::engine::is_teammate(state, target_player_id, actor_id)
                     && state.players[target_player_id as usize].explorer.is_some()
                     && !is_player_sabotage_protected(state, target_player_id)
                     && (rs.command_mode == CommandMode::Canonical
@@ -1331,7 +1337,7 @@ fn encode_actions_with_ctx_inner(
             } if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
                 if pending.power == Power::Charm && !rs.is_power_disabled(Power::Charm))
                 && (target_player_id as usize) < state.players.len()
-                && target_player_id != actor_id
+                && !lablife_rules::engine::is_teammate(state, target_player_id, actor_id)
                 && !is_player_sabotage_protected(state, target_player_id)
                 && state.players[target_player_id as usize]
                     .explorer
@@ -1444,9 +1450,16 @@ fn encode_actions_with_ctx_inner(
                             cur_score = if allow_neg { next_raw } else { next_raw.max(0) };
                         }
 
+                        let stealth_team_score = if state.is_twin_explorers
+                            && rs.two_player_mode == lablife_rules::types::TwoPlayerMode::TwinExplorersSum
+                        {
+                            cur_score + state.players[ai ^ 2].score
+                        } else {
+                            cur_score
+                        };
                         if !local_overflow
                             && (state.turn_moved || local_scored_len == 0)
-                            && cur_score < state.effective_target_points()
+                            && stealth_team_score < state.effective_target_points()
                         {
                             a[49] = ((cur_score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
                             let new_ex = ExplorerState { pos: dest, facing };
@@ -1653,8 +1666,11 @@ fn encode_actions_with_ctx_inner(
                     a[67] = -0.5;
                 }
 
-                // v7 TrimHand remaining-hand quality features (91..94) — unbiased power diversity!
-                if matches!(action, GameAction::DiscardHandCard { .. }) && !me_after.hand.is_empty()
+                // v7 TrimHand + v12 Creativity-Market remaining-hand quality features (91..94)
+                if matches!(
+                    action,
+                    GameAction::DiscardHandCard { .. } | GameAction::PowerCreativityMarket { .. }
+                ) && !me_after.hand.is_empty()
                 {
                     let mut hm = 0.0f32;
                     let mut pmask = 0u16;

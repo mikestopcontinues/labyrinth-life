@@ -67,7 +67,7 @@ export const rulesetSchema = v.object({
     ]),
   ),
   luckMode: v.optional(
-    v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3', 'top-deck-power']),
+    v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3', 'top-deck-power', 'sanctuary']),
   ),
   commandMode: v.optional(v.picklist(['canonical', 'positional-only', 'hijack-score'])),
   voidBehavior: v.optional(v.picklist(['replace-goal', 'keep-goal', 'optional-swap'])),

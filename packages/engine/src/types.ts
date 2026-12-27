@@ -146,6 +146,7 @@ export type PlayerState = {
   readonly perimeterShieldCoord?: HexCoord | null;
   readonly perimeterShieldUntilTurn?: number;
   readonly perimeterProtectsInhabitants?: boolean;
+  readonly chaptersCompleted?: number;
 };
 
 export type PowerSourceKey =
@@ -167,7 +168,8 @@ export type ActiveMoveContext = {
     | 'choose-power'
     | 'finish-power'
     | 'finish-greed-power'
-    | 'end-turn';
+    | 'end-turn'
+    | 'chapter-pivot-end-turn';
   readonly afterMoveCardId?: number;
   readonly afterMoveIsGreed?: boolean;
   readonly afterMoveGreedDepth?: number;
@@ -346,6 +348,8 @@ export type GameAction =
   | { readonly type: 'power-lust'; readonly handCardId: number; readonly power: PowerName }
   | { readonly type: 'discard-hand-card'; readonly cardId: number }
   | { readonly type: 'draft-market-card'; readonly cardId: number | null }
+  | { readonly type: 'greed-reinvent-goal'; readonly cardId: number }
+  | { readonly type: 'pause-move-to-play' }
   | { readonly type: 'choose-exhaustion'; readonly mode: 'sudden-death' | 'armageddon' };
 
 export type GameEvent = {
@@ -444,7 +448,12 @@ export type RulesetConfig = {
   readonly devianceMode?: 'swap-cards' | 'sanctuary';
   readonly knowHowMode?: 'remove-only' | 'remove-and-draw' | 'sanctuary';
   readonly sanctuaryMode?: SanctuaryMode;
-  readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3' | 'top-deck-power';
+  readonly luckMode?:
+    | 'discard-and-draw'
+    | 'draw2-keep3'
+    | 'draw3-keep3'
+    | 'top-deck-power'
+    | 'sanctuary';
   readonly commandMode?: 'canonical' | 'positional-only' | 'hijack-score';
   readonly voidBehavior?: 'replace-goal' | 'keep-goal' | 'optional-swap';
   readonly hazardMoveMode?: 'stop-on-hazard' | 'ricochet' | 'ricochet-walls-stop-void';
@@ -484,7 +493,13 @@ export type GameState = {
   readonly discardPile: readonly number[];
   readonly crossroadsCards?: readonly number[];
   readonly marketCards?: readonly number[];
+  readonly marketBlindStreak?: number;
+  readonly pendingChapterPivots?: number;
   readonly isTwinExplorers?: boolean;
+  readonly finalRoundTriggered?: boolean;
+  readonly sideHustleFollowup?: readonly [number, PowerName, number] | null;
+  readonly pausedMove?: ActiveMoveContext | null;
+  readonly deferredGreedDepth?: number | null;
   readonly board: Readonly<Record<CoordKey, PlacedCard>>;
   readonly players: readonly PlayerState[];
   readonly activePlayerIndex: number;

@@ -1,6 +1,6 @@
 use super::scoring;
 use super::shares_power_with_goal;
-use super::twin::effective_chapter_target_points;
+use super::twin::{effective_chapter_target_points, effective_team_score};
 use crate::types::{
     ActiveMoveContext, AfterMove, CardId, ChaptersMode, DeckExhaustionMode, GamePhase, GameState,
     GoalSwapSource, PlayerId,
@@ -20,7 +20,10 @@ pub(super) fn mark_pending_chapter_pivot(state: &mut GameState, player_id: Playe
         return;
     }
     let p = &state.players[player_id as usize];
-    if p.score < target_pts
+    let game_target = state.effective_target_points();
+    let team_score = effective_team_score(state, player_id);
+    if team_score < game_target
+        && p.score < game_target
         && p.chapters_completed < n_thresh
         && p.score >= thresholds[p.chapters_completed as usize]
     {
@@ -82,7 +85,13 @@ pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
         let p_idx = pid as usize;
         let score = state.players[p_idx].score;
         let completed = state.players[p_idx].chapters_completed;
-        if score >= target_pts || completed >= n_thresh || score < thresholds[completed as usize] {
+        let game_target = state.effective_target_points();
+        let team_score = effective_team_score(state, pid);
+        if team_score >= game_target
+            || score >= game_target
+            || completed >= n_thresh
+            || score < thresholds[completed as usize]
+        {
             continue;
         }
 

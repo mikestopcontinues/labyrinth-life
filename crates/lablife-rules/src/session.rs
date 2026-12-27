@@ -64,6 +64,16 @@ impl GameSession {
             ruleset,
             prebuilt_deck,
         )?;
+        let player_names = if state.is_twin_explorers && player_names.len() == 2 {
+            vec![
+                format!("{} · A", player_names[0]),
+                format!("{} · A", player_names[1]),
+                format!("{} · B", player_names[0]),
+                format!("{} · B", player_names[1]),
+            ]
+        } else {
+            player_names
+        };
         Ok(Self {
             seed,
             player_names,
@@ -141,9 +151,14 @@ impl GameSession {
     /// Exports a compact, schema-versioned `GameReplay` (~1–2 KB) that reproduces this session bit-for-bit.
     pub fn to_replay(&self) -> Result<GameReplay<GameAction>, RulesetError> {
         let spec = RulesetSpec::try_from_config(&self.state.ruleset)?;
+        let logical_players = if self.state.is_twin_explorers {
+            2
+        } else {
+            self.state.players.len() as u8
+        };
         Ok(GameReplay::new(
             self.seed.clone(),
-            self.state.players.len() as u8,
+            logical_players,
             self.state.target_points,
             spec,
             self.action_log.clone(),

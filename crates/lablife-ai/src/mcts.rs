@@ -1425,6 +1425,11 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
 }
 
 #[inline]
+fn ego_team_val(is_twin: bool, ego_v: &[f32; MAX_PLAYERS]) -> f32 {
+    if is_twin { ego_v[0] + ego_v[2] } else { ego_v[0] }
+}
+
+#[inline]
 fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
     // Multiplayer-normalized Gumbel AlphaZero transformation (Danihelka et al., ICLR 2022):
     // Win-probability spread scales as ~1/N in N-player games, so scaling by (N * 0.5)
@@ -1560,19 +1565,21 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     let mut min_v = u32::MAX;
                     let mut max_v_now_u = 0u32;
                     let mut stats_buf = [(0usize, 0u32, 0.0f32, 0.0f32); 4];
+                    let is_twin = nodes[root_idx].state.is_twin_explorers;
+                    let eff_sides = if is_twin { 2 } else { n };
+                    let root_ego_v = ego_team_val(is_twin, &ego_v);
                     for (ai, &s) in active.iter().enumerate() {
-                        let is_twin = nodes[root_idx].state.is_twin_explorers;
                         let (vv, ss) = nodes[root_idx].children[s].map_or((0u32, 0.0f32), |c| {
                             (nodes[c].visits, actor_val_sum(is_twin, &nodes[c].value_sum, actor_u))
                         });
                         min_v = min_v.min(vv);
                         max_v_now_u = max_v_now_u.max(vv);
-                        let qq = if vv > 0 { ss / (vv as f32) } else { ego_v[0] };
+                        let qq = if vv > 0 { ss / (vv as f32) } else { root_ego_v };
                         stats_buf[ai] = (s, vv, ss, qq);
                     }
                     let max_v_now = max_v_now_u as f32;
                     for (ai, &(s, _, _, qq)) in stats_buf[..active.len()].iter().enumerate() {
-                        let sc = root_logits[s] + sigma_q(qq, max_v_now, n);
+                        let sc = root_logits[s] + sigma_q(qq, max_v_now, eff_sides);
                         if sc > best_score {
                             best_score = sc;
                             best_idx = ai;
@@ -1589,7 +1596,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                         };
                         let max_v_final = (max_v_now_u as f32) + adv_rem;
                         let lead_q_min = lead_sum / ((lead_v as f32) + adv_rem);
-                        let lead_floor = root_logits[lead_s] + sigma_q(lead_q_min, max_v_final, n);
+                        let lead_floor = root_logits[lead_s] + sigma_q(lead_q_min, max_v_final, eff_sides);
                         stats_buf[..active.len()]
                             .iter()
                             .enumerate()
@@ -1599,7 +1606,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                                 }
                                 let trail_q_max = (tsum + adv_rem) / ((tv as f32) + adv_rem);
                                 lead_floor
-                                    > root_logits[ts] + sigma_q(trail_q_max, max_v_final, n)
+                                    > root_logits[ts] + sigma_q(trail_q_max, max_v_final, eff_sides)
                             })
                     } else {
                         false
@@ -1612,12 +1619,12 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                         let var_l = (lead_q * (1.0 - lead_q)).max(0.02) / (lead_v as f32);
                         let var_t = (trail_q * (1.0 - trail_q)).max(0.02) / (trail_v as f32);
                         let q_se = (var_l + var_t).sqrt();
-                        let slope_final = sigma_q(1.0, max_v_final_2p, n);
-                        let margin_now = (root_logits[lead_s] + sigma_q(lead_q, max_v_now, n))
-                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_now, n));
+                        let slope_final = sigma_q(1.0, max_v_final_2p, eff_sides);
+                        let margin_now = (root_logits[lead_s] + sigma_q(lead_q, max_v_now, eff_sides))
+                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_now, eff_sides));
                         let margin_final = (root_logits[lead_s]
-                            + sigma_q(lead_q, max_v_final_2p, n))
-                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_final_2p, n));
+                            + sigma_q(lead_q, max_v_final_2p, eff_sides))
+                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_final_2p, eff_sides));
                         margin_now.min(margin_final) > 4.0 * slope_final * q_se
                     } else {
                         false
@@ -1629,8 +1636,8 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                         } else {
                             max_v_final_2p
                         };
-                        let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, n);
-                        let lead_fin = root_logits[lead_s] + sigma_q(lead_q, check_v_fin, n);
+                        let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, eff_sides);
+                        let lead_fin = root_logits[lead_s] + sigma_q(lead_q, check_v_fin, eff_sides);
                         let mut beats_all = true;
                         for i in 0..k {
                             if i == lead_s {
@@ -1639,9 +1646,9 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                             if let Some(ci) = nodes[root_idx].children[i] {
                                 let cn = &nodes[ci];
                                 if cn.visits > 0 {
-                                    let qi = actor_val_sum(nodes[root_idx].state.is_twin_explorers, &cn.value_sum, actor_u) / (cn.visits as f32);
-                                    if root_logits[i] + sigma_q(qi, max_v_now, n) >= lead_now
-                                        || root_logits[i] + sigma_q(qi, check_v_fin, n) >= lead_fin
+                                    let qi = actor_val_sum(is_twin, &cn.value_sum, actor_u) / (cn.visits as f32);
+                                    if root_logits[i] + sigma_q(qi, max_v_now, eff_sides) >= lead_now
+                                        || root_logits[i] + sigma_q(qi, check_v_fin, eff_sides) >= lead_fin
                                     {
                                         beats_all = false;
                                         break;
@@ -1765,21 +1772,23 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                 .unwrap_or(1) as f32;
 
             let is_twin_r = nodes[root_idx].state.is_twin_explorers;
+            let eff_sides_r = if is_twin_r { 2 } else { n };
+            let root_ego_r = ego_team_val(is_twin_r, &ego_v);
             active.sort_by(|&a, &b| {
                 let qa = nodes[root_idx].children[a]
                     .and_then(|c| {
                         let cn = &nodes[c];
                         (cn.visits > 0).then(|| actor_val_sum(is_twin_r, &cn.value_sum, actor_u) / (cn.visits as f32))
                     })
-                    .unwrap_or(ego_v[0]);
+                    .unwrap_or(root_ego_r);
                 let qb = nodes[root_idx].children[b]
                     .and_then(|c| {
                         let cn = &nodes[c];
                         (cn.visits > 0).then(|| actor_val_sum(is_twin_r, &cn.value_sum, actor_u) / (cn.visits as f32))
                     })
-                    .unwrap_or(ego_v[0]);
-                let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v, n);
-                let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v, n);
+                    .unwrap_or(root_ego_r);
+                let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v, eff_sides_r);
+                let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v, eff_sides_r);
                 sb.total_cmp(&sa)
             });
             let next_len = (active.len() / 2).max(1);
@@ -1794,6 +1803,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
             if can_fast_clinch && active.len() == 1 {
                 let lead_s = active[0];
                 let is_twin_f = nodes[root_idx].state.is_twin_explorers;
+                let eff_sides_f = if is_twin_f { 2 } else { n };
                 let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
                     (nodes[c].visits, actor_val_sum(is_twin_f, &nodes[c].value_sum, actor_u))
                 });
@@ -1801,7 +1811,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     let rem_f = (cfg.simulations - budget_used) as f32;
                     let max_v_fin = (lv as f32) + rem_f;
                     let lq_min = lsum / ((lv as f32) + rem_f);
-                    let lead_floor = root_logits[lead_s] + sigma_q(lq_min, max_v_fin, n);
+                    let lead_floor = root_logits[lead_s] + sigma_q(lq_min, max_v_fin, eff_sides_f);
                     let mut exact_safe = true;
                     for i in 0..k {
                         if i == lead_s {
@@ -1810,8 +1820,8 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                         if let Some(ci) = nodes[root_idx].children[i] {
                             let cn = &nodes[ci];
                             if cn.visits > 0 {
-                                let qi = cn.value_sum[actor_u] / (cn.visits as f32);
-                                if root_logits[i] + sigma_q(qi, max_v_fin, n) >= lead_floor {
+                                let qi = actor_val_sum(is_twin_f, &cn.value_sum, actor_u) / (cn.visits as f32);
+                                if root_logits[i] + sigma_q(qi, max_v_fin, eff_sides_f) >= lead_floor {
                                     exact_safe = false;
                                     break;
                                 }
@@ -1950,7 +1960,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         || matches!(root_state.phase, GamePhase::DraftMarket { .. })
         || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
             let ps = root_state.card(played_card_id).powers;
-            ps.contains(&lablife_rules::types::Power::Luck)
+            (ps.contains(&lablife_rules::types::Power::Luck)
+                && root_state.ruleset.luck_mode != lablife_rules::types::LuckMode::Sanctuary)
                 || ps.contains(&lablife_rules::types::Power::Greed)
         });
 
@@ -2160,10 +2171,13 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 }
             }
         }
+        let is_twin_root = root_state.is_twin_explorers;
+        let eff_sides_root = if is_twin_root { 2 } else { n };
+        let root_ego_v = ego_team_val(is_twin_root, &ego_v);
         let v_mix = if visited_prior_sum > 1e-6 {
-            (ego_v[0] + total_v * (weighted_q_sum / visited_prior_sum)) / (1.0 + total_v)
+            (root_ego_v + total_v * (weighted_q_sum / visited_prior_sum)) / (1.0 + total_v)
         } else {
-            ego_v[0]
+            root_ego_v
         };
 
         let mut imp_logits = Vec::with_capacity(k);
@@ -2174,7 +2188,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             } else {
                 v_mix
             };
-            let l = root_logits[i] + sigma_q(cq - v_mix, max_v, n);
+            let l = root_logits[i] + sigma_q(cq - v_mix, max_v, eff_sides_root);
             if l > lmax {
                 lmax = l;
             }
@@ -2233,7 +2247,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 let best_q = if agg_q_cnt[best_i] > 0.0 {
                     agg_q_sum[best_i] / agg_q_cnt[best_i]
                 } else {
-                    ego_v[0]
+                    ego_team_val(root_state.is_twin_explorers, &ego_v)
                 };
                 let mut pruned = vec![0.0f32; k];
                 let mut p_sum = 0.0f32;

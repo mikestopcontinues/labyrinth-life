@@ -38,24 +38,25 @@ export const WAVE_AND_TABLE_VARIATION_SPECS = {
     key: 'sideHustleMode',
     group: 'powers',
     label: 'Side hustle',
-    description: 'Grants a +1 bonus movement step when activating a designated utility power.',
+    description:
+      'Grants the played card’s paired power as a free follow-up for one designated power.',
     control: 'select',
     options: [
-      { value: 'off', label: 'Off', description: 'No bonus movement steps from powers.' },
+      { value: 'off', label: 'Off', description: 'Every card grants at most one power.' },
       {
         value: 'luck-only',
         label: 'Luck only',
-        description: 'Activating Luck grants +1 move step.',
+        description: 'Using Luck also unlocks the card’s paired power as a follow-up.',
       },
       {
         value: 'know-how-only',
         label: 'Know-How only',
-        description: 'Activating Know-How grants +1 move step.',
+        description: 'Using Know-How also unlocks the card’s paired power as a follow-up.',
       },
       {
         value: 'greed-only',
         label: 'Greed only',
-        description: 'Activating Greed grants +1 move step.',
+        description: 'Using Greed also unlocks the card’s paired power as a follow-up.',
       },
     ],
   },
@@ -71,7 +72,7 @@ export const WAVE_AND_TABLE_VARIATION_SPECS = {
     key: 'midStridePlay',
     group: 'turn-setup',
     label: 'Mid-stride play',
-    description: 'Allows playing a card mid-movement after taking at least one step.',
+    description: 'Allows pausing at any step 0–5 during movement to play a card, then resuming.',
     control: 'boolean',
   },
   marketMode: {
@@ -162,8 +163,7 @@ export const WAVE_AND_TABLE_VARIATION_SPECS = {
       {
         value: 'twin-explorers-sum',
         label: 'Twin Explorers (sum)',
-        description:
-          'Each player runs two explorers; team wins when combined score hits 2× target.',
+        description: 'Each player runs two explorers; team wins when combined score hits target.',
       },
     ],
   },

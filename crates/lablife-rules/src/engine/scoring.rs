@@ -307,6 +307,7 @@ pub(super) fn finish_advance_turn(state: &mut GameState) {
     if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ReshuffleDiscard
         && state.draw_pile.is_empty()
         && state.discard_pile.is_empty()
+        && state.market_cards.is_empty()
         && state.players.iter().all(|p| p.hand.is_empty())
     {
         end_in_draw(state, GameOverReason::DrawExhausted);
@@ -315,6 +316,7 @@ pub(super) fn finish_advance_turn(state: &mut GameState) {
 
     if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::NoReshuffleDraw
         && state.draw_pile.is_empty()
+        && state.market_cards.is_empty()
         && state
             .players
             .iter()

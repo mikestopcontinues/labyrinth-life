@@ -796,7 +796,7 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.max_steps_per_game,
         req.check_invariants,
         |state, actor, rng| {
-            let d = diffs[actor].as_str();
+            let d = diffs[lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()].as_str();
             let override_sims = req.alphazero_sims.map_or(0, |_| sims as u32);
             choose_action_for_state(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
         },

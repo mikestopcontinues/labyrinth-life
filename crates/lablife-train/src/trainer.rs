@@ -67,7 +67,7 @@ impl Default for TrainConfig {
             weight_decay: 1e-3,
             eval_sims: 48,
             eval_games: 20,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v7-film"),
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v12-film"),
             init_checkpoint: None,
             warmstart_games: 0,
             warmstart_steps: 400,
@@ -361,7 +361,7 @@ pub fn run_training(cfg: &TrainConfig) {
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU AlphaZero v8 (6x512 FiLM-ResNet + 4H Action-Attention + Metal GPU Batched Self-Play, LAZ4 f16) ===\n\
+        "=== Burn 0.22.1 Metal/WGPU AlphaZero v12 (6x512 FiLM-ResNet + 4H Action-Attention + Metal GPU Batched Self-Play, ACTION_DIM=128) ===\n\
          Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
          Self-Play: {} games/round | Batched FPU-PUCT Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
          Checkpoints: {}",
@@ -432,7 +432,11 @@ pub fn run_training(cfg: &TrainConfig) {
                         for p in 0..s.player_count {
                             ce -= s.ego_value_target[p] * ev[p].max(1e-6).ln();
                         }
-                        let err = ev[0] - s.ego_value_target[0];
+                        let err = if s.state_feat[17] > 0.0 {
+                            (ev[0] + ev[2]) - (s.ego_value_target[0] + s.ego_value_target[2])
+                        } else {
+                            ev[0] - s.ego_value_target[0]
+                        };
                         (ce, err * err, 1usize)
                     })
                     .reduce(|| (0.0f32, 0.0f32, 0usize), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))

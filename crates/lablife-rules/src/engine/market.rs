@@ -69,13 +69,13 @@ pub(super) fn enter_draft_market_or_draw(state: &mut GameState, resume: Exhausti
             | ExhaustionResume::AfterPlayMove
             | ExhaustionResume::GreedBonus { .. }
     );
-    if state.ruleset.market_mode != MarketMode::BlindDeck
-        && !state.sudden_death
-        && eligible_resume
-        && !state.market_cards.is_empty()
+    if state.ruleset.market_mode != MarketMode::BlindDeck && !state.sudden_death && eligible_resume
     {
-        state.phase = GamePhase::DraftMarket { resume };
-        return;
+        refill_market_if_available(state);
+        if !state.market_cards.is_empty() {
+            state.phase = GamePhase::DraftMarket { resume };
+            return;
+        }
     }
     draw_card_for_active_or_exhaust(state, resume);
 }
@@ -119,10 +119,16 @@ pub(super) fn apply_draft_market_action(
         }
         state.market_blind_streak = state.market_blind_streak.saturating_add(1);
         state.telemetry.market_blind_draws += 1;
-        draw_card_for_active_or_exhaust(state, resume);
-        if !matches!(state.phase, GamePhase::DrawExhausted { .. }) {
+        reshuffle_discard_if_needed(state);
+        if !state.draw_pile.is_empty() {
+            let drawn = state.draw_pile.remove(0);
+            let a_idx = state.active_player_index as usize;
+            state.players[a_idx].hand.push(drawn);
             conveyor_and_refill_market(state);
+            finish_or_trim_hand(state, resume);
+            return Ok(());
         }
+        draw_card_for_active_or_exhaust(state, resume);
         Ok(())
     }
 }

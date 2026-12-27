@@ -243,6 +243,7 @@ fn twin_explorers_spawns_four_seats_excludes_teammate_sabotage_and_wins_as_team(
     let mut rs = RulesetConfig::canonical();
     rs.two_player_mode = TwoPlayerMode::TwinExplorersMin;
     rs.void_behavior = VoidBehavior::KeepGoal;
+    let rs_replay = rs.clone();
     let s = advance_past_setup(
         create_game("wave-b-twin", 2, 12, rs, None).expect("create_game"),
     );
@@ -274,7 +275,69 @@ fn twin_explorers_spawns_four_seats_excludes_teammate_sabotage_and_wins_as_team(
         "Twin Explorers Command must not target teammate seat 2"
     );
 
+    // H4 regression: GameSession::to_replay() round-trips Twin Explorers cleanly with 4 seats!
+    let mut sess = lablife_rules::GameSession::new(
+        "wave-b-twin-replay",
+        vec!["P1".to_owned(), "P2".to_owned()],
+        12,
+        rs_replay,
+        None,
+        std::collections::HashMap::new(),
+    )
+    .expect("session");
+    for _ in 0..16 {
+        let act = sess.legal_actions(1)[0];
+        sess.apply(act).expect("step");
+    }
+    let replay = sess.to_replay().expect("to_replay");
+    assert_eq!(replay.player_count, 2);
+    let replayed =
+        lablife_rules::GameSession::replay_from(&replay, None, None).expect("replay_from");
+    assert!(replayed.state().is_twin_explorers);
+    assert_eq!(replayed.state().players.len(), 4);
+    assert_eq!(replayed.state().turn, sess.state().turn);
+
     // Ensure DraftMarket resume enum compiles cleanly in tests
     let _ = ExhaustionResume::EndTurn;
     let _ = HexCoord::ORIGIN;
+}
+
+#[test]
+fn chapters_twin_explorers_sum_does_not_bypass_pivot_at_half_target() {
+    let mut rs = RulesetConfig::canonical();
+    rs.two_player_mode = TwoPlayerMode::TwinExplorersSum;
+    rs.chapters_mode = ChaptersMode::LateTwist66;
+    rs.optional_power = true;
+
+    let mut s = advance_past_setup(
+        create_game("wave-b-twin-chapters", 2, 18, rs, None).expect("create_game"),
+    );
+    // Explorer 0 jumps straight to 9 (ctarget = 9), while partner Explorer 2 has 0 -> team sum 9 < 18!
+    s.active_player_index = 0;
+    s.players[0].score = 9;
+    s.players[2].score = 0;
+    s.turn_moved = true;
+    s.phase = GamePhase::ChoosePower {
+        played_card_id: s.board.values().next().expect("board card").card_id,
+        is_greed_bonus: true,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+
+    let after = apply_action(&s, GameAction::DeclinePower).expect("end turn triggers twin pivot");
+    assert!(
+        matches!(
+            after.phase,
+            GamePhase::SelectSwappedGoal {
+                player_id: 0,
+                mv: ActiveMoveContext {
+                    after_move: AfterMove::ChapterPivotEndTurn,
+                    ..
+                },
+                ..
+            }
+        ),
+        "TwinExplorersSum Explorer 0 at score 9 (< game target 18) must not bypass Chapter pivot, got {:?}",
+        after.phase
+    );
 }

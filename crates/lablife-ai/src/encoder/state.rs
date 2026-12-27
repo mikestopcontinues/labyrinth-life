@@ -62,15 +62,14 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     };
     idx += 10;
 
-    let exhaust_idx = match rs.deck_exhaustion_mode {
-        DeckExhaustionMode::ReshuffleThenSuddenDeath => 0,
-        DeckExhaustionMode::ReshuffleDiscard => 1,
-        DeckExhaustionMode::NoReshuffleDraw => 2,
-        DeckExhaustionMode::SuddenDeathOnly => 3,
-        DeckExhaustionMode::ArmageddonOnly => 4,
-        DeckExhaustionMode::SuddenDeathOrArmageddon => 5,
-    };
-    f[idx + exhaust_idx] = 1.0;
+    match rs.deck_exhaustion_mode {
+        DeckExhaustionMode::ReshuffleThenSuddenDeath => f[idx] = 1.0,
+        DeckExhaustionMode::ReshuffleDiscard => f[idx + 1] = 1.0,
+        DeckExhaustionMode::SuddenDeathOnly => f[idx + 3] = 1.0,
+        DeckExhaustionMode::NoReshuffleDraw
+        | DeckExhaustionMode::ArmageddonOnly
+        | DeckExhaustionMode::SuddenDeathOrArmageddon => {}
+    }
     // Reclaimed dead v10/v11 FiLM slots (strictly 0.0 on active v11 rulesets -> zero warm-start shift):
     // f[17] = TwinExplorers mode | f[19] = MarketMode | f[20] = SideHustleMode
     if state.is_twin_explorers {
@@ -97,12 +96,9 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     }
     idx += 6;
 
-    let conn_idx = match rs.connectivity_mode {
-        ConnectivityMode::TouchedOnly => 0,
-        ConnectivityMode::AllCards => 1,
-        ConnectivityMode::SingleComponent => 2,
-    };
-    f[idx + conn_idx] = 1.0;
+    if rs.connectivity_mode == ConnectivityMode::TouchedOnly {
+        f[idx] = 1.0;
+    }
     // Reclaimed dead v10/v11 FiLM slots f[22] = LuckMode::Sanctuary | f[23] = greed_reinvention
     if rs.luck_mode == LuckMode::Sanctuary {
         f[idx + 1] = 1.0;
@@ -360,11 +356,12 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
                 f[idx + 9] = runway / f32::from(lablife_rules::types::STEPS_PER_MOVE);
                 f[idx + 10] = if void_or_dead { 1.0 } else { 0.0 };
                 f[idx + 11] = if on_rim { 1.0 } else { 0.0 };
-                if rel > 0 && outlook > max_opp_outlook {
+                let is_enemy = !lablife_rules::engine::is_teammate(state, pid, actor_id);
+                if is_enemy && outlook > max_opp_outlook {
                     max_opp_outlook = outlook;
                 }
             }
-            if rel > 0 {
+            if !lablife_rules::engine::is_teammate(state, pid, actor_id) {
                 opp_score_sum += p.score as f32;
             }
             f[idx + 12] = (p.avatar_charges as f32 / 2.0).clamp(0.0, 1.5);
@@ -481,8 +478,9 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         _ => (0.0, 0.0, 0.0),
     };
 
-    let t1_score = t1_opt.map_or(0, |id| state.players[id as usize].score);
-    let t2_score = t2_opt.map_or(0, |id| state.players[id as usize].score);
+    let t1_score = t1_opt.map_or(0, |id| lablife_rules::engine::effective_team_score(state, id));
+    let t2_score = t2_opt.map_or(0, |id| lablife_rules::engine::effective_team_score(state, id));
+    let my_eff_score = lablife_rules::engine::effective_team_score(state, actor_id);
 
     f[idx] = my_occ;
     f[idx + 1] = my_nmatch;
@@ -496,7 +494,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         (Some(a), Some(b)) => 1.0 / (1.0 + hex_distance(a, b) as f32),
         _ => 0.0,
     };
-    f[idx + 5] = ((t1_score - me.score) as f32 / target).clamp(-1.5, 1.5);
+    f[idx + 5] = ((t1_score - my_eff_score) as f32 / target).clamp(-1.5, 1.5);
     idx += 6;
 
     f[idx] = t1_occ;
@@ -561,7 +559,11 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     f[idx] = (state.telemetry.reshuffles as f32 / 5.0).clamp(0.0, 1.0);
     f[idx + 1] = (state.telemetry.dead_ends as f32 / 30.0).clamp(0.0, 1.0);
     f[idx + 2] = (state.telemetry.voids as f32 / 15.0).clamp(0.0, 1.0);
-    let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
+    let opp_cnt = if state.is_twin_explorers {
+        2.0f32
+    } else {
+        (n.saturating_sub(1)).max(1) as f32
+    };
     f[idx + 3] = ((opp_score_sum / opp_cnt) / target).clamp(-0.5, 1.5);
     f[idx + 4] = if max_opp_outlook.is_finite() {
         (max_opp_outlook / 5.0).clamp(-1.5, 2.0)

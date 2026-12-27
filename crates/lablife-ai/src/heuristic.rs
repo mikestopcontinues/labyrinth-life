@@ -881,24 +881,36 @@ pub fn evaluate_state_for_player(
 ) -> f32 {
     if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
         if winner_ids.contains(&player_id) {
-            return if winner_ids.len() == 1 { 10_000.0 } else { 2_000.0 };
+            let clean_win = winner_ids
+                .iter()
+                .all(|&w| lablife_rules::engine::is_teammate(state, w, player_id));
+            return if clean_win { 10_000.0 } else { 2_000.0 };
         }
         return if winner_ids.is_empty() { -500.0 } else { -10_000.0 };
     }
 
     let me = &state.players[player_id as usize];
+    let my_eff = lablife_rules::engine::effective_team_score(state, player_id);
+    let eff_target = state.effective_target_points();
     let mut best_opp = i16::MIN;
     for p in &state.players {
-        if p.id != player_id && p.score > best_opp {
-            best_opp = p.score;
+        if lablife_rules::engine::is_teammate(state, p.id, player_id) {
+            continue;
         }
+        let opp_eff = lablife_rules::engine::effective_team_score(state, p.id);
+        if opp_eff > best_opp {
+            best_opp = opp_eff;
+        }
+    }
+    if best_opp == i16::MIN {
+        best_opp = 0;
     }
 
     let is_hard = difficulty == AiDifficulty::Hard;
     let is_med = difficulty == AiDifficulty::Medium;
 
-    let mut value = (me.score as f32) * 14.0 - (best_opp as f32) * 10.5;
-    if me.score >= state.target_points - 2 {
+    let mut value = (my_eff as f32) * 14.0 - (best_opp as f32) * 10.5;
+    if my_eff >= eff_target - 2 {
         value += 8.0;
     }
 
@@ -934,11 +946,11 @@ pub fn evaluate_state_for_player(
     let mut weighted_threat = 0.0f32;
     let mut total_weight = 0.0f32;
     for p in &state.players {
-        if p.id == player_id {
+        if lablife_rules::engine::is_teammate(state, p.id, player_id) {
             continue;
         }
         let Some(ex) = p.explorer else { continue };
-        let w = opponent_threat_weight(state, p, me.score);
+        let w = opponent_threat_weight(state, p, my_eff);
         let opp_outlook = evaluate_move_outlook(
             state,
             p.id,
@@ -950,9 +962,17 @@ pub fn evaluate_state_for_player(
         weighted_threat += opp_outlook * w;
         total_weight += w;
 
-        if (is_hard || is_med)
-            && (p.score as f32) + opp_outlook >= (state.target_points as f32) - 0.5
+        let opp_eff = lablife_rules::engine::effective_team_score(state, p.id);
+        let opp_imminent = if state.is_twin_explorers
+            && state.ruleset.two_player_mode == lablife_rules::types::TwoPlayerMode::TwinExplorersMin
         {
+            let partner_done = lablife_rules::engine::partner_seat(state, p.id)
+                .is_some_and(|pid| state.players[pid as usize].score >= eff_target);
+            partner_done && (p.score as f32) + opp_outlook >= (eff_target as f32) - 0.5
+        } else {
+            (opp_eff as f32) + opp_outlook >= (eff_target as f32) - 0.5
+        };
+        if (is_hard || is_med) && opp_imminent {
             value -= if is_hard { 68.0 } else { 34.0 };
         }
     }
@@ -1006,7 +1026,7 @@ pub fn prune_candidate_indices(
     let mut leader_coord: Option<HexCoord> = None;
     let mut best_opp = i16::MIN;
     for p in &state.players {
-        if p.id == actor_id {
+        if lablife_rules::engine::is_teammate(state, p.id, actor_id) {
             continue;
         }
         if let Some(ex) = p.explorer

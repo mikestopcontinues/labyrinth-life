@@ -1068,6 +1068,9 @@ pub(super) fn get_legal_power_actions(
             let can_play = !active.hand.is_empty()
                 || !state.draw_pile.is_empty()
                 || (!state.sudden_death
+                    && state.ruleset.market_mode != crate::types::MarketMode::BlindDeck
+                    && !state.market_cards.is_empty())
+                || (!state.sudden_death
                     && matches!(
                         state.ruleset.deck_exhaustion_mode,
                         DeckExhaustionMode::ReshuffleDiscard

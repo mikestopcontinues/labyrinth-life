@@ -309,6 +309,67 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
     assert_eq!(af[7][28], 1.0, "Active Sanctuary power must set shield flag a[28]=1.0");
     assert_eq!(af[7][29], 0.0, "Active Sanctuary power must NOT set sabotage flag a[29]");
     assert_eq!(af[7][96 + Power::KnowHow.index()], 1.0, "a[96..112] must set power identity one-hot");
+
+    // 3. C2 regression: PowerCreativityMarket must produce distinct 128-float action vectors
+    //    for different outgoing hand cards swapped with the same market card!
+    let mut rs_mkt = RulesetConfig::canonical();
+    rs_mkt.market_mode = lablife_rules::types::MarketMode::Open3;
+    rs_mkt.creativity_mode = lablife_rules::types::CreativityMode::BoardOrMarket;
+    let mut ms = create_game("v12-creativity-mkt", 3, 18, rs_mkt, None).expect("create");
+    let mut mrng = hash_seed("v12-creativity-mkt");
+    while ms.turn == 0 && !matches!(ms.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&ms, AiDifficulty::Medium, &mut mrng);
+        apply_action_mut(&mut ms, act).expect("step");
+    }
+    let aid = ms.active_player_index as usize;
+    if ms.players[aid].hand.len() >= 2 && !ms.market_cards.is_empty() {
+        let h0 = ms.players[aid].hand[0];
+        let h1 = ms.players[aid].hand[1];
+        let m0 = ms.market_cards[0];
+        ms.phase = GamePhase::ResolvePower {
+            pending: lablife_rules::types::PendingPowerContext {
+                power: Power::Creativity,
+                source_key: lablife_rules::types::PowerSourceKey::Played(1),
+                chain_sources: vec![lablife_rules::types::PowerSourceKey::Played(1)],
+                chain_powers_mask: Power::Creativity.bit(),
+                greed_depth: 0,
+            },
+            is_greed_bonus: false,
+        };
+        let cm_acts = vec![
+            GameAction::PowerCreativityMarket {
+                hand_card_id: h0,
+                market_card_id: m0,
+            },
+            GameAction::PowerCreativityMarket {
+                hand_card_id: h1,
+                market_card_id: m0,
+            },
+        ];
+        let cm_feats = encode_actions(&ms, &cm_acts);
+        assert_ne!(
+            cm_feats[0], cm_feats[1],
+            "PowerCreativityMarket must distinguish outgoing hand cards {h0} vs {h1}"
+        );
+    }
+
+    // 4. C1 + H4 regression: Twin Explorers Heuristic(Hard) treats partner as ally & runs cleanly!
+    let mut rs_twin = RulesetConfig::canonical();
+    rs_twin.two_player_mode = lablife_rules::types::TwoPlayerMode::TwinExplorersMin;
+    let sim = lablife_ai::simulate::run_heuristic_simulation(
+        "twin-regression",
+        "twin-reg",
+        2,
+        &[AiDifficulty::Hard, AiDifficulty::Medium],
+        10,
+        &rs_twin,
+        None,
+        2000,
+        true,
+    )
+    .expect("twin simulation must not panic");
+    assert_eq!(sim.invariant_violation_count, 0);
+    assert_eq!(sim.win_rate_by_seat.len(), 2);
 }
 
 #[test]

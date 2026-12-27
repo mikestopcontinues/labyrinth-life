@@ -342,6 +342,11 @@ export const RULESET_VARIATION_CATALOG = {
         description: 'Draw 3 cards, then discard down to a 3-card hand.',
       },
       {
+        value: 'sanctuary',
+        label: 'Sanctuary shield',
+        description: 'Repurposes Luck as the Sanctuary defensive shield power.',
+      },
+      {
         value: 'draw2-keep3',
         label: 'Draw 2, keep 3',
         description: 'Draw 2 cards, then discard down to a 3-card hand.',

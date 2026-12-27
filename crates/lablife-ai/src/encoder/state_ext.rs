@@ -90,7 +90,8 @@ pub(super) fn fill_v12_state_block(
     } else {
         0.0
     };
-    f[286] = (f32::from(state.market_blind_streak) / 3.0).clamp(0.0, 1.0);
+    let flush_thresh = (state.players.len() as f32).clamp(2.0, 3.0);
+    f[286] = (f32::from(state.market_blind_streak) / flush_thresh).clamp(0.0, 1.0);
     if let Some(partner_id) = partner_seat(state, actor_id) {
         f[287] = ((state.players[partner_id as usize].score as f32) / target).clamp(-0.5, 1.5);
     }

@@ -159,7 +159,10 @@ where
             } else {
                 let share = 1.0 / (winner_ids.len() as f64);
                 for &wid in winner_ids {
-                    seat_wins[wid as usize] += share;
+                    let slot = lablife_rules::engine::team_id(&final_state, wid) as usize;
+                    if slot < seat_wins.len() {
+                        seat_wins[slot] += share;
+                    }
                 }
             }
         }
@@ -237,6 +240,9 @@ pub fn run_heuristic_simulation(
         prebuilt_decks,
         max_steps_per_game,
         check_invariants,
-        |state, actor, rng| choose_ai_action(state, difficulties[actor], rng),
+        |state, actor, rng| {
+            let slot = lablife_rules::engine::team_id(state, actor as u8) as usize;
+            choose_ai_action(state, difficulties[slot % difficulties.len()], rng)
+        },
     )
 }

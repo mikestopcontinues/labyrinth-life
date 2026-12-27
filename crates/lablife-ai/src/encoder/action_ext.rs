@@ -79,9 +79,12 @@ pub(super) fn has_imminent_turn_end_hook(state: &GameState) -> bool {
             eff_target
         };
         let (thresholds, n_thresh) = rs.chapters_mode.thresholds(ctarget);
-        let me = &state.players[state.active_player_index as usize];
+        let aid = state.active_player_index;
+        let me = &state.players[aid as usize];
+        let team_score = lablife_rules::engine::effective_team_score(state, aid);
         if n_thresh > 0
-            && me.score < ctarget
+            && team_score < eff_target
+            && me.score < eff_target
             && me.chapters_completed < n_thresh
             && me.score >= thresholds[me.chapters_completed as usize]
         {
@@ -151,20 +154,39 @@ pub(super) fn preview_playcard_powers(
                 }
                 Power::Deviance => board_len_after > state.players.len() + 1,
                 Power::Greed => {
-                    !state.draw_pile.is_empty()
-                        || (!state.sudden_death && !state.discard_pile.is_empty())
-                        || (rs.market_mode != MarketMode::BlindDeck && !state.market_cards.is_empty())
+                    let allows_reshuffle = matches!(
+                        rs.deck_exhaustion_mode,
+                        lablife_rules::types::DeckExhaustionMode::ReshuffleDiscard
+                            | lablife_rules::types::DeckExhaustionMode::ReshuffleThenSuddenDeath
+                    );
+                    hand_len_after > 0
+                        || !state.draw_pile.is_empty()
+                        || (!state.sudden_death && allows_reshuffle && !state.discard_pile.is_empty())
+                        || (!state.sudden_death
+                            && rs.market_mode != MarketMode::BlindDeck
+                            && !state.market_cards.is_empty())
+                        || (rs.deck_exhaustion_mode
+                            == lablife_rules::types::DeckExhaustionMode::SuddenDeathOrArmageddon
+                            && !state.sudden_death)
                 }
                 Power::Luck => match rs.luck_mode {
                     LuckMode::Sanctuary => true,
                     LuckMode::DiscardAndDraw => {
                         hand_len_after > 0
                             || !state.draw_pile.is_empty()
-                            || (!state.sudden_death && !state.discard_pile.is_empty())
+                            || !state.discard_pile.is_empty()
+                            || !state.sudden_death
                     }
                     LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::TopDeckPower => {
+                        let allows_reshuffle = matches!(
+                            rs.deck_exhaustion_mode,
+                            lablife_rules::types::DeckExhaustionMode::ReshuffleDiscard
+                                | lablife_rules::types::DeckExhaustionMode::ReshuffleThenSuddenDeath
+                        );
                         !state.draw_pile.is_empty()
-                            || (!state.sudden_death && !state.discard_pile.is_empty())
+                            || (!state.sudden_death
+                                && allows_reshuffle
+                                && !state.discard_pile.is_empty())
                     }
                 },
             }
@@ -206,6 +228,7 @@ fn market_card_signals(
     actor_id: PlayerId,
     ctx: &EncodedContext,
     cid: CardId,
+    exclude_hand_card: Option<CardId>,
 ) -> (f32, f32, f32, f32) {
     let me = &state.players[actor_id as usize];
     let card = state.card(cid);
@@ -226,7 +249,12 @@ fn market_card_signals(
     }
     let hate_val = (hate_w * ctx.inv_opp_w).clamp(0.0, 1.0);
     let mut hand_pmask = 0u16;
+    let mut skipped = false;
     for &hc in &me.hand {
+        if !skipped && exclude_hand_card == Some(hc) {
+            skipped = true;
+            continue;
+        }
         hand_pmask |= state.card(hc).power_mask();
     }
     let new_powers = (cmask & !hand_pmask).count_ones() as f32;
@@ -287,7 +315,7 @@ pub(super) fn fill_extended_action_features(
     if let GameAction::DraftMarketCard { card_id } = action {
         if let Some(cid) = card_id {
             a[112] = 1.0;
-            let (sm, hv, div, ex) = market_card_signals(state, actor_id, ctx, cid);
+            let (sm, hv, div, ex) = market_card_signals(state, actor_id, ctx, cid, None);
             a[113] = sm;
             a[114] = hv;
             a[115] = div;
@@ -296,10 +324,16 @@ pub(super) fn fill_extended_action_features(
             a[112] = -1.0;
         }
     } else if let GameAction::PowerCreativityMarket {
-        market_card_id, ..
+        hand_card_id,
+        market_card_id,
     } = action
     {
-        let (sm, hv, div, ex) = market_card_signals(state, actor_id, ctx, market_card_id);
+        let (out_sm, out_hv, _, _) =
+            market_card_signals(state, actor_id, ctx, hand_card_id, Some(hand_card_id));
+        let (sm, hv, div, ex) =
+            market_card_signals(state, actor_id, ctx, market_card_id, Some(hand_card_id));
+        // Negative when giving away own Goal match or feeding opponent's Goal to the Open Market!
+        a[112] = (-0.6 * out_sm - 0.4 * out_hv).clamp(-1.0, 1.0);
         a[113] = sm;
         a[114] = hv;
         a[115] = div;

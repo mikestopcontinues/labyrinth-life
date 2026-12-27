@@ -837,7 +837,9 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
         brier_cnt += 1;
     }
 
-    let mut sorted_final: Vec<i16> = state.players.iter().map(|p| p.score).collect();
+    let mut sorted_final: Vec<i16> = (0..n)
+        .map(|i| lablife_rules::engine::effective_team_score(&state, i as u8))
+        .collect();
     sorted_final.sort_by(|a, b| b.cmp(a));
     let max_s = sorted_final.first().copied().unwrap_or(0);
     let second_s = sorted_final.get(1).copied().unwrap_or(max_s);
@@ -846,9 +848,9 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
 
     let mut norm_scores = vec![0.0f32; n];
     let inv_target = 1.0 / (target_points.max(1) as f32);
-    for (seat, p) in state.players.iter().enumerate() {
+    for seat in 0..n {
         let orig = (seat + rot) % n;
-        norm_scores[orig] = (p.score as f32) * inv_target;
+        norm_scores[orig] = (lablife_rules::engine::effective_team_score(&state, seat as u8) as f32) * inv_target;
     }
 
     SingleGameStats {
@@ -937,7 +939,7 @@ pub fn run_arena_match(
         .expect("valid arena game config");
             let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
             let rot = g % n;
-            let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
+            let mut sessions: Vec<MctsSession> = (0..state.players.len()).map(|_| MctsSession::new()).collect();
 
             let mut steps = 0usize;
             let mut lead_changes = 0u32;
@@ -966,7 +968,8 @@ pub fn run_arena_match(
 
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
                 let actor = get_acting_player_index(&state).expect("acting player") as usize;
-                let orig_agent_idx = (actor + rot) % n;
+                let team = lablife_rules::engine::team_id(&state, actor as u8) as usize;
+                let orig_agent_idx = (team + rot) % n;
                 let action = match agents[orig_agent_idx] {
                     SeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
                     SeatAgent::AlphaZero { net, cfg } => {
@@ -1003,7 +1006,8 @@ pub fn run_arena_match(
                             && midgame_preds.len() < 12
                         {
                             last_brier_turn = state.turn;
-                            midgame_preds.push((actor, sr.root_value[0]));
+                            let pred = if state.is_twin_explorers { sr.root_value[0] + sr.root_value[2] } else { sr.root_value[0] };
+                            midgame_preds.push((team, pred));
                         }
                         sr.chosen_action
                     }
@@ -1091,7 +1095,7 @@ pub fn run_arena_match(
                     is_draw = false;
                     let share = 1.0 / (winner_ids.len() as f32);
                     for &wid in winner_ids {
-                        let seat = wid as usize;
+                        let seat = lablife_rules::engine::team_id(&state, wid) as usize;
                         phys_wins[seat] += share;
                         let orig = (seat + rot) % n;
                         wins[orig] += share;
@@ -1628,7 +1632,7 @@ async fn play_eval_suite_game_gpu(
         .expect("valid arena eval game config");
     let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
     let rot = g % n;
-    let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
+    let mut sessions: Vec<MctsSession> = (0..state.players.len()).map(|_| MctsSession::new()).collect();
     let mut steps = 0usize;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
@@ -1690,7 +1694,7 @@ async fn play_eval_suite_game_gpu(
     });
     // Seat for original agent 0 under `orig_agent_idx = (seat + rot) % n` is `(n - rot) % n`
     let seat0 = (n - rot) % n;
-    outcome[seat0]
+    if state.is_twin_explorers { outcome[seat0] + outcome[seat0 ^ 2] } else { outcome[seat0] }
 }
 
 pub fn run_tier_calibration(net: &FastNet, games: usize) {

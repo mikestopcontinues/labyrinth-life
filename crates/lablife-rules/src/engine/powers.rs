@@ -725,6 +725,9 @@ fn apply_power_action_inner(
             let can_play = !state.players[a_idx].hand.is_empty()
                 || !state.draw_pile.is_empty()
                 || (!state.sudden_death
+                    && state.ruleset.market_mode != crate::types::MarketMode::BlindDeck
+                    && !state.market_cards.is_empty())
+                || (!state.sudden_death
                     && matches!(
                         state.ruleset.deck_exhaustion_mode,
                         crate::types::DeckExhaustionMode::ReshuffleDiscard

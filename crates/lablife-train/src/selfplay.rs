@@ -177,23 +177,29 @@ pub struct SelfPlayStats {
 }
 
 fn compute_margin_targets(state: &GameState) -> [f32; MAX_PLAYERS] {
-    let target = (state.target_points.max(1)) as f32;
-    let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+    let target = (state.effective_target_points().max(1)) as f32;
+    let eff: Vec<i16> = (0..state.players.len())
+        .map(|i| lablife_rules::engine::effective_team_score(state, i as u8))
+        .collect();
+    let best = eff.iter().copied().max().unwrap_or(0);
     let mut margins = [0.0f32; MAX_PLAYERS];
-    for (i, p) in state.players.iter().enumerate() {
-        margins[i] = ((p.score - best) as f32 / target).clamp(-1.5, 0.5);
+    for (i, &sc) in eff.iter().enumerate() {
+        margins[i] = ((sc - best) as f32 / target).clamp(-1.5, 0.5);
     }
     margins
 }
 
 /// Computes normalized finishing rank in `[0.0, 1.0]` (`1.0` = 1st, `0.0` = last, ties averaged).
-/// Gives dense multiplayer gradient signal in 3P..6P games!
+/// Gives dense multiplayer gradient signal in 3P..6P games (and team-aligned ranks in Twin Explorers)!
 fn compute_rank_targets(state: &GameState, abs_outcome: &[f32; MAX_PLAYERS]) -> [f32; MAX_PLAYERS] {
     let n = state.players.len();
     let mut ranks = [0.0f32; MAX_PLAYERS];
     if n <= 1 {
         return ranks;
     }
+    let eff: Vec<i16> = (0..n)
+        .map(|i| lablife_rules::engine::effective_team_score(state, i as u8))
+        .collect();
     let denom = (n - 1) as f32;
     for i in 0..n {
         let mut better = 0.0f32;
@@ -208,9 +214,9 @@ fn compute_rank_targets(state: &GameState, abs_outcome: &[f32; MAX_PLAYERS]) -> 
                 if wi > wj {
                     better += 1.0;
                 }
-            } else if state.players[i].score > state.players[j].score {
+            } else if eff[i] > eff[j] {
                 better += 1.0;
-            } else if state.players[i].score == state.players[j].score {
+            } else if eff[i] == eff[j] {
                 tied += 1.0;
             }
         }
