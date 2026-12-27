@@ -1,6 +1,7 @@
 import { query } from '@solidjs/router';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
+  fetchAblationsData,
   fetchDynamicPage,
   fetchHumanRoleRaterData,
   fetchIconStudioData,
@@ -34,6 +35,7 @@ export const getIconStudioQuery = query(
   'lllab:icons',
 );
 export const getSweepQuery = query(() => fetchSweepData(), 'lllab:sweep');
+export const getAblationsQuery = query(() => fetchAblationsData(), 'lllab:ablations');
 export const getSoloQuery = query(
   (dataset: SoloDatasetKey | null = null) => fetchSoloData(dataset),
   'lllab:solo',

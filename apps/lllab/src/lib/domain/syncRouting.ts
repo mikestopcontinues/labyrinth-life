@@ -4,6 +4,7 @@ export const SCREEN_KEYS = [
   'overview',
   'rules',
   'progress',
+  'ablations',
   'solo',
   'roles',
   'roleRate',
@@ -17,6 +18,7 @@ export const ScreenFingerprintsSchema = v.object({
   overview: v.string(),
   rules: v.string(),
   progress: v.string(),
+  ablations: v.string(),
   solo: v.string(),
   roles: v.string(),
   roleRate: v.string(),
@@ -29,6 +31,7 @@ export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>
   overview: ['lllab:overview'],
   rules: ['lllab:rules'],
   progress: ['lllab:loops', 'lllab:sweep'],
+  ablations: ['lllab:ablations'],
   solo: ['lllab:solo'],
   roles: ['lllab:roles'],
   roleRate: ['lllab:role-rate'],
@@ -47,6 +50,9 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/rules') return { screen: 'rules', queryKeys: ['lllab:rules'] };
   if (clean === '/rules/progress') {
     return { screen: 'progress', queryKeys: ['lllab:loops', 'lllab:sweep'] };
+  }
+  if (clean === '/rules/ablations') {
+    return { screen: 'ablations', queryKeys: ['lllab:ablations'] };
   }
   if (clean === '/rules/solo') {
     return { screen: 'solo', queryKeys: ['lllab:solo'] };

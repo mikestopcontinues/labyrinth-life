@@ -296,6 +296,7 @@ export const ConvergencePointSchema = v.object({
   topJoint5Ci90: IntervalTupleSchema,
   frontierWidthMean: v.number(),
   timestamp: v.string(),
+  eventNote: v.optional(v.string()),
 });
 
 export type ConvergencePoint = v.InferOutput<typeof ConvergencePointSchema>;

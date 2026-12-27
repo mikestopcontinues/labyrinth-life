@@ -5,6 +5,7 @@ const BASE_FPS: ScreenFingerprints = {
   overview: 'o1',
   rules: 'ru1',
   progress: 'p1',
+  ablations: 'ab1',
   solo: 's1',
   roles: 'r1',
   roleRate: 'rr1',
@@ -22,6 +23,10 @@ describe('syncRouting', () => {
     expect(getRouteSyncTarget('/rules/progress')).toEqual({
       screen: 'progress',
       queryKeys: ['lllab:loops', 'lllab:sweep'],
+    });
+    expect(getRouteSyncTarget('/rules/ablations')).toEqual({
+      screen: 'ablations',
+      queryKeys: ['lllab:ablations'],
     });
     expect(getRouteSyncTarget('/rules/solo')).toEqual({
       screen: 'solo',

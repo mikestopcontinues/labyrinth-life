@@ -93,6 +93,7 @@ function AppShell(props: { children?: JSX.Element }) {
       (saved === '/rules' ||
         saved.startsWith('/rules?') ||
         saved.startsWith('/rules/progress') ||
+        saved.startsWith('/rules/ablations') ||
         saved.startsWith('/rules/solo') ||
         saved.startsWith('/roles/') ||
         saved.startsWith('/style/') ||

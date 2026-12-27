@@ -1,5 +1,10 @@
 import { BarChart, LineChart, ScatterChart } from 'echarts/charts';
-import { GridComponent, MarkPointComponent, TooltipComponent } from 'echarts/components';
+import {
+  GridComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  TooltipComponent,
+} from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 
@@ -9,6 +14,7 @@ echarts.use([
   LineChart,
   GridComponent,
   TooltipComponent,
+  MarkLineComponent,
   MarkPointComponent,
   CanvasRenderer,
 ]);

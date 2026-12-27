@@ -4,6 +4,7 @@ import { lazy } from 'solid-js';
 import * as v from 'valibot';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
+  getAblationsQuery,
   getDynamicPageQuery,
   getHumanRoleRaterQuery,
   getIconStudioQuery,
@@ -17,6 +18,7 @@ import {
   getSoloRulesReportQuery,
   getSweepQuery,
 } from '~/lib/client/queries';
+import { AblationSortKeySchema } from '~/lib/domain/ablations';
 import { SoloDatasetKeySchema, type SoloDatasetKey } from '~/lib/domain/solo';
 
 const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'] as const;
@@ -62,6 +64,13 @@ const SoloSearchSchema = v.object({
   db: v.optional(SoloDatasetKeySchema),
   archetype: v.optional(v.string()),
   config: v.optional(v.string()),
+});
+
+const AblationsSearchSchema = v.object({
+  exp: v.optional(v.string()),
+  variant: v.optional(v.string()),
+  board: v.optional(v.string()),
+  sort: v.optional(AblationSortKeySchema),
 });
 
 function parseSoloDbSearch(search: string): SoloDatasetKey | null {
@@ -110,6 +119,14 @@ export const Router = createRouter({
         void getSweepQuery();
       },
       component: lazy(() => import('./pages/ProgressPage')),
+    },
+    {
+      path: '/rules/ablations',
+      search: AblationsSearchSchema,
+      preload: () => {
+        void getAblationsQuery();
+      },
+      component: lazy(() => import('./pages/AblationsPage')),
     },
     {
       path: '/rules/solo',

@@ -1,0 +1,262 @@
+.headerBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.baselineStrip {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 8px var(--plate-px);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--accent-baseline-soft);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.baselineTag {
+  font-weight: 600;
+  color: var(--accent-baseline);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: var(--text-2xs);
+}
+
+.sortBtn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.sortBtn:hover {
+  color: var(--ink-primary);
+}
+
+.isSortActive {
+  color: var(--accent-select);
+  font-weight: 600;
+}
+
+.sortArrow {
+  font-size: var(--text-2xs);
+}
+
+.clickableRow {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.clickableRow:hover td {
+  background: var(--surface-soft);
+}
+
+.isBaselineRow td {
+  background: var(--accent-baseline-soft);
+}
+
+.isSelectedRow td {
+  background: var(--accent-select-soft);
+}
+
+.variantCell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.deltaPos {
+  color: var(--delta-pos);
+  font-weight: 600;
+}
+
+.deltaNeg {
+  color: var(--delta-neg);
+  font-weight: 600;
+}
+
+.deltaFlat {
+  color: var(--delta-neutral);
+}
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.detailCol {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.variantSummary {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.subSection {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.pillarList {
+  display: grid;
+  gap: 8px;
+}
+
+.pillarRow {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 92px;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-xs);
+}
+
+.pillarLabel {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.pillarTrack {
+  position: relative;
+  height: 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.pillarFill {
+  height: 100%;
+  background: var(--accent-select);
+  border-radius: var(--radius-xs);
+}
+
+.pillarBaseTick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--accent-baseline);
+  transform: translateX(-1px);
+}
+
+.pillarNums {
+  display: inline-flex;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: var(--text-xs);
+}
+
+.seatStrip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.seatChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  font-size: var(--text-2xs);
+}
+
+.isSeatSkewed {
+  border-color: var(--delta-neg);
+  background: var(--delta-neg-soft);
+  color: var(--delta-neg);
+  font-weight: 600;
+}
+
+.seatLabel {
+  color: var(--ink-muted);
+}
+
+.isSeatSkewed .seatLabel {
+  color: var(--delta-neg);
+}
+
+.seatTrack {
+  width: 24px;
+  height: 5px;
+  border-radius: var(--radius-xs);
+  background: var(--border-subtle);
+  overflow: hidden;
+  display: inline-flex;
+}
+
+.seatFill {
+  height: 100%;
+  background: var(--accent-select);
+}
+
+.isSeatSkewed .seatFill {
+  background: var(--delta-neg);
+}
+
+.seatVal {
+  min-width: 24px;
+  text-align: right;
+}
+
+.takeawayList {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.cqrChartPad {
+  padding: 12px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.scenarioName {
+  white-space: nowrap;
+}
+
+.noteCell {
+  min-width: 240px;
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.caveatNote {
+  font-size: var(--text-xs);
+  color: var(--accent-caution);
+  background: var(--accent-caution-soft);
+  border-left: 2px solid var(--accent-caution);
+  padding: 8px 10px;
+  line-height: 1.45;
+  width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .detailGrid {
+    grid-template-columns: 1fr;
+  }
+}

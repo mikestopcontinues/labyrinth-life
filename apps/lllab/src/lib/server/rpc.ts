@@ -16,8 +16,10 @@ import {
   jointScoreValue,
 } from '~/lib/domain/landscape';
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
+import type { AblationsPayload } from '~/lib/domain/ablations';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import type { SoloDatasetKey, SoloDatasetPayload, SoloRulesReport } from '~/lib/domain/solo';
+import { loadAblationsData } from '~/lib/server/ablationsLoader';
 import { loadSoloDataset, loadSoloRulesReport } from '~/lib/server/soloSqliteLoader';
 import {
   loadIconCandidatesForPower,
@@ -562,4 +564,8 @@ export async function fetchSoloData(
 
 export async function fetchSoloRulesReport(): Promise<SoloRulesReport | null> {
   return loadSoloRulesReport();
+}
+
+export async function fetchAblationsData(): Promise<AblationsPayload> {
+  return loadAblationsData();
 }

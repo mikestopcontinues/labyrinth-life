@@ -6,6 +6,7 @@ import {
   Compass,
   Eye,
   FileText,
+  FlaskConical,
   FolderOpen,
   GitBranch,
   LayoutDashboard,
@@ -152,6 +153,22 @@ export function Sidebar(props: SidebarProps) {
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Progress</span>
+              </Show>
+            </a>
+            <a
+              href={paths.rules.ablations()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/rules/ablations') && styles.isActive,
+              )}
+              aria-current={isActive('/rules/ablations') ? 'page' : undefined}
+              title="Mechanic Ablations & Counterfactuals"
+              onClick={handleNavClick}
+            >
+              <FlaskConical size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Ablations</span>
               </Show>
             </a>
             <a

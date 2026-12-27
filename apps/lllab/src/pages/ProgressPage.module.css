@@ -2,6 +2,68 @@
   padding: 12px 14px 10px;
 }
 
+.convLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legendLine {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid currentColor;
+}
+
+.legendLine.isCov {
+  border-top-color: var(--accent-select);
+}
+
+.legendLine.isComb {
+  border-top-color: var(--accent-baseline);
+}
+
+.legendLine.isShift {
+  border-top: 1.5px dashed var(--accent-baseline);
+}
+
+.regimeList {
+  list-style: none;
+  margin: 0;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  display: grid;
+  gap: 6px;
+}
+
+.regimeItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.regimeRound {
+  color: var(--ink-primary);
+  font-weight: 600;
+  min-width: 44px;
+}
+
+.regimeNote {
+  color: var(--ink-secondary);
+}
+
 .impactBar {
   position: sticky;
   top: 0;

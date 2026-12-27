@@ -92,6 +92,9 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const pageFiles = (await listJsonFiles(path.join(dir, 'pages'))).filter(
     (f) => !f.name.endsWith('.metadata.json'),
   );
+  const ablationFiles = (await listJsonFiles(path.join(dir, 'ablations'))).filter(
+    (f) => !f.name.endsWith('.metadata.json'),
+  );
 
   let sqliteFileStat: { size: number; mtimeMs: number; mtimeIso: string } | null = null;
   const sqlitePath = safeResolve(dir, V9_SQLITE_FILENAME);
@@ -262,6 +265,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     ...(sqlitePart ? [sqlitePart] : []),
     ...pickRoot(new Set(['loops.json', 'sweep-status.json', 'sweep-config.json'])),
   ];
+  const ablationsParts = ablationFiles.map((f) => statPart('ab/', f));
   const rolesParts = pickAudience(ROLE_STUDIO_FILES);
   const roleRateParts = pickAudience(ROLE_RATE_FILES);
   const iconsParts = pickAudience(ICON_STUDIO_FILES);
@@ -274,6 +278,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     overview: overviewParts.join('|') || 'empty',
     rules: rulesParts.join('|') || 'empty',
     progress: progressParts.join('|') || 'empty',
+    ablations: ablationsParts.join('|') || 'empty',
     solo: getSoloFingerprint(),
     roles: rolesParts.join('|') || 'empty',
     roleRate: roleRateParts.join('|') || 'empty',
@@ -286,6 +291,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
       ...rootFiles.map((f) => statPart('', f)),
       ...(sqlitePart ? [sqlitePart] : []),
       ...audienceFiles.map((f) => statPart('a/', f)),
+      ...ablationFiles.map((f) => statPart('ab/', f)),
       ...pageFiles.map((f) => statPart('p/', f)),
     ].join('|') || 'empty';
 
@@ -294,6 +300,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
       ...rootFiles.map((f) => f.mtimeIso),
       ...(sqliteFileStat ? [sqliteFileStat.mtimeIso] : []),
       ...audienceFiles.map((f) => f.mtimeIso),
+      ...ablationFiles.map((f) => f.mtimeIso),
       ...pageFiles.map((f) => f.mtimeIso),
     ]
       .toSorted()

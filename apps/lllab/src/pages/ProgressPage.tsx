@@ -5,6 +5,7 @@ import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'so
 import { cx } from '~/lib/client/cx';
 import { getLoopsQuery, getSweepQuery } from '~/lib/client/queries';
 import { EChart } from '~/lib/components/EChart';
+import { detectConvergenceRegimeShifts, formatCompactConfigCount } from '~/lib/domain/convergence';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
@@ -73,20 +74,86 @@ export default function ProgressPage() {
     return sorted.find((l) => l.convergenceHistory && l.convergenceHistory.length >= 2) ?? null;
   });
 
+  const convergenceShifts = createMemo(() => {
+    const history = activeConvergenceLoop()?.convergenceHistory;
+    if (!history || history.length < 2) return [];
+    return detectConvergenceRegimeShifts(history);
+  });
+
+  const notedConvergenceShifts = createMemo(() =>
+    convergenceShifts().filter((s) => s.eventNote !== null),
+  );
+
   const convergenceOption = createMemo<EChartsCoreOption | null>(() => {
     const loop = activeConvergenceLoop();
     const history = loop?.convergenceHistory;
     if (!history || history.length < 2) return null;
+    const shifts = convergenceShifts();
+    const shiftByIndex = new Map(shifts.map((s) => [s.index, s]));
     const xLabels = history.map((pt) => `#${pt.iteration}`);
+    const markLineData = shifts.map((s) => {
+      const isRightEdge = s.index >= history.length - 12;
+      const isNoted = s.eventNote !== null;
+      return {
+        xAxis: s.index,
+        lineStyle: {
+          color: isNoted ? '#8a4f1f' : '#98a2a8',
+          type: 'dashed' as const,
+          width: isNoted ? 1.3 : 1,
+          opacity: isNoted ? 0.85 : 0.55,
+        },
+        label: {
+          show: isNoted,
+          formatter: s.shortLabel,
+          position: 'insideEndTop' as const,
+          align: isRightEdge ? ('right' as const) : ('left' as const),
+          distance: 4,
+          color: '#7a4c00',
+          backgroundColor: '#f6efe2',
+          borderColor: '#d9c5a3',
+          borderWidth: 1,
+          borderRadius: 2,
+          padding: [2, 5],
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: 10,
+        },
+      };
+    });
+
     return {
       animation: false,
-      grid: { left: 54, right: 54, top: 20, bottom: 38 },
+      grid: { left: 54, right: 54, top: 30, bottom: 38 },
       tooltip: {
         trigger: 'axis',
         backgroundColor: '#ffffff',
         borderColor: '#1a1e1d',
         borderWidth: 1,
+        confine: true,
         textStyle: { color: '#1a1e1d', fontFamily: 'ui-monospace, monospace', fontSize: 11 },
+        formatter: (raw: unknown) => {
+          const arr = Array.isArray(raw) ? raw : [];
+          const first = arr[0];
+          const idx =
+            typeof first === 'object' &&
+            first !== null &&
+            'dataIndex' in first &&
+            typeof first.dataIndex === 'number'
+              ? first.dataIndex
+              : -1;
+          const pt = idx >= 0 ? history[idx] : null;
+          if (!pt) return '';
+          const shift = shiftByIndex.get(idx);
+          const gridLine =
+            shift &&
+            shift.prevMeasuredConfigs !== null &&
+            shift.prevMeasuredConfigs !== pt.measuredConfigs
+              ? `<br/>Active Grid: <strong>${formatCompactConfigCount(shift.prevMeasuredConfigs)} → ${formatCompactConfigCount(pt.measuredConfigs)}</strong> configs`
+              : `<br/>Active Grid: ${pt.measuredConfigs.toLocaleString('en-US')} configs`;
+          const noteLine = shift?.eventNote
+            ? `<div style="margin-top:6px;padding:4px 6px;background:#f6efe2;border-left:2px solid #8a4f1f;color:#1a1e1d;font-family:system-ui,sans-serif;font-size:11px;max-width:300px;white-space:normal;line-height:1.35;">${shift.eventNote}</div>`
+            : '';
+          return `<strong>Round #${pt.iteration}</strong><br/>Coverage: <strong>${pt.paretoHypervolume.toFixed(2)}</strong><br/>Combined: <strong>${pt.topJoint5.toFixed(2)}</strong> [${pt.topJoint5Ci90[0].toFixed(2)}, ${pt.topJoint5Ci90[1].toFixed(2)}]<br/>Top AI: ${pt.topEb5.toFixed(2)}${gridLine}${noteLine}`;
+        },
       },
       xAxis: {
         type: 'category',
@@ -118,16 +185,27 @@ export default function ProgressPage() {
           type: 'line',
           yAxisIndex: 0,
           data: history.map((pt) => Number(pt.paretoHypervolume.toFixed(2))),
-          symbolSize: 5,
+          symbolSize: 4,
+          showSymbol: false,
           lineStyle: { color: '#1b5e7a', width: 2 },
           itemStyle: { color: '#1b5e7a' },
+          markLine:
+            markLineData.length > 0
+              ? {
+                  silent: true,
+                  animation: false,
+                  symbol: ['none', 'none'],
+                  data: markLineData,
+                }
+              : undefined,
         },
         {
           name: 'Combined',
           type: 'line',
           yAxisIndex: 1,
           data: history.map((pt) => Number(pt.topJoint5.toFixed(2))),
-          symbolSize: 5,
+          symbolSize: 4,
+          showSymbol: false,
           lineStyle: { color: '#8a4f1f', width: 2 },
           itemStyle: { color: '#8a4f1f' },
         },
@@ -449,14 +527,50 @@ export default function ProgressPage() {
 
       <Show when={activeConvergenceLoop() && convergenceOption()}>
         <Plate>
-          <PlateHeader number="#01" title="Search Convergence" />
+          <PlateHeader
+            number="#01"
+            title="Search Convergence"
+            controls={
+              <div class={`${styles.convLegend} mono`}>
+                <span class={styles.legendItem}>
+                  <i class={`${styles.legendLine} ${styles.isCov}`} />
+                  Coverage
+                </span>
+                <span class={styles.legendItem}>
+                  <i class={`${styles.legendLine} ${styles.isComb}`} />
+                  Combined
+                </span>
+                <Show when={convergenceShifts().length > 0}>
+                  <span class={styles.legendItem}>
+                    <i class={`${styles.legendLine} ${styles.isShift}`} />
+                    Grid shift
+                  </span>
+                </Show>
+              </div>
+            }
+          />
           <div class={styles.chartPad}>
             <EChart
               option={convergenceOption()!}
-              height="260px"
-              ariaLabel="Search convergence chart showing frontier coverage and combined score over rounds"
+              height="270px"
+              ariaLabel="Search convergence chart showing frontier coverage, combined score, and active grid shifts over rounds"
             />
           </div>
+          <Show when={notedConvergenceShifts().length > 0}>
+            <ul class={styles.regimeList} aria-label="Active grid regime changes">
+              <For each={notedConvergenceShifts()} keyed={(s) => s.iteration}>
+                {(s) => (
+                  <li class={styles.regimeItem}>
+                    <span class={`${styles.regimeRound} mono`}>#{s().iteration}</span>
+                    <Badge tone={s().direction === 'narrowed' ? 'caution' : 'accent'}>
+                      {s().shortLabel}
+                    </Badge>
+                    <span class={styles.regimeNote}>{s().eventNote}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
         </Plate>
       </Show>
 
