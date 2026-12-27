@@ -15,6 +15,15 @@ path = "apps/playtest/public/models/alphazero-generalist-v11.laz"
 sha256 = "886962fc5fb6bea045d55399ed4d348aab7adba968d051648ab01f8eea0422be"
 notes = "Calibrated SWA FiLM 6x512 Gumbel-16 generalist shipped in Playtest."
 
+[models."mp.alphazero.v12"]
+pillar = "player"
+family = "mp-alphazero"
+format = "LLNN"
+status = "active"
+path = "checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn"
+sha256 = "c738935ec265155b99b1ef69c348777dbbe1dfef6bb9c08b9384c3751c8253e5"
+notes = "Calibrated 8-round SWA (R11-R18, 11,520 games) v12 FiLM 6x512 ACTION_DIM=128 generalist covering OpenMarket, Chapters, SideHustle, LastLap, MidStride, and TwinExplorers (local artifact, not tracked in Git)."
+
 [models."solo.alphazero.active"]
 pillar = "player"
 family = "solo-alphazero"
