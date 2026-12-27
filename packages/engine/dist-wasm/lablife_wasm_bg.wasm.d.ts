@@ -23,6 +23,7 @@ export const wasm_load_model_slot: (a: number, b: number, c: number, d: number) 
 export const wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
 export const wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
+export const wasm_wire_replay_to_canonical_json: (a: number, b: number) => [number, number, number, number];
 export const wasmgamesession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmgamesession_choose_ai_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const wasmgamesession_events_json: (a: number) => [number, number, number, number];

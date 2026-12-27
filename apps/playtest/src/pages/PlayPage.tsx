@@ -15,6 +15,7 @@ import {
   getStealthShortcuts,
   ONLINE_RULESET_POLICY,
   POWER_NAMES,
+  serializeCanonicalReplay,
   stepExplorer,
   TILE_TYPES,
   tilePosEqual,
@@ -563,7 +564,7 @@ export function PlayPage() {
 
   const handleSaveReplay = async () => {
     const curr = state();
-    const payload = {
+    const wirePayload = {
       rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
       seed: seed(),
       playerCount: getLogicalPlayerCount(curr),
@@ -571,11 +572,18 @@ export function PlayPage() {
       ruleset: curr.ruleset,
       actions: recordedActions(),
     };
+    let canonicalJson: string;
+    try {
+      canonicalJson = serializeCanonicalReplay(wirePayload);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      return;
+    }
     try {
       const res = await fetch('/api/replays', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: canonicalJson,
       });
       if (res.ok) {
         const body: unknown = await res.json();
@@ -587,7 +595,8 @@ export function PlayPage() {
     } catch {
       // Fall back to direct JSON download when running offline
     }
-    const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+    const prettyJson = `${JSON.stringify(JSON.parse(canonicalJson) as unknown, null, 2)}\n`;
+    const blob = new Blob([prettyJson], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);

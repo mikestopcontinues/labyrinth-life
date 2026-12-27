@@ -124,3 +124,20 @@ export const validateStateInvariants = (state: GameState): string[] => {
   const raw = ensureWasmReady().wasm_validate_invariants(JSON.stringify(state));
   return parseWasmJson<string[]>(raw);
 };
+
+export type WireGameReplayInput = {
+  readonly rulesetSchemaVersion: number;
+  readonly seed: string;
+  readonly playerCount: number;
+  readonly targetPoints: number;
+  readonly ruleset: RulesetConfig;
+  readonly actions: readonly GameAction[];
+};
+
+/**
+ * Validates and converts a Playtest wire replay (`RulesetConfig` + `GameAction[]`) into
+ * canonical `GameReplay<GameAction>` JSON compatible with `WasmGameSession.from_replay_json`,
+ * `GameSession::replay_from`, and `lablife-worker` `POST /api/replays`.
+ */
+export const serializeCanonicalReplay = (input: WireGameReplayInput): string =>
+  ensureWasmReady().wasm_wire_replay_to_canonical_json(JSON.stringify(input));

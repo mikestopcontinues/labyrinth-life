@@ -15,7 +15,7 @@ const MAX_NEW_FILE_LINES = 650;
  */
 const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-ai/src/encoder/action.rs': 1857,
-  'crates/lablife-ai/src/heuristic.rs': 1615,
+  'crates/lablife-ai/src/heuristic.rs': 1532,
   'crates/lablife-ai/src/mcts.rs': 2385,
   'crates/lablife-nn/src/linalg.rs': 694,
   'crates/lablife-rules/src/engine/actions.rs': 1409,
@@ -42,14 +42,14 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-solo/src/types.rs': 681,
   'crates/lablife-train/src/bayes_explorer.rs': 5068,
   'crates/lablife-train/src/bayes_worker.rs': 2326,
-  'crates/lablife-train/src/eval.rs': 2907,
+  'crates/lablife-train/src/eval.rs': 2905,
   'crates/lablife-train/src/gpu_eval.rs': 3352,
   'crates/lablife-train/src/metal_eval.rs': 3249,
   'crates/lablife-train/src/selfplay.rs': 1398,
   'crates/lablife-train/src/trainer.rs': 910,
   'crates/lablife-train/src/v7_lab.rs': 2508,
-  'crates/lablife-wasm/src/lib.rs': 807,
-  'crates/lablife-wasm/src/wire.rs': 1288,
+  'crates/lablife-wasm/src/lib.rs': 748,
+  'crates/lablife-wasm/src/wire.rs': 1286,
   'packages/engine/src/rulesetCatalog.ts': 1146,
 };
 

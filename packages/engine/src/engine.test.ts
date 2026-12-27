@@ -1,3 +1,4 @@
+import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import { describe, expect, test } from 'vitest';
 import { chooseAiAction, createAiRng } from './ai';
 import {
@@ -5,10 +6,11 @@ import {
   createGame,
   getActingPlayerIndex,
   getLegalActions,
+  serializeCanonicalReplay,
   validateStateInvariants,
 } from './engine';
 import { createRuleset, getDefaultTargetPoints } from './ruleset';
-import type { GameState, PowerName } from './types';
+import type { GameAction, GameState, PowerName } from './types';
 
 const runSetupWithAi = (state: GameState): GameState => {
   let curr = state;
@@ -419,5 +421,55 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     if (!afterNext.ok) return;
 
     expect(afterNext.value.reshuffles).toBe(1);
+  });
+
+  test('serializeCanonicalReplay converts wire actions into canonical GameReplay JSON and rejects illegal rulesets', () => {
+    const ruleset = createRuleset({ marketMode: 'open2', creativityMode: 'board-or-market' });
+    let s = createGame({ seed: 'canonical-replay-1', playerCount: 2, ruleset });
+    const actions: GameAction[] = [];
+    const rng = createAiRng('canonical-replay-1');
+    for (let i = 0; i < 6 && s.phase.kind !== 'game-over'; i += 1) {
+      const act = chooseAiAction(s, 'medium', rng);
+      const next = applyAction(s, act);
+      expect(next.ok).toBe(true);
+      if (!next.ok) return;
+      actions.push(act);
+      s = next.value;
+    }
+
+    const canonicalRaw = serializeCanonicalReplay({
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+      seed: s.seed,
+      playerCount: 2,
+      targetPoints: s.targetPoints,
+      ruleset: s.ruleset,
+      actions,
+    });
+    const parsed = JSON.parse(canonicalRaw) as {
+      rulesetSchemaVersion: number;
+      seed: string;
+      playerCount: number;
+      ruleset: { deck: { market: string }; powers: { creativity: string } };
+      actions: Record<string, unknown>[];
+    };
+    expect(parsed.rulesetSchemaVersion).toBe(RULESET_SCHEMA_VERSION);
+    expect(parsed.seed).toBe('canonical-replay-1');
+    expect(parsed.playerCount).toBe(2);
+    expect(parsed.ruleset.deck.market).toBe('open2');
+    expect(parsed.ruleset.powers.creativity).toBe('board-or-market');
+    expect(parsed.actions).toHaveLength(actions.length);
+    expect(parsed.actions[0]).toHaveProperty('SetupGoal');
+
+    // Negative control: illegal Wave-B combo rejected cleanly
+    expect(() =>
+      serializeCanonicalReplay({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: s.seed,
+        playerCount: 2,
+        targetPoints: s.targetPoints,
+        ruleset: { ...s.ruleset, marketMode: 'blind-deck', creativityMode: 'board-or-market' },
+        actions,
+      }),
+    ).toThrow(/OpenMarket/i);
   });
 });
