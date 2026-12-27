@@ -35,9 +35,7 @@ async fn post_json_envelope(
     body: &Value,
     provider_label: &str,
 ) -> JuryResult<Value> {
-    let mut builder = client
-        .post(url)
-        .timeout(Duration::from_secs(timeout_secs));
+    let mut builder = client.post(url).timeout(Duration::from_secs(timeout_secs));
     for &(name, value) in headers {
         builder = builder.header(name, value);
     }
@@ -277,19 +275,16 @@ impl JudgeProvider for CliJudgeProvider {
             if let Some(schema) = &req.json_schema {
                 cmd.arg("--json-schema").arg(schema.to_string());
             }
-            let output = tokio::time::timeout(
-                Duration::from_secs(req.timeout_secs),
-                cmd.output(),
-            )
-            .await
-            .map_err(|_| JuryError::ProviderFailed {
-                provider: self.name.clone(),
-                detail: format!("timed out after {}s", req.timeout_secs),
-            })?
-            .map_err(|e| JuryError::ProviderFailed {
-                provider: self.name.clone(),
-                detail: format!("failed to spawn {}: {e}", self.binary),
-            })?;
+            let output = tokio::time::timeout(Duration::from_secs(req.timeout_secs), cmd.output())
+                .await
+                .map_err(|_| JuryError::ProviderFailed {
+                    provider: self.name.clone(),
+                    detail: format!("timed out after {}s", req.timeout_secs),
+                })?
+                .map_err(|e| JuryError::ProviderFailed {
+                    provider: self.name.clone(),
+                    detail: format!("failed to spawn {}: {e}", self.binary),
+                })?;
             if !output.status.success() {
                 let err = String::from_utf8_lossy(&output.stderr);
                 return Err(JuryError::ProviderFailed {
@@ -333,21 +328,60 @@ impl JudgeProvider for MockJudgeProvider {
     }
 }
 
-/// Extracts a JSON object from raw model output (stripping markdown fences or CLI envelopes).
+fn extract_first_json_object(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        return Some(Value::Object(map));
+    }
+
+    // Check markdown fenced blocks (```json ... ```) before scanning free-form prose
+    let mut rest = trimmed;
+    while let Some(open) = rest.find("```") {
+        let after_open = &rest[open + 3..];
+        let Some(close) = after_open.find("```") else {
+            break;
+        };
+        let block = &after_open[..close];
+        let body = block
+            .find('\n')
+            .map_or(block, |nl| {
+                let first = block[..nl].trim();
+                if first
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    &block[nl + 1..]
+                } else {
+                    block
+                }
+            })
+            .trim();
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) {
+            return Some(Value::Object(map));
+        }
+        rest = &after_open[close + 3..];
+    }
+
+    // Stream-parse from each `{` so stray leading/trailing braces and braces inside strings work
+    for (idx, _) in trimmed.match_indices('{').take(128) {
+        let mut stream = serde_json::Deserializer::from_str(&trimmed[idx..]).into_iter::<Value>();
+        if let Some(Ok(Value::Object(map))) = stream.next() {
+            return Some(Value::Object(map));
+        }
+    }
+    None
+}
+
+/// Extracts a JSON object from raw model output (stripping markdown fences, stray braces, or CLI envelopes).
 pub fn parse_json_object_from_text(raw: &str) -> JuryResult<Value> {
     let trimmed = raw.trim();
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+    if let Some(val) = extract_first_json_object(trimmed) {
         if let Some(inner) = val.get("result").and_then(Value::as_str)
-            && let Ok(parsed) = serde_json::from_str::<Value>(inner.trim())
+            && let Some(parsed) = extract_first_json_object(inner)
         {
             return Ok(parsed);
         }
         return Ok(val);
-    }
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}'))
-        && end > start
-    {
-        return Ok(serde_json::from_str(&trimmed[start..=end])?);
     }
     Err(JuryError::ProviderFailed {
         provider: "json-parser".to_owned(),

@@ -2,8 +2,35 @@
 //! using `#[serde(flatten)]` extra maps for lossless SQLite JSON column round-tripping.
 
 use lablife_audience::{CqrAudienceSummaryInput, CqrTelemetryInput, RulesetAxes};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+pub(crate) fn parse_json_column_warn<T: DeserializeOwned>(
+    key: &str,
+    column: &str,
+    raw: &str,
+) -> Option<T> {
+    match serde_json::from_str(raw) {
+        Ok(val) => Some(val),
+        Err(err) => {
+            tracing::warn!(
+                config_key = %key,
+                column,
+                error = %err,
+                "failed to parse rules SQLite JSON column"
+            );
+            None
+        }
+    }
+}
 
 /// Lightweight metadata header read solely from the SQLite `meta` table.
 #[derive(Debug, Clone, Default)]
@@ -82,21 +109,36 @@ pub struct PlayerCellWire {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AiSummaryWire {
-    #[serde(skip_serializing_if = "Option::is_none")] pub raw: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub raw246: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub eb246: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub eb5: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub avg_n: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub skill: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub pacing: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub arc: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub fairness: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub turns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub p95: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub sd_pct: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub loss_pct: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub ded: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub vl: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw246: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eb246: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eb5: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_n: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fairness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p95: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sd_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ded: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vl: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -130,28 +172,51 @@ impl AiSummaryWire {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudienceSummaryWire {
-    #[serde(skip_serializing_if = "Option::is_none")] pub coalition: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "bggNorm100")] pub bgg_norm100: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub core_bgg: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub addr_bgg: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub buyer_bgg: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub churn_pct: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "strategy24p")] pub strategy_24p: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "social46p")] pub social_46p: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub loss_aversion: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub teach_min: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub weight: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub play_time_min: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub sweet_max_p: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub best_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub pareto_audience: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub cqr_bgg: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub cqr80: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub cqr90: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "probBgg750")] pub prob_bgg750: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "probBgg785")] pub prob_bgg785: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalition: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "bggNorm100")]
+    pub bgg_norm100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addr_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buyer_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub churn_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "strategy24p")]
+    pub strategy_24p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "social46p")]
+    pub social_46p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_aversion: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teach_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_time_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweet_max_p: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pareto_audience: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cqr_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cqr80: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cqr90: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "probBgg750")]
+    pub prob_bgg750: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "probBgg785")]
+    pub prob_bgg785: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub frictions: Vec<Value>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cohorts: Vec<Value>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub poll: Vec<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -186,21 +251,36 @@ impl AudienceSummaryWire {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BayesSummaryWire {
-    #[serde(skip_serializing_if = "Option::is_none")] pub source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub joint5_mean: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub joint5_sd: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub joint5_ci90: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub joint5_ci95: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub bgg_ci90: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub p_gate_pass: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub p_pareto: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub p_top_k: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub acquisition_score: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub acquisition_bucket: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub min_cell_n: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub max_cell_n: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub total_games: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub target_opt: Option<TargetOptWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint5_mean: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint5_sd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint5_ci90: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint5_ci95: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bgg_ci90: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p_gate_pass: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p_pareto: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p_top_k: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquisition_score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquisition_bucket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_cell_n: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cell_n: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_games: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_opt: Option<TargetOptWire>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -212,14 +292,14 @@ pub struct JointSummaryRecord {
     pub key: String,
     pub id: String,
     pub label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     pub axes: RulesetAxes,
     pub coherent: bool,
     pub ok_all: bool,
     pub ai: AiSummaryWire,
     pub cell_count: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cells: Vec<Value>,
     pub audience: AudienceSummaryWire,
     pub joint_score: f64,
@@ -245,12 +325,18 @@ impl JointSummaryRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct JointConfigDetailRecord {
     pub key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cells: Vec<PlayerCellWire>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cohorts: Vec<Value>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub poll: Vec<Value>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub frictions: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub target_opt: Option<TargetOptWire>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub target_curves: Option<Vec<TargetCurvePoint>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_opt: Option<TargetOptWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_curves: Option<Vec<TargetCurvePoint>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

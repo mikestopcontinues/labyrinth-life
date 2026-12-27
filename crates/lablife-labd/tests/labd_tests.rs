@@ -64,11 +64,13 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
         .await
         .unwrap();
     assert!(manifest["screens"]["rules"].is_string());
-    assert!(manifest["pages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["slug"] == "sample-note"));
+    assert!(
+        manifest["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["slug"] == "sample-note")
+    );
 
     // 2. Dynamic page lookup
     let page: Value = client
@@ -356,8 +358,22 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
 
     // Seed two chronological wave SQLite DBs (phase1 and v7)
     for (filename, run_id, total_score, tier, win_rate, vlap) in [
-        ("solo-phase1.sqlite", "r-p1", 72.5_f64, "exp128", 0.55_f64, 0.22_f64),
-        ("solo-v7-final.sqlite", "r-v7", 86.4_f64, "az", 0.68_f64, 0.08_f64),
+        (
+            "solo-phase1.sqlite",
+            "r-p1",
+            72.5_f64,
+            "exp128",
+            0.55_f64,
+            0.22_f64,
+        ),
+        (
+            "solo-v7-final.sqlite",
+            "r-v7",
+            86.4_f64,
+            "az",
+            0.68_f64,
+            0.08_f64,
+        ),
     ] {
         let db_path = tmp.join(filename);
         let opts = SqliteConnectOptions::new()
@@ -394,11 +410,13 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
                 "restless_labyrinth": true
             }
         });
-        sqlx::query("INSERT INTO solo_configs VALUES ('cfg-1', 'usurpers-wake', 'v7-wake/champ', 0, ?)")
-            .bind(cfg_json.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO solo_configs VALUES ('cfg-1', 'usurpers-wake', 'v7-wake/champ', 0, ?)",
+        )
+        .bind(cfg_json.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO solo_scores VALUES (?, 'cfg-1', ?, 85.0, 90.0, 82.0, 88.0, 80.0, 84.0, 1, 'strong')")
             .bind(run_id)
             .bind(total_score)
@@ -527,16 +545,44 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
     let payload = load_solo_dataset(&cfg, None).await.unwrap();
     assert_eq!(payload["ready"], true);
     assert_eq!(payload["audienceStudyLabel"], "SoloCQR v3");
-    assert!(payload["audienceByArchetype"]["usurpers-wake"]["unifiedSoloBgg"].as_f64().unwrap() > 7.8);
-    assert_eq!(payload["audienceByVariant"]["v7-wake/champ"]["isFinalistUnified"], true);
-    assert_eq!(payload["audienceCalibration"]["finalists"].as_array().unwrap().len(), 1);
-    assert_eq!(payload["audienceCalibration"]["btLeaderboard"].as_array().unwrap().len(), 1);
-    assert_eq!(payload["audienceCalibration"]["portfolioPackages"].as_array().unwrap().len(), 1);
+    assert!(
+        payload["audienceByArchetype"]["usurpers-wake"]["unifiedSoloBgg"]
+            .as_f64()
+            .unwrap()
+            > 7.8
+    );
+    assert_eq!(
+        payload["audienceByVariant"]["v7-wake/champ"]["isFinalistUnified"],
+        true
+    );
+    assert_eq!(
+        payload["audienceCalibration"]["finalists"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        payload["audienceCalibration"]["btLeaderboard"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        payload["audienceCalibration"]["portfolioPackages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let chips = payload["configs"][0]["commonAxes"].as_array().unwrap();
     assert!(chips.iter().any(|v| v == "Play Mat · 9 loops"));
     assert!(chips.iter().any(|v| v == "120-card deck clock"));
     assert!(chips.iter().any(|v| v == "Restless Labyrinth"));
-    let conv = payload["convergenceByArchetype"]["usurpers-wake"].as_array().unwrap();
+    let conv = payload["convergenceByArchetype"]["usurpers-wake"]
+        .as_array()
+        .unwrap();
     assert_eq!(conv.len(), 2);
     assert_eq!(conv[0]["waveKey"], "phase1");
     assert_eq!(conv[0]["evalFamily"], "cpu");
@@ -643,11 +689,23 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
     assert_eq!(summary["roles"]["tierCounts"]["solid_keeper"], 63);
     assert_eq!(summary["roles"]["tierCounts"]["borderline"], 9);
     assert_eq!(summary["roles"]["tierCounts"]["iterate"], 23);
-    assert!((summary["roles"]["workingBaselineObjective"].as_f64().unwrap() - 73.908).abs() < 1e-6);
+    assert!(
+        (summary["roles"]["workingBaselineObjective"]
+            .as_f64()
+            .unwrap()
+            - 73.908)
+            .abs()
+            < 1e-6
+    );
 
     // Manifest fingerprints must incorporate files inside custom cfg.audience_dir.
     let m1 = load_manifest(&cfg, false);
-    assert!(m1["screens"]["roles"].as_str().unwrap().contains("all-120-roles-deck-audit.json"));
+    assert!(
+        m1["screens"]["roles"]
+            .as_str()
+            .unwrap()
+            .contains("all-120-roles-deck-audit.json")
+    );
     assert_eq!(m1["screens"]["roleRate"], "empty");
 
     // Saving a rating writes into cfg.audience_dir and updates screens.roleRate fingerprint.
@@ -664,7 +722,12 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
     .unwrap();
     assert!(custom_aud.join("human-role-ratings.json").exists());
     let m2 = load_manifest(&cfg, false);
-    assert!(m2["screens"]["roleRate"].as_str().unwrap().contains("human-role-ratings.json"));
+    assert!(
+        m2["screens"]["roleRate"]
+            .as_str()
+            .unwrap()
+            .contains("human-role-ratings.json")
+    );
 
     // Also contract-verify against real audience files if present on this machine.
     let real_aud_candidates = [
@@ -719,7 +782,11 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
     let db_path = tmp.join(JOBS_SQLITE_FILENAME);
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
-        .connect_with(SqliteConnectOptions::new().filename(&db_path).create_if_missing(true))
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&db_path)
+                .create_if_missing(true),
+        )
         .await
         .unwrap();
     sqlx::query(
@@ -811,7 +878,10 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        assert!(saw_running, "job never transitioned to running with active heartbeat");
+        assert!(
+            saw_running,
+            "job never transitioned to running with active heartbeat"
+        );
 
         let mut logged_args = String::new();
         for _ in 0..40 {
@@ -853,34 +923,51 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
 
     // Verify `should_trust_persisted_cqr` checks `cqrModelFingerprint == m.fingerprint()` strictly
     let model = lablife_audience::load_cqr_model_v3(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/audience/bgg-cqr-runtime-model.json"),
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/audience/bgg-cqr-runtime-model.json"),
     )
     .unwrap();
     let mut meta = std::collections::HashMap::new();
-    meta.insert("cqrFeatureSpecHash".to_owned(), model.feature_spec_hash.clone());
-    assert!(!lablife_labd::rules::should_trust_persisted_cqr(&meta, Some(&model)));
+    meta.insert(
+        "cqrFeatureSpecHash".to_owned(),
+        model.feature_spec_hash.clone(),
+    );
+    assert!(!lablife_labd::rules::should_trust_persisted_cqr(
+        &meta,
+        Some(&model)
+    ));
     meta.insert("cqrModelFingerprint".to_owned(), "stale-fp".to_owned());
-    assert!(!lablife_labd::rules::should_trust_persisted_cqr(&meta, Some(&model)));
+    assert!(!lablife_labd::rules::should_trust_persisted_cqr(
+        &meta,
+        Some(&model)
+    ));
     meta.insert("cqrModelFingerprint".to_owned(), model.fingerprint());
-    assert!(lablife_labd::rules::should_trust_persisted_cqr(&meta, Some(&model)));
+    assert!(lablife_labd::rules::should_trust_persisted_cqr(
+        &meta,
+        Some(&model)
+    ));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn synthesize_unmaterialized_uses_real_pm_se_max_p95_exact_bounds_and_loss_aversion() {
+    use lablife_lab::OnDemandSurrogateEngine;
     use lablife_lab::store::LoadedSurrogateModel;
     use lablife_lab::surrogate::{
         FeaturePlanDomains, METRIC_NAMES, MetricId, RidgeFit, TargetRangeConfig,
         build_feature_plan_spec,
     };
-    use lablife_lab::OnDemandSurrogateEngine;
     use lablife_labd::rules_synth::synthesize_unmaterialized_config;
 
     // Non-standard narrow target range (10..=14) that previously got distorted by `.clamp(12, 36)`
     let fp = build_feature_plan_spec(
         &FeaturePlanDomains::default(),
-        TargetRangeConfig { min: 10, max: 14, coarse_step: 1 },
+        TargetRangeConfig {
+            min: 10,
+            max: 14,
+            coarse_step: 1,
+        },
     );
     let dim = fp.dim;
     let make_const_fit = |val: f64, var: f64| -> RidgeFit {
@@ -1026,14 +1113,21 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     .unwrap();
     // Seed lower-priority pool in `audience_dir` (not yet in `data_dir/audience`)
     let low_pool_path = lower_aud.join("human-role-calibration-pool.json");
-    lablife_labd::config::write_json_atomic(&low_pool_path, &json!({ "version": 1, "roles": [{ "roleKey": "low-1" }] }))
-        .unwrap();
+    lablife_labd::config::write_json_atomic(
+        &low_pool_path,
+        &json!({ "version": 1, "roles": [{ "roleKey": "low-1" }] }),
+    )
+    .unwrap();
 
     // Seed mp-sweep.sqlite with publishSeq = 1 and surrogate models
     let db_path = data_dir.join("mp-sweep.sqlite");
     let fp = build_feature_plan_spec(
         &FeaturePlanDomains::default(),
-        TargetRangeConfig { min: 14, max: 18, coarse_step: 1 },
+        TargetRangeConfig {
+            min: 14,
+            max: 18,
+            coarse_step: 1,
+        },
     );
     let dim = fp.dim;
     let fp_json = serde_json::to_string(&fp).unwrap();
@@ -1041,7 +1135,11 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         let mut out = Vec::new();
         for p in [2i32, 3, 4, 5] {
             for (mi, &name) in METRIC_NAMES.iter().enumerate() {
-                let val = if mi == MetricId::P95.index() { p95_val } else { METRIC_DEFAULTS[mi] };
+                let val = if mi == MetricId::P95.index() {
+                    p95_val
+                } else {
+                    METRIC_DEFAULTS[mi]
+                };
                 let mut beta = vec![0.0; dim];
                 beta[0] = val;
                 let cov = vec![0.0; dim * dim];
@@ -1080,7 +1178,8 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     synth_axes.board = "pm9".to_owned();
     let synth_key = format_opt_config_key(&synth_axes);
 
-    let make_row = |label: &str| SqliteConfigRow {
+    let make_row = |label: &str| {
+        SqliteConfigRow {
         key: mat_key.clone(),
         id: "cfg-1".to_owned(),
         label: label.to_owned(),
@@ -1117,12 +1216,16 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         audience_summary_json: json!({ "coalition": 7.6, "cqrBgg": 7.6, "cqr80": [7.3, 7.9], "cqr90": [7.2, 8.0], "probBgg750": 0.65, "probBgg785": 0.25, "bggNorm100": 92.0 }).to_string(),
         bayes_json: json!({ "source": "measured" }).to_string(),
         detail_json: json!({ "key": mat_key, "cells": [] }).to_string(),
+    }
     };
 
     let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
     writer
         .publish_snapshot(
-            &[("featurePlanJson", fp_json.clone()), ("model", "v1".to_owned())],
+            &[
+                ("featurePlanJson", fp_json.clone()),
+                ("model", "v1".to_owned()),
+            ],
             &[make_row("Config V1")],
             &make_surrogates(55.0),
             &[],
@@ -1143,23 +1246,68 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     let app = build_router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
     let base = format!("http://{addr}");
     ensure_pq_tls_provider();
     let client = reqwest::Client::new();
 
     // Warm caches with V1 reads (twice each to exercise warm hit path)
     for _ in 0..2 {
-        let icons: Value = client.get(format!("{base}/api/icons/candidates/lust")).send().await.unwrap().json().await.unwrap();
+        let icons: Value = client
+            .get(format!("{base}/api/icons/candidates/lust"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(icons["candidates"][0]["title"], "Initial Flame");
-        let roles: Value = client.get(format!("{base}/api/roles/studio")).send().await.unwrap().json().await.unwrap();
+        let roles: Value = client
+            .get(format!("{base}/api/roles/studio"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(roles["writersRoom"]["generatedAt"], "2026-01-01T00:00:00Z");
-        let rater: Value = client.get(format!("{base}/api/roles/rater")).send().await.unwrap().json().await.unwrap();
+        let rater: Value = client
+            .get(format!("{base}/api/roles/rater"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(rater["pool"]["roles"][0]["roleKey"], "low-1");
-        let rules: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+        let rules: Value = client
+            .get(format!("{base}/api/rules"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(rules["records"][0]["label"], "Config V1");
-        let tuner: Value = client.post(format!("{base}/api/rules/tuner")).json(&json!({ "focusKeys": [synth_key] })).send().await.unwrap().json().await.unwrap();
-        assert!((tuner["details"][&synth_key]["cells"][0]["p95"].as_f64().unwrap() - 55.0).abs() < 1e-3);
+        let tuner: Value = client
+            .post(format!("{base}/api/rules/tuner"))
+            .json(&json!({ "focusKeys": [synth_key] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            (tuner["details"][&synth_key]["cells"][0]["p95"]
+                .as_f64()
+                .unwrap()
+                - 55.0)
+                .abs()
+                < 1e-3
+        );
     }
 
     // 1. Atomic JSON overwrites + higher-priority candidate appearing must invalidate immediately
@@ -1188,7 +1336,10 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     // 2. Increment publishSeq in SQLite (same inode, WAL write) -> invalidates RulesSnapshot + Surrogate
     writer
         .publish_snapshot(
-            &[("featurePlanJson", fp_json.clone()), ("model", "v2".to_owned())],
+            &[
+                ("featurePlanJson", fp_json.clone()),
+                ("model", "v2".to_owned()),
+            ],
             &[make_row("Config V2")],
             &make_surrogates(77.0),
             &[],
@@ -1198,25 +1349,78 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         .unwrap();
     writer.close(true).await;
 
-    let icons2: Value = client.get(format!("{base}/api/icons/candidates/lust")).send().await.unwrap().json().await.unwrap();
+    let icons2: Value = client
+        .get(format!("{base}/api/icons/candidates/lust"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(icons2["candidates"][0]["title"], "Updated Ember");
-    let roles2: Value = client.get(format!("{base}/api/roles/studio")).send().await.unwrap().json().await.unwrap();
+    let roles2: Value = client
+        .get(format!("{base}/api/roles/studio"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(roles2["writersRoom"]["generatedAt"], "2026-12-27T12:00:00Z");
-    let rater2: Value = client.get(format!("{base}/api/roles/rater")).send().await.unwrap().json().await.unwrap();
+    let rater2: Value = client
+        .get(format!("{base}/api/roles/rater"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(rater2["pool"]["roles"][0]["roleKey"], "high-priority-1");
-    let rules2: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+    let rules2: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(rules2["records"][0]["label"], "Config V2");
-    let ov2: Value = client.get(format!("{base}/api/overview")).send().await.unwrap().json().await.unwrap();
+    let ov2: Value = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(ov2["ruleset"]["candidates"][0]["label"], "Config V2");
-    let tuner2: Value = client.post(format!("{base}/api/rules/tuner")).json(&json!({ "focusKeys": [synth_key] })).send().await.unwrap().json().await.unwrap();
-    assert!((tuner2["details"][&synth_key]["cells"][0]["p95"].as_f64().unwrap() - 77.0).abs() < 1e-3);
+    let tuner2: Value = client
+        .post(format!("{base}/api/rules/tuner"))
+        .json(&json!({ "focusKeys": [synth_key] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        (tuner2["details"][&synth_key]["cells"][0]["p95"]
+            .as_f64()
+            .unwrap()
+            - 77.0)
+            .abs()
+            < 1e-3
+    );
 
     // 3. Atomic SQLite file swap (new inode) -> PoolCache evicts old pool and serves new DB
     let swapped_tmp = data_dir.join("mp-sweep.sqlite.new");
     let mut swap_writer = SweepSqliteWriter::open(&swapped_tmp).await.unwrap();
     swap_writer
         .publish_snapshot(
-            &[("featurePlanJson", fp_json), ("model", "v3-swapped".to_owned())],
+            &[
+                ("featurePlanJson", fp_json),
+                ("model", "v3-swapped".to_owned()),
+            ],
             &[make_row("Config Swapped")],
             &make_surrogates(63.0),
             &[],
@@ -1229,9 +1433,1079 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     let _ = std::fs::remove_file(data_dir.join("mp-sweep.sqlite-shm"));
     std::fs::rename(&swapped_tmp, &db_path).unwrap();
 
-    let rules3: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+    let rules3: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(rules3["records"][0]["label"], "Config Swapped");
 
     handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn minimal_solo_cqr_calibration_fixture(schema_version: &str, point_bgg: f64) -> Value {
+    json!({
+        "schemaVersion": schema_version,
+        "validationSummary": {
+            "pollRecPlusSlices": { "sharedBoxes2PPlus": { "n": 100, "mae": 0.05, "spearmanRho": 0.80 } },
+            "ratingAndSplitConformalSlices": {
+                "sharedBoxes2PPlus": { "n": 100, "r2": 0.70, "mae": 0.25, "weightedCoverage80": 0.80, "weightedCoverage90": 0.90 }
+            },
+            "simplexViolations": 0
+        },
+        "empiricalDecision2BenchmarkAnchor": {
+            "loocvMetrics": { "n": 20, "r2": 0.75, "mae": 0.20, "pearsonR": 0.85, "spearmanRho": 0.84 }
+        },
+        "hypeImmunityNegativeControlAudit": {
+            "neutralStrip91CalibratedBgg": 6.30,
+            "hypedStrip91CalibratedBgg": 6.32,
+            "hypeInflationBggDelta": 0.02,
+            "bothStrictlyBelowAllFinalists": true
+        },
+        "all23Phase2QuantV2": [{
+            "configId": "cfg-1",
+            "label": "v7-wake/champ",
+            "archetype": "usurpers-wake",
+            "wave2Enhanced": true,
+            "poll": { "pBest": 0.25, "pRecPlus": 0.82 },
+            "mechHealth": { "mechDeltaBgg": 0.12 },
+            "soloCqrV2": { "pointBgg": point_bgg, "ci80": [point_bgg - 0.3, point_bgg + 0.3] }
+        }],
+        "finalistUnifiedSummary": []
+    })
+}
+
+async fn seed_minimal_solo_db(db_path: &std::path::Path) {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(db_path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+        "CREATE TABLE solo_evaluations (run_id TEXT, config_id TEXT, agent_tier TEXT, num_games INTEGER, win_rate REAL, avg_turns REAL, avg_progress_norm REAL, zero_exit_rate REAL, pure_rotary_rate REAL, stall_rotary_rate REAL, unique_coord_ratio REAL, charm_cmd_pick_rate REAL, charm_cmd_offer_rate REAL, sanctuary_use_rate REAL, clutch_rate REAL, walking_dead_frac REAL, avg_q_gap REAL, avg_max_no_progress REAL, min_power_pick_rate REAL, defeat_reasons_json TEXT, power_offered_json TEXT, power_picked_json TEXT, mode_metrics_json TEXT)",
+        "CREATE TABLE solo_ablations (run_id TEXT, base_config_id TEXT, ablation_config_id TEXT, ablation_kind TEXT, win_rate_delta REAL, progress_delta REAL, policy_jsd REAL, num_seeds INTEGER)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO solo_runs VALUES ('r1', '2026-12-27T00:00:00Z', 'sha', 'host', 64, 'ok')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO solo_configs VALUES ('cfg-1', 'usurpers-wake', 'v7-wake/champ', 0, '{\"common\":{}}')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO solo_scores VALUES ('r1', 'cfg-1', 82.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 1, 'ok')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO solo_evaluations VALUES ('r1', 'cfg-1', 'az', 64, 0.65, 30.0, 0.8, 0.01, 0.0, 0.0, 0.9, 0.4, 0.5, 0.3, 0.2, 0.05, 0.1, 2.0, 0.2, '{}', '[]', '[]', '{}')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn corrupt_v3_solo_calibration_falls_back_to_v2_and_recovers_when_repaired() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::solo_overlay::load_solo_audience_overlay_cached;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-solo-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let aud_dir = tmp.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+    seed_minimal_solo_db(&tmp.join("solo-v7-final.sqlite")).await;
+
+    // Higher-priority v3 file is corrupt JSON; lower-priority v2 file is valid.
+    let v3_path = aud_dir.join("solo-cqr-v3-calibration.json");
+    let v2_path = aud_dir.join("solo-cqr-v2-calibration.json");
+    std::fs::write(&v3_path, "{corrupt v3 calibration").unwrap();
+    lablife_labd::config::write_json_atomic(
+        &v2_path,
+        &minimal_solo_cqr_calibration_fixture("solo-cqr-v2.0.0", 7.42),
+    )
+    .unwrap();
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: aud_dir.clone(),
+        solo_dir: tmp.clone(),
+        repo_root: repo_root.clone(),
+        static_dir: None,
+    };
+
+    // Direct cached helper falls through cleanly on cold + warm calls.
+    let cache = LabdCache::new();
+    for _ in 0..2 {
+        let ov = load_solo_audience_overlay_cached(&cfg, &cache).await;
+        assert_eq!(ov.study_label.as_deref(), Some("SoloCQR v2"));
+        assert!(
+            (ov.by_archetype["usurpers-wake"]["unifiedSoloBgg"]
+                .as_f64()
+                .unwrap()
+                - 7.42)
+                .abs()
+                < 1e-6
+        );
+    }
+
+    // End-to-end via HTTP GET /api/solo
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    for _ in 0..2 {
+        let resp: Value = client
+            .get(format!("{base}/api/solo"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["ready"], true);
+        assert_eq!(resp["audienceStudyLabel"], "SoloCQR v2");
+        assert!(
+            (resp["audienceByArchetype"]["usurpers-wake"]["unifiedSoloBgg"]
+                .as_f64()
+                .unwrap()
+                - 7.42)
+                .abs()
+                < 1e-6
+        );
+    }
+
+    // Once v3 is atomically repaired, cache immediately invalidates and promotes to SoloCQR v3.
+    lablife_labd::config::write_json_atomic(
+        &v3_path,
+        &minimal_solo_cqr_calibration_fixture("solo-cqr-v3.6.0", 7.91),
+    )
+    .unwrap();
+    let repaired: Value = client
+        .get(format!("{base}/api/solo"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(repaired["audienceStudyLabel"], "SoloCQR v3");
+    assert!(
+        (repaired["audienceByArchetype"]["usurpers-wake"]["unifiedSoloBgg"]
+            .as_f64()
+            .unwrap()
+            - 7.91)
+            .abs()
+            < 1e-6
+    );
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_rows() {
+    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+    use lablife_labd::rules_model::{AudienceSummaryWire, JointConfigDetailRecord};
+
+    // 1. Direct unit check on explicit JSON `null` arrays
+    let aud: AudienceSummaryWire = serde_json::from_str(
+        r#"{"coalition": 7.5, "frictions": null, "cohorts": null, "poll": null}"#,
+    )
+    .unwrap();
+    assert_eq!(aud.coalition, Some(7.5));
+    assert!(aud.frictions.is_empty() && aud.cohorts.is_empty() && aud.poll.is_empty());
+
+    let det: JointConfigDetailRecord = serde_json::from_str(
+        r#"{"key": "k1", "cells": null, "cohorts": null, "poll": null, "frictions": null}"#,
+    )
+    .unwrap();
+    assert_eq!(det.key, "k1");
+    assert!(
+        det.cells.is_empty()
+            && det.cohorts.is_empty()
+            && det.poll.is_empty()
+            && det.frictions.is_empty()
+    );
+
+    // 2. End-to-end SQLite + HTTP `/api/rules` + `/api/rules/details`
+    let tmp = std::env::temp_dir().join(format!("lablife-null-arrays-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let base_axes = lablife_audience::RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+    let good_key = lablife_lab::surrogate::format_opt_config_key(&base_axes);
+    let make_base =
+        |key: &str, axes_json: String, aud_json: String, det_json: String| SqliteConfigRow {
+            key: key.to_owned(),
+            id: key.to_owned(),
+            label: format!("Row {key}"),
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            know_how_override: String::new(),
+            command: "hijack3".to_owned(),
+            deck_exhaustion: "reshuffle".to_owned(),
+            target_seg: "opt".to_owned(),
+            source: "measured",
+            coherent: 1,
+            ok_all: 1,
+            joint_pareto_std: 1,
+            avg_n: 24,
+            eb246: 82.0,
+            eb5: 82.0,
+            raw_ai: 82.0,
+            coalition: 7.6,
+            joint_score: 84.0,
+            joint_score_5p: 84.0,
+            loss_pct: 8.0,
+            ded: 0.1,
+            teach_min: 5.0,
+            acq_score: 0.5,
+            tags_json: "null".to_owned(),
+            axes_json,
+            ai_json: json!({ "eb5": 82.0, "avgN": 24.0 }).to_string(),
+            audience_summary_json: aud_json,
+            bayes_json: json!({ "source": "measured" }).to_string(),
+            detail_json: det_json,
+        };
+
+    let good_row = make_base(
+        &good_key,
+        serde_json::to_string(&base_axes).unwrap(),
+        r#"{"coalition":7.6,"cqrBgg":7.6,"cqr80":[7.3,7.9],"cqr90":[7.2,8.0],"probBgg750":0.6,"probBgg785":0.2,"frictions":null,"cohorts":null,"poll":null}"#.to_owned(),
+        r#"{"cells":null,"cohorts":null,"poll":null,"frictions":null}"#.to_owned(),
+    );
+    let corrupt_row = make_base(
+        "corrupt-row-key",
+        "{broken axes".to_owned(),
+        "{}".to_owned(),
+        "{broken detail".to_owned(),
+    );
+
+    let db_path = tmp.join("mp-sweep.sqlite");
+    let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+    writer
+        .publish_snapshot(
+            &[("model", "null-test".to_owned())],
+            &[good_row, corrupt_row],
+            &[],
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+    writer.close(true).await;
+
+    let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    let rules: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let recs = rules["records"].as_array().unwrap();
+    assert_eq!(
+        recs.len(),
+        1,
+        "null-array row must survive while corrupt row is skipped"
+    );
+    assert_eq!(recs[0]["key"], good_key);
+    assert_eq!(recs[0]["audience"]["frictions"], json!([]));
+    assert_eq!(recs[0]["audience"]["cohorts"], json!([]));
+    assert_eq!(recs[0]["audience"]["poll"], json!([]));
+
+    let details: Value = client
+        .post(format!("{base}/api/rules/details"))
+        .json(&json!({ "keys": [good_key, "corrupt-row-key"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(details[&good_key]["cells"], json!([]));
+    assert_eq!(details[&good_key]["frictions"], json!([]));
+    assert!(details.get("corrupt-row-key").is_none());
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_entries() {
+    let tmp = std::env::temp_dir().join(format!("lablife-prio-corrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let prio_path = tmp.join("priority-requests.json");
+    let corrupt_raw = "{truncated-priority-queue-payload";
+    std::fs::write(&prio_path, corrupt_raw).unwrap();
+
+    let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // GET /api/priority stays read-only and returns empty array without deleting the corrupt file
+    let got: Value = client
+        .get(format!("{base}/api/priority"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got, json!([]));
+    assert_eq!(std::fs::read_to_string(&prio_path).unwrap(), corrupt_raw);
+
+    // POST /api/priority/batch preserves `.corrupt.bak` before writing the fresh queue
+    let valid_item = json!({
+        "axes": {
+            "board": "pm18",
+            "turn_order": "choice",
+            "hazards": "physical-only",
+            "void_rule": "optional-swap",
+            "hazard_move": "ricochet",
+            "luck": "draw2-keep3",
+            "sanctuary_slot": "none",
+            "sanctuary_mode": "none",
+            "command": "hijack3",
+            "rules_weight": 5,
+            "move_steps": "5",
+            "power_use": "optional",
+            "fresh_hex": "once-per-turn",
+            "goal_swap": "crossroads3",
+            "deck_exhaustion": "reshuffle"
+        },
+        "players": 4,
+        "target": 18,
+        "minGames": 16
+    });
+    let res = client
+        .post(format!("{base}/api/priority/batch"))
+        .json(&json!([valid_item]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["addedCount"], 1);
+    assert_eq!(body["pendingCount"], 1);
+
+    let backup_path = tmp.join("priority-requests.json.corrupt.bak");
+    assert!(
+        backup_path.is_file(),
+        "corrupt priority queue must be preserved to .corrupt.bak"
+    );
+    assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), corrupt_raw);
+
+    let after: Value = client
+        .get(format!("{base}/api/priority"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 1);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalidation() {
+    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-wal-cold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("audience")).unwrap();
+    seed_minimal_solo_db(&tmp.join("solo-v7-final.sqlite")).await;
+    lablife_labd::config::write_json_atomic(
+        &tmp.join("audience/icon-permutation-study.json"),
+        &json!({
+            "generatedAt": "2026-12-27T00:00:00Z",
+            "totalCandidates": 1,
+            "candidates": [{ "id": "lust-1", "power": "lust", "title": "Cold Flame", "svgPathD": "M0 0", "totalScore100": 80.0, "rankWithinPower": 1 }],
+            "mikeWorkingSelection": { "lust": "lust-1" },
+            "rankedSets": []
+        }),
+    )
+    .unwrap();
+
+    let base_axes = lablife_audience::RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+    let key = lablife_lab::surrogate::format_opt_config_key(&base_axes);
+    let make_row = |label: &str| {
+        SqliteConfigRow {
+        key: key.clone(),
+        id: "c1".to_owned(),
+        label: label.to_owned(),
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        know_how_override: String::new(),
+        command: "hijack3".to_owned(),
+        deck_exhaustion: "reshuffle".to_owned(),
+        target_seg: "opt".to_owned(),
+        source: "measured",
+        coherent: 1,
+        ok_all: 1,
+        joint_pareto_std: 1,
+        avg_n: 20,
+        eb246: 80.0,
+        eb5: 80.0,
+        raw_ai: 80.0,
+        coalition: 7.5,
+        joint_score: 80.0,
+        joint_score_5p: 80.0,
+        loss_pct: 9.0,
+        ded: 0.1,
+        teach_min: 5.0,
+        acq_score: 0.5,
+        tags_json: "[]".to_owned(),
+        axes_json: serde_json::to_string(&base_axes).unwrap(),
+        ai_json: json!({ "eb5": 80.0, "avgN": 20.0 }).to_string(),
+        audience_summary_json: json!({ "coalition": 7.5, "cqrBgg": 7.5, "cqr80": [7.2, 7.8], "cqr90": [7.1, 7.9], "probBgg750": 0.5, "probBgg785": 0.2 }).to_string(),
+        bayes_json: json!({ "source": "measured" }).to_string(),
+        detail_json: json!({ "key": key, "cells": [] }).to_string(),
+    }
+    };
+
+    let db_path = tmp.join("mp-sweep.sqlite");
+    let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+    writer
+        .publish_snapshot(
+            &[("model", "m1".to_owned())],
+            &[make_row("Cold V1")],
+            &[],
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // Concurrent cold-cache fan-out via tokio::join!
+    let (r1, r2, ov, icons, solo, manifest) = tokio::join!(
+        client.get(format!("{base}/api/rules")).send(),
+        client.get(format!("{base}/api/rules")).send(),
+        client.get(format!("{base}/api/overview")).send(),
+        client
+            .get(format!("{base}/api/icons/candidates/lust"))
+            .send(),
+        client.get(format!("{base}/api/solo")).send(),
+        client.get(format!("{base}/api/manifest")).send(),
+    );
+    let r1_j: Value = r1.unwrap().json().await.unwrap();
+    let r2_j: Value = r2.unwrap().json().await.unwrap();
+    let ov_j: Value = ov.unwrap().json().await.unwrap();
+    let icons_j: Value = icons.unwrap().json().await.unwrap();
+    let solo_j: Value = solo.unwrap().json().await.unwrap();
+    let manifest_j: Value = manifest.unwrap().json().await.unwrap();
+    assert_eq!(r1_j["records"][0]["label"], "Cold V1");
+    assert_eq!(r2_j["records"][0]["label"], "Cold V1");
+    assert_eq!(ov_j["ruleset"]["candidates"][0]["label"], "Cold V1");
+    assert_eq!(icons_j["candidates"][0]["title"], "Cold Flame");
+    assert_eq!(solo_j["ready"], true);
+    assert!(manifest_j["fingerprint"].is_string());
+
+    // Write V2 + explicit WAL checkpoint truncation -> invalidates cached RulesSnapshot
+    writer
+        .publish_snapshot(
+            &[("model", "m2".to_owned())],
+            &[make_row("Checkpointed V2")],
+            &[],
+            &[],
+            true,
+        )
+        .await
+        .unwrap();
+    writer.close(true).await;
+
+    let r_v2: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_v2["records"][0]["label"], "Checkpointed V2");
+
+    // Atomic file replacement (new inode, no WAL file) -> evicts PoolCache and serves V3
+    let swap_path = tmp.join("mp-sweep.sqlite.replacement");
+    let mut w3 = SweepSqliteWriter::open(&swap_path).await.unwrap();
+    w3.publish_snapshot(
+        &[("model", "m3".to_owned())],
+        &[make_row("Replaced V3")],
+        &[],
+        &[],
+        true,
+    )
+    .await
+    .unwrap();
+    w3.close(true).await;
+    let _ = std::fs::remove_file(tmp.join("mp-sweep.sqlite-wal"));
+    let _ = std::fs::remove_file(tmp.join("mp-sweep.sqlite-shm"));
+    std::fs::rename(&swap_path, &db_path).unwrap();
+
+    let r_v3: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r_v3["records"][0]["label"], "Replaced V3");
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn labd_http_error_paths_and_anti_clobber_table() {
+    use reqwest::{Method, StatusCode};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-http-errors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("audience")).unwrap();
+    std::fs::create_dir_all(tmp.join("pages")).unwrap();
+    // Place a secret file outside `pages/` to verify `..%2Fsecret` path traversal is blocked
+    std::fs::write(tmp.join("secret.json"), r#"{"secret":"do-not-leak"}"#).unwrap();
+
+    let (base, handle) = spawn_test_server(tmp.clone()).await;
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // Table-driven negative HTTP status assertions
+    let cases: &[(&str, Method, &str, Option<&str>, StatusCode)] = &[
+        (
+            "unknown api route",
+            Method::GET,
+            "/api/nope",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "cancel unknown job",
+            Method::POST,
+            "/api/roles/jobs/no-such-job/cancel",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "rater missing raterName",
+            Method::POST,
+            "/api/roles/rater",
+            Some(r#"{"roleKey":"k","cardId":"base-001","flatName":"x","rating1To5":4}"#),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rater rating 0",
+            Method::POST,
+            "/api/roles/rater",
+            Some(
+                r#"{"raterName":"Mike","roleKey":"k","cardId":"base-001","flatName":"x","rating1To5":0}"#,
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rater rating 6",
+            Method::POST,
+            "/api/roles/rater",
+            Some(
+                r#"{"raterName":"Mike","roleKey":"k","cardId":"base-001","flatName":"x","rating1To5":6}"#,
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rater delete missing roleKey",
+            Method::DELETE,
+            "/api/roles/rater",
+            Some(r#"{"raterName":"Mike"}"#),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "browser-state non-object",
+            Method::POST,
+            "/api/roles/browser-state",
+            Some("[]"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "priority batch empty",
+            Method::POST,
+            "/api/priority/batch",
+            Some("[]"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "priority batch wrong type",
+            Method::POST,
+            "/api/priority/batch",
+            Some("{}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "priority batch missing axes",
+            Method::POST,
+            "/api/priority/batch",
+            Some(r#"[{"players":4,"target":18}]"#),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rules details missing keys field",
+            Method::POST,
+            "/api/rules/details",
+            Some("{}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "rules details malformed json",
+            Method::POST,
+            "/api/rules/details",
+            Some("{bad"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rules tuner missing focusKeys",
+            Method::POST,
+            "/api/rules/tuner",
+            Some("{}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "rules tuner malformed json",
+            Method::POST,
+            "/api/rules/tuner",
+            Some("{bad"),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+
+    for (name, method, path, body, expected) in cases {
+        let mut req = client.request(method.clone(), format!("{base}{path}"));
+        if let Some(raw) = body {
+            req = req
+                .header("content-type", "application/json")
+                .body((*raw).to_owned());
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            *expected,
+            "case `{name}` ({method} {path}) expected {expected}, got {}",
+            resp.status()
+        );
+    }
+
+    // Browser-state anti-empty + anti-clobber protection
+    let empty_bs: Value = client
+        .post(format!("{base}/api/roles/browser-state"))
+        .json(&json!({ "chosenOption": {}, "chosenFlatName": {}, "customPrint": {}, "queuedMap": {} }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_bs["skippedEmpty"], true);
+
+    let full_choices: serde_json::Map<String, Value> = (1..=10)
+        .map(|i| (format!("base-{i:03}"), json!(2)))
+        .collect();
+    let saved_bs: Value = client
+        .post(format!("{base}/api/roles/browser-state"))
+        .json(&json!({ "chosenOption": full_choices }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved_bs["ok"], true);
+    assert!(saved_bs.get("skippedClobber").is_none());
+
+    let clobber_bs: Value = client
+        .post(format!("{base}/api/roles/browser-state"))
+        .json(&json!({ "chosenOption": { "base-001": 1, "base-002": 1 } }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clobber_bs["skippedClobber"], true);
+    let persisted_bs: Value = serde_json::from_str(
+        &std::fs::read_to_string(tmp.join("audience/user-role-selections-live.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted_bs["chosenOption"].as_object().unwrap().len(), 10);
+
+    // Path traversal `/api/pages/..%2Fsecret` must return null spec (never leak `secret.json`)
+    let trav: Value = client
+        .get(format!("{base}/api/pages/..%2Fsecret"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trav["spec"], Value::Null);
+
+    // Nonexistent icon power & nonexistent solo dataset degrade cleanly without 500
+    let no_icon: Value = client
+        .get(format!("{base}/api/icons/candidates/nonexistent"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(no_icon["power"], "nonexistent");
+    assert_eq!(no_icon["candidates"], json!([]));
+
+    let no_solo: Value = client
+        .get(format!("{base}/api/solo?dataset=nonexistent"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(no_solo["ready"], false);
+    assert_eq!(no_solo["configs"], json!([]));
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn role_job_manager_fault_injection_timeout_garbage_stdout_dedupe_and_corrupt_db_row() {
+    use lablife_labd::LabdError;
+    use lablife_labd::jobs::{JOBS_SQLITE_FILENAME, RoleJobManager};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jobs-faults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let fake_dir = tmp.join("target/release");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+
+    // Pre-seed SQLite with 1 valid row and 1 row with corrupt `payload_json`
+    let db_path = tmp.join(JOBS_SQLITE_FILENAME);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&db_path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE jobs (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 0, dedupe_key TEXT, payload_json TEXT NOT NULL,
+            progress_json TEXT, result_json TEXT, error TEXT, worker_pid INTEGER,
+            created_at TEXT NOT NULL, started_at TEXT, updated_at TEXT NOT NULL, finished_at TEXT
+        )",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, status, priority, payload_json, created_at, updated_at)
+         VALUES ('corrupt-payload-row', 'evaluate_custom_role', 'succeeded', 0, '{corrupt', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, status, priority, payload_json, created_at, updated_at)
+         VALUES ('valid-history-row', 'evaluate_custom_role', 'succeeded', 0, '{\"cardId\":\"base-001\",\"customText\":\"ok\"}', '2026-12-27T00:00:01Z', '2026-12-27T00:00:01Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    // Multi-behavior fake `lablife-jury` script driven by `--text=<mode>` or `gen-roles`
+    let fake_bin = fake_dir.join("lablife-jury");
+    let script = r#"#!/bin/sh
+if [ "$1" = "gen-roles" ]; then
+  STATUS_FILE=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--status" ]; then STATUS_FILE="$2"; shift 2; continue; fi
+    shift
+  done
+  if [ -n "$STATUS_FILE" ]; then
+    printf '{"stage":"writing","done":1,"total":1}\n' > "$STATUS_FILE"
+  fi
+  sleep 0.5
+  printf '{"generated":2}\n'
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --text=hang-timeout) exec sleep 30 ;;
+    --text=quick-ok) printf '{"ok":true,"score":91}\n'; exit 0 ;;
+    --text=empty-stdout) exit 0 ;;
+    --text=garbage-stdout) printf 'non-json diagnostic noise\n'; exit 0 ;;
+    --text=truncated-json) printf '{"score":91'; exit 0 ;;
+    --text=cancel-race) exec sleep 10 ;;
+  esac
+done
+printf '{"ok":true}\n'
+"#;
+    std::fs::write(&fake_bin, script).unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_millis(950))
+        .await
+        .unwrap();
+
+    // 1. Corrupt `payload_json` DB row is tolerated while valid history rows survive
+    let initial = mgr.list_snapshot(20).await.unwrap();
+    let init_jobs = initial["jobs"].as_array().unwrap();
+    assert!(init_jobs.iter().any(|j| j["id"] == "valid-history-row"));
+    assert!(!init_jobs.iter().any(|j| j["id"] == "corrupt-payload-row"));
+
+    // 2. Unknown job ID cancellation returns 404 NotFound
+    let not_found = mgr.cancel_job("missing-job-404").await;
+    assert!(matches!(not_found, Err(LabdError::NotFound(_))));
+
+    // 3. Timeout kills hung child, refreshes heartbeat while running, and releases `exec_lock`
+    //    so a queued follow-up job runs immediately and succeeds.
+    let initial_hb = initial["worker"]["heartbeatAt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let j_hang = mgr
+        .enqueue_eval(&json!({ "cardId": "base-001", "customText": "hang-timeout" }))
+        .await
+        .unwrap();
+    let hang_id = j_hang["job"]["id"].as_str().unwrap().to_owned();
+    let j_next = mgr
+        .enqueue_eval(&json!({ "cardId": "base-002", "customText": "quick-ok" }))
+        .await
+        .unwrap();
+    let next_id = j_next["job"]["id"].as_str().unwrap().to_owned();
+
+    let mut saw_refreshed_hb = false;
+    let mut hang_done = None;
+    let mut next_done = None;
+    for _ in 0..100 {
+        let s = mgr.list_snapshot(20).await.unwrap();
+        if s["worker"]["currentJobId"].as_str() == Some(hang_id.as_str())
+            && s["worker"]["heartbeatAt"].as_str() > Some(initial_hb.as_str())
+        {
+            saw_refreshed_hb = true;
+        }
+        let arr = s["jobs"].as_array().unwrap();
+        if let Some(j) = arr.iter().find(|j| j["id"] == hang_id)
+            && matches!(j["status"].as_str(), Some("failed" | "succeeded"))
+        {
+            hang_done = Some(j.clone());
+        }
+        if let Some(j) = arr.iter().find(|j| j["id"] == next_id)
+            && matches!(j["status"].as_str(), Some("failed" | "succeeded"))
+        {
+            next_done = Some(j.clone());
+        }
+        if hang_done.is_some() && next_done.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_refreshed_hb,
+        "heartbeat must refresh during active subprocess"
+    );
+    let hang_job = hang_done.expect("hung job must finish on timeout");
+    assert_eq!(hang_job["status"], "failed");
+    assert!(hang_job["error"].as_str().unwrap().contains("timed out"));
+    let next_job = next_done.expect("queued job must run after timeout releases exec_lock");
+    assert_eq!(next_job["status"], "succeeded");
+    assert_eq!(next_job["result"]["score"], 91);
+
+    // 4. Exit-0 empty, garbage, and truncated JSON stdout all fail cleanly (never invent `{}`)
+    let mut bad_ids = Vec::new();
+    for (idx, text) in [
+        (3, "empty-stdout"),
+        (4, "garbage-stdout"),
+        (5, "truncated-json"),
+    ] {
+        let r = mgr
+            .enqueue_eval(&json!({ "cardId": format!("base-{idx:03}"), "customText": text }))
+            .await
+            .unwrap();
+        bad_ids.push(r["job"]["id"].as_str().unwrap().to_owned());
+    }
+    for bad_id in &bad_ids {
+        let mut finished = None;
+        for _ in 0..80 {
+            let s = mgr.list_snapshot(30).await.unwrap();
+            if let Some(j) = s["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["id"] == *bad_id)
+                && matches!(j["status"].as_str(), Some("failed" | "succeeded"))
+            {
+                finished = Some(j.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let job = finished.expect("exit-0 malformed stdout job must finalize");
+        assert_eq!(
+            job["status"], "failed",
+            "malformed exit-0 job must fail: {job}"
+        );
+        assert!(job["result"].is_null());
+        assert!(job["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
+
+    // 5. Generate job polls progress off blocking threads and succeeds cleanly
+    let gen_enq = mgr
+        .enqueue_generate(&json!({ "cardIds": ["base-010"], "ideasPerCard": 2 }))
+        .await
+        .unwrap();
+    let gen_id = gen_enq["job"]["id"].as_str().unwrap().to_owned();
+    let mut gen_final = None;
+    for _ in 0..80 {
+        let s = mgr.list_snapshot(30).await.unwrap();
+        if let Some(j) = s["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == gen_id)
+            && matches!(j["status"].as_str(), Some("failed" | "succeeded"))
+        {
+            gen_final = Some(j.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let gen_job = gen_final.expect("gen-roles job must complete");
+    assert_eq!(gen_job["status"], "succeeded");
+    assert_eq!(gen_job["result"]["generated"], 2);
+
+    // 6. Deduplication (`deduplicated: true`) + concurrent cancel-vs-enqueue race safety
+    let race_payload = json!({ "cardId": "base-020", "customText": "cancel-race" });
+    let r_first = mgr.enqueue_eval(&race_payload).await.unwrap();
+    assert_eq!(r_first["deduplicated"], false);
+    let first_id = r_first["job"]["id"].as_str().unwrap().to_owned();
+
+    let r_dup = mgr
+        .enqueue_eval(&json!({ "cardId": "base-020", "customText": "CANCEL-RACE" }))
+        .await
+        .unwrap();
+    assert_eq!(r_dup["deduplicated"], true);
+    assert_eq!(r_dup["job"]["id"], first_id);
+
+    let (cancel_res, enq_race_res) =
+        tokio::join!(mgr.cancel_job(&first_id), mgr.enqueue_eval(&race_payload),);
+    let cancelled = cancel_res.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    let raced = enq_race_res.unwrap();
+    if let Some(rid) = raced["job"]["id"].as_str() {
+        let _ = mgr.cancel_job(rid).await;
+    }
+
+    // Ensure worker heartbeat clears cleanly after cancellation
+    let mut cleared = false;
+    for _ in 0..60 {
+        let s = mgr.list_snapshot(30).await.unwrap();
+        if s["worker"]["currentJobId"].is_null() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(cleared, "worker heartbeat did not clear after cancel race");
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

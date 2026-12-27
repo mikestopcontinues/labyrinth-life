@@ -2,8 +2,8 @@
 //! details, and 1-edit tuner neighborhood endpoints backed by `lablife_lab` and `lablife_audience`.
 
 use crate::cache::{
-    CachedSqlitePool, LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteSchemaCaps,
-    SqliteWalStamp, SurrogateCacheKey, stat_sqlite_wal,
+    CachedSqlitePool, LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteSchemaCaps, SqliteWalStamp,
+    SurrogateCacheKey, stat_sqlite_wal,
 };
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::{LabdError, LabdResult};
@@ -14,7 +14,7 @@ use crate::rules_keys::{
 };
 use crate::rules_model::{
     AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
-    JointSummaryRecord, RulesMetaHeader, TargetCurvePoint,
+    JointSummaryRecord, RulesMetaHeader, TargetCurvePoint, parse_json_column_warn,
 };
 use crate::rules_synth::{enrich_summary_record_with_cqr, synthesize_unmaterialized_config_typed};
 use axum::body::Bytes;
@@ -37,10 +37,9 @@ async fn read_sweep_meta_pool(pool: &SqlitePool) -> LabdResult<HashMap<String, S
 }
 
 async fn read_publish_seq(pool: &SqlitePool) -> LabdResult<String> {
-    let seq: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'publishSeq'")
-            .fetch_optional(pool)
-            .await?;
+    let seq: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'publishSeq'")
+        .fetch_optional(pool)
+        .await?;
     Ok(seq.unwrap_or_default())
 }
 
@@ -86,13 +85,15 @@ fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRec
     let aud_json: String = row.try_get("audience_summary_json").ok()?;
     let bayes_json: Option<String> = row.try_get("bayes_json").ok();
 
-    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-    let axes: RulesetAxes = serde_json::from_str(&axes_json).ok()?;
-    let ai: AiSummaryWire = serde_json::from_str(&ai_json).ok()?;
-    let audience: AudienceSummaryWire = serde_json::from_str(&aud_json).ok()?;
+    let tags: Vec<String> =
+        parse_json_column_warn(&key, "tags_json", &tags_json).unwrap_or_default();
+    let axes: RulesetAxes = parse_json_column_warn(&key, "axes_json", &axes_json)?;
+    let ai: AiSummaryWire = parse_json_column_warn(&key, "ai_json", &ai_json)?;
+    let audience: AudienceSummaryWire =
+        parse_json_column_warn(&key, "audience_summary_json", &aud_json)?;
     let bayes = bayes_json
         .filter(|s| !s.is_empty())
-        .and_then(|s| serde_json::from_str::<BayesSummaryWire>(&s).ok());
+        .and_then(|s| parse_json_column_warn::<BayesSummaryWire>(&key, "bayes_json", &s));
 
     Some(JointSummaryRecord {
         key,
@@ -158,7 +159,11 @@ async fn query_target_curves(
         return Ok(by_key);
     }
     let p95_col = if caps.has_p95() { "p95" } else { "NULL AS p95" };
-    let bgg_col = if caps.has_bgg_delta() { "bgg_delta" } else { "NULL AS bgg_delta" };
+    let bgg_col = if caps.has_bgg_delta() {
+        "bgg_delta"
+    } else {
+        "NULL AS bgg_delta"
+    };
     let placeholders = vec!["?"; keys.len()].join(",");
     let sql = format!(
         "SELECT config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi, \
@@ -197,7 +202,7 @@ async fn query_target_curves(
 }
 
 fn parse_detail_record(key: &str, raw: &str) -> Option<JointConfigDetailRecord> {
-    let mut det: JointConfigDetailRecord = serde_json::from_str(raw).ok()?;
+    let mut det: JointConfigDetailRecord = parse_json_column_warn(key, "detail_json", raw)?;
     key.clone_into(&mut det.key);
     Some(det)
 }
@@ -246,7 +251,8 @@ pub async fn load_rules_snapshot_cached(
     let meta = read_sweep_meta_pool(pool).await?;
     let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
-    let pareto_sql = format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
+    let pareto_sql =
+        format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
     let measured_sql = format!(
         "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
          ORDER BY joint_score_5p DESC LIMIT ?"

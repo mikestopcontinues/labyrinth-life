@@ -245,7 +245,9 @@ fn cqr_v3_matches_20_case_golden_parity_fixture() {
         for (&got, &want) in dbg.arrival6.iter().zip(c.intermediate.arrival6.iter()) {
             assert!((js_round4(got) - want).abs() < 1e-5);
         }
-        assert!((js_round4(dbg.gbdt_residual_mean) - c.intermediate.gbdt_residual_mean).abs() < 1e-5);
+        assert!(
+            (js_round4(dbg.gbdt_residual_mean) - c.intermediate.gbdt_residual_mean).abs() < 1e-5
+        );
         assert!((out.cqr_bgg - c.expected.cqr_bgg).abs() <= 1e-3);
         assert!((out.cqr_median_bgg - c.expected.cqr_median_bgg).abs() <= 1e-3);
         assert!((out.cqr_catalog_bgg - c.expected.cqr_catalog_bgg).abs() <= 1e-3);
@@ -366,8 +368,16 @@ fn cqr_v3_trainer_respects_monotonicity_constraints_and_conformal_coverage() {
     }
     let signs = [-1i8, 1, 0];
     let ridge = fit_sign_constrained_ridge(&xs, &ys, None, &signs, 1.0, 200).expect("fit ridge");
-    assert!(ridge.beta_std[0] <= 1e-12, "negative sign violated: {}", ridge.beta_std[0]);
-    assert!(ridge.beta_std[1] >= -1e-12, "positive sign violated: {}", ridge.beta_std[1]);
+    assert!(
+        ridge.beta_std[0] <= 1e-12,
+        "negative sign violated: {}",
+        ridge.beta_std[0]
+    );
+    assert!(
+        ridge.beta_std[1] >= -1e-12,
+        "positive sign violated: {}",
+        ridge.beta_std[1]
+    );
 
     let gbdt = fit_monotone_gbdt(&xs, &ys, &signs, GbdtTrainConfig::default()).expect("fit gbdt");
     let rmse = evaluate_gbdt_rmse(&gbdt, &xs, &ys);
@@ -583,15 +593,24 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
     let (base_out, base_dbg) =
         evaluate_cqr_ruleset_with_debug(&model, &base_axes, &ai, &aud, None).expect("base eval");
     assert!(
-        base_dbg.active_tags_sorted.iter().any(|t| t == "f:Components: Miniatures"),
+        base_dbg
+            .active_tags_sorted
+            .iter()
+            .any(|t| t == "f:Components: Miniatures"),
         "expected miniatures tag"
     );
     assert!(
-        base_dbg.active_tags_sorted.iter().any(|t| t == "m:Solo / Solitaire Game"),
+        base_dbg
+            .active_tags_sorted
+            .iter()
+            .any(|t| t == "m:Solo / Solitaire Game"),
         "expected solo tag"
     );
     assert!(
-        !base_dbg.active_tags_sorted.iter().any(|t| t == "m:Open Drafting"),
+        !base_dbg
+            .active_tags_sorted
+            .iter()
+            .any(|t| t == "m:Open Drafting"),
         "blind deck must not activate Open Drafting"
     );
     assert!(
@@ -603,11 +622,13 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
     // 2. OpenMarket activates `m:Open Drafting` and yields meaningful BGG lift (~+0.043)
     let mut market_axes = base_axes.clone();
     market_axes.market_mode = "open-3".into();
-    let (mkt_out, mkt_dbg) =
-        evaluate_cqr_ruleset_with_debug(&model, &market_axes, &ai, &aud, None)
-            .expect("open-3 eval");
+    let (mkt_out, mkt_dbg) = evaluate_cqr_ruleset_with_debug(&model, &market_axes, &ai, &aud, None)
+        .expect("open-3 eval");
     assert!(
-        mkt_dbg.active_tags_sorted.iter().any(|t| t == "m:Open Drafting"),
+        mkt_dbg
+            .active_tags_sorted
+            .iter()
+            .any(|t| t == "m:Open Drafting"),
         "open-3 must activate Open Drafting"
     );
     let mkt_delta = mkt_out.cqr_bgg - base_out.cqr_bgg;
@@ -644,7 +665,10 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
     luck_sanc.luck = "sanctuary".into();
     let built_ls = try_build_ruleset_from_axes(&luck_sanc).expect("valid Luck=Sanctuary");
     assert_eq!(built_ls.luck_mode, lablife_core::LuckMode::Sanctuary);
-    assert_eq!(built_ls.know_how_mode, lablife_core::KnowHowMode::RemoveOnly);
+    assert_eq!(
+        built_ls.know_how_mode,
+        lablife_core::KnowHowMode::RemoveOnly
+    );
 
     let mut bad_dual_sanc = base_axes.clone();
     bad_dual_sanc.luck = "sanctuary".into();
@@ -676,7 +700,10 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
     bad_sanc_mode.sanctuary_mode = "bogus-mode".into();
     assert!(matches!(
         evaluate_cqr_ruleset(&model, &bad_sanc_mode, &ai, &aud, None),
-        Err(AudienceError::InvalidAxisValue { axis: "sanctuary_mode", .. })
+        Err(AudienceError::InvalidAxisValue {
+            axis: "sanctuary_mode",
+            ..
+        })
     ));
 
     // Converse sanctuary_mode check: active sanctuary_slot requires non-none sanctuary_mode
@@ -807,11 +834,169 @@ fn coalition_social_46p_normalizes_over_supported_4p_and_5p_poll_rows() {
     let app5 = (poll.iter().find(|r| r.p == 5).expect("5P").best
         + poll.iter().find(|r| r.p == 5).expect("5P").rec)
         / 100.0;
-    let expected =
-        js_round4((0.52 * c2 + 0.48 * c3) * (0.7 + 0.3 * f64::midpoint(app4, app5)));
+    let expected = js_round4((0.52 * c2 + 0.48 * c3) * (0.7 + 0.3 * f64::midpoint(app4, app5)));
     assert!(
         (res.social_46p - expected).abs() < 1e-3,
         "social_46p={} != expected 4P-5P normalized {expected}",
         res.social_46p
     );
+}
+
+#[test]
+fn cqr_model_validator_rejects_duplicate_tags_gbdt_corruptions_and_deep_spines() {
+    use lablife_audience::cqr::{
+        FlatGbdtEnsemble, compute_feature_spec_hash, validate_cqr_model_v3,
+    };
+
+    let model_path = repo_root().join("data/audience/bgg-cqr-runtime-model.json");
+    let raw = std::fs::read_to_string(&model_path).expect("read runtime model");
+    let valid = parse_and_validate_cqr_model_v3(&raw).expect("valid canonical model");
+
+    // 1. Duplicate selected_tags (with updated hash & ridge dims so duplicate check actually triggers)
+    let mut dup_tags = valid.clone();
+    let dup = dup_tags.selected_tags[0].clone();
+    dup_tags.selected_tags.push(dup.clone());
+    dup_tags.feature_spec_hash = compute_feature_spec_hash(&dup_tags.selected_tags);
+    dup_tags.feature_names.push(dup);
+    dup_tags.full_mult_ridge.means.push(0.0);
+    dup_tags.full_mult_ridge.sds.push(1.0);
+    dup_tags.full_mult_ridge.beta_std.push(0.0);
+    let err = validate_cqr_model_v3(&dup_tags).expect_err("must reject duplicate selected_tags");
+    assert!(
+        matches!(err, AudienceError::InvalidInput(ref msg) if msg.contains("duplicate tag")),
+        "unexpected error for duplicate tag: {err}"
+    );
+
+    // Helper building a minimal valid 1-tree ensemble for targeted GBDT negative mutations
+    let simple_ens = |feat: i32, left_val: f64, right_val: f64| FlatGbdtEnsemble {
+        learning_rate: 0.1,
+        base_values: vec![0.0],
+        bag_tree_offsets: vec![0, 1],
+        tree_roots: vec![0],
+        node_feature: vec![feat, -1, -1],
+        node_right: vec![2, 0, 0],
+        node_val: vec![0.5, left_val, right_val],
+    };
+
+    // 2. Preorder bound mismatch: left subtree ends before `node_right[0]` (orphan node between subtrees)
+    let mut bad_preorder = valid.clone();
+    bad_preorder.residual_q50_head.gbdt_ensemble = FlatGbdtEnsemble {
+        learning_rate: 0.1,
+        base_values: vec![0.0],
+        bag_tree_offsets: vec![0, 1],
+        tree_roots: vec![0],
+        node_feature: vec![0, -1, -1, -1],
+        node_right: vec![3, 0, 0, 0],
+        node_val: vec![0.5, 0.1, 0.2, 0.3],
+    };
+    assert!(matches!(
+        validate_cqr_model_v3(&bad_preorder),
+        Err(AudienceError::InvalidGbdtStructure { ref detail, .. }) if detail.contains("left subtree ended")
+    ));
+
+    // 3. GBDT monotonicity violations on `full_residual_gbdt` (sign +1 and sign -1)
+    let mut mono_pos_viol = valid.clone();
+    mono_pos_viol.full_residual_gbdt = simple_ens(0, 1.0, -1.0); // feat 0 = spline_pred (sign +1)
+    assert!(matches!(
+        validate_cqr_model_v3(&mono_pos_viol),
+        Err(AudienceError::MonotonicityViolation { sign: 1, .. })
+    ));
+
+    let neg_dense_idx = DENSE_FEATURE_SPECS
+        .iter()
+        .position(|&(_, sign)| sign == -1)
+        .expect("at least one negative monotone dense feature");
+    let mut mono_neg_viol = valid.clone();
+    mono_neg_viol.full_residual_gbdt = simple_ens((1 + neg_dense_idx) as i32, -1.0, 1.0);
+    assert!(matches!(
+        validate_cqr_model_v3(&mono_neg_viol),
+        Err(AudienceError::MonotonicityViolation { sign: -1, .. })
+    ));
+
+    // 4. Out-of-range node_feature (both >= max_feat and < -1)
+    for bad_feat in [999_i32, -2_i32] {
+        let mut m = valid.clone();
+        m.residual_q50_head.gbdt_ensemble = simple_ens(bad_feat, 0.0, 0.0);
+        assert!(matches!(
+            validate_cqr_model_v3(&m),
+            Err(AudienceError::InvalidGbdtStructure { ref detail, .. }) if detail.contains("out-of-range")
+        ));
+    }
+
+    // 5. Non-finite node_val, base_values, learning_rate, and negative learning_rate
+    let mut nan_node = valid.clone();
+    nan_node.residual_q50_head.gbdt_ensemble = simple_ens(0, f64::NAN, 0.0);
+    assert!(matches!(
+        validate_cqr_model_v3(&nan_node),
+        Err(AudienceError::InvalidGbdtStructure { .. })
+    ));
+
+    let mut inf_base = valid.clone();
+    inf_base.residual_q50_head.gbdt_ensemble = simple_ens(0, 0.0, 0.0);
+    inf_base.residual_q50_head.gbdt_ensemble.base_values[0] = f64::INFINITY;
+    assert!(matches!(
+        validate_cqr_model_v3(&inf_base),
+        Err(AudienceError::InvalidGbdtStructure { .. })
+    ));
+
+    for bad_lr in [f64::NAN, f64::INFINITY, -0.05] {
+        let mut m = valid.clone();
+        m.residual_q50_head.gbdt_ensemble = simple_ens(0, 0.0, 0.0);
+        m.residual_q50_head.gbdt_ensemble.learning_rate = bad_lr;
+        assert!(matches!(
+            validate_cqr_model_v3(&m),
+            Err(AudienceError::InvalidGbdtStructure { .. })
+        ));
+    }
+
+    // 6. Empty tree_roots when node arrays are non-empty
+    let mut empty_roots = valid.clone();
+    empty_roots.residual_q50_head.gbdt_ensemble = FlatGbdtEnsemble {
+        learning_rate: 0.1,
+        base_values: vec![0.0],
+        bag_tree_offsets: vec![0, 0],
+        tree_roots: Vec::new(),
+        node_feature: vec![-1],
+        node_right: vec![0],
+        node_val: vec![0.0],
+    };
+    assert!(matches!(
+        validate_cqr_model_v3(&empty_roots),
+        Err(AudienceError::InvalidGbdtStructure { ref detail, .. }) if detail.contains("treeRoots")
+    ));
+
+    // 7. Deep-spine depth guard: depth 64 passes, depth 65 fails cleanly without stack overflow
+    let build_left_spine = |depth: usize| -> FlatGbdtEnsemble {
+        let n_nodes = 2 * depth + 1;
+        let mut node_feature = vec![-1i32; n_nodes];
+        let mut node_right = vec![0usize; n_nodes];
+        let node_val = vec![0.0f64; n_nodes];
+        for d in 0..depth {
+            node_feature[d] = 0;
+            node_right[d] = n_nodes - 1 - d;
+        }
+        FlatGbdtEnsemble {
+            learning_rate: 0.1,
+            base_values: vec![0.0],
+            bag_tree_offsets: vec![0, 1],
+            tree_roots: vec![0],
+            node_feature,
+            node_right,
+            node_val,
+        }
+    };
+
+    let mut depth_64 = valid.clone();
+    depth_64.residual_q50_head.gbdt_ensemble = build_left_spine(64);
+    assert!(
+        validate_cqr_model_v3(&depth_64).is_ok(),
+        "depth 64 spine must be accepted"
+    );
+
+    let mut depth_65 = valid;
+    depth_65.residual_q50_head.gbdt_ensemble = build_left_spine(65);
+    assert!(matches!(
+        validate_cqr_model_v3(&depth_65),
+        Err(AudienceError::InvalidGbdtStructure { ref detail, .. }) if detail.contains("max depth")
+    ));
 }

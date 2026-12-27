@@ -3,10 +3,10 @@
 
 use crate::config::LabdConfig;
 use crate::error::{LabdError, LabdResult};
-pub use crate::jobs_exec::{JobStatus, is_valid_card_id};
+pub use crate::jobs_exec::{DEFAULT_ROLE_JOB_TIMEOUT_SECS, JobStatus, is_valid_card_id};
 use crate::jobs_exec::{
     JuryExecOutcome, extract_last_json_line, job_row_to_json, prepare_jury_args,
-    run_jury_subprocess,
+    resolve_role_job_timeout, run_jury_subprocess,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -67,12 +67,20 @@ pub struct RoleJobManager {
     pool: SqlitePool,
     cfg: LabdConfig,
     started_at: String,
+    job_timeout: Duration,
     exec_lock: AsyncMutex<()>,
     active_job: StdMutex<Option<ActiveJobHandle>>,
 }
 
 impl RoleJobManager {
     pub async fn open(cfg: LabdConfig) -> LabdResult<Arc<Self>> {
+        Self::open_with_timeout(cfg, resolve_role_job_timeout()).await
+    }
+
+    pub async fn open_with_timeout(
+        cfg: LabdConfig,
+        job_timeout: Duration,
+    ) -> LabdResult<Arc<Self>> {
         std::fs::create_dir_all(&cfg.data_dir).map_err(|source| LabdError::Io {
             path: cfg.data_dir.display().to_string(),
             source,
@@ -140,6 +148,7 @@ impl RoleJobManager {
             pool,
             cfg,
             started_at: now,
+            job_timeout,
             exec_lock: AsyncMutex::new(()),
             active_job: StdMutex::new(None),
         });
@@ -356,31 +365,51 @@ impl RoleJobManager {
             let _ = tx.send(());
         }
 
-        let row = sqlx::query("SELECT * FROM jobs WHERE id = ?")
+        let Some(row) = sqlx::query("SELECT * FROM jobs WHERE id = ?")
             .bind(job_id)
             .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.and_then(|r| job_row_to_json(&r)).unwrap_or(Value::Null))
+            .await?
+        else {
+            return Err(LabdError::NotFound(format!(
+                "role job `{job_id}` not found"
+            )));
+        };
+        Ok(job_row_to_json(&row).unwrap_or(Value::Null))
     }
 
     async fn finalize_job_outcome(&self, job_id: &str, outcome: JuryExecOutcome) {
         let done_ts = Timestamp::now().to_string();
         match outcome {
-            JuryExecOutcome::Succeeded { stdout } => {
-                let json_line = extract_last_json_line(&stdout);
-                let _ = sqlx::query(
-                    "UPDATE jobs SET status = ?, result_json = ?, error = NULL, updated_at = ?, finished_at = ?
-                     WHERE id = ? AND status = ?",
-                )
-                .bind(JobStatus::Succeeded.as_str())
-                .bind(json_line)
-                .bind(&done_ts)
-                .bind(&done_ts)
-                .bind(job_id)
-                .bind(JobStatus::Running.as_str())
-                .execute(&self.pool)
-                .await;
-            }
+            JuryExecOutcome::Succeeded { stdout } => match extract_last_json_line(&stdout) {
+                Ok(json_line) => {
+                    let _ = sqlx::query(
+                        "UPDATE jobs SET status = ?, result_json = ?, error = NULL, updated_at = ?, finished_at = ?
+                         WHERE id = ? AND status = ?",
+                    )
+                    .bind(JobStatus::Succeeded.as_str())
+                    .bind(json_line)
+                    .bind(&done_ts)
+                    .bind(&done_ts)
+                    .bind(job_id)
+                    .bind(JobStatus::Running.as_str())
+                    .execute(&self.pool)
+                    .await;
+                }
+                Err(detail) => {
+                    let _ = sqlx::query(
+                        "UPDATE jobs SET status = ?, result_json = NULL, error = ?, updated_at = ?, finished_at = ?
+                         WHERE id = ? AND status = ?",
+                    )
+                    .bind(JobStatus::Failed.as_str())
+                    .bind(detail)
+                    .bind(&done_ts)
+                    .bind(&done_ts)
+                    .bind(job_id)
+                    .bind(JobStatus::Running.as_str())
+                    .execute(&self.pool)
+                    .await;
+                }
+            },
             JuryExecOutcome::Failed { detail } => {
                 let _ = sqlx::query(
                     "UPDATE jobs SET status = ?, error = ?, updated_at = ?, finished_at = ?
@@ -448,8 +477,15 @@ impl RoleJobManager {
                 if cancel_rx.try_recv().is_ok() {
                     JuryExecOutcome::Cancelled
                 } else {
-                    run_jury_subprocess(&self.cfg, &self.pool, &job_id, &prepared, &mut cancel_rx)
-                        .await
+                    run_jury_subprocess(
+                        &self.cfg,
+                        &self.pool,
+                        &job_id,
+                        &prepared,
+                        self.job_timeout,
+                        &mut cancel_rx,
+                    )
+                    .await
                 }
             }
         };

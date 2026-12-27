@@ -5,6 +5,7 @@ mod features;
 mod model;
 mod specs;
 pub mod train;
+mod validate;
 mod wave_features;
 
 pub use features::project_ruleset_internal;
@@ -12,12 +13,13 @@ pub use model::{
     BggCqrModelV3, FlatGbdtEnsemble, SerializedResidualQuantileHead, SerializedRidgeWeights,
     WithinGameReviewModel, exceedance_from_calibrated_quantiles, load_cqr_model_v3,
     parse_and_validate_cqr_model_v3, predict_flat_gbdt_mean, predict_residual_quantile_head,
-    predict_ridge_checked, predict_voter_arrival_shares6, validate_cqr_model_v3,
+    predict_ridge_checked, predict_voter_arrival_shares6,
 };
 pub use specs::{
     DENSE_FEATURE_SPECS, ExecutionDiagnostics, MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR,
     compute_feature_spec_hash, compute_within_game_exec_delta,
 };
+pub use validate::{validate_cqr_model_v3, validate_flat_gbdt_block};
 
 use crate::axes::RulesetAxes;
 use crate::error::AudienceResult;
@@ -130,8 +132,10 @@ impl CqrEvaluationOutput {
         let median_bgg = self.raw_median_bgg;
         let q10 = median_bgg - inflate_half(median_bgg - self.ep_lo80, 1.281_551_6);
         let q90 = median_bgg + inflate_half(self.ep_hi80 - median_bgg, 1.281_551_6);
-        let q05 = (median_bgg - inflate_half(median_bgg - self.ep_lo90, 1.644_853_6)).min(q10 - 0.025);
-        let q95 = (median_bgg + inflate_half(self.ep_hi90 - median_bgg, 1.644_853_6)).max(q90 + 0.025);
+        let q05 =
+            (median_bgg - inflate_half(median_bgg - self.ep_lo90, 1.644_853_6)).min(q10 - 0.025);
+        let q95 =
+            (median_bgg + inflate_half(self.ep_hi90 - median_bgg, 1.644_853_6)).max(q90 + 0.025);
         self.cqr80 = [round3(q10), round3(q90)];
         self.cqr90 = [round3(q05), round3(q95)];
         self.prob_bgg750 = round4(exceedance_from_calibrated_quantiles(
@@ -140,9 +144,8 @@ impl CqrEvaluationOutput {
         self.prob_bgg785 = round4(exceedance_from_calibrated_quantiles(
             7.85, q05, q10, median_bgg, q90, q95,
         ));
-        self.prob_below650 = round4(
-            1.0 - exceedance_from_calibrated_quantiles(6.5, q05, q10, median_bgg, q90, q95),
-        );
+        self.prob_below650 =
+            round4(1.0 - exceedance_from_calibrated_quantiles(6.5, q05, q10, median_bgg, q90, q95));
         self
     }
 }
@@ -170,10 +173,7 @@ impl CqrTagRidgeCache {
 
         for (k, tag) in model.selected_tags.iter().enumerate() {
             let col = dense_len + k;
-            if col >= ridge.beta_std.len()
-                || col >= ridge.means.len()
-                || col >= ridge.sds.len()
-            {
+            if col >= ridge.beta_std.len() || col >= ridge.means.len() || col >= ridge.sds.len() {
                 break;
             }
             let beta = ridge.beta_std[col];
@@ -205,7 +205,12 @@ impl CqrTagRidgeCache {
     }
 
     #[inline]
-    fn predict_mult_ridge(&self, ridge: &SerializedRidgeWeights, dense76: &[f64; 76], flags: DynamicTagFlags) -> f64 {
+    fn predict_mult_ridge(
+        &self,
+        ridge: &SerializedRidgeWeights,
+        dense76: &[f64; 76],
+        flags: DynamicTagFlags,
+    ) -> f64 {
         let mut out = ridge.intercept;
         let n = ridge.beta_std.len().min(76);
         for j in 0..n {
@@ -270,8 +275,13 @@ fn score_cqr_from_dense_and_ridge(
     let base_churn = predict_ridge_checked(&model.full_churn_ridge, &xt);
     let voter_sd =
         (base_voter_sd + 0.18 * (exec.arbitrary_chaos_incidence - 0.15).max(0.0)).clamp(0.95, 2.2);
-    let churn = (base_churn + if exec_delta < 0.0 { -0.018 * exec_delta } else { 0.0 })
-        .clamp(0.002, 0.16);
+    let churn = (base_churn
+        + if exec_delta < 0.0 {
+            -0.018 * exec_delta
+        } else {
+            0.0
+        })
+    .clamp(0.002, 0.16);
     let bgg_norm_100 = round2(((mean_bgg - 3.0) * 20.0).clamp(0.0, 100.0));
 
     let unc_opts = unc.unwrap_or(CqrUncertaintyOptions {
@@ -329,8 +339,7 @@ pub fn evaluate_cqr_ruleset_with_debug(
     let (out, arrival6, gbdt_resid_mean) =
         score_cqr_from_dense_and_ridge(model, &dense76, spline_pred, &exec, unc);
 
-    let mut active_tags_sorted: Vec<String> =
-        active_tags.into_iter().map(str::to_owned).collect();
+    let mut active_tags_sorted: Vec<String> = active_tags.into_iter().map(str::to_owned).collect();
     active_tags_sorted.sort();
 
     let dbg = CqrIntermediateDebug {

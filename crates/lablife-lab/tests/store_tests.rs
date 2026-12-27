@@ -518,7 +518,10 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
         let (curve_all, best_idx_all) = engine_hv.evaluate_target_curve_exact(&base, pi, true);
         let (curve_opt, best_idx_opt) = engine_hv.evaluate_target_curve_exact(&base, pi, false);
         assert_eq!(best_idx_all, best_idx_opt);
-        assert_eq!(curve_all.len(), (fp.target_max - fp.target_min + 1) as usize);
+        assert_eq!(
+            curve_all.len(),
+            (fp.target_max - fp.target_min + 1) as usize
+        );
         for (ti, c_fast) in curve_all.iter().enumerate() {
             let t = fp.target_min + (ti as i16);
             let c_slow = engine_hv.evaluate_cell(&ax, p, t);
@@ -529,7 +532,10 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
             assert!((c_fast.p_ok - c_slow.p_ok).abs() < 1e-12);
         }
         assert!((curve_opt[best_idx_opt].pm_se - curve_all[best_idx_all].pm_se).abs() < 1e-12);
-        assert_eq!(curve_opt[best_idx_opt].pm_ci90, curve_all[best_idx_all].pm_ci90);
+        assert_eq!(
+            curve_opt[best_idx_opt].pm_ci90,
+            curve_all[best_idx_all].pm_ci90
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -545,7 +551,11 @@ async fn sweep_sqlite_partial_indexes_eliminate_table_scan_and_temp_btree() {
 
     let mut rows = Vec::new();
     for i in 0..40 {
-        let mut c = sample_config(&format!("k-{i}"), if i < 10 { 20 } else { 0 }, 70.0 + f64::from(i));
+        let mut c = sample_config(
+            &format!("k-{i}"),
+            if i < 10 { 20 } else { 0 },
+            70.0 + f64::from(i),
+        );
         c.source = if i < 10 { "measured" } else { "surrogate" };
         c.joint_pareto_std = i32::from(i < 3);
         rows.push(c);
@@ -558,21 +568,23 @@ async fn sweep_sqlite_partial_indexes_eliminate_table_scan_and_temp_btree() {
     let reader = SweepSqliteReader::open_read_only(&db_path)
         .await
         .expect("open ro");
-    let pareto_plan: Vec<String> = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT key FROM configs WHERE joint_pareto_std = 1",
-    )
-    .fetch_all(reader.pool())
-    .await
-    .expect("eqp pareto")
-    .into_iter()
-    .map(|r| r.try_get::<String, _>("detail").expect("detail"))
-    .collect();
+    let pareto_plan: Vec<String> =
+        sqlx::query("EXPLAIN QUERY PLAN SELECT key FROM configs WHERE joint_pareto_std = 1")
+            .fetch_all(reader.pool())
+            .await
+            .expect("eqp pareto")
+            .into_iter()
+            .map(|r| r.try_get::<String, _>("detail").expect("detail"))
+            .collect();
     let pareto_joined = pareto_plan.join(" | ");
     assert!(
         pareto_joined.contains("SEARCH configs USING INDEX idx_configs_pareto"),
         "expected SEARCH USING INDEX idx_configs_pareto, got: {pareto_joined}"
     );
-    assert!(!pareto_joined.contains("TEMP B-TREE"), "unexpected temp B-tree: {pareto_joined}");
+    assert!(
+        !pareto_joined.contains("TEMP B-TREE"),
+        "unexpected temp B-tree: {pareto_joined}"
+    );
 
     let surr_plan: Vec<String> = sqlx::query(
         "EXPLAIN QUERY PLAN SELECT key FROM configs WHERE source != 'measured' ORDER BY joint_score_5p DESC LIMIT 500",
@@ -588,9 +600,154 @@ async fn sweep_sqlite_partial_indexes_eliminate_table_scan_and_temp_btree() {
         surr_joined.contains("USING INDEX idx_configs_non_measured_joint5"),
         "expected USING INDEX idx_configs_non_measured_joint5, got: {surr_joined}"
     );
-    assert!(!surr_joined.contains("TEMP B-TREE"), "unexpected temp B-tree: {surr_joined}");
+    assert!(
+        !surr_joined.contains("TEMP B-TREE"),
+        "unexpected temp B-tree: {surr_joined}"
+    );
 
     reader.close().await;
     writer.close(true).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn reader_fails_loud_on_missing_feature_plan_truncated_blobs_negative_dims_and_bad_db_paths()
+{
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let dir = temp_test_dir("reader-negatives");
+
+    // 1. Nonexistent DB path
+    let missing = dir.join("does-not-exist.sqlite");
+    assert!(SweepSqliteReader::open_read_only(&missing).await.is_err());
+
+    // 2. Corrupt non-SQLite bytes on disk
+    let corrupt_path = dir.join("corrupt.sqlite");
+    std::fs::write(&corrupt_path, b"not a valid sqlite database header!!").expect("write corrupt");
+    let corrupt_res = match SweepSqliteReader::open_read_only(&corrupt_path).await {
+        Err(e) => Err(e),
+        Ok(r) => {
+            let q = r.read_meta().await;
+            r.close().await;
+            q.map(|_| ())
+        }
+    };
+    assert!(corrupt_res.is_err(), "corrupt SQLite file must fail loud");
+
+    // 3. Seed a valid schema DB with missing `featurePlanJson`
+    let db_path = dir.join("negative-cases.sqlite");
+    let writer = SweepSqliteWriter::open(&db_path)
+        .await
+        .expect("open writer");
+    writer.close(true).await;
+
+    let reader = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    let fp_err = reader
+        .read_feature_plan()
+        .await
+        .expect_err("missing featurePlanJson must fail");
+    assert!(fp_err.to_string().contains("featurePlanJson"));
+    reader.close().await;
+
+    // 4. Corrupt `featurePlanJson` fails JSON parsing
+    let rw_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&db_path))
+        .await
+        .expect("open rw");
+    sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('featurePlanJson', '{bad json')")
+        .execute(&rw_pool)
+        .await
+        .expect("insert corrupt fp");
+    let reader2 = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    assert!(reader2.read_feature_plan().await.is_err());
+    reader2.close().await;
+
+    // 5. Truncated `beta_f32` blob (dim=4 needs 16 bytes, provide 8)
+    sqlx::query(
+        "INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32)
+         VALUES (4, 'turns', 4, 20, 0.1, 40.0, ?, NULL)",
+    )
+    .bind(vec![0u8; 8])
+    .execute(&rw_pool)
+    .await
+    .expect("insert truncated beta");
+    let reader3 = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    assert!(reader3.read_surrogate_models().await.is_err());
+    reader3.close().await;
+
+    // 6. Truncated `cov_upper_f32` blob (dim=4 needs 10*4=40 bytes, provide 12)
+    sqlx::query("DELETE FROM surrogate_models")
+        .execute(&rw_pool)
+        .await
+        .expect("clear surrogate_models");
+    sqlx::query(
+        "INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32)
+         VALUES (4, 'turns', 4, 20, 0.1, 40.0, ?, ?)",
+    )
+    .bind(vec![0u8; 16])
+    .bind(vec![0u8; 12])
+    .execute(&rw_pool)
+    .await
+    .expect("insert truncated cov");
+    let reader4 = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    assert!(reader4.read_surrogate_models().await.is_err());
+    reader4.close().await;
+
+    // 7. Negative `dim`
+    sqlx::query("DELETE FROM surrogate_models")
+        .execute(&rw_pool)
+        .await
+        .expect("clear surrogate_models");
+    sqlx::query(
+        "INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32)
+         VALUES (4, 'turns', -1, 20, 0.1, 40.0, ?, NULL)",
+    )
+    .bind(Vec::<u8>::new())
+    .execute(&rw_pool)
+    .await
+    .expect("insert negative dim");
+    let reader5 = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    let err_dim = reader5
+        .read_surrogate_models()
+        .await
+        .expect_err("negative dim must fail");
+    assert!(err_dim.to_string().contains("negative surrogate dim"));
+    reader5.close().await;
+
+    // 8. Negative `n_obs`
+    sqlx::query("DELETE FROM surrogate_models")
+        .execute(&rw_pool)
+        .await
+        .expect("clear surrogate_models");
+    sqlx::query(
+        "INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32)
+         VALUES (4, 'turns', 2, -5, 0.1, 40.0, ?, NULL)",
+    )
+    .bind(vec![0u8; 8])
+    .execute(&rw_pool)
+    .await
+    .expect("insert negative n_obs");
+    let reader6 = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    let err_nobs = reader6
+        .read_surrogate_models()
+        .await
+        .expect_err("negative n_obs must fail");
+    assert!(err_nobs.to_string().contains("negative surrogate n_obs"));
+    reader6.close().await;
+
+    rw_pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
