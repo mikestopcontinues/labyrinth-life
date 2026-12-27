@@ -16,11 +16,15 @@ use lablife_core::{
 };
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use lablife_rules::types::{
-    resolve_deck_cards, BoardModifyScope, CardDef, CommandMode, ConnectivityMode, DeadlockMode,
-    DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase, GameState, GoalSwapMode,
-    HazardMoveMode, KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode, PlayerId,
-    PlaymatRimMode, Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring,
-    TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    resolve_deck_cards, CardDef, ConnectivityMode, DeadlockMode, DeckExhaustionMode, GamePhase,
+    GameState, OverdriveMode, PlacementOverflowMode, PlayerId, Power, PowerChainMode,
+    RulesetConfig, StealthScoring, TurnOrderMode, VoidOnEmptyDeck,
+};
+#[cfg(test)]
+use lablife_rules::types::{
+    ChaptersMode, CommandMode, CreativityMode, DevianceMode, FaithMode, FreshHexMode, GoalSwapMode,
+    KnowHowMode, LuckMode, MarketMode, PlaymatRimMode, RulesetSpec, SanctuaryMode, SideHustleMode,
+    TwoPlayerMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -109,266 +113,13 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
     resolve_deck_cards(&deck).expect("subset powers must resolve")
 }
 
-/// 100%-balanced v11 broad stratified domain randomization across ALL 5 player counts (`2P..6P`, 20% each):
-/// - Zero Classic `T=7` anchor (`0%`), zero pruned variants (`6/7-step`, `pm0`, `play-move-power`, `hijack4`, `target*`, `zero-stakes`/`dead-end-only`/`void-only`/`mismatch-void`)
-/// - **Boards:** `80%` Open Table, `10%` PM18 (`Full18Loops`), `10%` PM9 (`Half9Loops`)
-/// - **Stratified equal-per-axis** across every surviving active rule option:
-///   - `TurnOrderMode`: 1/3 each (`MoveThenPlay`, `PlayThenMove`, `ChoicePerTurn`)
-///   - `Hazards` (`+3` Match): 25% each (`PhysicalOnly`, `Canonical`, `MismatchOnly`, `AllThree`)
-///   - `VoidBehavior` & `GoalSwapMode`: skips incoherent `0-pt void + OptionalSwap`; on negative-void hazards (`PhysicalOnly`/`AllThree`), 50% `ReplaceGoal` / 50% `OptionalSwap` (1/3 each `BlindTop`, `Draw2Pick1`, `Crossroads3`)
-///   - `HazardMoveMode`: 1/3 each (`StopOnHazard`, `RicochetWallsStopVoid`, `Ricochet`)
-///   - `LuckMode`: 25% each (`DiscardAndDraw`, `Draw2Keep3`, `Draw3Keep3`, `TopDeckPower`)
-///   - `Sanctuary + KnowHow`: 1/3 `None` (50/50 `RemoveOnly`/`RemoveAndDraw`), 1/3 `KnowHow::Sanctuary` (20% each of ALL 5 `SanctuaryMode`s including `SelfOrPerimeter`), 1/3 `Deviance::Sanctuary` (20% each of ALL 5 modes x 50/50 `RemoveOnly`/`RemoveAndDraw`)
-///   - `Command`: 20% each (`Canon5`, `Canon3`, `Pos5`, `Pos3`, `Hijack3`)
-///   - `optional_power`: 50% `false` / 50% `true`
-///   - `FreshHexMode`: 1/3 each (`Off`, `OncePerTurn`, `ExcludeTurnStart`)
-///   - `DeckExhaustion`: 50% `ReshuffleThenSuddenDeath` / 50% `SuddenDeathOnly`
-///   - `TargetPoints`: wide rule-aware coverage across `[10..40]` (up to `38` on 2P fast rules, shifted smoothly down on slower `MoveThenPlay`/`-1 mismatch` rules).
 pub fn sample_generalist_game_spec(
     round: usize,
     game_idx: usize,
     _canonical_prob: f64,
     _rule_variant_prob: f64,
 ) -> GameSpec {
-    let seed = format!("az11-r{round}-g{game_idx}");
-    let mut rng = hash_seed(&format!("spec:{seed}"));
-    let mut draw = || -> f64 {
-        let (ns, r) = next_rng(rng);
-        rng = ns;
-        r
-    };
-
-    // Equal 2P..6P coverage (20% each)
-    let player_count = 2 + ((draw() * 5.0).floor() as usize).min(4);
-
-    let mut ruleset = RulesetConfig::canonical();
-    ruleset.match_points = 3;
-    ruleset.board_modify_scope = BoardModifyScope::AnyBoard;
-
-    // Equal 1/3 each: MoveThenPlay, PlayThenMove, ChoicePerTurn
-    ruleset.turn_order_mode = match (draw() * 3.0).floor() as usize {
-        0 => TurnOrderMode::MoveThenPlay,
-        1 => TurnOrderMode::PlayThenMove,
-        _ => TurnOrderMode::ChoicePerTurn,
-    };
-
-    // Equal 50/50 optional power activation
-    ruleset.optional_power = draw() < 0.50;
-
-    // Equal 25% each across the 4 surviving hazard profiles
-    match (draw() * 4.0).floor() as usize {
-        0 => {
-            // physical-only (0/-1/-1)
-            ruleset.mismatch_points = 0;
-            ruleset.dead_end_penalty = -1;
-            ruleset.void_points = -1;
-        }
-        1 => {
-            // canonical (-1/-1/0)
-            ruleset.mismatch_points = -1;
-            ruleset.dead_end_penalty = -1;
-            ruleset.void_points = 0;
-        }
-        2 => {
-            // mismatch-only (-1/0/0)
-            ruleset.mismatch_points = -1;
-            ruleset.dead_end_penalty = 0;
-            ruleset.void_points = 0;
-        }
-        _ => {
-            // all-three (-1/-1/-1)
-            ruleset.mismatch_points = -1;
-            ruleset.dead_end_penalty = -1;
-            ruleset.void_points = -1;
-        }
-    }
-
-    // Coherent VoidBehavior: only allow OptionalSwap when void_points < 0 (50/50);
-    // under OptionalSwap, sample GoalSwapMode equally (1/3 each).
-    if ruleset.void_points < 0 && draw() < 0.50 {
-        ruleset.void_behavior = VoidBehavior::OptionalSwap;
-        ruleset.goal_swap_mode = match (draw() * 3.0).floor() as usize {
-            0 => GoalSwapMode::BlindTop,
-            1 => GoalSwapMode::Draw2Pick1,
-            _ => GoalSwapMode::Crossroads3,
-        };
-    } else {
-        ruleset.void_behavior = VoidBehavior::ReplaceGoal;
-        ruleset.goal_swap_mode = GoalSwapMode::BlindTop;
-    }
-
-    // Equal 1/3 each: StopOnHazard, RicochetWallsStopVoid, Ricochet
-    ruleset.hazard_move_mode = match (draw() * 3.0).floor() as usize {
-        0 => HazardMoveMode::StopOnHazard,
-        1 => HazardMoveMode::RicochetWallsStopVoid,
-        _ => HazardMoveMode::Ricochet,
-    };
-
-    // Equal 25% each: DiscardAndDraw, Draw2Keep3, Draw3Keep3, TopDeckPower
-    ruleset.luck_mode = match (draw() * 4.0).floor() as usize {
-        0 => LuckMode::DiscardAndDraw,
-        1 => LuckMode::Draw2Keep3,
-        2 => LuckMode::Draw3Keep3,
-        _ => LuckMode::TopDeckPower,
-    };
-
-    // Stratified 1/3 each Sanctuary slot (None / Know-How / Deviance),
-    // with ALL 5 SanctuaryModes at 20% each (fixing v10's 0% SelfOrPerimeter blind spot!)
-    let pick_5_sanc = |d: &mut dyn FnMut() -> f64| -> SanctuaryMode {
-        match (d() * 5.0).floor() as usize {
-            0 => SanctuaryMode::PerimeterOnly,
-            1 => SanctuaryMode::PerimeterAndInhabitants,
-            2 => SanctuaryMode::SelfAndPerimeter,
-            3 => SanctuaryMode::SelfOrPerimeter,
-            _ => SanctuaryMode::SelfOnly,
-        }
-    };
-    match (draw() * 3.0).floor() as usize {
-        0 => {
-            ruleset.know_how_mode = if draw() < 0.50 {
-                KnowHowMode::RemoveOnly
-            } else {
-                KnowHowMode::RemoveAndDraw
-            };
-        }
-        1 => {
-            ruleset.know_how_mode = KnowHowMode::Sanctuary;
-            ruleset.sanctuary_mode = pick_5_sanc(&mut draw);
-        }
-        _ => {
-            ruleset.deviance_mode = DevianceMode::Sanctuary;
-            ruleset.know_how_mode = if draw() < 0.50 {
-                KnowHowMode::RemoveOnly
-            } else {
-                KnowHowMode::RemoveAndDraw
-            };
-            ruleset.sanctuary_mode = pick_5_sanc(&mut draw);
-        }
-    }
-
-    // Equal 20% each across all 5 surviving Command variants: canon5, canon3, pos5, pos3, hijack3
-    match (draw() * 5.0).floor() as usize {
-        0 => {
-            ruleset.command_mode = CommandMode::Canonical;
-            ruleset.command_steps = 5;
-        }
-        1 => {
-            ruleset.command_mode = CommandMode::Canonical;
-            ruleset.command_steps = 3;
-        }
-        2 => {
-            ruleset.command_mode = CommandMode::PositionalOnly;
-            ruleset.command_steps = 5;
-        }
-        3 => {
-            ruleset.command_mode = CommandMode::PositionalOnly;
-            ruleset.command_steps = 3;
-        }
-        _ => {
-            ruleset.command_mode = CommandMode::HijackScore;
-            ruleset.command_steps = 3;
-        }
-    }
-
-    // Equal 1/3 each FreshHexMode: Off, OncePerTurn, ExcludeTurnStart
-    ruleset.fresh_hex_mode = match (draw() * 3.0).floor() as usize {
-        0 => FreshHexMode::Off,
-        1 => FreshHexMode::OncePerTurn,
-        _ => FreshHexMode::ExcludeTurnStart,
-    };
-
-    // Equal 50/50 DeckExhaustion: ReshuffleThenSuddenDeath vs SuddenDeathOnly
-    if draw() < 0.50 {
-        ruleset.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-    }
-
-    // Boards: 80% Open Table, 10% PM18 (Full18Loops), 10% PM9 (Half9Loops)
-    let bd_roll = draw();
-    if bd_roll >= 0.80 {
-        ruleset.infinite_playmat = true;
-        ruleset.board_radius_limit = Some(lablife_rules::hex::INFINITE_PLAYMAT_RADIUS);
-        ruleset.playmat_rim_mode = if bd_roll < 0.90 {
-            PlaymatRimMode::Full18Loops
-        } else {
-            PlaymatRimMode::Half9Loops
-        };
-    }
-
-    // Wide rule-aware target points covering the full [10..40] Sweep Designer manifold while
-    // respecting the physical single-deck supply ceiling under `SuddenDeathOnly` (`no-reshuffle-sd`).
-    // Uncapped targets under `no-reshuffle-sd` trigger ~45% forced Sudden Death (~24% overall SD),
-    // which collapses value spread `|V|` and degrades OOS Brier; capping `SuddenDeathOnly` targets
-    // to achievable single-deck scores keeps SD ~5-8% while preserving full 2P T=31..38 support on Reshuffle!
-    let is_fast_turn = matches!(
-        ruleset.turn_order_mode,
-        TurnOrderMode::ChoicePerTurn | TurnOrderMode::PlayThenMove
-    );
-    let is_fast_scoring = is_fast_turn && ruleset.mismatch_points == 0;
-    let is_sd_only = ruleset.deck_exhaustion_mode == DeckExhaustionMode::SuddenDeathOnly;
-
-    let (lo, hi): (i16, i16) = if is_sd_only {
-        if is_fast_scoring {
-            match player_count {
-                2 => (14, 26),
-                3 => (12, 22),
-                4 => (11, 19),
-                5 => (10, 17),
-                _ => (10, 16),
-            }
-        } else if is_fast_turn {
-            match player_count {
-                2 => (12, 22),
-                3 => (11, 19),
-                4 => (10, 16),
-                5 => (10, 15),
-                _ => (10, 14),
-            }
-        } else {
-            match player_count {
-                2 => (10, 18),
-                3 => (10, 16),
-                4 => (10, 14),
-                5 => (10, 13),
-                _ => (10, 12),
-            }
-        }
-    } else if is_fast_scoring {
-        match player_count {
-            2 => (22, 38),
-            3 => (18, 33),
-            4 => (15, 28),
-            5 => (13, 25),
-            _ => (12, 22),
-        }
-    } else if is_fast_turn {
-        // Choice / PlayThenMove with -1 mismatch on Reshuffle still reaches T=30..36 cleanly on 2P
-        match player_count {
-            2 => (18, 36),
-            3 => (14, 29),
-            4 => (12, 24),
-            5 => (11, 21),
-            _ => (10, 19),
-        }
-    } else {
-        // MoveThenPlay on Reshuffle
-        match player_count {
-            2 => (16, 32),
-            3 => (12, 25),
-            4 => (11, 21),
-            5 => (10, 18),
-            _ => (10, 16),
-        }
-    };
-    let span = (hi - lo + 1).max(1) as f64;
-    let target_points = (lo + (draw() * span).floor() as i16).clamp(10, 40);
-
-    GameSpec {
-        seed,
-        player_count,
-        target_points,
-        ruleset,
-        power_subset: None,
-    }
+    crate::curriculum::sample_v12_game_spec(round, game_idx)
 }
 
 /// Canonical v7 target-point schedule `T(N)` shared by both self-play training and `v7_lab.rs`
@@ -607,8 +358,10 @@ async fn play_one_self_play_game_gpu(
         policy_weight: f32,
         actor: PlayerId,
         turn: u32,
+        is_move_or_market: bool,
     }
     const MAX_SAMPLES_PER_GAME: usize = 64;
+    const MAX_MOVE_MARKET_PER_GAME: usize = 20;
     const MAX_FULL_PER_GAME: usize = 44;
 
     let prebuilt = spec
@@ -629,12 +382,14 @@ async fn play_one_self_play_game_gpu(
     let (ns_l, r_league) = next_rng(rng_state);
     rng_state = ns_l;
     let use_league = num_league > 0 && r_league < cfg.league_prob;
+    let seat_count = state.players.len();
+    let eff_temp_drop = 4u32.saturating_mul(seat_count as u32);
     let (opp_eval, current_seat) = if use_league {
         let (ns1, r1) = next_rng(rng_state);
         let (ns2, r2) = next_rng(ns1);
         rng_state = ns2;
         let opp_idx = (r1 * (num_league as f64)).floor() as usize;
-        let seat = (r2 * (spec.player_count as f64)).floor() as u8;
+        let seat = (r2 * (seat_count as f64)).floor() as u8;
         let opp_model_id = 1 + opp_idx.min(num_league - 1);
         (Some(gpu_eval.with_model(opp_model_id)), seat)
     } else {
@@ -648,7 +403,8 @@ async fn play_one_self_play_game_gpu(
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
         let actor = get_acting_player_index(&state).expect("acting player in active phase");
-        let is_current_actor = opp_eval.is_none() || actor == current_seat;
+        let is_current_actor = opp_eval.is_none()
+            || lablife_rules::engine::is_teammate(&state, actor, current_seat);
 
         // KataGo Playout Cap Randomization:
         // Only record policy targets on full-search moves from the current model!
@@ -656,7 +412,7 @@ async fn play_one_self_play_game_gpu(
         rng_state = ns_cap;
         let is_full_search = is_current_actor && r_cap < cfg.full_prob;
 
-        let temperature = if state.turn < cfg.temp_drop_turn {
+        let temperature = if state.turn < eff_temp_drop {
             1.0
         } else {
             0.10
@@ -711,6 +467,10 @@ async fn play_one_self_play_game_gpu(
                 policy_weight: pw,
                 actor: sr.root_actor,
                 turn: state.turn,
+                is_move_or_market: matches!(
+                    state.phase,
+                    GamePhase::Move(_) | GamePhase::DraftMarket { .. }
+                ),
             });
         }
 
@@ -736,20 +496,12 @@ async fn play_one_self_play_game_gpu(
     let finished = true;
     let abs_ranks = compute_rank_targets(&state, &abs_outcome);
 
-    // Uniformly subsample at most 64 states per finished game (4x distinct game diversity in replay
-    // buffer, preventing static-trajectory value memorization while keeping up to 44 full-policy targets!)
+    // Stratified subsample of at most 64 states per finished game: cap `Move`/`DraftMarket`
+    // steps at <= 20 so `PlayCard`/`ChoosePower`/`ResolvePower` always retain >= 44 slots
+    // even under `MidStridePlay`, while preserving up to 44 full-policy targets!
     let selected_recs: Vec<PendingRec> = if trajectory.len() <= MAX_SAMPLES_PER_GAME {
         trajectory
     } else {
-        let mut full_recs = Vec::new();
-        let mut fast_recs = Vec::new();
-        for rec in trajectory {
-            if rec.policy_weight > 0.5 {
-                full_recs.push(rec);
-            } else {
-                fast_recs.push(rec);
-            }
-        }
         let take_spaced = |mut v: Vec<PendingRec>, cap: usize| -> Vec<PendingRec> {
             if v.len() <= cap {
                 return v;
@@ -771,12 +523,34 @@ async fn play_one_self_play_game_gpu(
             }
             out
         };
-        let kept_full = take_spaced(full_recs, MAX_FULL_PER_GAME);
-        let rem_cap = MAX_SAMPLES_PER_GAME.saturating_sub(kept_full.len());
-        let kept_fast = take_spaced(fast_recs, rem_cap);
-        let mut combined = Vec::with_capacity(kept_full.len() + kept_fast.len());
-        combined.extend(kept_full);
-        combined.extend(kept_fast);
+        let mut core_full = Vec::new();
+        let mut core_fast = Vec::new();
+        let mut mm_full = Vec::new();
+        let mut mm_fast = Vec::new();
+        for rec in trajectory {
+            match (rec.is_move_or_market, rec.policy_weight > 0.5) {
+                (false, true) => core_full.push(rec),
+                (false, false) => core_fast.push(rec),
+                (true, true) => mm_full.push(rec),
+                (true, false) => mm_fast.push(rec),
+            }
+        }
+        let mm_kept_full = take_spaced(mm_full, MAX_MOVE_MARKET_PER_GAME.min(14));
+        let mm_rem = MAX_MOVE_MARKET_PER_GAME.saturating_sub(mm_kept_full.len());
+        let mm_kept_fast = take_spaced(mm_fast, mm_rem);
+        let mm_total = mm_kept_full.len() + mm_kept_fast.len();
+        let core_budget = MAX_SAMPLES_PER_GAME.saturating_sub(mm_total);
+        let core_full_cap = MAX_FULL_PER_GAME
+            .saturating_sub(mm_kept_full.len())
+            .min(core_budget);
+        let core_kept_full = take_spaced(core_full, core_full_cap);
+        let core_fast_cap = core_budget.saturating_sub(core_kept_full.len());
+        let core_kept_fast = take_spaced(core_fast, core_fast_cap);
+        let mut combined = Vec::with_capacity(MAX_SAMPLES_PER_GAME);
+        combined.extend(core_kept_full);
+        combined.extend(core_kept_fast);
+        combined.extend(mm_kept_full);
+        combined.extend(mm_kept_fast);
         combined
     };
 
@@ -1212,24 +986,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v11_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
+    fn v12_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
         let mut board_open = 0usize;
         let mut board_pm18 = 0usize;
         let mut board_pm9 = 0usize;
-        let mut to_counts = [0usize; 3]; // MoveThenPlay, PlayThenMove, ChoicePerTurn
-        let mut hz_counts = [0usize; 4]; // physical, canonical, mismatch-only, all-three
-        let mut cmd_counts = [0usize; 5]; // canon5, canon3, pos5, pos3, hijack3
-        let mut sanc_slot_counts = [0usize; 3]; // none, know-how, deviance
-        let mut sanc_mode_counts = [0usize; 5]; // perim-only, perim-inhab, self-and-perim, self-or-perim, self-only
-        let mut luck_counts = [0usize; 4];
-        let mut optional_power_hits = 0usize;
-        let mut fresh_hex_hits = 0usize;
-        let mut goal_swap_hits = 0usize;
-        let mut no_reshuffle_hits = 0usize;
         let mut incoherent_hits = 0usize;
-
-        let mut col5_high = 0usize;
-        let mut col51_self_or_perim = 0usize;
+        let mut market_open_hits = 0usize;
+        let mut chapters_hits = 0usize;
+        let mut luck_sanc_hits = 0usize;
+        let mut side_hustle_hits = 0usize;
+        let mut mid_stride_hits = 0usize;
+        let mut last_lap_hits = 0usize;
+        let mut twin_hits = 0usize;
+        let mut creativity_mkt_hits = 0usize;
+        let mut faith_fb_hits = 0usize;
         let mut open_t_min = [i16::MAX; 7];
         let mut open_t_max = [i16::MIN; 7];
         let mut pm9_t_min = [i16::MAX; 7];
@@ -1239,7 +1009,11 @@ mod tests {
         for g in 0..5000usize {
             let sp = sample_generalist_game_spec(0, g, 0.0, 1.0);
             let rs = &sp.ruleset;
-            assert_eq!(rs.match_points, 3, "v11 must be 100% +3 match (no Classic T=7 anchor)");
+            assert_eq!(rs.match_points, 3, "v12 must be 100% +3 match");
+            assert!(
+                RulesetSpec::try_from_config(rs).is_ok(),
+                "every v12 curriculum ruleset must satisfy RulesetSpec invariants"
+            );
             if !rs.infinite_playmat {
                 board_open += 1;
             } else if rs.playmat_rim_mode == PlaymatRimMode::Full18Loops {
@@ -1249,71 +1023,42 @@ mod tests {
             } else {
                 panic!("unexpected rim mode {:?}", rs.playmat_rim_mode);
             }
-            match rs.turn_order_mode {
-                TurnOrderMode::MoveThenPlay => to_counts[0] += 1,
-                TurnOrderMode::PlayThenMove => to_counts[1] += 1,
-                TurnOrderMode::ChoicePerTurn => to_counts[2] += 1,
-            }
-            match (rs.mismatch_points, rs.dead_end_penalty, rs.void_points) {
-                (0, -1, -1) => hz_counts[0] += 1,
-                (-1, -1, 0) => hz_counts[1] += 1,
-                (-1, 0, 0) => hz_counts[2] += 1,
-                (-1, -1, -1) => hz_counts[3] += 1,
-                other => panic!("unexpected hazard tuple {other:?}"),
-            }
             if rs.void_points == 0 && rs.void_behavior == VoidBehavior::OptionalSwap {
                 incoherent_hits += 1;
             }
-            match (rs.command_mode, rs.command_steps) {
-                (CommandMode::Canonical, 5) => cmd_counts[0] += 1,
-                (CommandMode::Canonical, 3) => cmd_counts[1] += 1,
-                (CommandMode::PositionalOnly, 5) => cmd_counts[2] += 1,
-                (CommandMode::PositionalOnly, 3) => cmd_counts[3] += 1,
-                (CommandMode::HijackScore, 3) => cmd_counts[4] += 1,
-                other => panic!("unexpected command {other:?}"),
+            if rs.market_mode != MarketMode::BlindDeck {
+                market_open_hits += 1;
             }
-            if rs.know_how_mode == KnowHowMode::Sanctuary {
-                sanc_slot_counts[1] += 1;
-            } else if rs.deviance_mode == DevianceMode::Sanctuary {
-                sanc_slot_counts[2] += 1;
-            } else {
-                sanc_slot_counts[0] += 1;
+            if rs.chapters_mode != ChaptersMode::Off {
+                chapters_hits += 1;
             }
-            if rs.know_how_mode == KnowHowMode::Sanctuary
-                || rs.deviance_mode == DevianceMode::Sanctuary
-            {
-                match rs.sanctuary_mode {
-                    SanctuaryMode::PerimeterOnly => sanc_mode_counts[0] += 1,
-                    SanctuaryMode::PerimeterAndInhabitants => sanc_mode_counts[1] += 1,
-                    SanctuaryMode::SelfAndPerimeter => sanc_mode_counts[2] += 1,
-                    SanctuaryMode::SelfOrPerimeter => sanc_mode_counts[3] += 1,
-                    SanctuaryMode::SelfOnly => sanc_mode_counts[4] += 1,
-                }
+            if rs.luck_mode == LuckMode::Sanctuary {
+                luck_sanc_hits += 1;
             }
-            match rs.luck_mode {
-                LuckMode::DiscardAndDraw | LuckMode::Sanctuary => luck_counts[0] += 1,
-                LuckMode::Draw2Keep3 => luck_counts[1] += 1,
-                LuckMode::Draw3Keep3 => luck_counts[2] += 1,
-                LuckMode::TopDeckPower => luck_counts[3] += 1,
+            if rs.side_hustle_mode != SideHustleMode::Off {
+                side_hustle_hits += 1;
             }
-            if rs.optional_power {
-                optional_power_hits += 1;
+            if rs.mid_stride_play {
+                mid_stride_hits += 1;
             }
-            if rs.fresh_hex_mode != FreshHexMode::Off {
-                fresh_hex_hits += 1;
+            if rs.last_lap_finale {
+                last_lap_hits += 1;
             }
-            if rs.void_behavior == VoidBehavior::OptionalSwap
-                && rs.goal_swap_mode != GoalSwapMode::BlindTop
-            {
-                goal_swap_hits += 1;
+            if sp.player_count == 2 && rs.two_player_mode != TwoPlayerMode::Standard {
+                twin_hits += 1;
             }
-            if rs.deck_exhaustion_mode == DeckExhaustionMode::SuddenDeathOnly {
-                no_reshuffle_hits += 1;
+            if rs.creativity_mode == CreativityMode::BoardOrMarket {
+                creativity_mkt_hits += 1;
             }
-            if matches!(
-                rs.turn_order_mode,
-                TurnOrderMode::ChoicePerTurn | TurnOrderMode::PlayThenMove
-            ) && rs.mismatch_points == 0
+            if rs.faith_mode == FaithMode::TableGoalFallback {
+                faith_fb_hits += 1;
+            }
+            if rs.two_player_mode == TwoPlayerMode::Standard
+                && matches!(
+                    rs.turn_order_mode,
+                    TurnOrderMode::ChoicePerTurn | TurnOrderMode::PlayThenMove
+                )
+                && rs.mismatch_points == 0
             {
                 if !rs.infinite_playmat {
                     open_t_min[sp.player_count] = open_t_min[sp.player_count].min(sp.target_points);
@@ -1323,7 +1068,7 @@ mod tests {
                     pm9_t_max[sp.player_count] = pm9_t_max[sp.player_count].max(sp.target_points);
                 }
             }
-            if g < 800 {
+            if g < 500 {
                 let st = create_game(
                     &sp.seed,
                     sp.player_count,
@@ -1331,52 +1076,37 @@ mod tests {
                     rs.clone(),
                     dummy_deck.clone(),
                 )
-                .expect("valid v11 manifold game");
+                .expect("valid v12 manifold game");
                 if dummy_deck.is_none() {
                     dummy_deck = Some(Arc::clone(&st.cards));
                 }
-                let feat = encode_state(&st);
-                if feat[5] > 2.01 {
-                    col5_high += 1;
-                }
-                if feat[51] > 0.5 {
-                    col51_self_or_perim += 1;
-                }
+                let _feat = encode_state(&st);
             }
         }
 
-        // 80% Open / 10% PM18 / 10% PM9
-        assert!((3800..=4200).contains(&board_open), "Open board skew: {board_open}");
-        assert!((380..=620).contains(&board_pm18), "PM18 board skew: {board_pm18}");
-        assert!((380..=620).contains(&board_pm9), "PM9 board skew: {board_pm9}");
-        assert_eq!(incoherent_hits, 0, "0-pt void + optional-swap must be skipped in v11");
+        // 75% Open / 12.5% PM18 / 12.5% PM9
+        assert!((3550..=3950).contains(&board_open), "Open board skew: {board_open}");
+        assert!((480..=760).contains(&board_pm18), "PM18 board skew: {board_pm18}");
+        assert!((480..=760).contains(&board_pm9), "PM9 board skew: {board_pm9}");
+        assert_eq!(incoherent_hits, 0, "0-pt void + optional-swap must be skipped");
+        assert!(market_open_hits >= 2200, "OpenMarket under-sampled: {market_open_hits}");
+        assert!(chapters_hits >= 2600, "ChaptersMode under-sampled: {chapters_hits}");
+        assert!(luck_sanc_hits >= 1600, "Luck=Sanctuary under-sampled: {luck_sanc_hits}");
+        assert!(side_hustle_hits >= 2200, "SideHustle under-sampled: {side_hustle_hits}");
+        assert!(mid_stride_hits >= 1200, "MidStride under-sampled: {mid_stride_hits}");
+        assert!(last_lap_hits >= 1800, "LastLap under-sampled: {last_lap_hits}");
+        assert!(twin_hits >= 220, "TwinExplorers under-sampled: {twin_hits}");
+        assert!(creativity_mkt_hits >= 1000, "Creativity market under-sampled: {creativity_mkt_hits}");
+        assert!(faith_fb_hits >= 1800, "Faith fallback under-sampled: {faith_fb_hits}");
 
-        // Balanced stratified equal-per-axis assertions
-        for c in to_counts {
-            assert!((1450..=1900).contains(&c), "turn_order imbalance: {to_counts:?}");
-        }
-        for c in hz_counts {
-            assert!((1050..=1450).contains(&c), "hazards imbalance: {hz_counts:?}");
-        }
-        for c in cmd_counts {
-            assert!((820..=1180).contains(&c), "command imbalance: {cmd_counts:?}");
-        }
-        for c in sanc_slot_counts {
-            assert!((1450..=1900).contains(&c), "sanctuary_slot imbalance: {sanc_slot_counts:?}");
-        }
-        for c in sanc_mode_counts {
-            assert!((520..=820).contains(&c), "sanctuary_mode imbalance (all 5 modes!): {sanc_mode_counts:?}");
-        }
-        for c in luck_counts {
-            assert!((1050..=1450).contains(&c), "luck imbalance: {luck_counts:?}");
-        }
-        assert!((2250..=2750).contains(&optional_power_hits), "optional_power: {optional_power_hits}");
-        assert!((3000..=3650).contains(&fresh_hex_hits), "fresh_hex: {fresh_hex_hits}");
-        assert!(goal_swap_hits >= 650, "goal_swap under-sampled: {goal_swap_hits}");
-        assert!((2250..=2750).contains(&no_reshuffle_hits), "no_reshuffle: {no_reshuffle_hits}");
-        // SuddenDeathOnly (50% of games) is capped at <=26 by single-deck supply; Reshuffle 2P/3P carries T=31..38
-        assert!(col5_high >= 20, "Encoder col 5 (target > 30) under-represented: {col5_high}");
-        assert!(col51_self_or_perim >= 60, "Encoder col 51 (SelfOrPerimeter) under-represented: {col51_self_or_perim}");
+        let _ = (
+            CommandMode::Canonical,
+            DevianceMode::SwapCards,
+            FreshHexMode::Off,
+            GoalSwapMode::BlindTop,
+            KnowHowMode::RemoveOnly,
+            SanctuaryMode::SelfOrPerimeter,
+        );
 
         let target_ladder = [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)];
         for (p, t) in target_ladder {
@@ -1393,6 +1123,5 @@ mod tests {
                 pm9_t_max[p]
             );
         }
-        assert!(open_t_max[2] >= 36, "2P 5-step max target too low: {}", open_t_max[2]);
     }
 }

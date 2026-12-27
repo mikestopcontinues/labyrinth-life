@@ -607,9 +607,10 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
     let prebuilt = cached_deck.or_else(|| power_subset.map(|sub| build_subset_deck(&seed, sub)));
     let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
         .expect("valid arena game config");
+    let seat_n = state.players.len();
     let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
     let rot = g % n;
-    let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
+    let mut sessions: Vec<MctsSession> = (0..seat_n).map(|_| MctsSession::new()).collect();
 
     let mut steps = 0usize;
     let mut lead_changes = 0u32;
@@ -638,7 +639,8 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
         let actor = get_acting_player_index(&state).expect("acting player") as usize;
-        let orig_agent_idx = (actor + rot) % n;
+        let team = if state.is_twin_explorers { actor % 2 } else { actor };
+        let orig_agent_idx = (team + rot) % n;
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
             AsyncSeatAgent::AlphaZero(cfg) | AsyncSeatAgent::AlphaZeroModel(cfg, _) => {
@@ -672,12 +674,17 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                     if sr.visit_policy.len() >= 2
                         && state.turn >= 6
                         && state.turn <= 42
-                        && (state.turn - 6).is_multiple_of(n as u32 + 1)
+                        && (state.turn - 6).is_multiple_of(seat_n as u32 + 1)
                         && state.turn != last_brier_turn
                         && midgame_preds.len() < 12
                     {
                         last_brier_turn = state.turn;
-                        midgame_preds.push((actor, sr.root_value[0]));
+                        let p_win = if state.is_twin_explorers {
+                            sr.root_value[0] + sr.root_value[2]
+                        } else {
+                            sr.root_value[0]
+                        };
+                        midgame_preds.push((team, p_win));
                     }
                 }
                 sr.chosen_action
@@ -729,21 +736,11 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
         }
 
         if collect_full_telemetry {
-            if state.turn > last_recorded_turn {
-                last_recorded_turn = state.turn;
-                turn_scores_history
-                    .push((state.turn, state.players.iter().map(|p| p.score).collect()));
-            }
-
-            let max_sc = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+            let team_scores: Vec<i16> = (0..n).map(|i| lablife_rules::engine::effective_team_score(&state, i as u8)).collect();
+            if state.turn > last_recorded_turn { last_recorded_turn = state.turn; turn_scores_history.push((state.turn, team_scores.clone())); }
+            let max_sc = team_scores.iter().copied().max().unwrap_or(0);
             if max_sc > 0 {
-                let leaders: Vec<usize> = state
-                    .players
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.score == max_sc)
-                    .map(|(i, _)| i)
-                    .collect();
+                let leaders: Vec<usize> = team_scores.iter().enumerate().filter(|&(_, &sc)| sc == max_sc).map(|(i, _)| i).collect();
                 if leaders.len() == 1 {
                     let sole = Some(leaders[0]);
                     if last_sole_leader.is_some() && last_sole_leader != sole {
@@ -770,20 +767,16 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
             is_draw = false;
             let share = 1.0 / (winner_ids.len() as f32);
             for &wid in winner_ids {
-                let seat = wid as usize;
+                let seat = if state.is_twin_explorers { wid as usize % 2 } else { wid as usize };
                 phys_wins[seat] += share;
-                let orig = (seat + rot) % n;
-                wins[orig] += share;
+                wins[(seat + rot) % n] += share;
             }
         }
 
     let mut rank_scores = vec![0.0f32; n];
     if n > 1 {
-        let mut scores_by_seat: Vec<(usize, i16, bool)> = state
-            .players
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, p.score, phys_wins[i] > 0.0))
+        let mut scores_by_seat: Vec<(usize, i16, bool)> = (0..n)
+            .map(|i| (i, lablife_rules::engine::effective_team_score(&state, i as u8), phys_wins[i] > 0.0))
             .collect();
         scores_by_seat.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let mut idx = 0usize;
@@ -1640,7 +1633,8 @@ async fn play_eval_suite_game_gpu(
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
         let actor = get_acting_player_index(&state).expect("acting player") as usize;
-        let orig_agent_idx = (actor + rot) % n;
+        let team = if state.is_twin_explorers { actor % 2 } else { actor };
+        let orig_agent_idx = (team + rot) % n;
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
             AsyncSeatAgent::AlphaZero(cfg) => {

@@ -117,9 +117,9 @@ pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
 }
 
 pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
-    if path.extension().and_then(|e| e.to_str()) == Some("laz") {
-        let bytes = std::fs::read(path).expect("read LAZ3 file");
-        return FastNet::from_bytes(&bytes).expect("parse LAZ3 weights");
+    if matches!(path.extension().and_then(|e| e.to_str()), Some("laz" | "llnn")) {
+        let bytes = std::fs::read(path).expect("read LLNN/LAZ file");
+        return FastNet::from_bytes(&bytes).expect("parse LLNN/LAZ weights");
     }
     let device = Device::default();
     let cfg = LabyrinthNetConfig::new();
@@ -244,23 +244,13 @@ pub fn run_training(cfg: &TrainConfig) {
         );
         // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
-            if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
-                let sibling_bpk = init_path.with_file_name("best.bpk");
-                if sibling_bpk.exists() {
-                    println!(
-                        "Pre-seeding aux heads from sibling {} before overlaying LAZ4 {}...",
-                        sibling_bpk.display(),
-                        init_path.display()
-                    );
-                    model = model.load_file(&sibling_bpk);
-                } else {
-                    println!(
-                        "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving all trained FiLM + action features)...",
-                        init_path.display()
-                    );
-                }
-                let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
-                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+            if matches!(init_path.extension().and_then(|e| e.to_str()), Some("laz" | "llnn")) {
+                println!(
+                    "Warm-starting Round 00 Burn weights directly from {} (preserving all trained FiLM + widened action features)...",
+                    init_path.display()
+                );
+                let bytes = std::fs::read(init_path).expect("read init LLNN/LAZ checkpoint");
+                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LLNN/LAZ weights");
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
@@ -677,12 +667,12 @@ fn pack_bucketed_batch(
 
     let mut pw_sum = 0.0f32;
     for b in 0..batch_size {
-        // Mild recency bias (1.10) preserved within each K-bucket (indices are ascending in time!)
         let u: f64 = rng.random_range(0.0f64..1.0f64);
-        let biased = 1.0 - (1.0 - u).powf(1.10);
-        let p_idx = ((biased * (n_pool as f64)).floor() as usize).min(n_pool - 1);
+        let p_idx = (((1.0 - (1.0 - u).powf(1.10)) * (n_pool as f64)).floor() as usize).min(n_pool - 1);
         let s = &replay[pool[p_idx]];
-        state_flat[b * STATE_DIM..(b + 1) * STATE_DIM].copy_from_slice(&s.state_feat);
+        let row = &mut state_flat[b * STATE_DIM..(b + 1) * STATE_DIM];
+        row.copy_from_slice(&s.state_feat);
+        if rng.random_range(0.0f64..1.0f64) < 0.20 { row[232..264].fill(0.0); }
 
         let k = s.action_feats.len().min(k_pad);
         for a in 0..k {

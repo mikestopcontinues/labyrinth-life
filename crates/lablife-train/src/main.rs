@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use lablife_train::bayes_explorer::{BayesExploreCliConfig, run_bayes_explore};
 use lablife_train::bayes_worker::run_bayes_worker;
+use lablife_train::calibration_gate::{run_dual_calibration_gate, run_wave_b_diagnostics};
 use lablife_train::eval::{
     evaluate_round_suite, run_balance_lab, run_balance_sweep, run_capability_study, run_perf_bench,
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
@@ -253,6 +254,24 @@ enum Commands {
         dry_run: bool,
         #[arg(long, default_value_t = false)]
         load_wal_in_dry_run: bool,
+    },
+    /// Run strict v12 Dual Calibration Gate (`>=65%` vs Hard + monotonic `112>32>0` + Brier `<0.18`)
+    DualGate {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        games: usize,
+        #[arg(long, default_value_t = false)]
+        strict: bool,
+    },
+    /// Run paired-CRN Wave-B & Option-A 6-metric diagnostic screen on Metal GPU
+    WaveBDiag {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 36)]
+        games: usize,
+        #[arg(long, default_value = "wave-b-diag.json")]
+        out: PathBuf,
     },
 }
 
@@ -560,6 +579,25 @@ fn main() {
                 eprintln!("[rust-bayes-explore] FATAL: {err:#}");
                 std::process::exit(1);
             }
+        }
+        Commands::DualGate {
+            checkpoint,
+            games,
+            strict,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            let ok = run_dual_calibration_gate(&net, games, strict);
+            if strict && !ok {
+                std::process::exit(1);
+            }
+        }
+        Commands::WaveBDiag {
+            checkpoint,
+            games,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_wave_b_diagnostics(&net, games, &out);
         }
     }
 }
