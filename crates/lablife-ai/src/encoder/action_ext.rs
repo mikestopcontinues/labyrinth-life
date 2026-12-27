@@ -1,6 +1,6 @@
 use super::{is_power_sanctuary, EncodedContext, ACTION_DIM};
 use crate::heuristic::{evaluate_move_outlook, evaluate_move_outlook_and_runway_with_overlay2};
-use lablife_core::{CardId, TileType};
+use lablife_core::CardId;
 use lablife_rules::engine::{
     active_goal_power_mask, apply_action, get_legal_actions, is_player_sabotage_protected,
     is_teammate, legal_faith_choices, power_is_live, shares_power_with_goal,
@@ -8,8 +8,9 @@ use lablife_rules::engine::{
 use lablife_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{
-    ChaptersMode, CreativityMode, GameAction, GamePhase, GameState, LuckMode, MarketMode,
-    PendingPowerContext, PlayerId, Power, PowerSourceKey, TwoPlayerMode, STEPS_PER_MOVE,
+    ChaptersMode, CreativityMode, Facing, GameAction, GamePhase, GameState, HexCoord, LuckMode,
+    MarketMode, PendingPowerContext, PlayerId, Power, PowerSourceKey, TwoPlayerMode,
+    STEPS_PER_MOVE,
 };
 
 #[inline]
@@ -51,6 +52,78 @@ pub(super) fn action_kind_index(action: GameAction) -> usize {
         } => 25,
         GameAction::DiscardHandCard { .. } | GameAction::DraftMarketCard { .. } => 26,
         GameAction::ChooseVoidGoal { .. } => 27,
+    }
+}
+
+pub(super) fn extract_action_meta(
+    state: &GameState,
+    action: GameAction,
+    my_coord: Option<HexCoord>,
+    t1_opt: Option<PlayerId>,
+    my_goal: Option<CardId>,
+) -> (Option<CardId>, Option<Power>, Option<HexCoord>, f32, Option<PlayerId>) {
+    match action {
+        GameAction::SetupGoal { card_id } => (Some(card_id), None, None, 0.0, None),
+        GameAction::SetupPlace { card_id, coord, rotation }
+        | GameAction::PlayCard { card_id, coord, rotation } => {
+            (Some(card_id), None, Some(coord), (rotation as f32) / 5.0, None)
+        }
+        GameAction::SetupExplorer { pos, facing } => (
+            state.board.get(&pos.coord).map(|p| p.card_id), None, Some(pos.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+        ),
+        GameAction::ChoosePower { power }
+        | GameAction::PowerFaith { power }
+        | GameAction::PowerWit { power } => (None, Some(power), None, 0.0, None),
+        GameAction::PowerLust { hand_card_id, power } => (Some(hand_card_id), Some(power), None, 1.0, None),
+        GameAction::PowerLogic { coord, rotation } => (
+            state.board.get(&coord).map(|p| p.card_id), Some(Power::Logic), Some(coord), (rotation as f32) / 5.0, None,
+        ),
+        GameAction::PowerBrawn { to, rotation, .. } => (None, Some(Power::Brawn), Some(to), (rotation as f32) / 5.0, None),
+        GameAction::PowerDeviance { coord_a, .. } => (None, Some(Power::Deviance), Some(coord_a), 0.5, None),
+        GameAction::PowerCreativity { hand_card_id, target, rotation } => (
+            Some(hand_card_id), Some(Power::Creativity), Some(target), (rotation as f32) / 5.0, None,
+        ),
+        GameAction::PowerCreativityMarket { market_card_id, .. } => (Some(market_card_id), Some(Power::Creativity), None, 0.5, None),
+        GameAction::DraftMarketCard { card_id } => (card_id, None, None, if card_id.is_some() { 1.0 } else { -1.0 }, None),
+        GameAction::PowerKnowHow { coord } => (
+            state.board.get(&coord).map(|p| p.card_id), Some(Power::KnowHow), Some(coord), 0.0, None,
+        ),
+        GameAction::PowerCharm { target_player_id, facing } => (
+            None, Some(Power::Charm), state.players[target_player_id as usize].explorer.map(|e| e.pos.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 }, Some(target_player_id),
+        ),
+        GameAction::PowerCommand { target_player_id } => (
+            None, Some(Power::Command), state.players[target_player_id as usize].explorer.map(|e| e.pos.coord),
+            if Some(target_player_id) == t1_opt { 1.0 } else { 0.0 }, Some(target_player_id),
+        ),
+        GameAction::PowerStealth { dest, facing } => (
+            state.board.get(&dest.coord).map(|p| p.card_id), Some(Power::Stealth), Some(dest.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+        ),
+        GameAction::PowerPhilosophy { new_goal_card_id }
+        | GameAction::SelectSwappedGoal { card_id: new_goal_card_id }
+        | GameAction::GreedReinventGoal { card_id: new_goal_card_id } => {
+            (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None)
+        }
+        GameAction::PauseMoveToPlay => (None, None, my_coord, 1.0, None),
+        GameAction::PowerCuriosity { facing } => (
+            None, Some(Power::Curiosity), my_coord, if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+        ),
+        GameAction::PowerGusto => (None, Some(Power::Gusto), my_coord, 0.0, None),
+        GameAction::PowerGreed => (None, Some(Power::Greed), None, 0.0, None),
+        GameAction::PowerSanctuary { protect_perimeter } => (
+            None, None, my_coord, if protect_perimeter { 1.0 } else { 0.0 }, None,
+        ),
+        GameAction::PowerLuck => (None, Some(Power::Luck), None, 0.0, None),
+        GameAction::ChooseVoidGoal { swap_goal } => (my_goal, None, my_coord, if swap_goal { 1.0 } else { 0.0 }, None),
+        GameAction::DiscardHandCard { card_id } => (Some(card_id), None, None, -1.0, None),
+        GameAction::DeclinePower => (None, None, None, -1.0, None),
+        GameAction::ChooseTurnOrder { .. }
+        | GameAction::UseAvatarAbility
+        | GameAction::StepMove { .. }
+        | GameAction::PowerFizzle
+        | GameAction::ChooseExhaustion { .. } => (None, None, None, 0.0, None),
     }
 }
 
@@ -434,6 +507,4 @@ pub(super) fn fill_extended_action_features(
             check_choose_power_is_live(state, ps[0]) || check_choose_power_is_live(state, ps[1]);
         a[126] = if any_live { -0.5 } else { 1.0 };
     }
-
-    let _ = TileType::Wall;
 }
