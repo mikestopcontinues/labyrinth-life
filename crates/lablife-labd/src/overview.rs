@@ -67,8 +67,7 @@ fn default_sweep_config() -> Value {
 /// `GET /api/sweep`
 #[must_use]
 pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
-    let cfg_hit = safe_resolve(&cfg.data_dir, "sweep-config.json")
-        .and_then(|p| read_json_with_stat(&p));
+    let cfg_hit = read_json_with_stat(&cfg.sweep_config_path());
     let status_hit = safe_resolve(&cfg.data_dir, "sweep-status.json")
         .and_then(|p| read_json_with_stat(&p));
     let (config, config_exists, config_mtime) = match cfg_hit {
@@ -131,8 +130,7 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
         .map_err(LabdError::BadRequest)?;
     let total_configs = space.total_configs;
 
-    let target = safe_resolve(&cfg.data_dir, "sweep-config.json")
-        .ok_or_else(|| LabdError::BadRequest("invalid sweep-config.json path".to_owned()))?;
+    let target = cfg.sweep_config_path();
     write_json_atomic(&target, &parsed_cfg)?;
     let canonical = serde_json::to_value(&parsed_cfg)?;
     Ok(json!({
@@ -198,10 +196,7 @@ fn semantic_priority_cell_key_from_value(axes: &Value, players: i64, target: i64
 /// `GET /api/priority`
 #[must_use]
 pub fn load_priority_requests(cfg: &LabdConfig) -> Vec<Value> {
-    let Some(path) = safe_resolve(&cfg.data_dir, PRIORITY_REQUESTS_FILENAME) else {
-        return Vec::new();
-    };
-    read_json_with_stat(&path)
+    read_json_with_stat(&cfg.priority_requests_path())
         .and_then(|(v, _, _)| v.get("requests").and_then(Value::as_array).cloned())
         .unwrap_or_default()
 }
@@ -285,8 +280,7 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
         existing.drain(0..drop_n);
     }
 
-    let target_path = safe_resolve(&cfg.data_dir, PRIORITY_REQUESTS_FILENAME)
-        .ok_or_else(|| LabdError::BadRequest("invalid priority-requests.json path".to_owned()))?;
+    let target_path = cfg.priority_requests_path();
     write_json_atomic(&target_path, &json!({ "version": 1, "requests": existing }))?;
 
     Ok(json!({

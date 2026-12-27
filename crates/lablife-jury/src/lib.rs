@@ -11,6 +11,7 @@ pub mod linguistics;
 pub mod provider;
 pub mod role_eval;
 pub mod role_prompts;
+pub mod workflow;
 
 pub use calibration::{
     HumanPpiCalibrationSummary, HumanRoleRatingEntry, HumanRoleRatingsStore, RaterProfileSummary,
@@ -54,4 +55,9 @@ pub use role_eval::{
 pub use role_prompts::{
     FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_ROLE_BIBLE, assert_zero_rule_blurbs,
     build_queued_writer_pod_prompt, build_single_critic_prompt, single_critic_json_schema,
+};
+pub use workflow::{
+    AudienceArtifactPaths, CriticPanelConfig, EvalRoleWorkflowInput, EvalRoleWorkflowOutput,
+    GenRolesWorkflowInput, GenRolesWorkflowOutput, load_queued_gen_request,
+    resolve_default_data_dir, run_eval_role_workflow, run_gen_roles_workflow,
 };

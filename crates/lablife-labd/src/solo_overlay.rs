@@ -1,10 +1,13 @@
 //! Typed `serde` parser for real Solo audience calibration studies (`solo-cqr-v3-calibration.json`,
 //! `solo-cqr-v2-calibration.json`, legacy Phase 1/1.5 studies) plus `commonAxes` chip extraction.
 
-use crate::config::{LabdConfig, read_json_with_stat, safe_resolve};
-use crate::solo_overlay_types::{LegacyAudienceStudyFile, SoloCqrCalibrationFile};
-use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use crate::config::{LabdConfig, read_json_with_stat};
+use crate::solo_overlay_types::{
+    LegacyAudienceStudyFile, SoloCohortOverlay, SoloCqrCalibrationFile, SoloVariantOverlay,
+    SoloWave2Overlay,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 pub struct SoloAudienceOverlay {
@@ -55,36 +58,38 @@ fn infer_archetype_from_engine_label(label: &str) -> String {
 }
 
 fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
-    let mut by_archetype: Map<String, Value> = Map::new();
-    let mut by_variant: Map<String, Value> = Map::new();
+    let mut by_archetype: BTreeMap<String, SoloVariantOverlay> = BTreeMap::new();
+    let mut by_variant: BTreeMap<String, SoloVariantOverlay> = BTreeMap::new();
     let mut archetype_by_label: HashMap<String, String> = HashMap::new();
     let mut wave2_enhanced_by_label: HashMap<String, bool> = HashMap::new();
 
     for row in &doc.all23_phase2_quant_v2 {
         archetype_by_label.insert(row.label.clone(), row.archetype.clone());
         wave2_enhanced_by_label.insert(row.label.clone(), row.wave2_enhanced);
-        let entry = json!({
-            "archetype": row.archetype,
-            "variantId": row.label,
-            "unifiedSoloBgg": row.solo_cqr_v2.point_bgg,
-            "quantSoloCqrBgg": row.solo_cqr_v2.point_bgg,
-            "quantCqr80": row.solo_cqr_v2.ci80,
-            "unified1PApprovalPct": row.poll.p_rec_plus * 100.0,
-            "topChoiceSharePct": row.poll.p_best * 100.0,
-            "pollBestPct": row.poll.p_best * 100.0,
-            "avatarRecPlusPct": null,
-            "avatarBouncePct": null,
-            "mechDeltaBgg": row.mech_health.mech_delta_bgg,
-            "isFinalistUnified": false,
-            "isWave2Enhanced": row.wave2_enhanced,
-            "byCohort": {},
-            "wave2": null,
-        });
-        let prev_bgg = by_archetype
+        let entry = SoloVariantOverlay {
+            archetype: row.archetype.clone(),
+            variant_id: row.label.clone(),
+            unified_solo_bgg: row.solo_cqr_v2.point_bgg,
+            baseline_solo_bgg: None,
+            quant_solo_cqr_bgg: row.solo_cqr_v2.point_bgg,
+            quant_cqr80: Some(row.solo_cqr_v2.ci80),
+            unified_1p_approval_pct: row.poll.p_rec_plus * 100.0,
+            top_choice_share_pct: row.poll.p_best * 100.0,
+            poll_best_pct: Some(row.poll.p_best * 100.0),
+            avatar_rec_plus_pct: None,
+            avatar_bounce_pct: None,
+            mech_delta_bgg: Some(row.mech_health.mech_delta_bgg),
+            is_finalist_unified: Some(false),
+            is_wave2_enhanced: Some(row.wave2_enhanced),
+            r10_policy_undertrained: None,
+            r10_note: None,
+            by_cohort: BTreeMap::new(),
+            wave2: None,
+        };
+        if by_archetype
             .get(&row.archetype)
-            .and_then(|v| v.get("unifiedSoloBgg"))
-            .and_then(Value::as_f64);
-        if prev_bgg.is_none_or(|b| row.solo_cqr_v2.point_bgg > b) {
+            .is_none_or(|prev| row.solo_cqr_v2.point_bgg > prev.unified_solo_bgg)
+        {
             by_archetype.insert(row.archetype.clone(), entry.clone());
         }
         by_variant.insert(row.label.clone(), entry);
@@ -100,29 +105,37 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
         .chain(&doc.v7_neural_evaluation_summary);
 
     for eval_row in wave_summaries {
-        let existing = by_variant.get(&eval_row.label);
-        let arch = existing
-            .and_then(|v| v.get("archetype").and_then(Value::as_str))
-            .unwrap_or(eval_row.archetype.as_str());
-        let upgraded = json!({
-            "archetype": arch,
-            "variantId": eval_row.label,
-            "unifiedSoloBgg": eval_row.unified_solo_bgg_v3,
-            "quantSoloCqrBgg": eval_row.quant_solo_cqr_v3_bgg,
-            "quantCqr80": eval_row.ci80,
-            "unified1PApprovalPct": existing.and_then(|v| v.get("unified1PApprovalPct")).and_then(Value::as_f64).unwrap_or(0.0),
-            "topChoiceSharePct": existing.and_then(|v| v.get("topChoiceSharePct")).and_then(Value::as_f64).unwrap_or(0.0),
-            "pollBestPct": existing.and_then(|v| v.get("pollBestPct")).cloned().unwrap_or(Value::Null),
-            "avatarRecPlusPct": existing.and_then(|v| v.get("avatarRecPlusPct")).cloned().unwrap_or(Value::Null),
-            "avatarBouncePct": existing.and_then(|v| v.get("avatarBouncePct")).cloned().unwrap_or(Value::Null),
-            "mechDeltaBgg": existing.and_then(|v| v.get("mechDeltaBgg")).cloned().unwrap_or(Value::Null),
-            "isFinalistUnified": existing.and_then(|v| v.get("isFinalistUnified")).and_then(Value::as_bool).unwrap_or(false),
-            "isWave2Enhanced": existing.and_then(|v| v.get("isWave2Enhanced")).and_then(Value::as_bool).unwrap_or(true),
-            "r10PolicyUndertrained": eval_row.r10_policy_undertrained,
-            "r10Note": eval_row.r10_note,
-            "byCohort": existing.and_then(|v| v.get("byCohort")).cloned().unwrap_or_else(|| json!({})),
-            "wave2": existing.and_then(|v| v.get("wave2")).cloned().unwrap_or(Value::Null),
-        });
+        let upgraded = if let Some(prev) = by_variant.get(&eval_row.label) {
+            SoloVariantOverlay {
+                unified_solo_bgg: eval_row.unified_solo_bgg_v3,
+                quant_solo_cqr_bgg: eval_row.quant_solo_cqr_v3_bgg,
+                quant_cqr80: Some(eval_row.ci80),
+                r10_policy_undertrained: Some(eval_row.r10_policy_undertrained),
+                r10_note: eval_row.r10_note.clone(),
+                ..prev.clone()
+            }
+        } else {
+            SoloVariantOverlay {
+                archetype: eval_row.archetype.clone(),
+                variant_id: eval_row.label.clone(),
+                unified_solo_bgg: eval_row.unified_solo_bgg_v3,
+                baseline_solo_bgg: None,
+                quant_solo_cqr_bgg: eval_row.quant_solo_cqr_v3_bgg,
+                quant_cqr80: Some(eval_row.ci80),
+                unified_1p_approval_pct: 0.0,
+                top_choice_share_pct: 0.0,
+                poll_best_pct: None,
+                avatar_rec_plus_pct: None,
+                avatar_bounce_pct: None,
+                mech_delta_bgg: None,
+                is_finalist_unified: Some(false),
+                is_wave2_enhanced: Some(true),
+                r10_policy_undertrained: Some(eval_row.r10_policy_undertrained),
+                r10_note: eval_row.r10_note.clone(),
+                by_cohort: BTreeMap::new(),
+                wave2: None,
+            }
+        };
         by_variant.insert(eval_row.label.clone(), upgraded);
     }
 
@@ -140,38 +153,53 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
             .unwrap_or(false);
         let active = if is_already_w2 { w2 } else { base };
 
-        let mut cohorts = Map::new();
-        for (ck, &score) in &base.by_shared_box_cohort_d1_to_5 {
-            cohorts.insert(ck.clone(), json!({ "score1To5": score, "actionApp": 0.0 }));
-        }
-        let wave2 = json!({
-            "unifiedSoloBgg": w2.unified_solo_bgg_v2,
-            "unifiedCi80": w2.unified_ci80,
-            "poll1PRecPlusPct": w2.poll_1p_rec_plus * 100.0,
-            "avatarRecPlusPct": w2.avatar_rec_plus * 100.0,
-            "avatarBouncePct": w2.avatar_bounce * 100.0,
-            "structuralLiftBgg": fin.wave2_structural_lift_bgg,
-            "avatarLiftBgg": fin.wave2_avatar_lift_bgg,
-            "byCohortD1To5": w2.by_shared_box_cohort_d1_to_5,
-        });
-        let unified_entry = json!({
-            "archetype": archetype,
-            "variantId": fin.engine_label,
-            "unifiedSoloBgg": active.unified_solo_bgg_v2,
-            "baselineSoloBgg": base.unified_solo_bgg_v2,
-            "quantSoloCqrBgg": active.quant_solo_cqr_v2_bgg,
-            "quantCqr80": active.unified_ci80,
-            "unified1PApprovalPct": active.poll_1p_rec_plus * 100.0,
-            "topChoiceSharePct": active.poll_1p_best * 100.0,
-            "pollBestPct": active.poll_1p_best * 100.0,
-            "avatarRecPlusPct": active.avatar_rec_plus * 100.0,
-            "avatarBouncePct": active.avatar_bounce * 100.0,
-            "mechDeltaBgg": active.mech_delta_bgg,
-            "isFinalistUnified": true,
-            "isWave2Enhanced": is_already_w2,
-            "byCohort": Value::Object(cohorts),
-            "wave2": wave2,
-        });
+        let by_cohort: BTreeMap<String, SoloCohortOverlay> = base
+            .by_shared_box_cohort_d1_to_5
+            .iter()
+            .map(|(ck, &score)| {
+                (
+                    ck.clone(),
+                    SoloCohortOverlay {
+                        score_1_to_5: score,
+                        action_app: 0.0,
+                    },
+                )
+            })
+            .collect();
+        let wave2 = SoloWave2Overlay {
+            unified_solo_bgg: w2.unified_solo_bgg_v2,
+            unified_ci80: w2.unified_ci80,
+            poll_1p_rec_plus_pct: w2.poll_1p_rec_plus * 100.0,
+            avatar_rec_plus_pct: w2.avatar_rec_plus * 100.0,
+            avatar_bounce_pct: w2.avatar_bounce * 100.0,
+            structural_lift_bgg: fin.wave2_structural_lift_bgg,
+            avatar_lift_bgg: fin.wave2_avatar_lift_bgg,
+            by_cohort_d1_to_5: w2
+                .by_shared_box_cohort_d1_to_5
+                .iter()
+                .map(|(k, &v)| (k.clone(), v))
+                .collect(),
+        };
+        let unified_entry = SoloVariantOverlay {
+            archetype: archetype.clone(),
+            variant_id: fin.engine_label.clone(),
+            unified_solo_bgg: active.unified_solo_bgg_v2,
+            baseline_solo_bgg: Some(base.unified_solo_bgg_v2),
+            quant_solo_cqr_bgg: active.quant_solo_cqr_v2_bgg,
+            quant_cqr80: Some(active.unified_ci80),
+            unified_1p_approval_pct: active.poll_1p_rec_plus * 100.0,
+            top_choice_share_pct: active.poll_1p_best * 100.0,
+            poll_best_pct: Some(active.poll_1p_best * 100.0),
+            avatar_rec_plus_pct: Some(active.avatar_rec_plus * 100.0),
+            avatar_bounce_pct: Some(active.avatar_bounce * 100.0),
+            mech_delta_bgg: Some(active.mech_delta_bgg),
+            is_finalist_unified: Some(true),
+            is_wave2_enhanced: Some(is_already_w2),
+            r10_policy_undertrained: None,
+            r10_note: None,
+            by_cohort,
+            wave2: Some(wave2),
+        };
         by_variant.insert(fin.engine_label.clone(), unified_entry.clone());
         by_archetype.insert(archetype.clone(), unified_entry);
 
@@ -265,8 +293,8 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
 
     SoloAudienceOverlay {
         study_label: Some(study_label),
-        by_archetype: Value::Object(by_archetype),
-        by_variant: Value::Object(by_variant),
+        by_archetype: serde_json::to_value(&by_archetype).unwrap_or_else(|_| json!({})),
+        by_variant: serde_json::to_value(&by_variant).unwrap_or_else(|_| json!({})),
         wave_best_bgg,
         calibration,
     }
@@ -282,42 +310,54 @@ fn build_legacy_overlay(doc: LegacyAudienceStudyFile) -> Option<SoloAudienceOver
     if modes.is_empty() {
         return None;
     }
-    let mut by_archetype: Map<String, Value> = Map::new();
-    let mut by_variant: Map<String, Value> = Map::new();
+    let mut by_archetype: BTreeMap<String, SoloVariantOverlay> = BTreeMap::new();
+    let mut by_variant: BTreeMap<String, SoloVariantOverlay> = BTreeMap::new();
     for m in modes {
-        let mut cohorts = Map::new();
-        for (ck, cv) in m.by_cohort {
-            cohorts.insert(
-                ck,
-                json!({
-                    "score1To5": cv.score_1_to_5,
-                    "actionApp": cv.action_app_pct.or(cv.action_app).unwrap_or(0.0),
-                }),
-            );
-        }
-        let entry = json!({
-            "archetype": m.archetype,
-            "variantId": m.id,
-            "unifiedSoloBgg": m.unified_solo_bgg,
-            "quantSoloCqrBgg": m.quant_solo_cqr_bgg,
-            "quantCqr80": m.quant_cqr80,
-            "unified1PApprovalPct": m.unified_1p_approval_pct,
-            "topChoiceSharePct": m.top_choice_share_pct,
-            "byCohort": Value::Object(cohorts),
-        });
-        let prev_bgg = by_archetype
+        let by_cohort: BTreeMap<String, SoloCohortOverlay> = m
+            .by_cohort
+            .into_iter()
+            .map(|(ck, cv)| {
+                (
+                    ck,
+                    SoloCohortOverlay {
+                        score_1_to_5: cv.score_1_to_5,
+                        action_app: cv.action_app_pct.or(cv.action_app).unwrap_or(0.0),
+                    },
+                )
+            })
+            .collect();
+        let entry = SoloVariantOverlay {
+            archetype: m.archetype.clone(),
+            variant_id: m.id.clone(),
+            unified_solo_bgg: m.unified_solo_bgg,
+            baseline_solo_bgg: None,
+            quant_solo_cqr_bgg: m.quant_solo_cqr_bgg,
+            quant_cqr80: m.quant_cqr80,
+            unified_1p_approval_pct: m.unified_1p_approval_pct,
+            top_choice_share_pct: m.top_choice_share_pct,
+            poll_best_pct: None,
+            avatar_rec_plus_pct: None,
+            avatar_bounce_pct: None,
+            mech_delta_bgg: None,
+            is_finalist_unified: None,
+            is_wave2_enhanced: None,
+            r10_policy_undertrained: None,
+            r10_note: None,
+            by_cohort,
+            wave2: None,
+        };
+        if by_archetype
             .get(&m.archetype)
-            .and_then(|v| v.get("unifiedSoloBgg"))
-            .and_then(Value::as_f64);
-        if prev_bgg.is_none_or(|b| m.unified_solo_bgg > b) {
+            .is_none_or(|prev| m.unified_solo_bgg > prev.unified_solo_bgg)
+        {
             by_archetype.insert(m.archetype, entry.clone());
         }
         by_variant.insert(m.id, entry);
     }
     Some(SoloAudienceOverlay {
         study_label: Some(if is_phase15 { "Phase 1.5" } else { "Phase 1" }.to_owned()),
-        by_archetype: Value::Object(by_archetype),
-        by_variant: Value::Object(by_variant),
+        by_archetype: serde_json::to_value(&by_archetype).unwrap_or_else(|_| json!({})),
+        by_variant: serde_json::to_value(&by_variant).unwrap_or_else(|_| json!({})),
         wave_best_bgg: HashMap::new(),
         calibration: Value::Null,
     })
@@ -327,23 +367,13 @@ fn build_legacy_overlay(doc: LegacyAudienceStudyFile) -> Option<SoloAudienceOver
 #[must_use]
 pub fn solo_calibration_candidate_paths(cfg: &LabdConfig) -> Vec<(&'static str, PathBuf)> {
     let mut out = Vec::new();
-    let repo_aud = cfg.repo_audience_dir();
     for (tag, name) in [
         ("cqr3", "solo-cqr-v3-calibration.json"),
         ("cqr2", "solo-cqr-v2-calibration.json"),
         ("p15", "solo_phase15_bgg_study.json"),
     ] {
-        if let Some(p) = safe_resolve(&cfg.data_dir, &format!("audience/{name}")) {
-            out.push((tag, p));
-        }
-        if let Some(p) = safe_resolve(&cfg.data_dir, name) {
-            out.push((tag, p));
-        }
-        if let Some(p) = safe_resolve(&cfg.audience_dir, name) {
-            out.push((tag, p));
-        }
-        if let Some(p) = safe_resolve(&repo_aud, name) {
-            out.push((tag, p));
+        for (_, path) in cfg.audience_candidate_paths(name) {
+            out.push((tag, path));
         }
     }
     out

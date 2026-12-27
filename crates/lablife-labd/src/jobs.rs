@@ -1,20 +1,20 @@
 //! Integrated SQLite WAL role-job queue (`lllab-jobs.sqlite`) + serialized in-process async
-//! worker invoking `lablife-jury` with real subprocess cancellation and atomic progress updates.
+//! worker invoking `lablife-jury` with RAII lease/temp-file cleanup and subprocess cancellation.
 
-use crate::config::{LabdConfig, read_json_with_stat};
+use crate::config::LabdConfig;
 use crate::error::{LabdError, LabdResult};
-pub use crate::jobs_exec::is_valid_card_id;
-use crate::jobs_exec::{job_row_to_json, prepare_jury_args, resolve_jury_command};
+pub use crate::jobs_exec::{JobStatus, is_valid_card_id};
+use crate::jobs_exec::{
+    JuryExecOutcome, extract_last_json_line, job_row_to_json, prepare_jury_args,
+    run_jury_subprocess,
+};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
 pub const JOBS_SQLITE_FILENAME: &str = "lllab-jobs.sqlite";
@@ -24,6 +24,43 @@ static JOB_SEQ: AtomicU64 = AtomicU64::new(0);
 struct ActiveJobHandle {
     job_id: String,
     cancel_tx: Option<oneshot::Sender<()>>,
+}
+
+/// RAII lease registering a running job's cancel channel in `active_job` and clearing it on drop.
+struct ActiveJobLease<'a> {
+    active_job: &'a StdMutex<Option<ActiveJobHandle>>,
+    job_id: String,
+}
+
+impl<'a> ActiveJobLease<'a> {
+    fn acquire(
+        active_job: &'a StdMutex<Option<ActiveJobHandle>>,
+        job_id: String,
+    ) -> (Self, oneshot::Receiver<()>) {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        {
+            let mut active = active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active = Some(ActiveJobHandle {
+                job_id: job_id.clone(),
+                cancel_tx: Some(cancel_tx),
+            });
+        }
+        (Self { active_job, job_id }, cancel_rx)
+    }
+}
+
+impl Drop for ActiveJobLease<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .active_job
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active.as_ref().is_some_and(|h| h.job_id == self.job_id) {
+            *active = None;
+        }
+    }
 }
 
 pub struct RoleJobManager {
@@ -87,12 +124,15 @@ impl RoleJobManager {
         // Any queued/running jobs left in SQLite from a previous daemon instance are orphaned.
         let now = Timestamp::now().to_string();
         sqlx::query(
-            "UPDATE jobs SET status = 'failed', error = 'interrupted by daemon restart',
+            "UPDATE jobs SET status = ?, error = 'interrupted by daemon restart',
              updated_at = ?, finished_at = ?
-             WHERE status IN ('queued', 'running')",
+             WHERE status IN (?, ?)",
         )
+        .bind(JobStatus::Failed.as_str())
         .bind(&now)
         .bind(&now)
+        .bind(JobStatus::Queued.as_str())
+        .bind(JobStatus::Running.as_str())
         .execute(&pool)
         .await?;
 
@@ -235,10 +275,12 @@ impl RoleJobManager {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         if let Some(existing) = sqlx::query(
-            "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('queued', 'running')
+            "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN (?, ?)
              ORDER BY created_at DESC LIMIT 1",
         )
         .bind(dedupe_key)
+        .bind(JobStatus::Queued.as_str())
+        .bind(JobStatus::Running.as_str())
         .fetch_optional(&mut *tx)
         .await?
             && let Some(job) = job_row_to_json(&existing)
@@ -253,10 +295,11 @@ impl RoleJobManager {
         let payload_str = serde_json::to_string(payload)?;
         sqlx::query(
             "INSERT INTO jobs (id, kind, status, priority, dedupe_key, payload_json, created_at, updated_at)
-             VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(kind)
+        .bind(JobStatus::Queued.as_str())
         .bind(priority)
         .bind(dedupe_key)
         .bind(&payload_str)
@@ -286,12 +329,15 @@ impl RoleJobManager {
     pub async fn cancel_job(&self, job_id: &str) -> LabdResult<Value> {
         let now = Timestamp::now().to_string();
         sqlx::query(
-            "UPDATE jobs SET status = 'cancelled', updated_at = ?, finished_at = ?
-             WHERE id = ? AND status IN ('queued', 'running')",
+            "UPDATE jobs SET status = ?, updated_at = ?, finished_at = ?
+             WHERE id = ? AND status IN (?, ?)",
         )
+        .bind(JobStatus::Cancelled.as_str())
         .bind(&now)
         .bind(&now)
         .bind(job_id)
+        .bind(JobStatus::Queued.as_str())
+        .bind(JobStatus::Running.as_str())
         .execute(&self.pool)
         .await?;
 
@@ -317,49 +363,68 @@ impl RoleJobManager {
         Ok(row.and_then(|r| job_row_to_json(&r)).unwrap_or(Value::Null))
     }
 
+    async fn finalize_job_outcome(&self, job_id: &str, outcome: JuryExecOutcome) {
+        let done_ts = Timestamp::now().to_string();
+        match outcome {
+            JuryExecOutcome::Succeeded { stdout } => {
+                let json_line = extract_last_json_line(&stdout);
+                let _ = sqlx::query(
+                    "UPDATE jobs SET status = ?, result_json = ?, error = NULL, updated_at = ?, finished_at = ?
+                     WHERE id = ? AND status = ?",
+                )
+                .bind(JobStatus::Succeeded.as_str())
+                .bind(json_line)
+                .bind(&done_ts)
+                .bind(&done_ts)
+                .bind(job_id)
+                .bind(JobStatus::Running.as_str())
+                .execute(&self.pool)
+                .await;
+            }
+            JuryExecOutcome::Failed { detail } => {
+                let _ = sqlx::query(
+                    "UPDATE jobs SET status = ?, error = ?, updated_at = ?, finished_at = ?
+                     WHERE id = ? AND status = ?",
+                )
+                .bind(JobStatus::Failed.as_str())
+                .bind(detail)
+                .bind(&done_ts)
+                .bind(&done_ts)
+                .bind(job_id)
+                .bind(JobStatus::Running.as_str())
+                .execute(&self.pool)
+                .await;
+            }
+            JuryExecOutcome::Cancelled => {}
+        }
+    }
+
     async fn run_job_background(&self, job_id: String, kind: String, payload: Value) {
         let _exec_guard = self.exec_lock.lock().await;
 
         let now = Timestamp::now().to_string();
-        let transition = sqlx::query(
-            "UPDATE jobs SET status = 'running', worker_pid = ?, started_at = ?, updated_at = ?
-             WHERE id = ? AND status = 'queued'",
+        let Ok(res) = sqlx::query(
+            "UPDATE jobs SET status = ?, worker_pid = ?, started_at = ?, updated_at = ?
+             WHERE id = ? AND status = ?",
         )
+        .bind(JobStatus::Running.as_str())
         .bind(i64::from(std::process::id()))
         .bind(&now)
         .bind(&now)
         .bind(&job_id)
+        .bind(JobStatus::Queued.as_str())
         .execute(&self.pool)
-        .await;
-        let Ok(res) = transition else {
+        .await
+        else {
             return;
         };
         if res.rows_affected() == 0 {
             return;
         }
 
-        // Register cancel handle BEFORE any further awaits/IO, then re-verify DB status so
+        // Acquire RAII cancel lease BEFORE any further awaits/IO, then re-verify DB status so
         // concurrent `cancel_job` calls between status='running' and spawn() can never be missed.
-        let (cancel_tx, mut cancel_rx) = oneshot::channel();
-        {
-            let mut active = self
-                .active_job
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *active = Some(ActiveJobHandle {
-                job_id: job_id.clone(),
-                cancel_tx: Some(cancel_tx),
-            });
-        }
-        let clear_active = || {
-            let mut active = self
-                .active_job
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if active.as_ref().is_some_and(|h| h.job_id == job_id) {
-                *active = None;
-            }
-        };
+        let (lease, mut cancel_rx) = ActiveJobLease::acquire(&self.active_job, job_id.clone());
 
         let still_running = sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = ?")
             .bind(&job_id)
@@ -367,219 +432,30 @@ impl RoleJobManager {
             .await
             .ok()
             .flatten()
-            .is_some_and(|s| s == "running");
+            .and_then(|s| JobStatus::parse(&s))
+            == Some(JobStatus::Running);
         if !still_running || cancel_rx.try_recv().is_ok() {
-            clear_active();
             return;
         }
 
         let _ = self.touch_heartbeat(Some(&job_id)).await;
 
-        let (sub_args, req_tmp, status_tmp) = match prepare_jury_args(&job_id, &kind, &payload) {
-            Ok(v) => v,
-            Err(e) => {
-                clear_active();
-                let done_ts = Timestamp::now().to_string();
-                let _ = sqlx::query(
-                    "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, finished_at = ?
-                     WHERE id = ? AND status = 'running'",
-                )
-                .bind(format!("failed preparing job request: {e}"))
-                .bind(&done_ts)
-                .bind(&done_ts)
-                .bind(&job_id)
-                .execute(&self.pool)
-                .await;
-                let _ = self.touch_heartbeat(None).await;
-                return;
-            }
-        };
-
-        if cancel_rx.try_recv().is_ok() {
-            if let Some(p) = &req_tmp {
-                let _ = std::fs::remove_file(p);
-            }
-            if let Some(p) = &status_tmp {
-                let _ = std::fs::remove_file(p);
-            }
-            clear_active();
-            let _ = self.touch_heartbeat(None).await;
-            return;
-        }
-
-        let (bin, args) = resolve_jury_command(&self.cfg, &sub_args);
-        let spawn_res = Command::new(&bin)
-            .args(&args)
-            .current_dir(&self.cfg.repo_root)
-            .env("LABLIFE_DATA_DIR", &self.cfg.data_dir)
-            .kill_on_drop(true)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-
-        let mut child = match spawn_res {
-            Ok(c) => c,
-            Err(e) => {
-                clear_active();
-                if let Some(p) = &req_tmp {
-                    let _ = std::fs::remove_file(p);
-                }
-                if let Some(p) = &status_tmp {
-                    let _ = std::fs::remove_file(p);
-                }
-                let done_ts = Timestamp::now().to_string();
-                let _ = sqlx::query(
-                    "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, finished_at = ?
-                     WHERE id = ? AND status = 'running'",
-                )
-                .bind(format!("failed spawning lablife-jury: {e}"))
-                .bind(&done_ts)
-                .bind(&done_ts)
-                .bind(&job_id)
-                .execute(&self.pool)
-                .await;
-                let _ = self.touch_heartbeat(None).await;
-                return;
-            }
-        };
-
-        let stdout_task = child.stdout.take().map(|mut s| {
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let _ = s.read_to_end(&mut buf).await;
-                buf
-            })
-        });
-        let stderr_task = child.stderr.take().map(|mut s| {
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let _ = s.read_to_end(&mut buf).await;
-                buf
-            })
-        });
-
-        let mut was_cancelled = false;
-        let mut status_poll = tokio::time::interval(Duration::from_millis(400));
-        status_poll.tick().await;
-        let wait_status = loop {
-            tokio::select! {
-                st = child.wait() => break Some(st),
-                _ = &mut cancel_rx => {
-                    was_cancelled = true;
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    break None;
-                }
-                _ = status_poll.tick(), if status_tmp.is_some() => {
-                    if let Some(sp) = status_tmp.as_deref()
-                        && let Some((prog, _, _)) = read_json_with_stat(sp)
-                        && let Ok(prog_str) = serde_json::to_string(&prog)
-                    {
-                        let ts = Timestamp::now().to_string();
-                        let _ = sqlx::query(
-                            "UPDATE jobs SET progress_json = ?, updated_at = ? WHERE id = ? AND status = 'running'",
-                        )
-                        .bind(prog_str)
-                        .bind(ts)
-                        .bind(&job_id)
-                        .execute(&self.pool)
-                        .await;
-                    }
+        let outcome = match prepare_jury_args(&job_id, &kind, &payload) {
+            Err(e) => JuryExecOutcome::Failed {
+                detail: format!("failed preparing job request: {e}"),
+            },
+            Ok(prepared) => {
+                if cancel_rx.try_recv().is_ok() {
+                    JuryExecOutcome::Cancelled
+                } else {
+                    run_jury_subprocess(&self.cfg, &self.pool, &job_id, &prepared, &mut cancel_rx)
+                        .await
                 }
             }
         };
 
-        {
-            let mut active = self
-                .active_job
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if active.as_ref().is_some_and(|h| h.job_id == job_id) {
-                *active = None;
-            }
-        }
-
-        let (stdout_bytes, stderr_bytes) = if was_cancelled {
-            if let Some(t) = stdout_task {
-                t.abort();
-            }
-            if let Some(t) = stderr_task {
-                t.abort();
-            }
-            (Vec::new(), Vec::new())
-        } else {
-            let out = match stdout_task {
-                Some(t) => t.await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            let err = match stderr_task {
-                Some(t) => t.await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            (out, err)
-        };
-
-        if let Some(p) = &req_tmp {
-            let _ = std::fs::remove_file(p);
-        }
-        if let Some(p) = &status_tmp {
-            let _ = std::fs::remove_file(p);
-        }
-
-        if !was_cancelled {
-            let done_ts = Timestamp::now().to_string();
-            match wait_status {
-                Some(Ok(st)) if st.success() => {
-                    let stdout = String::from_utf8_lossy(&stdout_bytes);
-                    let json_line = stdout
-                        .lines()
-                        .map(str::trim)
-                        .rfind(|l| l.starts_with('{'))
-                        .unwrap_or("{}");
-                    let _ = sqlx::query(
-                        "UPDATE jobs SET status = 'succeeded', result_json = ?, error = NULL, updated_at = ?, finished_at = ?
-                         WHERE id = ? AND status = 'running'",
-                    )
-                    .bind(json_line)
-                    .bind(&done_ts)
-                    .bind(&done_ts)
-                    .bind(&job_id)
-                    .execute(&self.pool)
-                    .await;
-                }
-                Some(Ok(_)) => {
-                    let err_msg = String::from_utf8_lossy(&stderr_bytes);
-                    let detail = err_msg.trim().chars().take(400).collect::<String>();
-                    let _ = sqlx::query(
-                        "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, finished_at = ?
-                         WHERE id = ? AND status = 'running'",
-                    )
-                    .bind(if detail.is_empty() {
-                        "lablife-jury exited non-zero"
-                    } else {
-                        &detail
-                    })
-                    .bind(&done_ts)
-                    .bind(&done_ts)
-                    .bind(&job_id)
-                    .execute(&self.pool)
-                    .await;
-                }
-                Some(Err(e)) => {
-                    let _ = sqlx::query(
-                        "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, finished_at = ?
-                         WHERE id = ? AND status = 'running'",
-                    )
-                    .bind(format!("failed waiting on lablife-jury: {e}"))
-                    .bind(&done_ts)
-                    .bind(&done_ts)
-                    .bind(&job_id)
-                    .execute(&self.pool)
-                    .await;
-                }
-                None => {}
-            }
-        }
+        drop(lease);
+        self.finalize_job_outcome(&job_id, outcome).await;
         let _ = self.touch_heartbeat(None).await;
     }
 }

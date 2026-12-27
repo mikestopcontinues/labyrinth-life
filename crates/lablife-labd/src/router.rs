@@ -10,10 +10,12 @@ use crate::icon_api::{load_icon_candidates_for_power, load_icon_studio_data};
 use crate::jobs::RoleJobManager;
 use crate::manifest::{load_dynamic_page, load_manifest};
 use crate::overview::{
-    PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_ablations_data, load_loops_data,
-    load_overview_data, load_priority_requests, load_sweep_data, save_sweep_config,
+    enqueue_priority_batch, load_ablations_data, load_loops_data, load_overview_data,
+    load_priority_requests, load_sweep_data, save_sweep_config,
 };
-use crate::rules::{load_config_details, load_rules_payload, load_tuner_neighborhood};
+use crate::rules::{
+    load_config_details, load_rules_meta_header, load_rules_payload, load_tuner_neighborhood,
+};
 use crate::solo::{load_solo_dataset, load_solo_rules_report};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderValue, Method, header};
@@ -48,13 +50,8 @@ impl LabdState {
 }
 
 fn load_cqr_model(cfg: &LabdConfig) -> Option<BggCqrModelV3> {
-    let candidates = [
-        cfg.data_dir.join("audience/bgg-cqr-runtime-model.json"),
-        cfg.audience_dir.join("bgg-cqr-runtime-model.json"),
-        cfg.repo_audience_dir().join("bgg-cqr-runtime-model.json"),
-    ];
-    for p in candidates {
-        if let Ok(raw) = std::fs::read_to_string(&p)
+    for (_, path) in cfg.audience_candidate_paths("bgg-cqr-runtime-model.json") {
+        if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(model) = parse_and_validate_cqr_model_v3(&raw)
         {
             return Some(model);
@@ -106,20 +103,12 @@ async fn get_rules(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> 
 }
 
 async fn get_rules_calibration(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
-    let rules = load_rules_payload(&st.cfg, st.cqr_model.as_ref()).await?;
-    let model = rules
-        .get("model")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let generated_at = rules
-        .get("generatedAt")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+    let header = load_rules_meta_header(&st.cfg).await?;
     Ok(Json(load_rules_calibration_data(
         &st.cfg,
         st.cqr_model.as_ref(),
-        model.as_deref(),
-        generated_at,
+        header.model.as_deref(),
+        header.generated_at,
     )))
 }
 
@@ -149,7 +138,7 @@ async fn post_priority(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
-    let lock_path = st.cfg.data_dir.join(PRIORITY_REQUESTS_FILENAME);
+    let lock_path = st.cfg.priority_requests_path();
     let _guard = st.file_locks.lock(&lock_path).await;
     let batch = enqueue_priority_batch(&st.cfg, &[input])?;
     let req = batch
@@ -174,7 +163,7 @@ async fn post_priority_batch(
     State(st): State<Arc<LabdState>>,
     Json(inputs): Json<Vec<Value>>,
 ) -> LabdResult<Json<Value>> {
-    let lock_path = st.cfg.data_dir.join(PRIORITY_REQUESTS_FILENAME);
+    let lock_path = st.cfg.priority_requests_path();
     let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(enqueue_priority_batch(&st.cfg, &inputs)?))
 }
@@ -195,7 +184,7 @@ async fn post_sweep(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
-    let lock_path = st.cfg.data_dir.join("sweep-config.json");
+    let lock_path = st.cfg.sweep_config_path();
     let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(save_sweep_config(&st.cfg, input)?))
 }
@@ -208,10 +197,7 @@ async fn post_roles_browser_state(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
-    let lock_path = st
-        .cfg
-        .data_dir
-        .join("audience/user-role-selections-live.json");
+    let lock_path = st.cfg.role_browser_state_path();
     let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(save_role_browser_state(&st.cfg, &input)?))
 }

@@ -25,6 +25,34 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// Sends a JSON POST request with provider headers, enforcing HTTP success and parsing
+/// the JSON response envelope with UTF-8-safe error truncation.
+async fn post_json_envelope(
+    client: &reqwest::Client,
+    url: &str,
+    timeout_secs: u64,
+    headers: &[(&str, &str)],
+    body: &Value,
+    provider_label: &str,
+) -> JuryResult<Value> {
+    let mut builder = client
+        .post(url)
+        .timeout(Duration::from_secs(timeout_secs));
+    for &(name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    let res = builder.json(body).send().await?;
+    let status = res.status();
+    let raw = res.text().await?;
+    if !status.is_success() {
+        return Err(JuryError::ProviderFailed {
+            provider: provider_label.to_owned(),
+            detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
+        });
+    }
+    Ok(serde_json::from_str(&raw)?)
+}
+
 /// Builds the Google Gemini `generateContent` JSON request body using `responseJsonSchema`
 /// (which supports standard JSON Schema fields like `additionalProperties: false`).
 #[must_use]
@@ -110,24 +138,19 @@ impl JudgeProvider for AnthropicJudgeProvider {
                     "format": { "type": "json_schema", "schema": schema }
                 });
             }
-            let res = self
-                .client
-                .post(&self.endpoint)
-                .timeout(Duration::from_secs(req.timeout_secs))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body)
-                .send()
-                .await?;
-            let status = res.status();
-            let raw = res.text().await?;
-            if !status.is_success() {
-                return Err(JuryError::ProviderFailed {
-                    provider: format!("anthropic:{}", req.model),
-                    detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
-                });
-            }
-            let envelope: Value = serde_json::from_str(&raw)?;
+            let provider_label = format!("anthropic:{}", req.model);
+            let envelope = post_json_envelope(
+                &self.client,
+                &self.endpoint,
+                req.timeout_secs,
+                &[
+                    ("x-api-key", self.api_key.as_str()),
+                    ("anthropic-version", "2023-06-01"),
+                ],
+                &body,
+                &provider_label,
+            )
+            .await?;
             let text = envelope["content"]
                 .as_array()
                 .and_then(|arr| {
@@ -136,7 +159,7 @@ impl JudgeProvider for AnthropicJudgeProvider {
                         .and_then(|b| b["text"].as_str())
                 })
                 .ok_or_else(|| JuryError::ProviderFailed {
-                    provider: format!("anthropic:{}", req.model),
+                    provider: provider_label,
                     detail: "response contained no text content block".to_owned(),
                 })?;
             parse_json_object_from_text(text)
@@ -183,23 +206,16 @@ impl JudgeProvider for GeminiJudgeProvider {
         Box::pin(async move {
             let url = format!("{}/{}:generateContent", self.base_url, req.model);
             let body = build_gemini_request_body(req);
-            let res = self
-                .client
-                .post(&url)
-                .timeout(Duration::from_secs(req.timeout_secs))
-                .header("x-goog-api-key", &self.api_key)
-                .json(&body)
-                .send()
-                .await?;
-            let status = res.status();
-            let raw = res.text().await?;
-            if !status.is_success() {
-                return Err(JuryError::ProviderFailed {
-                    provider: format!("gemini:{}", req.model),
-                    detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
-                });
-            }
-            let envelope: Value = serde_json::from_str(&raw)?;
+            let provider_label = format!("gemini:{}", req.model);
+            let envelope = post_json_envelope(
+                &self.client,
+                &url,
+                req.timeout_secs,
+                &[("x-goog-api-key", self.api_key.as_str())],
+                &body,
+                &provider_label,
+            )
+            .await?;
             let text = envelope["candidates"]
                 .as_array()
                 .and_then(|c| c.first())
@@ -207,7 +223,7 @@ impl JudgeProvider for GeminiJudgeProvider {
                 .and_then(|p| p.first())
                 .and_then(|p| p["text"].as_str())
                 .ok_or_else(|| JuryError::ProviderFailed {
-                    provider: format!("gemini:{}", req.model),
+                    provider: provider_label,
                     detail: "response contained no candidate text".to_owned(),
                 })?;
             parse_json_object_from_text(text)

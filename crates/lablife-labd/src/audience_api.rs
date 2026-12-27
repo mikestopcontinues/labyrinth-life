@@ -1,7 +1,7 @@
 //! Audience calibration, Role Studio, Human Role Rater (via `lablife-jury`), browser state
 //! backup, and Icon Studio endpoints.
 
-use crate::config::{LabdConfig, read_json_with_stat, safe_resolve, write_json_atomic};
+use crate::config::{LabdConfig, read_json_with_stat, write_json_atomic_with_backup};
 use crate::error::{LabdError, LabdResult};
 use crate::icon_api::load_overview_icon_summary;
 use jiff::Timestamp;
@@ -16,27 +16,7 @@ pub(crate) fn load_audience_file(
     cfg: &LabdConfig,
     filename: &str,
 ) -> Option<(Value, &'static str, String)> {
-    // 1. Live drop dir (`data_dir/audience/<file>` then `data_dir/<file>`)
-    for rel in [format!("audience/{filename}"), filename.to_owned()] {
-        if let Some(p) = safe_resolve(&cfg.data_dir, &rel)
-            && let Some((v, _, iso)) = read_json_with_stat(&p)
-        {
-            return Some((v, "drop", iso));
-        }
-    }
-    // 2. Dedicated `LLLAB_AUDIENCE_DATA_DIR`
-    if let Some(p) = safe_resolve(&cfg.audience_dir, filename)
-        && let Some((v, _, iso)) = read_json_with_stat(&p)
-    {
-        return Some((v, "sims-worktree", iso));
-    }
-    // 3. Repo-tracked `data/audience/<file>`
-    if let Some(p) = safe_resolve(&cfg.repo_audience_dir(), filename)
-        && let Some((v, _, iso)) = read_json_with_stat(&p)
-    {
-        return Some((v, "drop", iso));
-    }
-    None
+    cfg.load_audience_json(filename)
 }
 
 pub(crate) fn pick_fields(obj: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {
@@ -293,8 +273,8 @@ pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<
         return Ok(json!({ "ok": true, "skippedEmpty": true }));
     }
 
-    let audience_dir = cfg.data_dir.join("audience");
-    let target = audience_dir.join("user-role-selections-live.json");
+    let target = cfg.role_browser_state_path();
+    let backup = cfg.role_browser_state_backup_path();
     if let Some((existing, _, _)) = read_json_with_stat(&target) {
         let existing_count = existing
             .get("chosenOption")
@@ -307,7 +287,6 @@ pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<
                 "path": target.display().to_string(),
             }));
         }
-        let _ = std::fs::copy(&target, audience_dir.join("user-role-selections-live.bak.json"));
     }
 
     let doc = json!({
@@ -321,7 +300,7 @@ pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<
         "customPrint": custom_print,
         "queuedMap": queued_map,
     });
-    write_json_atomic(&target, &doc)?;
+    write_json_atomic_with_backup(&target, &backup, &doc)?;
     Ok(json!({ "ok": true, "path": target.display().to_string() }))
 }
 
@@ -389,12 +368,7 @@ pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Val
     )
     .map_err(|e| LabdError::BadRequest(e.to_string()))?;
 
-    let target = cfg.ratings_store_path();
-    let backup = cfg.ratings_backup_path();
-    if target.exists() {
-        let _ = std::fs::copy(&target, &backup);
-    }
-    write_json_atomic(&target, &next)?;
+    write_json_atomic_with_backup(&cfg.ratings_store_path(), &cfg.ratings_backup_path(), &next)?;
 
     let slug = normalize_rater_slug(rater_name);
     let entry = next
@@ -419,12 +393,7 @@ pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<V
 
     let current = load_ratings_store(cfg);
     let next = remove_human_role_rating(&current, rater_name, role_key, &now_iso);
-    let target = cfg.ratings_store_path();
-    let backup = cfg.ratings_backup_path();
-    if target.exists() {
-        let _ = std::fs::copy(&target, &backup);
-    }
-    write_json_atomic(&target, &next)?;
+    write_json_atomic_with_backup(&cfg.ratings_store_path(), &cfg.ratings_backup_path(), &next)?;
     Ok(json!({ "store": next }))
 }
 
