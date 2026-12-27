@@ -1251,14 +1251,8 @@ fn probe_mcts_transposition_and_clinch() {
     }
 
     fn block_on_ready<F: core::future::Future>(f: F) -> F::Output {
-        use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn no_op(_: *const ()) {}
-        fn clone_noop(p: *const ()) -> RawWaker {
-            RawWaker::new(p, &VT)
-        }
-        static VT: RawWakerVTable = RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
-        let mut cx = Context::from_waker(&waker);
+        use core::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
         let mut pinned = Box::pin(f);
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(v) => v,

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
 pub mod engine;
@@ -5,7 +6,10 @@ pub mod graph;
 pub mod hex;
 #[cfg(test)]
 mod proptest_invariants;
+pub mod session;
 pub mod types;
+
+pub use session::{GameEvent, GameSession, TurnDelta, synthesize_turn_events};
 
 pub use lablife_core::{
     allowed_tile_loops, card_tile_value, generate_deck, hash_seed, next_rng, shuffle_with_rng,

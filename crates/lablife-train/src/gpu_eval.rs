@@ -9,7 +9,7 @@ use burn::tensor::FloatDType;
 use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::task::{Context, Poll, Waker};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use lablife_ai::encoder::MAX_CANDIDATE_ACTIONS;
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
@@ -2123,12 +2123,7 @@ impl AsyncLeafEvaluator for LocalBankEval {
 }
 
 fn noop_waker() -> Waker {
-    fn no_op(_: *const ()) {}
-    fn clone_noop(p: *const ()) -> RawWaker {
-        RawWaker::new(p, &VTABLE)
-    }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
-    unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
+    Waker::noop().clone()
 }
 
 type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;

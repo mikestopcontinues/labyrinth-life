@@ -6,7 +6,7 @@ use core::future::Future;
 use core::hash::{BuildHasherDefault, Hasher};
 use core::pin::pin;
 use std::collections::HashMap;
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::task::{Context, Poll, Waker};
 use lablife_core::{next_rng, shuffle_in_place};
 use lablife_rules::engine::{
     apply_action, apply_action_mut, get_acting_player_index, get_legal_actions,
@@ -58,13 +58,7 @@ impl AsyncLeafEvaluator for FastNet {
 
 #[inline]
 fn poll_ready_once<F: Future>(fut: F) -> F::Output {
-    fn no_op(_: *const ()) {}
-    fn clone_noop(p: *const ()) -> RawWaker {
-        RawWaker::new(p, &VTABLE)
-    }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
-    let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     let mut pinned = pin!(fut);
     loop {
         if let Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
@@ -129,24 +123,10 @@ impl AlphaZeroTier {
         }
     }
 
-    pub const fn mcts_config(self) -> MctsConfig {
+    pub const fn strategy(self) -> SearchStrategy {
         match self {
-            Self::Novice => MctsConfig {
-                simulations: 0,
-                determinizations: 1,
-                c_puct: 1.4,
-                fpu_reduction: 0.24,
-                dirichlet_alpha: 0.35,
-                dirichlet_eps: 0.0,
-                temperature: 1.35,
-                use_gumbel: false,
-                gumbel_top_k: 16,
-                gumbel_noise: false,
-                prune_policy_target: false,
-                record_features: false,
-                fast_argmax_clinch: false,
-            },
-            Self::Casual => MctsConfig {
+            Self::Novice => SearchStrategy::Direct { temperature: 1.35 },
+            Self::Casual => SearchStrategy::Puct {
                 simulations: 12,
                 determinizations: 1,
                 c_puct: 1.4,
@@ -154,77 +134,87 @@ impl AlphaZeroTier {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.65,
-                use_gumbel: false,
-                gumbel_top_k: 12,
-                gumbel_noise: false,
                 prune_policy_target: false,
-                record_features: false,
-                fast_argmax_clinch: false,
             },
-            Self::Club => MctsConfig {
+            Self::Club => SearchStrategy::Gumbel {
                 simulations: 48,
                 determinizations: 1,
+                top_k: 12,
                 c_puct: 1.4,
                 fpu_reduction: 0.24,
-                dirichlet_alpha: 0.35,
-                dirichlet_eps: 0.0,
                 temperature: 0.22,
-                use_gumbel: true,
-                gumbel_top_k: 12,
                 gumbel_noise: false,
-                prune_policy_target: false,
-                record_features: false,
                 fast_argmax_clinch: false,
             },
-            Self::Expert => MctsConfig {
+            Self::Expert => SearchStrategy::Gumbel {
                 simulations: 96,
                 determinizations: 2,
+                top_k: 16,
                 c_puct: 1.4,
                 fpu_reduction: 0.24,
-                dirichlet_alpha: 0.35,
-                dirichlet_eps: 0.0,
                 temperature: 0.05,
-                use_gumbel: true,
-                gumbel_top_k: 16,
                 gumbel_noise: false,
-                prune_policy_target: false,
-                record_features: false,
                 fast_argmax_clinch: false,
             },
-            Self::Master => MctsConfig {
+            Self::Master => SearchStrategy::Gumbel {
                 simulations: 240,
                 determinizations: 2,
+                top_k: 16,
                 c_puct: 1.4,
                 fpu_reduction: 0.24,
-                dirichlet_alpha: 0.35,
-                dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: true,
-                gumbel_top_k: 16,
                 gumbel_noise: false,
-                prune_policy_target: false,
-                record_features: false,
                 fast_argmax_clinch: false,
             },
-            Self::Oracle => MctsConfig {
+            Self::Oracle => SearchStrategy::Gumbel {
                 simulations: 384,
                 determinizations: 2,
+                top_k: 16,
                 c_puct: 1.4,
                 fpu_reduction: 0.24,
-                dirichlet_alpha: 0.35,
-                dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: true,
-                gumbel_top_k: 16,
                 gumbel_noise: false,
-                prune_policy_target: false,
-                record_features: false,
                 fast_argmax_clinch: false,
             },
         }
     }
+
+    pub const fn mcts_config(self) -> MctsConfig {
+        MctsConfig::from_strategy(self.strategy(), false)
+    }
 }
 
+/// Algebraic search mode eliminating contradictory boolean flag combinations (`use_gumbel`,
+/// `gumbel_noise`, `prune_policy_target`, `fast_argmax_clinch`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SearchStrategy {
+    /// Policy-only single network evaluation (no tree search).
+    Direct { temperature: f32 },
+    /// Standard FPU-PUCT with optional root Dirichlet noise and `KataGo` policy pruning.
+    Puct {
+        simulations: usize,
+        determinizations: usize,
+        c_puct: f32,
+        fpu_reduction: f32,
+        dirichlet_alpha: f32,
+        dirichlet_eps: f32,
+        temperature: f32,
+        prune_policy_target: bool,
+    },
+    /// Danihelka Gumbel Top-K Sequential Halving + completed-Q policy improvement.
+    Gumbel {
+        simulations: usize,
+        determinizations: usize,
+        top_k: usize,
+        c_puct: f32,
+        fpu_reduction: f32,
+        temperature: f32,
+        gumbel_noise: bool,
+        fast_argmax_clinch: bool,
+    },
+}
+
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy)]
 pub struct MctsConfig {
     /// Simulations per determinization (`0` = Policy-Only Novice mode: 1 network eval, no tree search).
@@ -244,14 +234,110 @@ pub struct MctsConfig {
     pub gumbel_noise: bool,
     /// KataGo-style policy target pruning & sharpening for PUCT self-play targets.
     pub prune_policy_target: bool,
-    /// When `true`, always populate `SearchResult::{state_feat, action_feats}` (needed for self-play
-    /// training replay). When `false` (eval/inference), `MctsSession` reuses expanded cached root
-    /// logits/priors/values directly without spending a redundant root encode + GPU eval!
+    /// When `true`, always populate `SearchResult::{state_feat, action_feats}`.
     pub record_features: bool,
-    /// When `true` (deterministic skill evaluation matches where `temperature <= 0.05`,
-    /// `!gumbel_noise`, and `kl_policy_prior`/`q_spread` telemetry are not scored), enables
-    /// Gumbel early clinching on 2-candidate finals and skips redundant solo-finalist refinement.
+    /// When `true`, enables Gumbel early clinching on deterministic eval matches.
     pub fast_argmax_clinch: bool,
+}
+
+impl MctsConfig {
+    pub const fn from_strategy(strategy: SearchStrategy, record_features: bool) -> Self {
+        match strategy {
+            SearchStrategy::Direct { temperature } => Self {
+                simulations: 0,
+                determinizations: 1,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature,
+                use_gumbel: false,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
+                prune_policy_target: false,
+                record_features,
+                fast_argmax_clinch: false,
+            },
+            SearchStrategy::Puct {
+                simulations,
+                determinizations,
+                c_puct,
+                fpu_reduction,
+                dirichlet_alpha,
+                dirichlet_eps,
+                temperature,
+                prune_policy_target,
+            } => Self {
+                simulations,
+                determinizations,
+                c_puct,
+                fpu_reduction,
+                dirichlet_alpha,
+                dirichlet_eps,
+                temperature,
+                use_gumbel: false,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
+                prune_policy_target,
+                record_features,
+                fast_argmax_clinch: false,
+            },
+            SearchStrategy::Gumbel {
+                simulations,
+                determinizations,
+                top_k,
+                c_puct,
+                fpu_reduction,
+                temperature,
+                gumbel_noise,
+                fast_argmax_clinch,
+            } => Self {
+                simulations,
+                determinizations,
+                c_puct,
+                fpu_reduction,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature,
+                use_gumbel: true,
+                gumbel_top_k: top_k,
+                gumbel_noise,
+                prune_policy_target: false,
+                record_features,
+                fast_argmax_clinch,
+            },
+        }
+    }
+
+    pub const fn strategy(&self) -> SearchStrategy {
+        if self.simulations == 0 {
+            SearchStrategy::Direct {
+                temperature: self.temperature,
+            }
+        } else if self.use_gumbel {
+            SearchStrategy::Gumbel {
+                simulations: self.simulations,
+                determinizations: self.determinizations,
+                top_k: self.gumbel_top_k,
+                c_puct: self.c_puct,
+                fpu_reduction: self.fpu_reduction,
+                temperature: self.temperature,
+                gumbel_noise: self.gumbel_noise,
+                fast_argmax_clinch: self.fast_argmax_clinch,
+            }
+        } else {
+            SearchStrategy::Puct {
+                simulations: self.simulations,
+                determinizations: self.determinizations,
+                c_puct: self.c_puct,
+                fpu_reduction: self.fpu_reduction,
+                dirichlet_alpha: self.dirichlet_alpha,
+                dirichlet_eps: self.dirichlet_eps,
+                temperature: self.temperature,
+                prune_policy_target: self.prune_policy_target,
+            }
+        }
+    }
 }
 
 impl Default for MctsConfig {

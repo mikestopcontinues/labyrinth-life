@@ -386,16 +386,176 @@ pub fn step_explorer_with_overlay2_known(
                 },
             ],
         };
-        match (tile_type, pos.portal) {
-            (TileType::Loop, Portal::Ccw) | (TileType::East, Portal::Outer) => mk_move(Portal::Cw),
-            (TileType::Loop, Portal::Cw) | (TileType::West, Portal::Outer) => mk_move(Portal::Ccw),
-            (TileType::West, Portal::Ccw) | (TileType::East, Portal::Cw) => mk_move(Portal::Outer),
-            (TileType::Fork | TileType::Loop, Portal::Outer) => mk_choice(Portal::Ccw, Portal::Cw),
-            (TileType::Fork | TileType::East, Portal::Ccw) => mk_choice(Portal::Outer, Portal::Cw),
-            (TileType::Fork | TileType::West, Portal::Cw) => mk_choice(Portal::Outer, Portal::Ccw),
-            (TileType::Wall, Portal::Outer | Portal::Ccw | Portal::Cw) => StepOutcome::DeadEnd,
+        match tile_internal_exits(tile_type, pos.portal) {
+            [] => StepOutcome::DeadEnd,
+            [p] => mk_move(*p),
+            [p0, p1, ..] => mk_choice(*p0, *p1),
         }
     }
+}
+
+/// Single canonical intra-tile portal connectivity table shared by 2P–6P movement and 1P Solo
+/// reachability/circuit solvers.
+#[inline]
+pub const fn tile_internal_exits(tile_type: TileType, entry_portal: Portal) -> &'static [Portal] {
+    match (tile_type, entry_portal) {
+        (TileType::Loop, Portal::Ccw) | (TileType::East, Portal::Outer) => &[Portal::Cw],
+        (TileType::Loop, Portal::Cw) | (TileType::West, Portal::Outer) => &[Portal::Ccw],
+        (TileType::West, Portal::Ccw) | (TileType::East, Portal::Cw) => &[Portal::Outer],
+        (TileType::Fork | TileType::Loop, Portal::Outer) => &[Portal::Ccw, Portal::Cw],
+        (TileType::Fork | TileType::East, Portal::Ccw) => &[Portal::Outer, Portal::Cw],
+        (TileType::Fork | TileType::West, Portal::Cw) => &[Portal::Outer, Portal::Ccw],
+        (TileType::Wall, Portal::Outer | Portal::Ccw | Portal::Cw) => &[],
+    }
+}
+
+#[inline]
+const fn internal_state_id(edge: EdgeIdx, portal: Portal, facing: Facing) -> usize {
+    let pi = match portal {
+        Portal::Outer => 0,
+        Portal::Ccw => 1,
+        Portal::Cw => 2,
+    };
+    let fi = match facing {
+        Facing::In => 0,
+        Facing::Out => 1,
+    };
+    (edge as usize) * 6 + pi * 2 + fi
+}
+
+/// Returns the bitmask of local exit edges (`Outer, Out`) reachable from an arbitrary internal
+/// starting `(local_edge, portal, facing)` inside a single card without exiting the card.
+pub fn internal_reachable_exits(
+    tiles: &crate::types::TileLoop,
+    start_edge: EdgeIdx,
+    start_portal: Portal,
+    start_facing: Facing,
+) -> u8 {
+    let mut visited = [false; 36];
+    let mut stack = [(0u8, Portal::Outer, Facing::In); 36];
+    let mut sp = 0usize;
+    let init = internal_state_id(start_edge, start_portal, start_facing);
+    visited[init] = true;
+    stack[sp] = (start_edge, start_portal, start_facing);
+    sp += 1;
+
+    let mut exits = 0u8;
+    while sp > 0 {
+        sp -= 1;
+        let (e, p, f) = stack[sp];
+        if f == Facing::Out {
+            match p {
+                Portal::Outer => {
+                    exits |= 1u8 << e;
+                }
+                Portal::Ccw => {
+                    let ne = ccw_edge(e);
+                    let id = internal_state_id(ne, Portal::Cw, Facing::In);
+                    if !visited[id] {
+                        visited[id] = true;
+                        stack[sp] = (ne, Portal::Cw, Facing::In);
+                        sp += 1;
+                    }
+                }
+                Portal::Cw => {
+                    let ne = cw_edge(e);
+                    let id = internal_state_id(ne, Portal::Ccw, Facing::In);
+                    if !visited[id] {
+                        visited[id] = true;
+                        stack[sp] = (ne, Portal::Ccw, Facing::In);
+                        sp += 1;
+                    }
+                }
+            }
+        } else {
+            for &np in tile_internal_exits(tiles[e as usize], p) {
+                let id = internal_state_id(e, np, Facing::Out);
+                if !visited[id] {
+                    visited[id] = true;
+                    stack[sp] = (e, np, Facing::Out);
+                    sp += 1;
+                }
+            }
+        }
+    }
+    exits
+}
+
+/// Checks whether entering `tiles` at `(entry_local_edge, Outer, In)` can reach exact target
+/// `(target_local_edge, target_portal, target_facing)` internally without exiting the card.
+pub fn internal_can_reach_exact(
+    tiles: &crate::types::TileLoop,
+    entry_local_edge: EdgeIdx,
+    target_local_edge: EdgeIdx,
+    target_portal: Portal,
+    target_facing: Facing,
+) -> bool {
+    if target_portal == Portal::Outer && target_facing == Facing::In {
+        return entry_local_edge == target_local_edge;
+    }
+    if !tiles[entry_local_edge as usize].has_outer_portal() {
+        return false;
+    }
+    let goal_id = internal_state_id(target_local_edge, target_portal, target_facing);
+    let mut visited = [false; 36];
+    let mut stack = [(0u8, Portal::Outer, Facing::In); 36];
+    let init = internal_state_id(entry_local_edge, Portal::Outer, Facing::In);
+    visited[init] = true;
+    stack[0] = (entry_local_edge, Portal::Outer, Facing::In);
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let (e, p, f) = stack[sp];
+        if internal_state_id(e, p, f) == goal_id {
+            return true;
+        }
+        if f == Facing::Out {
+            let (ne, np) = match p {
+                Portal::Outer => continue,
+                Portal::Ccw => (ccw_edge(e), Portal::Cw),
+                Portal::Cw => (cw_edge(e), Portal::Ccw),
+            };
+            let id = internal_state_id(ne, np, Facing::In);
+            if !visited[id] {
+                visited[id] = true;
+                stack[sp] = (ne, np, Facing::In);
+                sp += 1;
+            }
+        } else {
+            for &np in tile_internal_exits(tiles[e as usize], p) {
+                let id = internal_state_id(e, np, Facing::Out);
+                if !visited[id] {
+                    visited[id] = true;
+                    stack[sp] = (e, np, Facing::Out);
+                    sp += 1;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Computes per-entry-edge local exit masks `[u8; 6]` where bit `exit_edge` is set iff
+/// `(entry_local_edge, Outer, In)` reaches `(exit_local_edge, Outer, Out)` inside `tiles`.
+pub fn compute_card_reachability(tiles: &crate::types::TileLoop) -> [u8; 6] {
+    let mut reach = [0u8; 6];
+    for entry_edge in ALL_EDGES {
+        if !tiles[entry_edge as usize].has_outer_portal() {
+            continue;
+        }
+        reach[entry_edge as usize] =
+            internal_reachable_exits(tiles, entry_edge, Portal::Outer, Facing::In);
+    }
+    reach
+}
+
+/// World-edge exit mask reachable from `entry_world_edge` (entering `Outer, In`).
+#[inline]
+pub fn card_exit_mask(placed: &PlacedCard, cards: &[CardDef], entry_world_edge: EdgeIdx) -> u8 {
+    let local_entry = world_to_local_edge(entry_world_edge, placed.rotation);
+    let reach = compute_card_reachability(&cards[(placed.card_id as usize) - 1].tiles);
+    let local_mask = reach[local_entry as usize];
+    ((local_mask << placed.rotation) | (local_mask >> (6 - placed.rotation))) & 0x3F
 }
 
 #[inline]

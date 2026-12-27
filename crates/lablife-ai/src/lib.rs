@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
 pub mod encoder;
@@ -10,7 +11,7 @@ pub use fast_net::FastNet;
 pub use heuristic::{choose_ai_action, AiDifficulty};
 pub use mcts::{
     determinize_hidden_info, run_mcts, run_mcts_with_session, AlphaZeroTier, MctsConfig,
-    MctsSession,
+    MctsSession, SearchStrategy,
 };
 pub use simulate::{
     run_single_game_with_policy, run_simulation_with_policy, SimulationReport,

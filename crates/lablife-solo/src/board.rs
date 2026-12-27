@@ -5,11 +5,11 @@ use lablife_rules::graph::{
     resolve_outer_neighbor, step_explorer, BoardOverlay2, BoardOverlayEntry, StepOutcome,
 };
 use lablife_rules::hex::{
-    ccw_edge, cw_edge, hex_distance, neighbor_coord, opposite_edge, world_to_local_edge, ALL_EDGES,
+    hex_distance, neighbor_coord, opposite_edge, world_to_local_edge, ALL_EDGES,
 };
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, PlaymatSpec,
-    Portal, TileLoop, TilePos, TileType,
+    Portal, TileLoop, TilePos,
 };
 
 /// Returns the canonical 3 Gate coordinates for `OuroborosHex`.
@@ -312,188 +312,9 @@ pub fn gate_has_usable_through_route(tiles: &TileLoop) -> bool {
 
 /// Precomputes the exact 6×6 intra-card reachability matrix in local edges:
 /// `reach[entry_local_edge]` has bit `exit_local_edge` set iff an explorer entering at
-/// `(entry_local_edge, Outer, In)` can reach `(exit_local_edge, Outer, Out)` inside this card.
-/// Completely eliminates `[Fork; 6]` exponential internal path blowup (fixes C2!).
-pub fn compute_card_reachability(tiles: &TileLoop) -> [u8; 6] {
-    let mut reach = [0u8; 6];
-    for entry_edge in ALL_EDGES {
-        if !tiles[entry_edge as usize].has_outer_portal() {
-            continue;
-        }
-        reach[entry_edge as usize] = internal_reachable_exits(tiles, entry_edge, Portal::Outer, Facing::In);
-    }
-    reach
-}
-
-/// World-edge exit mask reachable from `entry_world_edge` (entering `Outer, In`).
-#[inline]
-pub fn card_exit_mask(placed: &PlacedCard, cards: &[CardDef], entry_world_edge: EdgeIdx) -> u8 {
-    let local_entry = world_to_local_edge(entry_world_edge, placed.rotation);
-    let reach = compute_card_reachability(&cards[(placed.card_id as usize) - 1].tiles);
-    let local_mask = reach[local_entry as usize];
-    // Rotate local_mask by `placed.rotation` mod 6.
-    ((local_mask << placed.rotation) | (local_mask >> (6 - placed.rotation))) & 0x3F
-}
-
-/// Returns the bitmask of local exit edges (`Outer, Out`) reachable from an arbitrary internal
-/// starting `(local_edge, portal, facing)` inside a single card without exiting the card.
-pub fn internal_reachable_exits(
-    tiles: &TileLoop,
-    start_edge: EdgeIdx,
-    start_portal: Portal,
-    start_facing: Facing,
-) -> u8 {
-    // 36 internal states: (edge 0..6, portal 0..3, facing 0..2).
-    const fn state_id(e: EdgeIdx, p: Portal, f: Facing) -> usize {
-        let pi = match p {
-            Portal::Outer => 0,
-            Portal::Ccw => 1,
-            Portal::Cw => 2,
-        };
-        let fi = match f {
-            Facing::In => 0,
-            Facing::Out => 1,
-        };
-        (e as usize) * 6 + pi * 2 + fi
-    }
-
-    let mut visited = [false; 36];
-    let mut stack = [(0u8, Portal::Outer, Facing::In); 36];
-    let mut sp = 0usize;
-    let init = state_id(start_edge, start_portal, start_facing);
-    visited[init] = true;
-    stack[sp] = (start_edge, start_portal, start_facing);
-    sp += 1;
-
-    let mut exits = 0u8;
-    while sp > 0 {
-        sp -= 1;
-        let (e, p, f) = stack[sp];
-        if f == Facing::Out {
-            match p {
-                Portal::Outer => {
-                    exits |= 1u8 << e;
-                }
-                Portal::Ccw => {
-                    let ne = ccw_edge(e);
-                    let np = Portal::Cw;
-                    let id = state_id(ne, np, Facing::In);
-                    if !visited[id] {
-                        visited[id] = true;
-                        stack[sp] = (ne, np, Facing::In);
-                        sp += 1;
-                    }
-                }
-                Portal::Cw => {
-                    let ne = cw_edge(e);
-                    let np = Portal::Ccw;
-                    let id = state_id(ne, np, Facing::In);
-                    if !visited[id] {
-                        visited[id] = true;
-                        stack[sp] = (ne, np, Facing::In);
-                        sp += 1;
-                    }
-                }
-            }
-        } else {
-            let t = tiles[e as usize];
-            let nexts: &[Portal] = match (t, p) {
-                (TileType::Loop, Portal::Ccw) | (TileType::East, Portal::Outer) => &[Portal::Cw],
-                (TileType::Loop, Portal::Cw) | (TileType::West, Portal::Outer) => &[Portal::Ccw],
-                (TileType::West, Portal::Ccw) | (TileType::East, Portal::Cw) => &[Portal::Outer],
-                (TileType::Fork | TileType::Loop, Portal::Outer) => &[Portal::Ccw, Portal::Cw],
-                (TileType::Fork | TileType::East, Portal::Ccw) => &[Portal::Outer, Portal::Cw],
-                (TileType::Fork | TileType::West, Portal::Cw) => &[Portal::Outer, Portal::Ccw],
-                (TileType::Wall, Portal::Outer | Portal::Ccw | Portal::Cw) => &[],
-            };
-            for &np in nexts {
-                let id = state_id(e, np, Facing::Out);
-                if !visited[id] {
-                    visited[id] = true;
-                    stack[sp] = (e, np, Facing::Out);
-                    sp += 1;
-                }
-            }
-        }
-    }
-    exits
-}
-
-/// Checks whether entering `tiles` at `(entry_local_edge, Outer, In)` can reach exact target
-/// `(target_local_edge, target_portal, target_facing)` internally without exiting the card.
-pub fn internal_can_reach_exact(
-    tiles: &TileLoop,
-    entry_local_edge: EdgeIdx,
-    target_local_edge: EdgeIdx,
-    target_portal: Portal,
-    target_facing: Facing,
-) -> bool {
-    const fn state_id(e: EdgeIdx, p: Portal, f: Facing) -> usize {
-        let pi = match p {
-            Portal::Outer => 0,
-            Portal::Ccw => 1,
-            Portal::Cw => 2,
-        };
-        let fi = match f {
-            Facing::In => 0,
-            Facing::Out => 1,
-        };
-        (e as usize) * 6 + pi * 2 + fi
-    }
-    if target_portal == Portal::Outer && target_facing == Facing::In {
-        return entry_local_edge == target_local_edge;
-    }
-    if !tiles[entry_local_edge as usize].has_outer_portal() {
-        return false;
-    }
-    let goal_id = state_id(target_local_edge, target_portal, target_facing);
-    let mut visited = [false; 36];
-    let mut stack = [(0u8, Portal::Outer, Facing::In); 36];
-    let init = state_id(entry_local_edge, Portal::Outer, Facing::In);
-    visited[init] = true;
-    stack[0] = (entry_local_edge, Portal::Outer, Facing::In);
-    let mut sp = 1usize;
-    while sp > 0 {
-        sp -= 1;
-        let (e, p, f) = stack[sp];
-        if state_id(e, p, f) == goal_id {
-            return true;
-        }
-        if f == Facing::Out {
-            let (ne, np) = match p {
-                Portal::Outer => continue,
-                Portal::Ccw => (ccw_edge(e), Portal::Cw),
-                Portal::Cw => (cw_edge(e), Portal::Ccw),
-            };
-            let id = state_id(ne, np, Facing::In);
-            if !visited[id] {
-                visited[id] = true;
-                stack[sp] = (ne, np, Facing::In);
-                sp += 1;
-            }
-        } else {
-            let t = tiles[e as usize];
-            let nexts: &[Portal] = match (t, p) {
-                (TileType::Loop, Portal::Ccw) | (TileType::East, Portal::Outer) => &[Portal::Cw],
-                (TileType::Loop, Portal::Cw) | (TileType::West, Portal::Outer) => &[Portal::Ccw],
-                (TileType::West, Portal::Ccw) | (TileType::East, Portal::Cw) => &[Portal::Outer],
-                (TileType::Fork | TileType::Loop, Portal::Outer) => &[Portal::Ccw, Portal::Cw],
-                (TileType::Fork | TileType::East, Portal::Ccw) => &[Portal::Outer, Portal::Cw],
-                (TileType::Fork | TileType::West, Portal::Cw) => &[Portal::Outer, Portal::Ccw],
-                (TileType::Wall, Portal::Outer | Portal::Ccw | Portal::Cw) => &[],
-            };
-            for &np in nexts {
-                let id = state_id(e, np, Facing::Out);
-                if !visited[id] {
-                    visited[id] = true;
-                    stack[sp] = (e, np, Facing::Out);
-                    sp += 1;
-                }
-            }
-        }
-    }
-    false
-}
+pub use lablife_rules::graph::{
+    card_exit_mask, compute_card_reachability, internal_can_reach_exact, internal_reachable_exits,
+};
 
 /// Automatically checks whether an exact closed circuit exists starting and ending at `start`
 /// (`ExplorerState`, NOT just `(coord, facing)` — fixes C2.1!), visiting all 3 `gates`, using at

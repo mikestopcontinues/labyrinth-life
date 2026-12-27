@@ -2685,13 +2685,6 @@ mod tests {
 
     #[test]
     fn arena_accumulator_prefix_merge_is_bit_exact() {
-        fn no_op(_: *const ()) {}
-        fn clone_noop(p: *const ()) -> core::task::RawWaker {
-            core::task::RawWaker::new(p, &VT)
-        }
-        static VT: core::task::RawWakerVTable =
-            core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
-
         let mut mono = ArenaMatchAccumulator::new(4);
         let mut part_a = ArenaMatchAccumulator::new(4);
         let mut part_b = ArenaMatchAccumulator::new(4);
@@ -2707,10 +2700,7 @@ mod tests {
         for g in 0..8 {
             let fut = play_single_arena_game_async("crn-sym", &agents, &dummy_net, 5, &rs, None, g);
             // Poll sync heuristic game to completion
-            let waker = unsafe {
-                core::task::Waker::from_raw(core::task::RawWaker::new(core::ptr::null(), &VT))
-            };
-            let mut cx = core::task::Context::from_waker(&waker);
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
             let mut pinned = core::pin::pin!(fut);
             let st = match pinned.as_mut().poll(&mut cx) {
                 core::task::Poll::Ready(s) => s,
