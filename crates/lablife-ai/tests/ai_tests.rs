@@ -2043,3 +2043,64 @@ fn hard_beam_is_deterministic_and_choose_power_picks_winning_decline() {
         );
     }
 }
+
+#[test]
+fn fast_net_scratch_reuses_buffers_with_bit_exact_consistency_across_varying_k() {
+    use lablife_ai::encoder::{ACTION_DIM, STATE_DIM};
+    use lablife_ai::fast_net::FastNet;
+
+    let net = FastNet::deterministic_random(2026);
+    let make_sf = |seed: usize| -> [f32; STATE_DIM] {
+        core::array::from_fn(|i| (((seed * 31 + i) as f32) * 0.037).sin())
+    };
+    let make_af = |seed: usize, k: usize| -> Vec<[f32; ACTION_DIM]> {
+        (0..k)
+            .map(|a| core::array::from_fn(|i| (((seed * 17 + a * 13 + i) as f32) * 0.053).cos()))
+            .collect()
+    };
+
+    let ks = [64usize, 1, 37, 0, 13, 64, 5, 29, 8, 19, 3];
+    let sfs: Vec<[f32; STATE_DIM]> = (0..ks.len()).map(make_sf).collect();
+    let afs: Vec<Vec<[f32; ACTION_DIM]>> =
+        ks.iter().enumerate().map(|(i, &k)| make_af(i, k)).collect();
+
+    // First single-leaf pass across varying K (large -> tiny -> empty -> large)
+    let pass1: Vec<_> = sfs
+        .iter()
+        .zip(afs.iter())
+        .map(|(sf, af)| net.evaluate_with_logits(sf, af, 4))
+        .collect();
+
+    // Reverse order pass must be 100% bit-exact identical (zero stale scratch leakage!)
+    for i in (0..ks.len()).rev() {
+        let got = net.evaluate_with_logits(&sfs[i], &afs[i], 4);
+        assert_eq!(got.0, pass1[i].0, "single value mismatch at idx {i}");
+        assert_eq!(got.1, pass1[i].1, "single logits mismatch at idx {i}");
+        assert_eq!(got.2, pass1[i].2, "single priors mismatch at idx {i}");
+    }
+
+    // Batched pass crossing MAX_LEAF_BATCH (11 leaves = chunk 8 + chunk 3) matches single pass <= 1e-5
+    let slices: Vec<&[[f32; ACTION_DIM]]> = afs.iter().map(Vec::as_slice).collect();
+    let batch1 = net.evaluate_batch(&sfs, &slices, 4);
+    let batch2 = net.evaluate_batch(&sfs, &slices, 4);
+    assert_eq!(batch1, batch2, "repeated evaluate_batch must be bit-exact");
+    for i in 0..ks.len() {
+        for p in 0..4 {
+            assert!(
+                (batch1[i].0[p] - pass1[i].0[p]).abs() < 1e-5,
+                "batch vs single value drift at idx {i} p={p}"
+            );
+        }
+        assert_eq!(batch1[i].1.len(), pass1[i].1.len());
+        for a in 0..batch1[i].1.len() {
+            assert!(
+                (batch1[i].1[a] - pass1[i].1[a]).abs() < 1e-5,
+                "batch vs single logit drift at idx {i} a={a}"
+            );
+            assert!(
+                (batch1[i].2[a] - pass1[i].2[a]).abs() < 1e-5,
+                "batch vs single prior drift at idx {i} a={a}"
+            );
+        }
+    }
+}

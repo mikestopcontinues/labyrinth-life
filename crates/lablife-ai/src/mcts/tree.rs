@@ -114,41 +114,88 @@ pub(super) fn advance_forced_child(parent_state: &GameState, action: GameAction)
             ..
         } = next_state.phase
         {
-            let cands: Vec<lablife_core::CardId> = match source {
-                GoalSwapSource::Crossroads => next_state.crossroads_cards.clone(),
-                GoalSwapSource::Drawn(c) => c.clone(),
+            let mut stack_cands = [0u16; 4];
+            let mut overflow_cands = Vec::new();
+            let src_slice: &[lablife_core::CardId] = match source {
+                GoalSwapSource::Crossroads => &next_state.crossroads_cards,
+                GoalSwapSource::Drawn(c) => c,
             };
-            if let Some(&best_cid) = cands.iter().max_by(|&&a, &&b| {
-                let ma = crate::heuristic::count_board_matches_for_card(&next_state, a);
-                let mb = crate::heuristic::count_board_matches_for_card(&next_state, b);
-                ma.cmp(&mb).then_with(|| {
+            let cands: &[lablife_core::CardId] = if src_slice.len() <= stack_cands.len() {
+                stack_cands[..src_slice.len()].copy_from_slice(src_slice);
+                &stack_cands[..src_slice.len()]
+            } else {
+                overflow_cands.extend_from_slice(src_slice);
+                &overflow_cands
+            };
+            if !cands.is_empty() {
+                let mut max_matches = 0u32;
+                let mut match_counts = [0u32; 4];
+                let mut overflow_matches = Vec::new();
+                let counts: &[u32] = if cands.len() <= match_counts.len() {
+                    for (i, &cid) in cands.iter().enumerate() {
+                        let m = crate::heuristic::count_board_matches_for_card(&next_state, cid);
+                        match_counts[i] = m;
+                        if m > max_matches {
+                            max_matches = m;
+                        }
+                    }
+                    &match_counts[..cands.len()]
+                } else {
+                    overflow_matches.reserve(cands.len());
+                    for &cid in cands {
+                        let m = crate::heuristic::count_board_matches_for_card(&next_state, cid);
+                        overflow_matches.push(m);
+                        if m > max_matches {
+                            max_matches = m;
+                        }
+                    }
+                    &overflow_matches
+                };
+
+                let mut tied_count = 0usize;
+                let mut best_cid = cands[0];
+                for (&cid, &m) in cands.iter().zip(counts.iter()) {
+                    if m == max_matches {
+                        best_cid = cid;
+                        tied_count += 1;
+                    }
+                }
+
+                if tied_count > 1 {
                     let steps = lablife_rules::types::STEPS_PER_MOVE;
                     let ex_opt = next_state.players[player_id as usize].explorer;
-                    let oa = ex_opt
-                        .and_then(|ex| {
-                            apply_action(&next_state, GameAction::SelectSwappedGoal { card_id: a })
-                                .ok()
-                                .map(|s| {
-                                    crate::heuristic::evaluate_move_outlook(
-                                        &s, player_id, ex, steps, true, 1,
-                                    )
-                                })
-                        })
-                        .unwrap_or(0.0);
-                    let ob = ex_opt
-                        .and_then(|ex| {
-                            apply_action(&next_state, GameAction::SelectSwappedGoal { card_id: b })
-                                .ok()
-                                .map(|s| {
-                                    crate::heuristic::evaluate_move_outlook(
-                                        &s, player_id, ex, steps, true, 1,
-                                    )
-                                })
-                        })
-                        .unwrap_or(0.0);
-                    oa.total_cmp(&ob)
-                })
-            }) {
+                    let mut scratch = ex_opt.map(|_| next_state.clone());
+                    let mut best_outlook: Option<f32> = None;
+                    for (&cid, &m) in cands.iter().zip(counts.iter()) {
+                        if m != max_matches {
+                            continue;
+                        }
+                        let outlook = if let (Some(ex), Some(sc)) = (ex_opt, scratch.as_mut()) {
+                            sc.copy_from(&next_state);
+                            if apply_action_mut(
+                                sc,
+                                GameAction::SelectSwappedGoal { card_id: cid },
+                            )
+                            .is_ok()
+                            {
+                                crate::heuristic::evaluate_move_outlook(
+                                    sc, player_id, ex, steps, true, 1,
+                                )
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        if best_outlook
+                            .is_none_or(|prev| outlook.total_cmp(&prev) != std::cmp::Ordering::Less)
+                        {
+                            best_outlook = Some(outlook);
+                            best_cid = cid;
+                        }
+                    }
+                }
+
                 if apply_action_mut(
                     &mut next_state,
                     GameAction::SelectSwappedGoal { card_id: best_cid },

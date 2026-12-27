@@ -1330,3 +1330,201 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     assert_eq!(st_go.players[0].hand.len(), 3, "hand must remain capped at 3");
     assert_eq!(validate_invariants(&st_go), Vec::<String>::new());
 }
+
+#[test]
+fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
+    use lablife_rules::engine::get_inhabited_coords;
+    use lablife_rules::graph::{
+        get_candidate_placement_coords_unsorted, get_candidate_placement_coords_unsorted_excluding,
+        is_board_connectivity_valid, is_board_connectivity_valid_with_overlay2, BoardOverlay2,
+        BoardOverlayEntry,
+    };
+    use lablife_rules::types::{
+        ConnectivityMode, GamePhase, PlacementOverflowMode, PlaymatRimMode, RulesetConfig,
+    };
+
+    let configs = [
+        RulesetConfig::canonical(),
+        {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+            r.placement_overflow_mode = PlacementOverflowMode::Stack;
+            r
+        },
+        {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.board_radius_limit = Some(2);
+            r.placement_overflow_mode = PlacementOverflowMode::Stack;
+            r
+        },
+    ];
+    let modes = [
+        ConnectivityMode::TouchedOnly,
+        ConnectivityMode::AllCards,
+        ConnectivityMode::SingleComponent,
+    ];
+
+    let mut checked = 0usize;
+    for (ci, rs) in configs.into_iter().enumerate() {
+        let mut state =
+            create_game(&format!("overlay2-oracle-{ci}"), 4, 15, rs, None).expect("valid config");
+        let mut rng = lablife_rules::hash_seed(&format!("overlay2-rng-{ci}"));
+        for _ in 0..85 {
+            if matches!(state.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let legal = get_legal_actions(&state, 48);
+            if legal.is_empty() {
+                break;
+            }
+            let (nr, u) = lablife_rules::next_rng(rng);
+            rng = nr;
+            let act = legal[((u * (legal.len() as f64)).floor() as usize).min(legal.len() - 1)];
+            apply_action_mut(&mut state, act).expect("apply legal");
+        }
+        assert!(state.board.len() >= 4, "board must be populated for oracle checks");
+
+        let pm = state.ruleset.effective_playmat_spec();
+        let eff_rad = state.ruleset.effective_board_radius();
+        let inhabited = get_inhabited_coords(&state);
+        let coords: Vec<_> = state.board.keys().copied().collect();
+        let sample_card_id = state.draw_pile.first().copied().unwrap_or(1);
+
+        for &coord in coords.iter().take(6) {
+            let placed = state.board.get(&coord).expect("present");
+            // 1. Single placed (rotation/replacement)
+            for rot in 0..6u8 {
+                let mut cloned = state.board.clone();
+                let e = cloned.get_mut(&coord).expect("present");
+                e.card_id = sample_card_id;
+                e.rotation = rot;
+                let ov = BoardOverlay2::single_placed(coord, sample_card_id, rot);
+                for &mode in &modes {
+                    let expected =
+                        is_board_connectivity_valid(&cloned, &state.cards, &[coord], mode, pm);
+                    let got = is_board_connectivity_valid_with_overlay2(
+                        &state.board,
+                        &state.cards,
+                        &[coord],
+                        mode,
+                        pm,
+                        ov,
+                    );
+                    assert_eq!(got, expected, "single_placed mismatch mode={mode:?} coord={coord:?}");
+                    checked += 1;
+                }
+            }
+
+            // 2. Single removed + excluded frontier (when no under_stack)
+            if !placed.has_under_stack() {
+                let mut without = state.board.clone();
+                without.remove(&coord);
+                let (mut exp_cands, exp_sky) = get_candidate_placement_coords_unsorted(
+                    &without,
+                    inhabited.as_slice(),
+                    eff_rad,
+                );
+                let (mut got_cands, got_sky) = get_candidate_placement_coords_unsorted_excluding(
+                    &state.board,
+                    inhabited.as_slice(),
+                    Some(coord),
+                    eff_rad,
+                );
+                exp_cands.sort_unstable();
+                got_cands.sort_unstable();
+                assert_eq!((got_cands, got_sky), (exp_cands, exp_sky));
+
+                let ov_rem = BoardOverlay2::single_removed(coord);
+                for &mode in &modes {
+                    let expected =
+                        is_board_connectivity_valid(&without, &state.cards, &[coord], mode, pm);
+                    let got = is_board_connectivity_valid_with_overlay2(
+                        &state.board,
+                        &state.cards,
+                        &[coord],
+                        mode,
+                        pm,
+                        ov_rem,
+                    );
+                    assert_eq!(got, expected, "single_removed mismatch mode={mode:?}");
+                    checked += 1;
+                }
+
+                // 3. Brawn Two(Removed, Placed) to an empty neighbor or another card
+                let (cand_to, _) = get_candidate_placement_coords_unsorted_excluding(
+                    &state.board,
+                    inhabited.as_slice(),
+                    Some(coord),
+                    eff_rad,
+                );
+                if let Some(&to) = cand_to.iter().find(|&&c| c != coord) {
+                    let cid = placed.card_id;
+                    let mut moved = without.clone();
+                    moved.insert(to, lablife_rules::PlacedCard::new(cid, to, 2));
+                    let ov_move = BoardOverlay2::Two(
+                        BoardOverlayEntry::Removed { coord },
+                        BoardOverlayEntry::Placed {
+                            coord: to,
+                            card_id: cid,
+                            rotation: 2,
+                        },
+                    );
+                    for &mode in &modes {
+                        let expected =
+                            is_board_connectivity_valid(&moved, &state.cards, &[to], mode, pm);
+                        let got = is_board_connectivity_valid_with_overlay2(
+                            &state.board,
+                            &state.cards,
+                            &[to],
+                            mode,
+                            pm,
+                            ov_move,
+                        );
+                        assert_eq!(got, expected, "brawn overlay2 mismatch mode={mode:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+
+        // 4. Deviance Two(Placed, Placed) swap
+        if coords.len() >= 2 {
+            let ca = coords[0];
+            let cb = coords[1];
+            let pa = state.board.get(&ca).expect("a").card_id;
+            let pb = state.board.get(&cb).expect("b").card_id;
+            let mut swapped = state.board.clone();
+            swapped.get_mut(&ca).expect("a").card_id = pb;
+            swapped.get_mut(&ca).expect("a").rotation = 1;
+            swapped.get_mut(&cb).expect("b").card_id = pa;
+            swapped.get_mut(&cb).expect("b").rotation = 4;
+            let ov_swap = BoardOverlay2::Two(
+                BoardOverlayEntry::Placed {
+                    coord: ca,
+                    card_id: pb,
+                    rotation: 1,
+                },
+                BoardOverlayEntry::Placed {
+                    coord: cb,
+                    card_id: pa,
+                    rotation: 4,
+                },
+            );
+            for &mode in &modes {
+                let expected =
+                    is_board_connectivity_valid(&swapped, &state.cards, &[ca, cb], mode, pm);
+                let got = is_board_connectivity_valid_with_overlay2(
+                    &state.board,
+                    &state.cards,
+                    &[ca, cb],
+                    mode,
+                    pm,
+                    ov_swap,
+                );
+                assert_eq!(got, expected, "deviance overlay2 mismatch mode={mode:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 150, "expected >= 150 overlay2 oracle checks, got {checked}");
+}

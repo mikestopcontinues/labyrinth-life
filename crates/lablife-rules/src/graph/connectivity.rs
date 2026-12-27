@@ -1,8 +1,8 @@
-use super::{get_world_tile_type, resolve_outer_neighbor, tile_internal_exits};
-use crate::hex::{
-    ccw_edge, cw_edge, get_coords_within_radius, hex_distance, neighbor_coord, world_to_local_edge,
-    ALL_EDGES,
+use super::{
+    get_world_tile_type, resolve_outer_neighbor, tile_internal_exits, BoardOverlay2,
+    BoardOverlayEntry,
 };
+use crate::hex::{ccw_edge, cw_edge, world_to_local_edge, ALL_EDGES};
 use crate::types::{
     board_grid_slot, BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, Facing, HexCoord,
     PlacedCard, PlaymatSpec, Portal, TileLoop,
@@ -306,52 +306,170 @@ pub fn has_any_path_connection_at(
     false
 }
 
-pub fn is_board_connectivity_valid(
+#[inline]
+fn overlay_board_len(board: &BoardMap, overlay: BoardOverlay2) -> usize {
+    let mut len = board.len() as isize;
+    let apply = |len: &mut isize, e: BoardOverlayEntry| {
+        let existed = board.contains_key(&e.coord());
+        match e {
+            BoardOverlayEntry::Placed { .. } if !existed => *len += 1,
+            BoardOverlayEntry::Removed { .. } if existed => *len -= 1,
+            BoardOverlayEntry::Placed { .. } | BoardOverlayEntry::Removed { .. } => {}
+        }
+    };
+    match overlay {
+        BoardOverlay2::None => {}
+        BoardOverlay2::One(e0) => apply(&mut len, e0),
+        BoardOverlay2::Two(e0, e1) => {
+            apply(&mut len, e0);
+            if e1.coord() != e0.coord() {
+                apply(&mut len, e1);
+            }
+        }
+    }
+    len.max(0) as usize
+}
+
+#[inline]
+const fn overlay_placed_coords(overlay: BoardOverlay2) -> [Option<HexCoord>; 2] {
+    match overlay {
+        BoardOverlay2::None => [None, None],
+        BoardOverlay2::One(e0) => match e0 {
+            BoardOverlayEntry::Placed { coord, .. } => [Some(coord), None],
+            BoardOverlayEntry::Removed { .. } => [None, None],
+        },
+        BoardOverlay2::Two(e0, e1) => [
+            match e0 {
+                BoardOverlayEntry::Placed { coord, .. } => Some(coord),
+                BoardOverlayEntry::Removed { .. } => None,
+            },
+            match e1 {
+                BoardOverlayEntry::Placed { coord, .. } => Some(coord),
+                BoardOverlayEntry::Removed { .. } => None,
+            },
+        ],
+    }
+}
+
+/// Zero-allocation check for whether `coord` (under `overlay`) has at least one path-connected
+/// neighbor across any outer portal (including playmat rim wraps).
+#[inline]
+#[must_use]
+pub fn has_any_path_connection_overlay2(
+    board: &BoardMap,
+    cards: &[CardDef],
+    coord: HexCoord,
+    overlay: BoardOverlay2,
+    playmat_radius: Option<PlaymatSpec>,
+) -> bool {
+    let Some((card_id, rotation)) = overlay.resolve(board, coord) else {
+        return false;
+    };
+    let card = &cards[(card_id as usize) - 1];
+    for edge in ALL_EDGES {
+        if !card.tiles[world_to_local_edge(edge, rotation) as usize].has_outer_portal() {
+            continue;
+        }
+        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat_radius);
+        let Some((n_card_id, n_rot)) = overlay.resolve(board, n_coord) else {
+            continue;
+        };
+        if cards[(n_card_id as usize) - 1].tiles
+            [world_to_local_edge(target_edge, n_rot) as usize]
+            .has_outer_portal()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Zero-allocation connectivity validator supporting up to 2 overlaid card mutations/removals.
+pub fn is_board_connectivity_valid_with_overlay2(
     board: &BoardMap,
     cards: &[CardDef],
     touched: &[HexCoord],
     mode: ConnectivityMode,
     playmat_radius: Option<PlaymatSpec>,
+    overlay: BoardOverlay2,
 ) -> bool {
-    if board.len() <= 1 {
+    let eff_len = overlay_board_len(board, overlay);
+    if eff_len <= 1 {
         return true;
     }
 
     match mode {
         ConnectivityMode::TouchedOnly => {
             for &coord in touched {
-                if !board.contains_key(&coord) {
+                if overlay.resolve(board, coord).is_none() {
                     continue;
                 }
-                if get_path_connected_neighbors(board, cards, coord, playmat_radius).is_empty() {
+                if !has_any_path_connection_overlay2(board, cards, coord, overlay, playmat_radius) {
                     return false;
                 }
             }
             true
         }
         ConnectivityMode::AllCards => {
-            let mut check_set = BTreeSet::new();
+            let mut seen_grid = [0u64; 9];
+            let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
+            let mut checked_any = false;
+            let mut check_coord = |c: HexCoord| -> bool {
+                if overlay.resolve(board, c).is_none() {
+                    return true;
+                }
+                let first_time = if let Some(slot) = board_grid_slot(c) {
+                    let word = slot >> 6;
+                    let bit = 1u64 << (slot & 63);
+                    if (seen_grid[word] & bit) == 0 {
+                        seen_grid[word] |= bit;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    overflow_seen.get_or_insert_with(BTreeSet::new).insert(c)
+                };
+                if !first_time {
+                    return true;
+                }
+                checked_any = true;
+                has_any_path_connection_overlay2(board, cards, c, overlay, playmat_radius)
+            };
             for &coord in touched {
-                if board.contains_key(&coord) {
-                    check_set.insert(coord);
+                if !check_coord(coord) {
+                    return false;
                 }
                 for edge in ALL_EDGES {
                     let (n_coord, _) = resolve_outer_neighbor(coord, edge, playmat_radius);
-                    if board.contains_key(&n_coord) {
-                        check_set.insert(n_coord);
+                    if !check_coord(n_coord) {
+                        return false;
                     }
                 }
             }
-            if check_set.is_empty() {
+            if !checked_any {
                 for &coord in board.keys() {
-                    if get_path_connected_neighbors(board, cards, coord, playmat_radius).is_empty()
+                    if overlay.resolve(board, coord).is_some()
+                        && !has_any_path_connection_overlay2(
+                            board,
+                            cards,
+                            coord,
+                            overlay,
+                            playmat_radius,
+                        )
                     {
                         return false;
                     }
                 }
-            } else {
-                for coord in check_set {
-                    if get_path_connected_neighbors(board, cards, coord, playmat_radius).is_empty()
+                for coord in overlay_placed_coords(overlay).into_iter().flatten() {
+                    if !board.contains_key(&coord)
+                        && !has_any_path_connection_overlay2(
+                            board,
+                            cards,
+                            coord,
+                            overlay,
+                            playmat_radius,
+                        )
                     {
                         return false;
                     }
@@ -360,128 +478,109 @@ pub fn is_board_connectivity_valid(
             true
         }
         ConnectivityMode::SingleComponent => {
-            let Some(&start) = board.keys().next() else {
+            let start = board
+                .keys()
+                .copied()
+                .find(|&c| overlay.resolve(board, c).is_some())
+                .or_else(|| {
+                    overlay_placed_coords(overlay)
+                        .into_iter()
+                        .flatten()
+                        .find(|&c| overlay.resolve(board, c).is_some())
+                });
+            let Some(start) = start else {
                 return true;
             };
-            let mut visited = HashSet::with_capacity(board.len() * 2);
-            let mut queue = VecDeque::with_capacity(board.len());
-            visited.insert(start);
-            queue.push_back(start);
-            while let Some(curr) = queue.pop_front() {
-                let Some(placed) = board.get(&curr) else {
+
+            let mut visited_grid = [0u64; 9];
+            let mut overflow_visited: Option<HashSet<HexCoord>> = None;
+            let mut queue = [HexCoord::ORIGIN; 128];
+            let mut q_head = 0usize;
+            let mut q_tail = 1usize;
+            let mut overflow_queue: VecDeque<HexCoord> = VecDeque::new();
+            if let Some(slot) = board_grid_slot(start) {
+                visited_grid[slot >> 6] |= 1u64 << (slot & 63);
+            } else {
+                overflow_visited
+                    .get_or_insert_with(HashSet::new)
+                    .insert(start);
+            }
+            queue[0] = start;
+            let mut visited_count = 1usize;
+
+            while q_head < q_tail || !overflow_queue.is_empty() {
+                let curr = if q_head < q_tail {
+                    let c = queue[q_head];
+                    q_head += 1;
+                    c
+                } else if let Some(c) = overflow_queue.pop_front() {
+                    c
+                } else {
+                    break;
+                };
+                let Some((card_id, rotation)) = overlay.resolve(board, curr) else {
                     continue;
                 };
+                let card = &cards[(card_id as usize) - 1];
                 for edge in ALL_EDGES {
-                    let my_type = get_world_tile_type(placed, cards, edge);
-                    if !my_type.has_outer_portal() {
-                        continue;
-                    }
-                    let (n_coord, target_edge) =
-                        resolve_outer_neighbor(placed.coord, edge, playmat_radius);
-                    if visited.contains(&n_coord) {
-                        continue;
-                    }
-                    if let Some(neighbor) = board.get(&n_coord)
-                        && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
+                    if !card.tiles[world_to_local_edge(edge, rotation) as usize].has_outer_portal()
                     {
-                        visited.insert(n_coord);
-                        queue.push_back(n_coord);
+                        continue;
+                    }
+                    let (n_coord, target_edge) = resolve_outer_neighbor(curr, edge, playmat_radius);
+                    let already_visited = if let Some(slot) = board_grid_slot(n_coord) {
+                        (visited_grid[slot >> 6] & (1u64 << (slot & 63))) != 0
+                    } else {
+                        overflow_visited
+                            .as_ref()
+                            .is_some_and(|s| s.contains(&n_coord))
+                    };
+                    if already_visited {
+                        continue;
+                    }
+                    if let Some((n_card_id, n_rot)) = overlay.resolve(board, n_coord)
+                        && cards[(n_card_id as usize) - 1].tiles
+                            [world_to_local_edge(target_edge, n_rot) as usize]
+                            .has_outer_portal()
+                    {
+                        if let Some(slot) = board_grid_slot(n_coord) {
+                            visited_grid[slot >> 6] |= 1u64 << (slot & 63);
+                        } else {
+                            overflow_visited
+                                .get_or_insert_with(HashSet::new)
+                                .insert(n_coord);
+                        }
+                        visited_count += 1;
+                        if visited_count == eff_len {
+                            return true;
+                        }
+                        if q_tail < queue.len() {
+                            queue[q_tail] = n_coord;
+                            q_tail += 1;
+                        } else {
+                            overflow_queue.push_back(n_coord);
+                        }
                     }
                 }
             }
-            visited.len() == board.len()
+            visited_count == eff_len
         }
     }
 }
 
-/// Stack-friendly, unsorted variant of `get_candidate_placement_coords` for `PlacementFrontier`,
-/// avoiding both `HashSet<RandomState>` allocation and a redundant sort before proximity sorting.
-pub fn get_candidate_placement_coords_unsorted(
+pub fn is_board_connectivity_valid(
     board: &BoardMap,
-    inhabited: &[HexCoord],
-    board_radius_limit: Option<i16>,
-) -> (Vec<HexCoord>, bool) {
-    if board.is_empty() {
-        return (vec![HexCoord::ORIGIN], false);
-    }
-
-    let mut seen_grid = [0u64; 9];
-    let mut candidates = Vec::with_capacity(board.len().saturating_mul(2).max(8));
-    let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
-    for &coord in board.keys() {
-        for edge in ALL_EDGES {
-            let n = neighbor_coord(coord, edge);
-            if let Some(lim) = board_radius_limit
-                && hex_distance(HexCoord::ORIGIN, n) > lim
-            {
-                continue;
-            }
-            if !board.contains_key(&n) {
-                if let Some(slot) = board_grid_slot(n) {
-                    let word = slot >> 6;
-                    let bit = 1u64 << (slot & 63);
-                    if (seen_grid[word] & bit) == 0 {
-                        seen_grid[word] |= bit;
-                        candidates.push(n);
-                    }
-                } else {
-                    let set = overflow_seen.get_or_insert_with(BTreeSet::new);
-                    if set.insert(n) {
-                        candidates.push(n);
-                    }
-                }
-            }
-        }
-    }
-
-    if !candidates.is_empty() {
-        return (candidates, false);
-    }
-
-    if let Some(lim) = board_radius_limit {
-        let empty_in_bounds: Vec<HexCoord> = get_coords_within_radius(lim)
-            .into_iter()
-            .filter(|c| !board.contains_key(c))
-            .collect();
-        if !empty_in_bounds.is_empty() {
-            return (empty_in_bounds, false);
-        }
-
-        let stackable: Vec<HexCoord> = board
-            .keys()
-            .copied()
-            .filter(|c| !inhabited.contains(c))
-            .collect();
-        return (stackable, true);
-    }
-
-    (Vec::new(), false)
-}
-
-pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
-    board: &BoardMap,
-    inhabited: &HashSet<HexCoord, S>,
-    board_radius_limit: Option<i16>,
-) -> (Vec<HexCoord>, bool) {
-    let mut inh_buf = [HexCoord::ORIGIN; 6];
-    let mut inh_len = 0usize;
-    let mut overflow_inh = Vec::new();
-    for &c in inhabited {
-        if inh_len < 6 {
-            inh_buf[inh_len] = c;
-            inh_len += 1;
-        } else {
-            overflow_inh.push(c);
-        }
-    }
-    let (mut coords, is_sky) = if overflow_inh.is_empty() {
-        get_candidate_placement_coords_unsorted(board, &inh_buf[..inh_len], board_radius_limit)
-    } else {
-        overflow_inh.extend_from_slice(&inh_buf[..inh_len]);
-        get_candidate_placement_coords_unsorted(board, &overflow_inh, board_radius_limit)
-    };
-    if !is_sky && !coords.is_empty() {
-        coords.sort_unstable();
-    }
-    (coords, is_sky)
+    cards: &[CardDef],
+    touched: &[HexCoord],
+    mode: ConnectivityMode,
+    playmat_radius: Option<PlaymatSpec>,
+) -> bool {
+    is_board_connectivity_valid_with_overlay2(
+        board,
+        cards,
+        touched,
+        mode,
+        playmat_radius,
+        BoardOverlay2::None,
+    )
 }

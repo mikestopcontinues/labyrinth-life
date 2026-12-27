@@ -3,6 +3,7 @@
 
 pub mod encoder;
 pub mod fast_net;
+mod fast_net_scratch;
 pub mod heuristic;
 mod heuristic_market;
 pub mod mcts;

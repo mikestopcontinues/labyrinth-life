@@ -18,6 +18,7 @@ pub mod axes;
 pub mod card_geometry;
 pub mod deck;
 pub mod id;
+#[cfg(feature = "manifest")]
 pub mod manifest;
 pub mod power;
 pub mod replay;
@@ -44,6 +45,7 @@ pub use id::{
     CardId, ConfigKey, EdgeIdx, EncoderHash, ExplorerState, Facing, HexCoord,
     INFINITE_PLAYMAT_RADIUS, ModelId, PlayerId, PowerId, Seed, SpecHash, TilePos,
 };
+#[cfg(feature = "manifest")]
 pub use manifest::{ManifestError, ModelEntry, ModelManifest, ModelPillar, ModelStatus};
 pub use power::{CardDef, Power, PowerSpec, default_canonical_deck, resolve_deck_cards};
 pub use replay::{GameReplay, ReplayError};

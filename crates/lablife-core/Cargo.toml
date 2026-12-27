@@ -5,13 +5,14 @@ version.workspace = true
 license.workspace = true
 
 [features]
-default = []
+default = ["manifest"]
+manifest = ["dep:toml"]
 ts = ["dep:ts-rs"]
 
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }
-toml = { workspace = true }
+toml = { workspace = true, optional = true }
 ts-rs = { workspace = true, optional = true }
 
 [lints]

@@ -8,7 +8,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-lablife-core = { path = "../lablife-core" }
+lablife-core = { path = "../lablife-core", default-features = false }
 lablife-rules = { path = "../lablife-rules" }
 lablife-ai = { path = "../lablife-ai" }
 wasm-bindgen = "=0.2.130"

@@ -1,13 +1,17 @@
 mod connectivity;
+mod frontier;
 mod stealth;
 
 pub use connectivity::{
     card_exit_mask, card_outer_portal_mask, compute_card_reachability,
-    compute_neighbor_portal_mask, get_candidate_placement_coords,
-    get_candidate_placement_coords_unsorted, get_path_connected_neighbors,
-    has_any_path_connection_at, internal_can_reach_exact, internal_reachable_exits,
-    is_board_connectivity_valid, neighbor_outer_portal_mask, neighbor_outer_portal_mask_with_peer,
-    rotate_portal_mask,
+    compute_neighbor_portal_mask, get_path_connected_neighbors, has_any_path_connection_at,
+    has_any_path_connection_overlay2, internal_can_reach_exact, internal_reachable_exits,
+    is_board_connectivity_valid, is_board_connectivity_valid_with_overlay2,
+    neighbor_outer_portal_mask, neighbor_outer_portal_mask_with_peer, rotate_portal_mask,
+};
+pub use frontier::{
+    get_candidate_placement_coords, get_candidate_placement_coords_unsorted,
+    get_candidate_placement_coords_unsorted_excluding,
 };
 pub use stealth::{get_stealth_shortcuts, StealthDestination};
 

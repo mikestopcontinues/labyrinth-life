@@ -1,13 +1,9 @@
-#![allow(
-    clippy::large_stack_arrays,
-    clippy::needless_range_loop,
-    clippy::too_many_arguments
-)]
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use crate::encoder::{
-    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM,
-    V11_ACTION_DIM, V6_ACTION_DIM,
+    ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM, V11_ACTION_DIM, V6_ACTION_DIM,
 };
+use crate::fast_net_scratch::{ActionScratch, FastNetScratch, with_fast_net_scratch};
 pub use lablife_nn::{
     FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily,
     f16_to_f32, f32_to_f16, fast_gelu, gelu_in_place,
@@ -122,11 +118,13 @@ impl FastNet {
     }
 
     /// Evaluates the Action-Set Multi-Head Self-Attention policy head from an already-projected
-    /// state embedding `s_proj` (`ACTION_HIDDEN_DIM`) and `K` candidate action feature vectors.
+    /// state embedding `s_proj` (`ACTION_HIDDEN_DIM`) and `K` candidate action feature vectors
+    /// using caller-provided reusable thread-local scratch buffers.
     fn evaluate_actions_from_proj(
         &self,
         s_proj: &[f32; ACTION_HIDDEN_DIM],
         action_feats: &[[f32; ACTION_DIM]],
+        scratch: &mut ActionScratch,
     ) -> (Vec<f32>, Vec<f32>) {
         let k = action_feats.len();
         if k == 0 {
@@ -134,9 +132,9 @@ impl FastNet {
         }
 
         // 1. Project Candidate Actions into Action-Set Token Space (K × 128) via batched GEMM
-        let mut tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        let tokens = &mut scratch.tokens[..k];
         self.act_fc1
-            .forward_batch::<ACTION_DIM, ACTION_HIDDEN_DIM>(action_feats, &mut tokens[..k]);
+            .forward_batch::<ACTION_DIM, ACTION_HIDDEN_DIM>(action_feats, tokens);
         for i in 0..k {
             self.act_ln1.forward_in_place(&mut tokens[i]);
             for j in 0..ACTION_HIDDEN_DIM {
@@ -145,20 +143,20 @@ impl FastNet {
         }
 
         // 2. Action-Set Multi-Head Self-Attention (4 heads × 32 dim) with batched QKV & Out projections
-        let mut ln_tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        let ln_tokens = &mut scratch.ln_tokens[..k];
         for i in 0..k {
             self.attn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
         }
-        let mut qkv_buf = [[0.0f32; ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS];
+        let qkv_buf = &mut scratch.qkv_buf[..k];
         self.attn_qkv
-            .forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(
-                &ln_tokens[..k],
-                &mut qkv_buf[..k],
-            );
+            .forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(ln_tokens, qkv_buf);
 
         let inv_sqrt_d = 1.0 / (ATTN_HEAD_DIM as f32).sqrt();
-        let mut attn_concat = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
-        let mut scores = [0.0f32; MAX_CANDIDATE_ACTIONS];
+        let attn_concat = &mut scratch.attn_concat[..k];
+        for row in attn_concat.iter_mut() {
+            row.fill(0.0);
+        }
+        let scores = &mut scratch.scores[..k];
 
         for i in 0..k {
             for h in 0..ATTN_HEADS {
@@ -169,7 +167,7 @@ impl FastNet {
                         [ACTION_HIDDEN_DIM + h_off..ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
                     scores[j] = dot_f32(q, k_vec) * inv_sqrt_d;
                 }
-                softmax_in_place(&mut scores[..k]);
+                softmax_in_place(scores);
                 let out_slice = &mut attn_concat[i][h_off..h_off + ATTN_HEAD_DIM];
                 for j in 0..k {
                     let v_vec = &qkv_buf[j][2 * ACTION_HIDDEN_DIM + h_off
@@ -179,12 +177,9 @@ impl FastNet {
             }
         }
 
-        let mut attn_proj = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        let attn_proj = &mut scratch.attn_proj[..k];
         self.attn_out
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-                &attn_concat[..k],
-                &mut attn_proj[..k],
-            );
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(attn_concat, attn_proj);
         for i in 0..k {
             for d in 0..ACTION_HIDDEN_DIM {
                 tokens[i][d] += attn_proj[i][d];
@@ -193,29 +188,23 @@ impl FastNet {
         }
 
         // 3. Batched Action FFN + Final Policy Logits
-        let mut ffn_h = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        let ffn_h = &mut scratch.ffn_h[..k];
         self.act_ffn1
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-                &ln_tokens[..k],
-                &mut ffn_h[..k],
-            );
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(ln_tokens, ffn_h);
         for i in 0..k {
             gelu_in_place(&mut ffn_h[i]);
         }
         self.act_ffn2
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-                &ffn_h[..k],
-                &mut attn_proj[..k],
-            );
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(ffn_h, attn_proj);
         for i in 0..k {
             for d in 0..ACTION_HIDDEN_DIM {
                 tokens[i][d] += attn_proj[i][d];
             }
         }
 
-        let mut score_h = [[0.0f32; 64]; MAX_CANDIDATE_ACTIONS];
+        let score_h = &mut scratch.score_h[..k];
         self.act_score
-            .forward_batch::<ACTION_HIDDEN_DIM, 64>(&tokens[..k], &mut score_h[..k]);
+            .forward_batch::<ACTION_HIDDEN_DIM, 64>(tokens, score_h);
         let mut raw_logits = Vec::with_capacity(k);
         let mut out_scalar = [0.0f32; 1];
         for i in 0..k {
@@ -236,47 +225,60 @@ impl FastNet {
         action_feats: &[[f32; ACTION_DIM]],
         player_count: usize,
     ) -> ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>) {
-        let mut rule_emb = [0.0f32; RULE_HIDDEN_DIM];
-        self.rule_fc.forward(&state_feat[0..RULE_DIM], &mut rule_emb);
-        gelu_in_place(&mut rule_emb);
+        with_fast_net_scratch(|scratch| {
+            let FastNetScratch { single, action, .. } = scratch;
+            self.rule_fc
+                .forward(&state_feat[0..RULE_DIM], &mut single.rule_emb);
+            gelu_in_place(&mut single.rule_emb);
 
-        let mut ha = [0.0f32; HIDDEN_DIM];
-        let mut hb = [0.0f32; HIDDEN_DIM];
-        let mut s1 = [0.0f32; HIDDEN_DIM];
-        let mut s2 = [0.0f32; HIDDEN_DIM];
-        let mut film = [0.0f32; HIDDEN_DIM * 2];
+            self.in_fc.forward(state_feat, &mut single.ha);
+            self.in_ln.forward_in_place(&mut single.ha);
+            gelu_in_place(&mut single.ha);
 
-        self.in_fc.forward(state_feat, &mut ha);
-        self.in_ln.forward_in_place(&mut ha);
-        gelu_in_place(&mut ha);
-
-        let mut cur_a = true;
-        for blk in &self.res_blocks {
-            if cur_a {
-                blk.forward(&ha, &rule_emb, &mut hb, &mut s1, &mut s2, &mut film);
-            } else {
-                blk.forward(&hb, &rule_emb, &mut ha, &mut s1, &mut s2, &mut film);
+            let mut cur_a = true;
+            for blk in &self.res_blocks {
+                if cur_a {
+                    blk.forward(
+                        &single.ha,
+                        &single.rule_emb,
+                        &mut single.hb,
+                        &mut single.s1,
+                        &mut single.s2,
+                        &mut single.film,
+                    );
+                } else {
+                    blk.forward(
+                        &single.hb,
+                        &single.rule_emb,
+                        &mut single.ha,
+                        &mut single.s1,
+                        &mut single.s2,
+                        &mut single.film,
+                    );
+                }
+                cur_a = !cur_a;
             }
-            cur_a = !cur_a;
-        }
-        let h_final = if cur_a { &mut ha } else { &mut hb };
-        self.trunk_ln.forward_in_place(h_final);
+            let h_final = if cur_a {
+                &mut single.ha
+            } else {
+                &mut single.hb
+            };
+            self.trunk_ln.forward_in_place(h_final);
 
-        let mut vh = [0.0f32; ACTION_HIDDEN_DIM];
-        let mut v_logits = [0.0f32; MAX_PLAYERS];
-        self.val_fc1.forward(h_final, &mut vh);
-        gelu_in_place(&mut vh);
-        self.val_fc2.forward(&vh, &mut v_logits);
-        let v_probs = Self::softmax_value(&v_logits, player_count);
+            self.val_fc1.forward(h_final, &mut single.vh);
+            gelu_in_place(&mut single.vh);
+            self.val_fc2.forward(&single.vh, &mut single.v_logits);
+            let v_probs = Self::softmax_value(&single.v_logits, player_count);
 
-        if action_feats.is_empty() {
-            return (v_probs, Vec::new(), Vec::new());
-        }
+            if action_feats.is_empty() {
+                return (v_probs, Vec::new(), Vec::new());
+            }
 
-        let mut s_proj = [0.0f32; ACTION_HIDDEN_DIM];
-        self.state_to_act.forward(h_final, &mut s_proj);
-        let (raw_logits, priors) = self.evaluate_actions_from_proj(&s_proj, action_feats);
-        (v_probs, raw_logits, priors)
+            self.state_to_act.forward(h_final, &mut single.s_proj);
+            let (raw_logits, priors) =
+                self.evaluate_actions_from_proj(&single.s_proj, action_feats, action);
+            (v_probs, raw_logits, priors)
+        })
     }
 
     /// Batched MCTS leaf evaluation running the `6×512` `FiLM`-`ResNet` trunk, value head,
@@ -296,92 +298,96 @@ impl FastNet {
             return vec![self.evaluate_with_logits(&state_feats[0], action_slices[0], player_count)];
         }
 
-        let mut results = Vec::with_capacity(total);
-        let mut rule_in = [[0.0f32; RULE_DIM]; MAX_LEAF_BATCH];
-        let mut rule_embs = [[0.0f32; RULE_HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut ha = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut hb = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut s1 = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut s2 = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut films = [[0.0f32; HIDDEN_DIM * 2]; MAX_LEAF_BATCH];
-        let mut vh = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_LEAF_BATCH];
-        let mut v_logits = [[0.0f32; MAX_PLAYERS]; MAX_LEAF_BATCH];
-        let mut s_projs = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_LEAF_BATCH];
+        with_fast_net_scratch(|scratch| {
+            let FastNetScratch { batch, action, .. } = scratch;
+            let mut results = Vec::with_capacity(total);
+            let mut offset = 0usize;
+            while offset < total {
+                let b = (total - offset).min(MAX_LEAF_BATCH);
+                let sf_chunk = &state_feats[offset..offset + b];
 
-        let mut offset = 0usize;
-        while offset < total {
-            let b = (total - offset).min(MAX_LEAF_BATCH);
-            let sf_chunk = &state_feats[offset..offset + b];
-
-            for r in 0..b {
-                rule_in[r].copy_from_slice(&sf_chunk[r][0..RULE_DIM]);
-            }
-            self.rule_fc
-                .forward_batch::<RULE_DIM, RULE_HIDDEN_DIM>(&rule_in[..b], &mut rule_embs[..b]);
-            for r in 0..b {
-                gelu_in_place(&mut rule_embs[r]);
-            }
-
-            self.in_fc
-                .forward_batch::<STATE_DIM, HIDDEN_DIM>(sf_chunk, &mut ha[..b]);
-            for r in 0..b {
-                self.in_ln.forward_in_place(&mut ha[r]);
-                gelu_in_place(&mut ha[r]);
-            }
-
-            let mut cur_a = true;
-            for blk in &self.res_blocks {
-                if cur_a {
-                    blk.forward_batch::<HIDDEN_DIM, RULE_HIDDEN_DIM, { HIDDEN_DIM * 2 }>(
-                        b,
-                        &ha[..b],
-                        &rule_embs[..b],
-                        &mut hb[..b],
-                        &mut s1[..b],
-                        &mut s2[..b],
-                        &mut films[..b],
-                    );
-                } else {
-                    blk.forward_batch::<HIDDEN_DIM, RULE_HIDDEN_DIM, { HIDDEN_DIM * 2 }>(
-                        b,
-                        &hb[..b],
-                        &rule_embs[..b],
-                        &mut ha[..b],
-                        &mut s1[..b],
-                        &mut s2[..b],
-                        &mut films[..b],
-                    );
+                for r in 0..b {
+                    batch.rule_in[r].copy_from_slice(&sf_chunk[r][0..RULE_DIM]);
                 }
-                cur_a = !cur_a;
-            }
-            let h_final = if cur_a { &mut ha[..b] } else { &mut hb[..b] };
-            for r in 0..b {
-                self.trunk_ln.forward_in_place(&mut h_final[r]);
-            }
-
-            self.val_fc1
-                .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut vh[..b]);
-            for r in 0..b {
-                gelu_in_place(&mut vh[r]);
-            }
-            self.val_fc2
-                .forward_batch::<ACTION_HIDDEN_DIM, MAX_PLAYERS>(&vh[..b], &mut v_logits[..b]);
-            self.state_to_act
-                .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut s_projs[..b]);
-
-            for r in 0..b {
-                let v_probs = Self::softmax_value(&v_logits[r], player_count);
-                let af = action_slices[offset + r];
-                if af.is_empty() {
-                    results.push((v_probs, Vec::new(), Vec::new()));
-                } else {
-                    let (raw_logits, priors) = self.evaluate_actions_from_proj(&s_projs[r], af);
-                    results.push((v_probs, raw_logits, priors));
+                self.rule_fc.forward_batch::<RULE_DIM, RULE_HIDDEN_DIM>(
+                    &batch.rule_in[..b],
+                    &mut batch.rule_embs[..b],
+                );
+                for r in 0..b {
+                    gelu_in_place(&mut batch.rule_embs[r]);
                 }
+
+                self.in_fc
+                    .forward_batch::<STATE_DIM, HIDDEN_DIM>(sf_chunk, &mut batch.ha[..b]);
+                for r in 0..b {
+                    self.in_ln.forward_in_place(&mut batch.ha[r]);
+                    gelu_in_place(&mut batch.ha[r]);
+                }
+
+                let mut cur_a = true;
+                for blk in &self.res_blocks {
+                    if cur_a {
+                        blk.forward_batch::<HIDDEN_DIM, RULE_HIDDEN_DIM, { HIDDEN_DIM * 2 }>(
+                            b,
+                            &batch.ha[..b],
+                            &batch.rule_embs[..b],
+                            &mut batch.hb[..b],
+                            &mut batch.s1[..b],
+                            &mut batch.s2[..b],
+                            &mut batch.films[..b],
+                        );
+                    } else {
+                        blk.forward_batch::<HIDDEN_DIM, RULE_HIDDEN_DIM, { HIDDEN_DIM * 2 }>(
+                            b,
+                            &batch.hb[..b],
+                            &batch.rule_embs[..b],
+                            &mut batch.ha[..b],
+                            &mut batch.s1[..b],
+                            &mut batch.s2[..b],
+                            &mut batch.films[..b],
+                        );
+                    }
+                    cur_a = !cur_a;
+                }
+                let h_final = if cur_a {
+                    &mut batch.ha[..b]
+                } else {
+                    &mut batch.hb[..b]
+                };
+                for r in 0..b {
+                    self.trunk_ln.forward_in_place(&mut h_final[r]);
+                }
+
+                self.val_fc1
+                    .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut batch.vh[..b]);
+                for r in 0..b {
+                    gelu_in_place(&mut batch.vh[r]);
+                }
+                self.val_fc2.forward_batch::<ACTION_HIDDEN_DIM, MAX_PLAYERS>(
+                    &batch.vh[..b],
+                    &mut batch.v_logits[..b],
+                );
+                self.state_to_act
+                    .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+                        h_final,
+                        &mut batch.s_projs[..b],
+                    );
+
+                for r in 0..b {
+                    let v_probs = Self::softmax_value(&batch.v_logits[r], player_count);
+                    let af = action_slices[offset + r];
+                    if af.is_empty() {
+                        results.push((v_probs, Vec::new(), Vec::new()));
+                    } else {
+                        let (raw_logits, priors) =
+                            self.evaluate_actions_from_proj(&batch.s_projs[r], af, action);
+                        results.push((v_probs, raw_logits, priors));
+                    }
+                }
+                offset += b;
             }
-            offset += b;
-        }
-        results
+            results
+        })
     }
 
     /// Convenience wrapper returning `(v_probs, policy_priors)`.

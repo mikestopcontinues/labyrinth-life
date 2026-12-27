@@ -1,5 +1,6 @@
 mod actions;
 mod board_powers;
+mod board_powers_hand;
 mod chapters;
 mod faith;
 mod invariants;
@@ -28,7 +29,6 @@ use crate::types::{
 };
 use lablife_core::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
 use powers::apply_power_action;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 pub const DEFAULT_TARGET_POINTS: i16 = 7;
@@ -171,14 +171,14 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
 
 /// Zero-allocation stack container for inhabited explorer coordinates (at most 6 players).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct InhabitedCoords {
+pub struct InhabitedCoords {
     coords: [HexCoord; 6],
     len: usize,
 }
 
 impl InhabitedCoords {
     #[inline]
-    pub(crate) fn from_state(state: &GameState) -> Self {
+    pub fn from_state(state: &GameState) -> Self {
         let mut coords = [HexCoord::ORIGIN; 6];
         let mut len = 0usize;
         for p in &state.players {
@@ -194,13 +194,38 @@ impl InhabitedCoords {
     }
 
     #[inline]
-    pub(crate) fn as_slice(&self) -> &[HexCoord] {
+    pub fn as_slice(&self) -> &[HexCoord] {
         &self.coords[..self.len]
     }
 
     #[inline]
-    pub(crate) fn contains(&self, coord: HexCoord) -> bool {
+    pub fn iter(&self) -> std::slice::Iter<'_, HexCoord> {
+        self.as_slice().iter()
+    }
+
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub fn contains(&self, coord: HexCoord) -> bool {
         self.coords[..self.len].contains(&coord)
+    }
+}
+
+impl<'a> IntoIterator for &'a InhabitedCoords {
+    type Item = &'a HexCoord;
+    type IntoIter = std::slice::Iter<'a, HexCoord>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 
@@ -232,14 +257,9 @@ pub(crate) fn is_coord_in_scope_slice(
     is_coord_in_scope_iter(state, coord, scope, inhabited.iter())
 }
 
-pub fn get_inhabited_coords(state: &GameState) -> HashSet<HexCoord> {
-    let mut keys = HashSet::with_capacity(state.players.len());
-    for p in &state.players {
-        if let Some(ex) = p.explorer {
-            keys.insert(ex.pos.coord);
-        }
-    }
-    keys
+#[inline]
+pub fn get_inhabited_coords(state: &GameState) -> InhabitedCoords {
+    InhabitedCoords::from_state(state)
 }
 
 pub fn get_uninhabited_coords(state: &GameState) -> Vec<HexCoord> {
@@ -248,17 +268,18 @@ pub fn get_uninhabited_coords(state: &GameState) -> Vec<HexCoord> {
         .board
         .keys()
         .copied()
-        .filter(|c| !inhabited.contains(c))
+        .filter(|&c| !inhabited.contains(c))
         .collect()
 }
 
-pub fn is_coord_in_scope<S: std::hash::BuildHasher>(
+#[inline]
+pub fn is_coord_in_scope(
     state: &GameState,
     coord: HexCoord,
     scope: BoardModifyScope,
-    inhabited: &HashSet<HexCoord, S>,
+    inhabited: &InhabitedCoords,
 ) -> bool {
-    is_coord_in_scope_iter(state, coord, scope, inhabited.iter())
+    is_coord_in_scope_slice(state, coord, scope, inhabited.as_slice())
 }
 
 #[inline]
@@ -278,7 +299,7 @@ pub fn get_modifiable_coords(state: &GameState) -> Vec<HexCoord> {
         .keys()
         .copied()
         .filter(|&c| {
-            !inhabited.contains(&c)
+            !inhabited.contains(c)
                 && !is_coord_perimeter_shielded(state, c)
                 && is_coord_in_scope(state, c, scope, &inhabited)
         })
