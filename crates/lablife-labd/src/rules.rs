@@ -1,6 +1,10 @@
 //! SQLite WAL sweep loader, rules scatter pool, lightweight meta header, on-demand config
 //! details, and 1-edit tuner neighborhood endpoints backed by `lablife_lab` and `lablife_audience`.
 
+use crate::cache::{
+    CachedSqlitePool, LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteSchemaCaps,
+    SqliteWalStamp, SurrogateCacheKey, stat_sqlite_wal,
+};
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
@@ -13,26 +17,58 @@ use crate::rules_model::{
     JointSummaryRecord, RulesMetaHeader, TargetCurvePoint,
 };
 use crate::rules_synth::{enrich_summary_record_with_cqr, synthesize_unmaterialized_config_typed};
+use axum::body::Bytes;
 use lablife_audience::{BggCqrModelV3, RulesetAxes};
 use lablife_lab::{OnDemandSurrogateEngine, SweepSqliteReader};
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
 const SUMMARY_SELECT_COLS: &str = "key, id, label, coherent, ok_all, joint_pareto_std, \
     joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json";
 
-async fn open_sweep_reader(db_path: &Path) -> LabdResult<SweepSqliteReader> {
-    SweepSqliteReader::open_read_only(db_path)
-        .await
-        .map_err(LabdError::Internal)
+async fn read_sweep_meta_pool(pool: &SqlitePool) -> LabdResult<HashMap<String, String>> {
+    let reader = SweepSqliteReader::from_pool(pool.clone());
+    reader.read_meta().await.map_err(LabdError::Internal)
 }
 
-async fn read_sweep_meta(reader: &SweepSqliteReader) -> LabdResult<HashMap<String, String>> {
-    reader.read_meta().await.map_err(LabdError::Internal)
+async fn read_publish_seq(pool: &SqlitePool) -> LabdResult<String> {
+    let seq: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'publishSeq'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(seq.unwrap_or_default())
+}
+
+async fn get_or_load_surrogate_cached(
+    db_path: &Path,
+    wal_stamp: SqliteWalStamp,
+    publish_seq: &str,
+    pool: &SqlitePool,
+    cache: &LabdCache,
+) -> anyhow::Result<Arc<OnDemandSurrogateEngine>> {
+    let key = SurrogateCacheKey {
+        db_path: db_path.to_path_buf(),
+        wal_stamp,
+        publish_seq: publish_seq.to_owned(),
+    };
+    if let Some(hit) = cache.get_surrogate(&key) {
+        return Ok(hit);
+    }
+    let reader = SweepSqliteReader::from_pool(pool.clone());
+    let feature_plan = reader.read_feature_plan().await?;
+    let models = reader.read_surrogate_models().await?;
+    let engine = tokio::task::spawn_blocking(move || {
+        OnDemandSurrogateEngine::try_from_parts(feature_plan, models)
+    })
+    .await??;
+    let arc = Arc::new(engine);
+    cache.set_surrogate(key, Arc::clone(&arc));
+    Ok(arc)
 }
 
 fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRecord> {
@@ -78,21 +114,28 @@ fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRec
     })
 }
 
-/// Reads only the SQLite `meta` table (`model`, `generatedAt`) without scanning `configs`.
-pub async fn load_rules_meta_header(cfg: &LabdConfig) -> LabdResult<RulesMetaHeader> {
+/// Reads only the SQLite `meta` table (`model`, `generatedAt`) via `PoolCache`.
+pub async fn load_rules_meta_header_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+) -> LabdResult<RulesMetaHeader> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(RulesMetaHeader::default());
     };
     if stat_sqlite_with_wal(&db_path).is_none() {
         return Ok(RulesMetaHeader::default());
     }
-    let reader = open_sweep_reader(&db_path).await?;
-    let meta = read_sweep_meta(&reader).await?;
-    reader.close().await;
+    let cached = cache.pools.get_or_open(&db_path, 4).await?;
+    let meta = read_sweep_meta_pool(&cached.pool).await?;
     Ok(RulesMetaHeader {
         model: meta.get("model").cloned(),
         generated_at: meta.get("generatedAt").cloned(),
     })
+}
+
+/// Reads only the SQLite `meta` table (`model`, `generatedAt`) without scanning `configs`.
+pub async fn load_rules_meta_header(cfg: &LabdConfig) -> LabdResult<RulesMetaHeader> {
+    load_rules_meta_header_cached(cfg, &LabdCache::new()).await
 }
 
 #[must_use]
@@ -107,40 +150,15 @@ pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
 
 async fn query_target_curves(
     pool: &SqlitePool,
+    caps: SqliteSchemaCaps,
     keys: &[String],
 ) -> LabdResult<HashMap<String, Vec<TargetCurvePoint>>> {
     let mut by_key: HashMap<String, Vec<TargetCurvePoint>> = HashMap::new();
-    if keys.is_empty() {
+    if keys.is_empty() || !caps.has_target_curves() {
         return Ok(by_key);
     }
-    let has_table = sqlx::query(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'target_curves'",
-    )
-    .fetch_optional(pool)
-    .await?
-    .is_some();
-    if !has_table {
-        return Ok(by_key);
-    }
-
-    let col_rows = sqlx::query("PRAGMA table_info(target_curves)")
-        .fetch_all(pool)
-        .await?;
-    let cols: HashSet<String> = col_rows
-        .iter()
-        .filter_map(|r| r.try_get::<String, _>("name").ok())
-        .collect();
-    let p95_col = if cols.contains("p95") {
-        "p95"
-    } else {
-        "NULL AS p95"
-    };
-    let bgg_col = if cols.contains("bgg_delta") {
-        "bgg_delta"
-    } else {
-        "NULL AS bgg_delta"
-    };
-
+    let p95_col = if caps.has_p95() { "p95" } else { "NULL AS p95" };
+    let bgg_col = if caps.has_bgg_delta() { "bgg_delta" } else { "NULL AS bgg_delta" };
     let placeholders = vec!["?"; keys.len()].join(",");
     let sql = format!(
         "SELECT config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi, \
@@ -151,10 +169,9 @@ async fn query_target_curves(
     for k in keys {
         q = q.bind(k);
     }
-    let rows = q.fetch_all(pool).await?;
-    for r in rows {
+    for r in q.fetch_all(pool).await? {
         let cfg_key: String = r.try_get("config_key")?;
-        let pt = TargetCurvePoint {
+        by_key.entry(cfg_key).or_default().push(TargetCurvePoint {
             players: r.try_get("players")?,
             target: r.try_get("target")?,
             n: r.try_get("n")?,
@@ -174,8 +191,7 @@ async fn query_target_curves(
             p_ok: r.try_get("p_ok")?,
             bgg_delta: r.try_get::<Option<f64>, _>("bgg_delta").ok().flatten(),
             joint_p: r.try_get("joint_p")?,
-        };
-        by_key.entry(cfg_key).or_default().push(pt);
+        });
     }
     Ok(by_key)
 }
@@ -186,20 +202,48 @@ fn parse_detail_record(key: &str, raw: &str) -> Option<JointConfigDetailRecord> 
     Some(det)
 }
 
-/// Fetches `GET /api/rules` payload (shared scatter pool, Pareto flags, initial default detail).
-pub async fn load_rules_payload(
+fn empty_rules_snapshot() -> LabdResult<Arc<RulesSnapshot>> {
+    let payload = json!({
+        "ready": false, "epoch": "mp", "availableEpochs": [], "bayesianRun": null,
+        "model": null, "sourceFile": null, "records": [], "topPeakKey": null,
+        "initialDetails": {}, "activeSweepConfig": null, "generatedAt": null,
+    });
+    let overview_ruleset = json!({
+        "ready": false, "epoch": "mp", "model": null, "generatedAt": null,
+        "bayesianRun": null, "defaultKey": null, "candidates": [], "initialDetails": {},
+    });
+    Ok(Arc::new(RulesSnapshot {
+        raw_json: Bytes::from(serde_json::to_vec(&payload)?),
+        overview_ruleset,
+    }))
+}
+
+/// Fetches or serves a cached `RulesSnapshot` keyed by `(db_path, wal_stamp, publish_seq, cqr_fp)`.
+pub async fn load_rules_snapshot_cached(
     cfg: &LabdConfig,
+    cache: &LabdCache,
     cqr_model: Option<&BggCqrModelV3>,
-) -> LabdResult<Value> {
+) -> LabdResult<Arc<RulesSnapshot>> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
-        return Ok(empty_rules_payload());
+        return empty_rules_snapshot();
     };
-    if stat_sqlite_with_wal(&db_path).is_none() {
-        return Ok(empty_rules_payload());
+    let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
+        return empty_rules_snapshot();
+    };
+    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
+    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
+    let snap_key = RulesSnapshotKey {
+        db_path: db_path.clone(),
+        wal_stamp,
+        publish_seq: publish_seq.clone(),
+        cqr_model_fp: cqr_model.map(BggCqrModelV3::fingerprint),
+    };
+    if let Some(hit) = cache.get_rules_snapshot(&snap_key) {
+        return Ok(hit);
     }
-    let reader = open_sweep_reader(&db_path).await?;
-    let pool = reader.pool();
-    let meta = read_sweep_meta(&reader).await?;
+
+    let pool = &cached_pool.pool;
+    let meta = read_sweep_meta_pool(pool).await?;
     let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
     let pareto_sql = format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
@@ -244,16 +288,13 @@ pub async fn load_rules_payload(
         }
     }
 
-    // Recompute exact global 2-5P x CQR Pareto frontier and pin per-board frontiers
+    // Recompute exact global 2-5P x CQR Pareto frontier and pin per-board frontiers (zero clones)
     let frontier_keys = compute_pareto_frontier_keys_typed(&records);
     let mut pinned = frontier_keys.clone();
     for board in ["open", "pm18", "pm9"] {
-        let board_recs: Vec<JointSummaryRecord> = records
-            .iter()
-            .filter(|r| r.axes.board == board)
-            .cloned()
-            .collect();
-        pinned.extend(compute_pareto_frontier_keys_typed(&board_recs));
+        pinned.extend(compute_pareto_frontier_keys_typed(
+            records.iter().filter(|r| r.axes.board == board),
+        ));
     }
     for r in &mut records {
         r.joint_pareto_std = frontier_keys.contains(&r.key);
@@ -281,52 +322,76 @@ pub async fn load_rules_payload(
 
     let mut initial_details = Map::new();
     if let Some(ref dk) = default_key {
-        let dets = load_config_details_inner(&reader, &db_path, std::slice::from_ref(dk), cqr_model)
-            .await?;
+        let dets = load_config_details_inner(
+            &cached_pool,
+            &db_path,
+            wal_stamp,
+            &publish_seq,
+            cache,
+            std::slice::from_ref(dk),
+            cqr_model,
+        )
+        .await?;
         for (k, v) in dets {
             initial_details.insert(k, serde_json::to_value(v)?);
         }
     }
-    reader.close().await;
 
-    Ok(json!({
+    let model_name = meta.get("model").cloned();
+    let generated_at = meta.get("generatedAt").cloned();
+    let initial_details_val = Value::Object(initial_details);
+    let overview_candidates = &ui_records[..ui_records.len().min(240)];
+    let overview_ruleset = json!({
+        "ready": true,
+        "epoch": "mp",
+        "model": model_name,
+        "generatedAt": generated_at,
+        "bayesianRun": bayesian_run,
+        "defaultKey": default_key,
+        "candidates": overview_candidates,
+        "initialDetails": initial_details_val,
+    });
+    let payload = json!({
         "ready": true,
         "epoch": "mp",
         "availableEpochs": ["mp"],
         "bayesianRun": bayesian_run,
-        "model": meta.get("model").cloned(),
+        "model": model_name,
         "sourceFile": MP_SQLITE_FILENAME,
         "records": ui_records,
         "topPeakKey": default_key,
-        "initialDetails": Value::Object(initial_details),
+        "initialDetails": initial_details_val,
         "activeSweepConfig": active_sweep,
-        "generatedAt": meta.get("generatedAt").cloned(),
-    }))
+        "generatedAt": generated_at,
+    });
+    let raw_json = Bytes::from(serde_json::to_vec(&payload)?);
+    let snap = Arc::new(RulesSnapshot {
+        raw_json,
+        overview_ruleset,
+    });
+    cache.set_rules_snapshot(snap_key, Arc::clone(&snap));
+    Ok(snap)
 }
 
-fn empty_rules_payload() -> Value {
-    json!({
-        "ready": false,
-        "epoch": "mp",
-        "availableEpochs": [],
-        "bayesianRun": null,
-        "model": null,
-        "sourceFile": null,
-        "records": [],
-        "topPeakKey": null,
-        "initialDetails": {},
-        "activeSweepConfig": null,
-        "generatedAt": null,
-    })
+/// Fetches `GET /api/rules` payload (shared scatter pool, Pareto flags, initial default detail).
+pub async fn load_rules_payload(
+    cfg: &LabdConfig,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Value> {
+    let snap = load_rules_snapshot_cached(cfg, &LabdCache::new(), cqr_model).await?;
+    Ok(serde_json::from_slice(&snap.raw_json)?)
 }
 
 async fn load_config_details_inner(
-    reader: &SweepSqliteReader,
+    cached_pool: &CachedSqlitePool,
     db_path: &Path,
+    wal_stamp: SqliteWalStamp,
+    publish_seq: &str,
+    cache: &LabdCache,
     keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<HashMap<String, JointConfigDetailRecord>> {
-    let pool = reader.pool();
+    let pool = &cached_pool.pool;
     let mut out = HashMap::new();
     let unique: Vec<String> = keys
         .iter()
@@ -345,7 +410,11 @@ async fn load_config_details_inner(
         q = q.bind(k);
     }
     let rows = q.fetch_all(pool).await?;
-    let mut curves_map = query_target_curves(pool, &unique).await?;
+    let found_keys: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<String, _>("key").ok())
+        .collect();
+    let mut curves_map = query_target_curves(pool, cached_pool.caps, &found_keys).await?;
 
     for r in rows {
         let key: String = r.try_get("key")?;
@@ -360,11 +429,11 @@ async fn load_config_details_inner(
 
     let missing: Vec<&String> = unique.iter().filter(|k| !out.contains_key(*k)).collect();
     if !missing.is_empty() {
-        match OnDemandSurrogateEngine::load_from_reader(reader).await {
+        match get_or_load_surrogate_cached(db_path, wal_stamp, publish_seq, pool, cache).await {
             Ok(engine) => {
                 for k in missing {
-                    if let Some((_, det)) =
-                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model)
+                    if let Some((_, Some(det))) =
+                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model, true)
                     {
                         out.insert(k.clone(), det);
                     }
@@ -383,37 +452,58 @@ async fn load_config_details_inner(
     Ok(out)
 }
 
-/// Fetches `POST /api/rules/details`.
-pub async fn load_config_details(
+/// Fetches `POST /api/rules/details` backed by `PoolCache` and cached `OnDemandSurrogateEngine`.
+pub async fn load_config_details_cached(
     cfg: &LabdConfig,
+    cache: &LabdCache,
     keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({}));
     };
-    if stat_sqlite_with_wal(&db_path).is_none() {
+    let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
         return Ok(json!({}));
-    }
-    let reader = open_sweep_reader(&db_path).await?;
-    let map = load_config_details_inner(&reader, &db_path, keys, cqr_model).await?;
-    reader.close().await;
+    };
+    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
+    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
+    let map = load_config_details_inner(
+        &cached_pool,
+        &db_path,
+        wal_stamp,
+        &publish_seq,
+        cache,
+        keys,
+        cqr_model,
+    )
+    .await?;
     Ok(serde_json::to_value(map)?)
 }
 
-/// Fetches `POST /api/rules/tuner` (focus keys + 1-edit active-sweep neighbors, synthesizing
-/// any unmaterialized neighbors on demand via `OnDemandSurrogateEngine`).
-pub async fn load_tuner_neighborhood(
+/// Fetches `POST /api/rules/details`.
+pub async fn load_config_details(
     cfg: &LabdConfig,
+    keys: &[String],
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Value> {
+    load_config_details_cached(cfg, &LabdCache::new(), keys, cqr_model).await
+}
+
+/// Fetches `POST /api/rules/tuner` (focus keys + 1-edit active-sweep neighbors, fetching
+/// `detail_json` ONLY for the `<= 4` focus keys and synthesizing missing neighbors with a cached
+/// `OnDemandSurrogateEngine`).
+pub async fn load_tuner_neighborhood_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
     focus_keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     };
-    if stat_sqlite_with_wal(&db_path).is_none() {
+    let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
-    }
+    };
     let clean_focus: Vec<String> = focus_keys
         .iter()
         .filter(|k| !k.is_empty())
@@ -424,9 +514,18 @@ pub async fn load_tuner_neighborhood(
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     }
 
-    let reader = open_sweep_reader(&db_path).await?;
-    let pool = reader.pool();
-    let meta = read_sweep_meta(&reader).await?;
+    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
+    let pool = &cached_pool.pool;
+    let meta_rows = sqlx::query(
+        "SELECT key, value FROM meta WHERE key IN ('publishSeq', 'activeSweepConfigJson', 'cqrModelFingerprint')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut meta: HashMap<String, String> = HashMap::with_capacity(meta_rows.len());
+    for r in meta_rows {
+        meta.insert(r.try_get(0)?, r.try_get(1)?);
+    }
+    let publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
     let active_sweep = meta
         .get("activeSweepConfigJson")
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
@@ -446,31 +545,47 @@ pub async fn load_tuner_neighborhood(
     }
     let focus_set: HashSet<&str> = clean_focus.iter().map(String::as_str).collect();
 
+    // Fetch summary columns ONLY for all wanted keys (never over-fetch `detail_json` for neighbors).
     let placeholders = vec!["?"; wanted.len()].join(",");
-    let sql = format!(
-        "SELECT {SUMMARY_SELECT_COLS}, detail_json FROM configs WHERE key IN ({placeholders})"
-    );
+    let sql = format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE key IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for k in &wanted {
         q = q.bind(k);
     }
     let rows = q.fetch_all(pool).await?;
-    let mut curves_map = query_target_curves(pool, &clean_focus).await?;
 
-    let mut records = Vec::new();
+    let mut records = Vec::with_capacity(wanted.len());
     let mut details: HashMap<String, JointConfigDetailRecord> = HashMap::new();
-    let mut found = HashSet::new();
+    let mut found = HashSet::with_capacity(rows.len());
+    let mut found_focus = Vec::new();
 
     for row in &rows {
         if let Some(mut rec) = parse_summary_record(row) {
             let key = rec.key.clone();
             found.insert(key.clone());
+            if focus_set.contains(key.as_str()) {
+                found_focus.push(key);
+            }
             enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
             records.push(rec);
-            if focus_set.contains(key.as_str())
-                && let Ok(det_raw) = row.try_get::<String, _>("detail_json")
-                && let Some(mut det) = parse_detail_record(&key, &det_raw)
-            {
+        }
+    }
+
+    // Fetch `detail_json` and `target_curves` ONLY for materialized focus keys (`<= 4`).
+    if !found_focus.is_empty() {
+        let f_placeholders = vec!["?"; found_focus.len()].join(",");
+        let det_sql =
+            format!("SELECT key, detail_json FROM configs WHERE key IN ({f_placeholders})");
+        let mut dq = sqlx::query(&det_sql);
+        for k in &found_focus {
+            dq = dq.bind(k);
+        }
+        let det_rows = dq.fetch_all(pool).await?;
+        let mut curves_map = query_target_curves(pool, cached_pool.caps, &found_focus).await?;
+        for r in det_rows {
+            let key: String = r.try_get("key")?;
+            let det_raw: String = r.try_get("detail_json")?;
+            if let Some(mut det) = parse_detail_record(&key, &det_raw) {
                 if let Some(curves) = curves_map.remove(&key) {
                     det.target_curves = Some(curves);
                 }
@@ -482,15 +597,16 @@ pub async fn load_tuner_neighborhood(
     let missing: Vec<&String> = wanted.iter().filter(|k| !found.contains(*k)).collect();
     let mut synthesized_keys = Vec::new();
     if !missing.is_empty() {
-        match OnDemandSurrogateEngine::load_from_reader(&reader).await {
+        match get_or_load_surrogate_cached(&db_path, wal_stamp, &publish_seq, pool, cache).await {
             Ok(engine) => {
                 for k in missing {
-                    if let Some((rec, det)) =
-                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model)
+                    let is_focus = focus_set.contains(k.as_str());
+                    if let Some((rec, det_opt)) =
+                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model, is_focus)
                     {
                         synthesized_keys.push(k.clone());
                         records.push(rec);
-                        if focus_set.contains(k.as_str()) {
+                        if let Some(det) = det_opt {
                             details.insert(k.clone(), det);
                         }
                     }
@@ -506,11 +622,19 @@ pub async fn load_tuner_neighborhood(
             }
         }
     }
-    reader.close().await;
 
     Ok(json!({
         "records": records,
         "details": details,
         "synthesizedKeys": synthesized_keys,
     }))
+}
+
+/// Fetches `POST /api/rules/tuner`.
+pub async fn load_tuner_neighborhood(
+    cfg: &LabdConfig,
+    focus_keys: &[String],
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Value> {
+    load_tuner_neighborhood_cached(cfg, &LabdCache::new(), focus_keys, cqr_model).await
 }

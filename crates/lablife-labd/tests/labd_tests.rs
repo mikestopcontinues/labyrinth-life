@@ -975,4 +975,263 @@ fn synthesize_unmaterialized_uses_real_pm_se_max_p95_exact_bounds_and_loss_avers
         first_cell_se > 0.1,
         "expected propagated pm_se > 0.1 when turns_se == 0, got {first_cell_se}"
     );
+
+    // 5. Verify target curve points from `predict_ridge_target_curve_exact` match `evaluate_cell`
+    for pt in detail["targetCurves"].as_array().unwrap() {
+        let p = pt["players"].as_u64().unwrap() as usize;
+        let t = pt["target"].as_i64().unwrap() as i16;
+        let slow = engine.evaluate_cell(&ax, p, t);
+        let fast_pm = pt["pm"].as_f64().unwrap();
+        let slow_pm = (slow.ai.pm * 100.0).round() / 100.0;
+        assert!(
+            (fast_pm - slow_pm).abs() <= 0.01,
+            "target curve pm mismatch at p={p} t={t}: fast={fast_pm} slow={slow_pm}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_publish_seq() {
+    use lablife_lab::surrogate::{
+        FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, MetricId, TargetRangeConfig,
+        build_feature_plan_spec, format_opt_config_key, pack_beta_f32, pack_cov_upper_f32,
+    };
+    use lablife_lab::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-cache-inval-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data_dir = tmp.join("data");
+    let lower_aud = tmp.join("ext-aud");
+    std::fs::create_dir_all(data_dir.join("audience")).unwrap();
+    std::fs::create_dir_all(&lower_aud).unwrap();
+
+    // Seed initial JSON artifacts
+    let icon_path = data_dir.join("audience/icon-permutation-study.json");
+    lablife_labd::config::write_json_atomic(
+        &icon_path,
+        &json!({
+            "generatedAt": "2026-01-01T00:00:00Z",
+            "totalCandidates": 1,
+            "candidates": [{ "id": "lust-1", "power": "lust", "title": "Initial Flame", "svgPathD": "M0 0", "totalScore100": 80.0, "rankWithinPower": 1 }],
+            "mikeWorkingSelection": { "lust": "lust-1" },
+            "rankedSets": []
+        }),
+    )
+    .unwrap();
+    let wr_path = data_dir.join("audience/role-writers-room-32.json");
+    lablife_labd::config::write_json_atomic(
+        &wr_path,
+        &json!({ "generatedAt": "2026-01-01T00:00:00Z", "cards": [], "priorClinicCards": [] }),
+    )
+    .unwrap();
+    // Seed lower-priority pool in `audience_dir` (not yet in `data_dir/audience`)
+    let low_pool_path = lower_aud.join("human-role-calibration-pool.json");
+    lablife_labd::config::write_json_atomic(&low_pool_path, &json!({ "version": 1, "roles": [{ "roleKey": "low-1" }] }))
+        .unwrap();
+
+    // Seed mp-sweep.sqlite with publishSeq = 1 and surrogate models
+    let db_path = data_dir.join("mp-sweep.sqlite");
+    let fp = build_feature_plan_spec(
+        &FeaturePlanDomains::default(),
+        TargetRangeConfig { min: 14, max: 18, coarse_step: 1 },
+    );
+    let dim = fp.dim;
+    let fp_json = serde_json::to_string(&fp).unwrap();
+    let make_surrogates = |p95_val: f64| -> Vec<SqliteSurrogateRow> {
+        let mut out = Vec::new();
+        for p in [2i32, 3, 4, 5] {
+            for (mi, &name) in METRIC_NAMES.iter().enumerate() {
+                let val = if mi == MetricId::P95.index() { p95_val } else { METRIC_DEFAULTS[mi] };
+                let mut beta = vec![0.0; dim];
+                beta[0] = val;
+                let cov = vec![0.0; dim * dim];
+                out.push(SqliteSurrogateRow {
+                    players: p,
+                    metric: name.to_owned(),
+                    dim: dim as i32,
+                    n_obs: 20,
+                    tau2: 0.01,
+                    grand_mean: val,
+                    beta_f32: pack_beta_f32(&beta),
+                    cov_upper_f32: Some(pack_cov_upper_f32(&cov, dim)),
+                });
+            }
+        }
+        out
+    };
+    let base_axes = lablife_audience::RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+    let mat_key = format_opt_config_key(&base_axes);
+    let mut synth_axes = base_axes.clone();
+    synth_axes.board = "pm9".to_owned();
+    let synth_key = format_opt_config_key(&synth_axes);
+
+    let make_row = |label: &str| SqliteConfigRow {
+        key: mat_key.clone(),
+        id: "cfg-1".to_owned(),
+        label: label.to_owned(),
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        know_how_override: String::new(),
+        command: "hijack3".to_owned(),
+        deck_exhaustion: "reshuffle".to_owned(),
+        target_seg: "opt".to_owned(),
+        source: "measured",
+        coherent: 1,
+        ok_all: 1,
+        joint_pareto_std: 1,
+        avg_n: 32,
+        eb246: 82.0,
+        eb5: 84.0,
+        raw_ai: 84.0,
+        coalition: 7.6,
+        joint_score: 85.0,
+        joint_score_5p: 85.0,
+        loss_pct: 8.0,
+        ded: 0.1,
+        teach_min: 5.0,
+        acq_score: 0.5,
+        tags_json: "[]".to_owned(),
+        axes_json: serde_json::to_string(&base_axes).unwrap(),
+        ai_json: json!({ "eb5": 84.0, "avgN": 32.0, "turns": 38.0, "p95": 58.0 }).to_string(),
+        audience_summary_json: json!({ "coalition": 7.6, "cqrBgg": 7.6, "cqr80": [7.3, 7.9], "cqr90": [7.2, 8.0], "probBgg750": 0.65, "probBgg785": 0.25, "bggNorm100": 92.0 }).to_string(),
+        bayes_json: json!({ "source": "measured" }).to_string(),
+        detail_json: json!({ "key": mat_key, "cells": [] }).to_string(),
+    };
+
+    let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+    writer
+        .publish_snapshot(
+            &[("featurePlanJson", fp_json.clone()), ("model", "v1".to_owned())],
+            &[make_row("Config V1")],
+            &make_surrogates(55.0),
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = LabdConfig {
+        data_dir: data_dir.clone(),
+        audience_dir: lower_aud.clone(),
+        solo_dir: data_dir.clone(),
+        repo_root,
+        static_dir: None,
+    };
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let base = format!("http://{addr}");
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // Warm caches with V1 reads (twice each to exercise warm hit path)
+    for _ in 0..2 {
+        let icons: Value = client.get(format!("{base}/api/icons/candidates/lust")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(icons["candidates"][0]["title"], "Initial Flame");
+        let roles: Value = client.get(format!("{base}/api/roles/studio")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(roles["writersRoom"]["generatedAt"], "2026-01-01T00:00:00Z");
+        let rater: Value = client.get(format!("{base}/api/roles/rater")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(rater["pool"]["roles"][0]["roleKey"], "low-1");
+        let rules: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(rules["records"][0]["label"], "Config V1");
+        let tuner: Value = client.post(format!("{base}/api/rules/tuner")).json(&json!({ "focusKeys": [synth_key] })).send().await.unwrap().json().await.unwrap();
+        assert!((tuner["details"][&synth_key]["cells"][0]["p95"].as_f64().unwrap() - 55.0).abs() < 1e-3);
+    }
+
+    // 1. Atomic JSON overwrites + higher-priority candidate appearing must invalidate immediately
+    lablife_labd::config::write_json_atomic(
+        &icon_path,
+        &json!({
+            "generatedAt": "2026-12-27T12:00:00Z",
+            "totalCandidates": 1,
+            "candidates": [{ "id": "lust-1", "power": "lust", "title": "Updated Ember", "svgPathD": "M1 1", "totalScore100": 90.0, "rankWithinPower": 1 }],
+            "mikeWorkingSelection": { "lust": "lust-1" },
+            "rankedSets": []
+        }),
+    )
+    .unwrap();
+    lablife_labd::config::write_json_atomic(
+        &wr_path,
+        &json!({ "generatedAt": "2026-12-27T12:00:00Z", "cards": [], "priorClinicCards": [] }),
+    )
+    .unwrap();
+    lablife_labd::config::write_json_atomic(
+        &data_dir.join("audience/human-role-calibration-pool.json"),
+        &json!({ "version": 2, "roles": [{ "roleKey": "high-priority-1" }] }),
+    )
+    .unwrap();
+
+    // 2. Increment publishSeq in SQLite (same inode, WAL write) -> invalidates RulesSnapshot + Surrogate
+    writer
+        .publish_snapshot(
+            &[("featurePlanJson", fp_json.clone()), ("model", "v2".to_owned())],
+            &[make_row("Config V2")],
+            &make_surrogates(77.0),
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+    writer.close(true).await;
+
+    let icons2: Value = client.get(format!("{base}/api/icons/candidates/lust")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(icons2["candidates"][0]["title"], "Updated Ember");
+    let roles2: Value = client.get(format!("{base}/api/roles/studio")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(roles2["writersRoom"]["generatedAt"], "2026-12-27T12:00:00Z");
+    let rater2: Value = client.get(format!("{base}/api/roles/rater")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(rater2["pool"]["roles"][0]["roleKey"], "high-priority-1");
+    let rules2: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(rules2["records"][0]["label"], "Config V2");
+    let ov2: Value = client.get(format!("{base}/api/overview")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(ov2["ruleset"]["candidates"][0]["label"], "Config V2");
+    let tuner2: Value = client.post(format!("{base}/api/rules/tuner")).json(&json!({ "focusKeys": [synth_key] })).send().await.unwrap().json().await.unwrap();
+    assert!((tuner2["details"][&synth_key]["cells"][0]["p95"].as_f64().unwrap() - 77.0).abs() < 1e-3);
+
+    // 3. Atomic SQLite file swap (new inode) -> PoolCache evicts old pool and serves new DB
+    let swapped_tmp = data_dir.join("mp-sweep.sqlite.new");
+    let mut swap_writer = SweepSqliteWriter::open(&swapped_tmp).await.unwrap();
+    swap_writer
+        .publish_snapshot(
+            &[("featurePlanJson", fp_json), ("model", "v3-swapped".to_owned())],
+            &[make_row("Config Swapped")],
+            &make_surrogates(63.0),
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+    swap_writer.close(true).await;
+    let _ = std::fs::remove_file(data_dir.join("mp-sweep.sqlite-wal"));
+    let _ = std::fs::remove_file(data_dir.join("mp-sweep.sqlite-shm"));
+    std::fs::rename(&swapped_tmp, &db_path).unwrap();
+
+    let rules3: Value = client.get(format!("{base}/api/rules")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(rules3["records"][0]["label"], "Config Swapped");
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
 }

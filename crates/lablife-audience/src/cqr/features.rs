@@ -500,39 +500,56 @@ fn assemble_dense76(l: &LatentMetrics, seats: &SeatCurveSummary) -> [f64; 76] {
     dense76
 }
 
-fn collect_active_tags(axes: &RulesetAxes, p: &AxisProjections<'_>) -> HashSet<&'static str> {
-    let mut tags: HashSet<&'static str> = HashSet::from([
-        "m:Hexagon Grid",
-        "m:Tile Placement",
-        "m:Connections",
-        "m:Map Addition",
-        "m:Map Deformation",
-        "m:Multi-Use Cards",
-        "m:Hand Management",
-        "m:Variable Player Powers",
-        "m:Chaining",
-        "m:Take That",
-        "m:Race",
-        "m:Grid Movement",
-        "c:Abstract Strategy",
-        "c:Card Game",
-        "c:Maze",
-        "c:Humor",
-        "f:Components: Hexagonal Tiles",
-        "f:Components: Multi-Use Cards",
-        "f:Components: Miniatures",
-        "m:Solo / Solitaire Game",
-    ]);
-    if axes.board == "open" {
-        tags.insert("m:Modular Board");
+pub(super) const STATIC_ACTIVE_TAGS: [&str; 20] = [
+    "m:Hexagon Grid",
+    "m:Tile Placement",
+    "m:Connections",
+    "m:Map Addition",
+    "m:Map Deformation",
+    "m:Multi-Use Cards",
+    "m:Hand Management",
+    "m:Variable Player Powers",
+    "m:Chaining",
+    "m:Take That",
+    "m:Race",
+    "m:Grid Movement",
+    "c:Abstract Strategy",
+    "c:Card Game",
+    "c:Maze",
+    "c:Humor",
+    "f:Components: Hexagonal Tiles",
+    "f:Components: Multi-Use Cards",
+    "f:Components: Miniatures",
+    "m:Solo / Solitaire Game",
+];
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DynamicTagFlags {
+    pub modular_board: bool,
+    pub map_reduction: bool,
+    pub open_drafting: bool,
+}
+
+fn dynamic_tag_flags(axes: &RulesetAxes, p: &AxisProjections<'_>) -> DynamicTagFlags {
+    DynamicTagFlags {
+        modular_board: axes.board == "open",
+        map_reduction: p.know_how_mode != "sanctuary",
+        open_drafting: p.wave.has_open_drafting,
     }
-    if p.know_how_mode != "sanctuary" {
-        tags.insert("m:Map Reduction");
-    }
-    if p.wave.has_open_drafting {
-        tags.insert("m:Open Drafting");
-    }
-    tags
+}
+
+pub(super) fn project_ruleset_fast(
+    axes: &RulesetAxes,
+    ai: &CqrTelemetryInput,
+    audience: &CqrAudienceSummaryInput,
+) -> AudienceResult<([f64; 76], DynamicTagFlags, ExecutionDiagnostics)> {
+    let proj = AxisProjections::parse(axes)?;
+    let pacing = compute_pacing(&proj, ai);
+    let seats = compute_seat_curves(&proj, &pacing);
+    let (latent, exec) = compute_latent_and_exec(axes, &proj, ai, audience, &pacing, &seats);
+    let dense76 = assemble_dense76(&latent, &seats);
+    let flags = dynamic_tag_flags(axes, &proj);
+    Ok((dense76, flags, exec))
 }
 
 pub fn project_ruleset_internal(
@@ -540,11 +557,16 @@ pub fn project_ruleset_internal(
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
 ) -> AudienceResult<([f64; 76], HashSet<&'static str>, ExecutionDiagnostics)> {
-    let proj = AxisProjections::parse(axes)?;
-    let pacing = compute_pacing(&proj, ai);
-    let seats = compute_seat_curves(&proj, &pacing);
-    let (latent, exec) = compute_latent_and_exec(axes, &proj, ai, audience, &pacing, &seats);
-    let dense76 = assemble_dense76(&latent, &seats);
-    let active_tags = collect_active_tags(axes, &proj);
+    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    let mut active_tags: HashSet<&'static str> = HashSet::from(STATIC_ACTIVE_TAGS);
+    if flags.modular_board {
+        active_tags.insert("m:Modular Board");
+    }
+    if flags.map_reduction {
+        active_tags.insert("m:Map Reduction");
+    }
+    if flags.open_drafting {
+        active_tags.insert("m:Open Drafting");
+    }
     Ok((dense76, active_tags, exec))
 }

@@ -10,9 +10,11 @@ use std::collections::{HashMap, HashSet};
 
 /// Typed 2D Pareto frontier maximizing `(ai.eb5 || ai.eb246)` and `(cqrBgg || coalition)`.
 #[must_use]
-pub(crate) fn compute_pareto_frontier_keys_typed(records: &[JointSummaryRecord]) -> HashSet<String> {
+pub(crate) fn compute_pareto_frontier_keys_typed<'a>(
+    records: impl IntoIterator<Item = &'a JointSummaryRecord>,
+) -> HashSet<String> {
     let mut pts: Vec<(&str, f64, f64)> = records
-        .iter()
+        .into_iter()
         .filter_map(|r| {
             if !r.coherent || !r.ok_all || r.axes.hazards == "none" {
                 return None;

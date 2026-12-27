@@ -147,6 +147,84 @@ impl CqrEvaluationOutput {
     }
 }
 
+use features::{DynamicTagFlags, STATIC_ACTIVE_TAGS, project_ruleset_fast};
+
+/// Precomputed static base-tag ridge contribution and column indices/terms for the 3 dynamic tags,
+/// enabling zero-allocation `evaluate_cqr_ruleset` inference over `[f64; 76]`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CqrTagRidgeCache {
+    static_tag_contrib: f64,
+    modular_board: Option<(usize, f64, f64)>,
+    map_reduction: Option<(usize, f64, f64)>,
+    open_drafting: Option<(usize, f64, f64)>,
+}
+
+impl CqrTagRidgeCache {
+    pub(super) fn build(model: &BggCqrModelV3) -> Self {
+        let ridge = &model.full_mult_ridge;
+        let dense_len = DENSE_FEATURE_SPECS.len();
+        let mut static_tag_contrib = 0.0;
+        let mut modular_board = None;
+        let mut map_reduction = None;
+        let mut open_drafting = None;
+
+        for (k, tag) in model.selected_tags.iter().enumerate() {
+            let col = dense_len + k;
+            if col >= ridge.beta_std.len()
+                || col >= ridge.means.len()
+                || col >= ridge.sds.len()
+            {
+                break;
+            }
+            let beta = ridge.beta_std[col];
+            let mean = ridge.means[col];
+            let sd = ridge.sds[col];
+            let off_contrib = beta * (-mean / sd);
+            let on_contrib = beta * ((1.0 - mean) / sd);
+
+            match tag.as_str() {
+                "m:Modular Board" => modular_board = Some((col, off_contrib, on_contrib)),
+                "m:Map Reduction" => map_reduction = Some((col, off_contrib, on_contrib)),
+                "m:Open Drafting" => open_drafting = Some((col, off_contrib, on_contrib)),
+                other => {
+                    if STATIC_ACTIVE_TAGS.contains(&other) {
+                        static_tag_contrib += on_contrib;
+                    } else {
+                        static_tag_contrib += off_contrib;
+                    }
+                }
+            }
+        }
+
+        Self {
+            static_tag_contrib,
+            modular_board,
+            map_reduction,
+            open_drafting,
+        }
+    }
+
+    #[inline]
+    fn predict_mult_ridge(&self, ridge: &SerializedRidgeWeights, dense76: &[f64; 76], flags: DynamicTagFlags) -> f64 {
+        let mut out = ridge.intercept;
+        let n = ridge.beta_std.len().min(76);
+        for j in 0..n {
+            out += ridge.beta_std[j] * ((dense76[j] - ridge.means[j]) / ridge.sds[j]);
+        }
+        out += self.static_tag_contrib;
+        if let Some((_, off, on)) = self.modular_board {
+            out += if flags.modular_board { on } else { off };
+        }
+        if let Some((_, off, on)) = self.map_reduction {
+            out += if flags.map_reduction { on } else { off };
+        }
+        if let Some((_, off, on)) = self.open_drafting {
+            out += if flags.open_drafting { on } else { off };
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CqrIntermediateDebug {
     pub dense76: Vec<f64>,
@@ -156,29 +234,17 @@ pub struct CqrIntermediateDebug {
     pub gbdt_residual_mean: f64,
 }
 
-pub fn evaluate_cqr_ruleset_with_debug(
+fn score_cqr_from_dense_and_ridge(
     model: &BggCqrModelV3,
-    axes: &RulesetAxes,
-    ai: &CqrTelemetryInput,
-    audience: &CqrAudienceSummaryInput,
+    dense76: &[f64; 76],
+    spline_pred: f64,
+    exec: &ExecutionDiagnostics,
     unc: Option<CqrUncertaintyOptions>,
-) -> AudienceResult<(CqrEvaluationOutput, CqrIntermediateDebug)> {
-    let (dense76, active_tags, exec) = project_ruleset_internal(axes, ai, audience)?;
-    let mut xm = Vec::with_capacity(76 + model.selected_tags.len());
-    xm.extend_from_slice(&dense76);
-    for t in &model.selected_tags {
-        xm.push(if active_tags.contains(t.as_str()) {
-            1.0
-        } else {
-            0.0
-        });
-    }
-
-    let spline_pred = predict_ridge_checked(&model.full_mult_ridge, &xm);
-    let arrival6 = predict_voter_arrival_shares6(&model.voter_arrival_heads, &dense76);
+) -> (CqrEvaluationOutput, [f64; 6], f64) {
+    let arrival6 = predict_voter_arrival_shares6(&model.voter_arrival_heads, dense76);
     let mut xt = [0.0f64; 83];
     xt[0] = spline_pred;
-    xt[1..77].copy_from_slice(&dense76);
+    xt[1..77].copy_from_slice(dense76);
     xt[77..83].copy_from_slice(&arrival6);
 
     let gbdt_resid_mean = predict_flat_gbdt_mean(&model.full_residual_gbdt, &xt);
@@ -191,7 +257,7 @@ pub fn evaluate_cqr_ruleset_with_debug(
     let r05 = predict_residual_quantile_head(&model.residual_q05_head, &xt).min(r10 - 0.04);
     let r95 = predict_residual_quantile_head(&model.residual_q95_head, &xt).max(r90 + 0.04);
 
-    let exec_delta = compute_within_game_exec_delta(&exec, &model.within_game_review_model);
+    let exec_delta = compute_within_game_exec_delta(exec, &model.within_game_review_model);
     let mean_bgg = catalog_bgg + exec_delta;
     let median_bgg = q50_base + exec_delta;
 
@@ -207,10 +273,6 @@ pub fn evaluate_cqr_ruleset_with_debug(
     let churn = (base_churn + if exec_delta < 0.0 { -0.018 * exec_delta } else { 0.0 })
         .clamp(0.002, 0.16);
     let bgg_norm_100 = round2(((mean_bgg - 3.0) * 20.0).clamp(0.0, 100.0));
-
-    let mut active_tags_sorted: Vec<String> =
-        active_tags.into_iter().map(str::to_owned).collect();
-    active_tags_sorted.sort();
 
     let unc_opts = unc.unwrap_or(CqrUncertaintyOptions {
         is_surrogate: false,
@@ -241,6 +303,36 @@ pub fn evaluate_cqr_ruleset_with_debug(
         ep_hi90,
     }
     .with_uncertainty(unc_opts);
+
+    (out, arrival6, gbdt_resid_mean)
+}
+
+pub fn evaluate_cqr_ruleset_with_debug(
+    model: &BggCqrModelV3,
+    axes: &RulesetAxes,
+    ai: &CqrTelemetryInput,
+    audience: &CqrAudienceSummaryInput,
+    unc: Option<CqrUncertaintyOptions>,
+) -> AudienceResult<(CqrEvaluationOutput, CqrIntermediateDebug)> {
+    let (dense76, active_tags, exec) = project_ruleset_internal(axes, ai, audience)?;
+    let mut xm = Vec::with_capacity(76 + model.selected_tags.len());
+    xm.extend_from_slice(&dense76);
+    for t in &model.selected_tags {
+        xm.push(if active_tags.contains(t.as_str()) {
+            1.0
+        } else {
+            0.0
+        });
+    }
+
+    let spline_pred = predict_ridge_checked(&model.full_mult_ridge, &xm);
+    let (out, arrival6, gbdt_resid_mean) =
+        score_cqr_from_dense_and_ridge(model, &dense76, spline_pred, &exec, unc);
+
+    let mut active_tags_sorted: Vec<String> =
+        active_tags.into_iter().map(str::to_owned).collect();
+    active_tags_sorted.sort();
+
     let dbg = CqrIntermediateDebug {
         dense76: dense76.to_vec(),
         active_tags_sorted,
@@ -258,5 +350,10 @@ pub fn evaluate_cqr_ruleset(
     audience: &CqrAudienceSummaryInput,
     unc: Option<CqrUncertaintyOptions>,
 ) -> AudienceResult<CqrEvaluationOutput> {
-    Ok(evaluate_cqr_ruleset_with_debug(model, axes, ai, audience, unc)?.0)
+    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    let spline_pred = model
+        .tag_cache()
+        .predict_mult_ridge(&model.full_mult_ridge, &dense76, flags);
+    let (out, _, _) = score_cqr_from_dense_and_ridge(model, &dense76, spline_pred, &exec, unc);
+    Ok(out)
 }

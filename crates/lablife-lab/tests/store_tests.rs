@@ -512,5 +512,85 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
             .is_err()
     );
 
+    // 3. Parity check: evaluate_target_curve_exact matches cell-by-cell evaluate_cell across all targets
+    let base = engine_hv.precompute_base(&ax);
+    for (pi, &p) in [2usize, 3, 4, 5].iter().enumerate() {
+        let (curve_all, best_idx_all) = engine_hv.evaluate_target_curve_exact(&base, pi, true);
+        let (curve_opt, best_idx_opt) = engine_hv.evaluate_target_curve_exact(&base, pi, false);
+        assert_eq!(best_idx_all, best_idx_opt);
+        assert_eq!(curve_all.len(), (fp.target_max - fp.target_min + 1) as usize);
+        for (ti, c_fast) in curve_all.iter().enumerate() {
+            let t = fp.target_min + (ti as i16);
+            let c_slow = engine_hv.evaluate_cell(&ax, p, t);
+            assert!((c_fast.ai.pm - c_slow.ai.pm).abs() < 1e-10);
+            assert!((c_fast.pm_se - c_slow.pm_se).abs() < 1e-10);
+            assert!((c_fast.pm_ci90[0] - c_slow.pm_ci90[0]).abs() < 1e-10);
+            assert!((c_fast.pm_ci90[1] - c_slow.pm_ci90[1]).abs() < 1e-10);
+            assert!((c_fast.p_ok - c_slow.p_ok).abs() < 1e-12);
+        }
+        assert!((curve_opt[best_idx_opt].pm_se - curve_all[best_idx_all].pm_se).abs() < 1e-12);
+        assert_eq!(curve_opt[best_idx_opt].pm_ci90, curve_all[best_idx_all].pm_ci90);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn sweep_sqlite_partial_indexes_eliminate_table_scan_and_temp_btree() {
+    use sqlx::Row;
+
+    let dir = temp_test_dir("eqp-indexes");
+    let db_path = dir.join("eqp.sqlite");
+    let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+
+    let mut rows = Vec::new();
+    for i in 0..40 {
+        let mut c = sample_config(&format!("k-{i}"), if i < 10 { 20 } else { 0 }, 70.0 + f64::from(i));
+        c.source = if i < 10 { "measured" } else { "surrogate" };
+        c.joint_pareto_std = i32::from(i < 3);
+        rows.push(c);
+    }
+    writer
+        .publish_snapshot(&[], &rows, &[], &[], false)
+        .await
+        .expect("publish");
+
+    let reader = SweepSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open ro");
+    let pareto_plan: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT key FROM configs WHERE joint_pareto_std = 1",
+    )
+    .fetch_all(reader.pool())
+    .await
+    .expect("eqp pareto")
+    .into_iter()
+    .map(|r| r.try_get::<String, _>("detail").expect("detail"))
+    .collect();
+    let pareto_joined = pareto_plan.join(" | ");
+    assert!(
+        pareto_joined.contains("SEARCH configs USING INDEX idx_configs_pareto"),
+        "expected SEARCH USING INDEX idx_configs_pareto, got: {pareto_joined}"
+    );
+    assert!(!pareto_joined.contains("TEMP B-TREE"), "unexpected temp B-tree: {pareto_joined}");
+
+    let surr_plan: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT key FROM configs WHERE source != 'measured' ORDER BY joint_score_5p DESC LIMIT 500",
+    )
+    .fetch_all(reader.pool())
+    .await
+    .expect("eqp surr")
+    .into_iter()
+    .map(|r| r.try_get::<String, _>("detail").expect("detail"))
+    .collect();
+    let surr_joined = surr_plan.join(" | ");
+    assert!(
+        surr_joined.contains("USING INDEX idx_configs_non_measured_joint5"),
+        "expected USING INDEX idx_configs_non_measured_joint5, got: {surr_joined}"
+    );
+    assert!(!surr_joined.contains("TEMP B-TREE"), "unexpected temp B-tree: {surr_joined}");
+
+    reader.close().await;
+    writer.close(true).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
