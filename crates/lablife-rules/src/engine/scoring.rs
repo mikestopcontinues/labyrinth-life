@@ -281,64 +281,10 @@ pub(super) fn advance_turn(state: &mut GameState) {
         state.telemetry.scoring_turns += 1;
     }
 
-    // Wave-A Proportional Chapters ("Midlife Crisis"): one-way high-water ratchet triggering
-    // an end-of-turn `draw2-pick1` Goal pivot at 50%, 66%, or 33%+66% of `target_points`.
-    let target_pts = state.effective_target_points();
-    let (thresholds, n_thresh) = state.ruleset.chapters_mode.thresholds(target_pts);
-    if n_thresh > 0
-        && !state.final_round_triggered
-        && state.players[prev_idx].score < target_pts
-    {
-        let completed = state.players[prev_idx].chapters_completed;
-        if completed < n_thresh
-            && state.players[prev_idx].score >= thresholds[completed as usize]
-        {
-            let mut new_completed = completed + 1;
-            while new_completed < n_thresh
-                && state.players[prev_idx].score >= thresholds[new_completed as usize]
-            {
-                new_completed += 1;
-            }
-            state.players[prev_idx].chapters_completed = new_completed;
-            if state.draw_pile.len() < 2
-                && !state.sudden_death
-                && !state.discard_pile.is_empty()
-                && matches!(
-                    state.ruleset.deck_exhaustion_mode,
-                    DeckExhaustionMode::ReshuffleDiscard
-                        | DeckExhaustionMode::ReshuffleThenSuddenDeath
-                )
-            {
-                let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
-                state.rng_state = next_rng;
-                state.draw_pile.extend(shuffled);
-                state.discard_pile.clear();
-                state.telemetry.reshuffles += 1;
-            }
-            if state.draw_pile.len() >= 2 {
-                state.telemetry.chapter_pivots += 1;
-                let c1 = state.draw_pile.remove(0);
-                let c2 = state.draw_pile.remove(0);
-                state.phase = GamePhase::SelectSwappedGoal {
-                    player_id: prev_idx as PlayerId,
-                    source: crate::types::GoalSwapSource::Drawn(vec![c1, c2]),
-                    mv: ActiveMoveContext {
-                        target_player_id: prev_idx as PlayerId,
-                        controller_player_id: prev_idx as PlayerId,
-                        steps_remaining: 0,
-                        after_move: AfterMove::ChapterPivotEndTurn,
-                    },
-                };
-                return;
-            } else if let Some(c1) = state.draw_pile.first().copied() {
-                state.telemetry.chapter_pivots += 1;
-                state.draw_pile.remove(0);
-                if let Some(old) = state.players[prev_idx].goal_card_id {
-                    state.discard_pile.push(old);
-                }
-                state.players[prev_idx].goal_card_id = Some(c1);
-            }
-        }
+    // Wave-A Proportional Chapters ("Midlife Crisis"): drain any queued milestone pivots across
+    // all seats (active player first, then opponent seats pushed over threshold via `Command`).
+    if super::chapters::try_start_next_chapter_pivot(state) {
+        return;
     }
 
     finish_advance_turn(state);
@@ -352,7 +298,7 @@ pub(super) fn finish_advance_turn(state: &mut GameState) {
         let winners = get_leader_ids(state);
         let winner = winners.into_iter().min().unwrap_or(0);
         state.phase = GamePhase::GameOver {
-            winner_ids: vec![winner],
+            winner_ids: super::twin::winning_seats_for_seat(state, winner),
             reason: GameOverReason::TargetReached,
         };
         return;
@@ -386,7 +332,8 @@ pub(super) fn finish_advance_turn(state: &mut GameState) {
     {
         let mut winners = get_leader_ids(state);
         if state.ruleset.last_lap_finale && winners.len() > 1 {
-            winners = vec![winners.into_iter().min().unwrap_or(0)];
+            let earliest = winners.into_iter().min().unwrap_or(0);
+            winners = super::twin::winning_seats_for_seat(state, earliest);
         }
         state.phase = GamePhase::GameOver {
             winner_ids: winners,
@@ -634,7 +581,10 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     {
         state.turn_moved = true;
         // Player already drew 1 refill card when pausing mid-stride; draw the 1 Greed bonus card now.
-        draw_card_for_active_or_exhaust(state, ExhaustionResume::GreedBonus { greed_depth });
+        super::market::enter_draft_market_or_draw(
+            state,
+            ExhaustionResume::GreedBonus { greed_depth },
+        );
         return;
     }
     match mv.after_move {
@@ -646,7 +596,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
             }
             let active_idx = state.active_player_index as usize;
             if state.players[active_idx].hand.is_empty() {
-                draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+                super::market::enter_draft_market_or_draw(state, ExhaustionResume::EndTurn);
                 return;
             }
             let hand = state.players[active_idx].hand.clone();
@@ -655,7 +605,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
                     end_in_draw(state, GameOverReason::DeadlockTie);
                     return;
                 }
-                draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+                super::market::enter_draft_market_or_draw(state, ExhaustionResume::EndTurn);
                 return;
             }
             state.phase = GamePhase::PlayCard {
@@ -686,7 +636,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
 }
 
 pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {
-    if state.players[player_id as usize].score < state.effective_target_points() {
+    if super::twin::effective_team_score(state, player_id) < state.effective_target_points() {
         return false;
     }
     if player_id != state.active_player_index && !state.ruleset.command_can_win_on_other_turn {
@@ -708,7 +658,7 @@ pub(super) fn check_victory_after_score(state: &mut GameState, player_id: Player
         state.telemetry.scoring_turns += 1;
     }
     state.phase = GamePhase::GameOver {
-        winner_ids: vec![player_id],
+        winner_ids: super::twin::winning_seats_for_seat(state, player_id),
         reason: GameOverReason::TargetReached,
     };
     true
@@ -764,6 +714,9 @@ pub(super) fn finish_valid_step(
             state.telemetry.command_damage_pts += (-delta) as u32;
         }
         adjust_score(&mut state.players[s_idx], delta, turn, allow_neg);
+        if delta > 0 {
+            super::chapters::mark_pending_chapter_pivot(state, scorer_id);
+        }
     }
 
     let scorer_id = super::move_scorer_id(state, mv);

@@ -53,12 +53,13 @@ pub use rng::{
 };
 pub use ruleset::{
     AvatarAbility, AvatarRules, BoardModifyScope, BoardTopology, ChaptersMode, CommandMode,
-    ConnectivityMode, DeadlockMode, DeckExhaustionMode, DeckRules, DefenseSlot, DevianceMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, HazardRules, KnowHowAction, KnowHowMode, LuckMode,
-    LuckRule, OverdriveMode, PlacementOverflowMode, PlaymatRimMode, PlaymatSpec, PowerChainMode,
-    PowerRules, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE,
+    ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DeckRules, DefenseSlot,
+    DevianceMode, FaithMode, FreshHexMode, GoalSwapMode, HazardMoveMode, HazardRules,
+    KnowHowAction, KnowHowMode, LuckMode, LuckRule, MarketMode, OverdriveMode,
+    PlacementOverflowMode, PlaymatRimMode, PlaymatSpec, PowerChainMode, PowerRules,
+    RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE,
     SanctuaryMode, ScoringRules, SideHustleMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
-    TurnRules, VoidBehavior, VoidOnEmptyDeck,
+    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck,
 };
 pub use theme::{
     CANONICAL_CORRIDOR_HEX, CANONICAL_CORRIDOR_OKLCH, CANONICAL_INK_HEX, CANONICAL_SEAT_COLORS,

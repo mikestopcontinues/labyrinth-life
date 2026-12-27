@@ -5,14 +5,15 @@ use clap::Parser;
 use lablife_core::{
     AvatarAbility, AvatarRules, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec,
     AxisSpec, BoardModifyScope, BoardTopology, CardDef, CardNLayoutMetrics, ChaptersMode,
-    CommandMode, ConfigKey, ConnectivityMode, DeadlockMode, DeckCard, DeckExhaustionMode,
-    DeckGenerationConfig, DeckRules, DeckSpec, DefenseSlot, DevianceMode, ExplorerState, Facing,
-    FreshHexMode, GameReplay, GeneratedDeck, GoalSwapMode, HazardMoveMode, HazardRules, HexCoord,
-    KnowHowAction, KnowHowMode, LuckMode, LuckRule, ModelId, OverdriveMode, PlacementOverflowMode,
-    PlaymatRimMode, Portal, Power, PowerChainMode, PowerRules, PowerSpec, PowerThemeMeta,
-    PowerTone, RULESET_SCHEMA_VERSION, RoleCandidate, RulesetConfig, RulesetSpec, SanctuaryMode,
-    ScoringRules, Seed, SideHustleMode, SpecHash, StaticCardGeometry, StealthScoring, ThemeCatalog,
-    TilePos, TileType, TurnOrderChoice, TurnOrderMode, TurnRules, VoidBehavior, VoidOnEmptyDeck,
+    CommandMode, ConfigKey, ConnectivityMode, CreativityMode, DeadlockMode, DeckCard,
+    DeckExhaustionMode, DeckGenerationConfig, DeckRules, DeckSpec, DefenseSlot, DevianceMode,
+    ExplorerState, Facing, FaithMode, FreshHexMode, GameReplay, GeneratedDeck, GoalSwapMode,
+    HazardMoveMode, HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode, LuckRule,
+    MarketMode, ModelId, OverdriveMode, PlacementOverflowMode, PlaymatRimMode, Portal, Power,
+    PowerChainMode, PowerRules, PowerSpec, PowerThemeMeta, PowerTone, RULESET_SCHEMA_VERSION,
+    RoleCandidate, RulesetConfig, RulesetSpec, SanctuaryMode, ScoringRules, Seed, SideHustleMode,
+    SpecHash, StaticCardGeometry, StealthScoring, ThemeCatalog, TilePos, TileType, TurnOrderChoice,
+    TurnOrderMode, TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck,
     build_static_card_geometry, canonical_axis_catalog, canonical_theme_catalog,
     generate_tokens_css,
 };
@@ -95,6 +96,10 @@ fn render_types_ts() -> String {
     push_ts::<GoalSwapMode>(&mut out, &cfg);
     push_ts::<ChaptersMode>(&mut out, &cfg);
     push_ts::<SideHustleMode>(&mut out, &cfg);
+    push_ts::<MarketMode>(&mut out, &cfg);
+    push_ts::<CreativityMode>(&mut out, &cfg);
+    push_ts::<FaithMode>(&mut out, &cfg);
+    push_ts::<TwoPlayerMode>(&mut out, &cfg);
     push_ts::<KnowHowAction>(&mut out, &cfg);
     push_ts::<LuckRule>(&mut out, &cfg);
     push_ts::<DefenseSlot>(&mut out, &cfg);

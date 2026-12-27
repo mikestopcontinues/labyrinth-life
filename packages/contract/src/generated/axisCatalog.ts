@@ -21,7 +21,7 @@ export const AXIS_CATALOG: AxisCatalog = {
     {
       "id": "scoring-endgame",
       "label": "Scoring & Endgame",
-      "description": "Match/hazard points, Chapters milestones, and deck exhaustion."
+      "description": "Match/hazard points, Chapters milestones, Open Market, and deck exhaustion."
     },
     {
       "id": "table-playmat",
@@ -507,6 +507,96 @@ export const AXIS_CATALOG: AxisCatalog = {
           "value": "on",
           "label": "Mid-Stride pause",
           "description": "Pause mid-move at any step 0..=5 to play your card."
+        }
+      ]
+    },
+    {
+      "id": "market",
+      "shortKey": "mk",
+      "group": "scoring-endgame",
+      "label": "Open Market (Drafting)",
+      "description": "Face-up replacement market with Zero-Click Conveyor auto-flush.",
+      "defaultValue": "blind-deck",
+      "options": [
+        {
+          "value": "blind-deck",
+          "label": "Blind deck",
+          "description": "Draw replacement card blindly from top of deck."
+        },
+        {
+          "value": "open2",
+          "label": "Open Market (2)",
+          "description": "Draft from 2 face-up cards or blind deck top."
+        },
+        {
+          "value": "open3",
+          "label": "Open Market (3)",
+          "description": "Draft from 3 face-up cards or blind deck top."
+        }
+      ]
+    },
+    {
+      "id": "creativity",
+      "shortKey": "cr",
+      "group": "powers",
+      "label": "Creativity swap scope",
+      "description": "Whether Creativity can swap a hand card with the Open Market as well as the board.",
+      "defaultValue": "board-only",
+      "options": [
+        {
+          "value": "board-only",
+          "label": "Board only",
+          "description": "Swap a hand card with an uninhabited board card."
+        },
+        {
+          "value": "board-or-market",
+          "label": "Board or Market",
+          "description": "Swap a hand card with a board card or Open Market card."
+        }
+      ]
+    },
+    {
+      "id": "faith",
+      "shortKey": "fa",
+      "group": "powers",
+      "label": "Faith target scope",
+      "description": "Whether Faith can fall back to another player's Goal when your own Goal has no live power.",
+      "defaultValue": "own-goal-only",
+      "options": [
+        {
+          "value": "own-goal-only",
+          "label": "Own Goal only",
+          "description": "Channel a power from your own Goal card."
+        },
+        {
+          "value": "table-goal-fallback",
+          "label": "Table Goal fallback",
+          "description": "Fall back to any live table Goal if your own Goal cannot fire."
+        }
+      ]
+    },
+    {
+      "id": "two-player-mode",
+      "shortKey": "tp",
+      "group": "turn-setup",
+      "label": "2P mode",
+      "description": "Standard 1-explorer 2P vs. Twin Explorers (2 explorers per player on 4 interleaved seats).",
+      "defaultValue": "standard",
+      "options": [
+        {
+          "value": "standard",
+          "label": "Standard 2P",
+          "description": "1 explorer per player."
+        },
+        {
+          "value": "twin-explorers-min",
+          "label": "Twin Explorers (Knizia min)",
+          "description": "2 explorers per player; win when both reach target."
+        },
+        {
+          "value": "twin-explorers-sum",
+          "label": "Twin Explorers (shared sum)",
+          "description": "2 explorers per player; win on combined team score."
         }
       ]
     }

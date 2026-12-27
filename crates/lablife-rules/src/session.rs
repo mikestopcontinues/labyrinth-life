@@ -335,6 +335,13 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
         | GameAction::ChooseVoidGoal { .. }
         | GameAction::SelectSwappedGoal { .. }
         | GameAction::DiscardHandCard { .. } => {}
+        GameAction::DraftMarketCard { card_id } => {
+            let msg = match card_id {
+                Some(cid) => format!("{actor_name} drafted card #{cid} from the Open Market."),
+                None => format!("{actor_name} drew blindly from the deck."),
+            };
+            push(actor_id, "draft-market", msg, None, None, None);
+        }
         GameAction::GreedReinventGoal { card_id } => {
             push(
                 actor_id,
@@ -386,6 +393,7 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
         | GameAction::PowerBrawn { .. }
         | GameAction::PowerDeviance { .. }
         | GameAction::PowerCreativity { .. }
+        | GameAction::PowerCreativityMarket { .. }
         | GameAction::PowerKnowHow { .. }
         | GameAction::PowerSanctuary { .. }
         | GameAction::PowerLuck

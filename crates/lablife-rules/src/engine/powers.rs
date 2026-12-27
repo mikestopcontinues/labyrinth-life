@@ -2,12 +2,13 @@ use super::actions::{
     can_chain_into_power, get_legal_power_actions, has_any_placement_for_hand,
     is_maze_sealed_deadlock,
 };
+use super::sanctuary::apply_sanctuary_action;
 use super::scoring::{
     adjust_score, check_victory_after_score, draw_card_for_active_or_exhaust, end_in_draw,
     ensure_draw_pile_for_luck, finish_or_trim_hand, reshuffle_discard_if_needed,
 };
 use super::{
-    active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_coord_perimeter_shielded,
+    get_inhabited_coords, is_coord_in_scope, is_coord_perimeter_shielded,
     is_player_sabotage_protected, is_player_warded, place_card_in_board, remove_card_from_board,
     shares_power_with_goal, update_max_board,
 };
@@ -17,7 +18,7 @@ use crate::graph::{
 use crate::types::{
     ActiveMoveContext, AfterMove, DevianceMode, EngineError, ExhaustionResume, STEPS_PER_MOVE,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord, KnowHowMode,
-    LuckMode, PendingPowerContext, Power, PowerSourceKey, SanctuaryMode, StealthScoring,
+    LuckMode, PendingPowerContext, Power, PowerSourceKey, StealthScoring,
 };
 
 pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
@@ -66,101 +67,10 @@ pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
             finish_or_trim_hand(state, ExhaustionResume::EndTurn);
         }
     } else if needs_post_play_move {
-        draw_card_for_active_or_exhaust(state, ExhaustionResume::AfterPlayMove);
+        super::market::enter_draft_market_or_draw(state, ExhaustionResume::AfterPlayMove);
     } else {
-        draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+        super::market::enter_draft_market_or_draw(state, ExhaustionResume::EndTurn);
     }
-}
-
-
-fn apply_sanctuary_action(
-    state: &mut GameState,
-    a_idx: usize,
-    is_greed_bonus: bool,
-    action: GameAction,
-) -> Result<(), EngineError> {
-    let GameAction::PowerSanctuary { protect_perimeter } = action else {
-        return Err(EngineError::InvalidAction("expected PowerSanctuary"));
-    };
-    let n = state.players.len() as u32;
-    let until = state.turn + n;
-    match state.ruleset.sanctuary_mode {
-        SanctuaryMode::SelfOrPerimeter => {
-            if protect_perimeter {
-                let Some(ex) = state.players[a_idx].explorer else {
-                    return Err(EngineError::IllegalTarget(
-                        "no explorer for perimeter sanctuary",
-                    ));
-                };
-                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-                state.players[a_idx].perimeter_shield_until_turn = until;
-                state.players[a_idx].perimeter_protects_inhabitants = false;
-                state.telemetry.sanctuary_perimeter_uses += 1;
-            } else {
-                state.players[a_idx].sabotage_immune_until_turn = until;
-                state.telemetry.sanctuary_self_uses += 1;
-            }
-        }
-        SanctuaryMode::SelfOnly => {
-            if protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "SelfOnly sanctuary cannot protect perimeter",
-                ));
-            }
-            state.players[a_idx].sabotage_immune_until_turn = until;
-            state.telemetry.sanctuary_self_uses += 1;
-        }
-        SanctuaryMode::PerimeterOnly => {
-            if !protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "PerimeterOnly sanctuary must protect perimeter",
-                ));
-            }
-            let Some(ex) = state.players[a_idx].explorer else {
-                return Err(EngineError::IllegalTarget(
-                    "no explorer for perimeter sanctuary",
-                ));
-            };
-            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-            state.players[a_idx].perimeter_shield_until_turn = until;
-            state.players[a_idx].perimeter_protects_inhabitants = false;
-            state.telemetry.sanctuary_perimeter_uses += 1;
-        }
-        SanctuaryMode::SelfAndPerimeter => {
-            let has_explorer = state.players[a_idx].explorer.is_some();
-            if protect_perimeter != has_explorer {
-                return Err(EngineError::InvalidAction(
-                    "SelfAndPerimeter protect_perimeter must match explorer presence",
-                ));
-            }
-            state.players[a_idx].sabotage_immune_until_turn = until;
-            state.telemetry.sanctuary_self_uses += 1;
-            if let Some(ex) = state.players[a_idx].explorer {
-                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-                state.players[a_idx].perimeter_shield_until_turn = until;
-                state.players[a_idx].perimeter_protects_inhabitants = false;
-                state.telemetry.sanctuary_perimeter_uses += 1;
-            }
-        }
-        SanctuaryMode::PerimeterAndInhabitants => {
-            if !protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "PerimeterAndInhabitants sanctuary must protect perimeter",
-                ));
-            }
-            let Some(ex) = state.players[a_idx].explorer else {
-                return Err(EngineError::IllegalTarget(
-                    "no explorer for perimeter sanctuary",
-                ));
-            };
-            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-            state.players[a_idx].perimeter_shield_until_turn = until;
-            state.players[a_idx].perimeter_protects_inhabitants = true;
-            state.telemetry.sanctuary_perimeter_uses += 1;
-        }
-    }
-    finish_after_power(state, is_greed_bonus);
-    Ok(())
 }
 
 pub(super) fn apply_power_action(
@@ -232,11 +142,12 @@ fn apply_power_action_inner(
             };
             let t_idx = target_player_id as usize;
             if t_idx >= state.players.len()
-                || t_idx == a_idx
+                || super::twin::is_teammate(state, target_player_id, state.active_player_index)
                 || is_player_sabotage_protected(state, target_player_id)
             {
                 return Err(EngineError::IllegalTarget("invalid charm target"));
             }
+            super::twin::record_target_sabotage_telemetry(state, target_player_id);
             let Some(ex) = state.players[t_idx].explorer else {
                 return Err(EngineError::IllegalTarget("target has no explorer"));
             };
@@ -272,12 +183,13 @@ fn apply_power_action_inner(
             };
             let t_idx = target_player_id as usize;
             if t_idx >= state.players.len()
-                || t_idx == a_idx
+                || super::twin::is_teammate(state, target_player_id, state.active_player_index)
                 || state.players[t_idx].explorer.is_none()
                 || is_player_sabotage_protected(state, target_player_id)
             {
                 return Err(EngineError::IllegalTarget("invalid command target"));
             }
+            super::twin::record_target_sabotage_telemetry(state, target_player_id);
             let cd = state.ruleset.sabotage_cooldown_turns as u32;
             if cd > 0 {
                 let n = state.players.len() as u32;
@@ -352,6 +264,9 @@ fn apply_power_action_inner(
                     state.telemetry.self_move_gain_pts += delta as u32;
                 }
                 adjust_score(&mut state.players[a_idx], delta, turn, allow_neg);
+                if delta > 0 {
+                    super::chapters::mark_pending_chapter_pivot(state, state.active_player_index);
+                }
             }
             if !check_victory_after_score(state, state.active_player_index) {
                 finish_after_power(state, is_greed_bonus);
@@ -500,6 +415,19 @@ fn apply_power_action_inner(
             Ok(())
         }
         Power::Creativity => {
+            if let GameAction::PowerCreativityMarket {
+                hand_card_id,
+                market_card_id,
+            } = action
+            {
+                return super::market::apply_creativity_market_action(
+                    state,
+                    a_idx,
+                    hand_card_id,
+                    market_card_id,
+                    is_greed_bonus,
+                );
+            }
             let GameAction::PowerCreativity {
                 hand_card_id,
                 target,
@@ -723,15 +651,13 @@ fn apply_power_action_inner(
             let GameAction::PowerFaith { power } = action else {
                 return Err(EngineError::InvalidAction("expected PowerFaith"));
             };
-            let Some(goal_id) = state.players[a_idx].goal_card_id else {
-                return Err(EngineError::IllegalTarget("no goal card"));
+            let choices = super::faith::legal_faith_choices(state, pending);
+            let Some((src, _, is_fallback)) = choices.into_iter().find(|&(_, p, _)| p == power)
+            else {
+                return Err(EngineError::IllegalTarget("illegal or dead faith target"));
             };
-            let src = PowerSourceKey::Faith(goal_id);
-            let goal_mask = active_goal_power_mask(state, &state.players[a_idx]);
-            if (goal_mask & power.bit()) == 0
-                || !can_chain_into_power(&state.ruleset, pending, src, power)
-            {
-                return Err(EngineError::IllegalTarget("illegal faith chain"));
+            if is_fallback {
+                state.telemetry.faith_table_fallbacks += 1;
             }
             let mut chain_sources = pending.chain_sources.clone();
             chain_sources.push(src);
@@ -742,9 +668,6 @@ fn apply_power_action_inner(
                 chain_powers_mask: pending.chain_powers_mask | power.bit(),
                 greed_depth: pending.greed_depth,
             };
-            if !super::actions::power_is_live(state, &child) {
-                return Err(EngineError::IllegalTarget("faith target power is dead"));
-            }
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }
@@ -829,7 +752,7 @@ fn apply_power_action_inner(
                 return Ok(());
             }
             if is_greed_bonus {
-                draw_card_for_active_or_exhaust(
+                super::market::enter_draft_market_or_draw(
                     state,
                     ExhaustionResume::GreedBonus {
                         greed_depth: next_depth,
@@ -842,7 +765,7 @@ fn apply_power_action_inner(
                 let first_draw = state.draw_pile.remove(0);
                 state.players[a_idx].hand.push(first_draw);
             }
-            draw_card_for_active_or_exhaust(
+            super::market::enter_draft_market_or_draw(
                 state,
                 ExhaustionResume::GreedBonus {
                     greed_depth: next_depth,

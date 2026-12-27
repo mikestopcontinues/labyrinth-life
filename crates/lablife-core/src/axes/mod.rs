@@ -1,8 +1,12 @@
+mod catalog;
+
+pub use catalog::canonical_axis_catalog;
+
 use crate::id::{ConfigKey, INFINITE_PLAYMAT_RADIUS};
 use crate::ruleset::{
-    ChaptersMode, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GoalSwapMode,
-    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
-    SideHustleMode, TurnOrderMode, VoidBehavior,
+    ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode, FaithMode,
+    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
+    RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,10 +37,14 @@ pub enum AxisId {
     GreedReinvention,
     LastLap,
     MidStride,
+    Market,
+    Creativity,
+    Faith,
+    TwoPlayerMode,
 }
 
 impl AxisId {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 23] = [
         Self::Board,
         Self::TurnOrder,
         Self::Hazards,
@@ -56,6 +64,10 @@ impl AxisId {
         Self::GreedReinvention,
         Self::LastLap,
         Self::MidStride,
+        Self::Market,
+        Self::Creativity,
+        Self::Faith,
+        Self::TwoPlayerMode,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -79,6 +91,10 @@ impl AxisId {
             Self::GreedReinvention => "greed-reinvention",
             Self::LastLap => "last-lap",
             Self::MidStride => "mid-stride",
+            Self::Market => "market",
+            Self::Creativity => "creativity",
+            Self::Faith => "faith",
+            Self::TwoPlayerMode => "two-player-mode",
         }
     }
 
@@ -103,6 +119,10 @@ impl AxisId {
             Self::GreedReinvention => "gr",
             Self::LastLap => "ll",
             Self::MidStride => "ms",
+            Self::Market => "mk",
+            Self::Creativity => "cr",
+            Self::Faith => "fa",
+            Self::TwoPlayerMode => "tp",
         }
     }
 
@@ -113,8 +133,12 @@ impl AxisId {
     pub const fn group(self) -> AxisGroup {
         match self {
             Self::Board => AxisGroup::TablePlaymat,
-            Self::TurnOrder | Self::LastLap | Self::MidStride => AxisGroup::TurnSetup,
-            Self::Hazards | Self::DeckExhaustion | Self::Chapters => AxisGroup::ScoringEndgame,
+            Self::TurnOrder | Self::LastLap | Self::MidStride | Self::TwoPlayerMode => {
+                AxisGroup::TurnSetup
+            }
+            Self::Hazards | Self::DeckExhaustion | Self::Chapters | Self::Market => {
+                AxisGroup::ScoringEndgame
+            }
             Self::VoidRule | Self::HazardMove | Self::FreshHex | Self::GoalSwap => {
                 AxisGroup::MovementHazards
             }
@@ -125,7 +149,9 @@ impl AxisId {
             | Self::Command
             | Self::PowerUse
             | Self::SideHustle
-            | Self::GreedReinvention => AxisGroup::Powers,
+            | Self::GreedReinvention
+            | Self::Creativity
+            | Self::Faith => AxisGroup::Powers,
         }
     }
 }
@@ -178,296 +204,6 @@ pub struct AxisSpec {
 pub struct AxisCatalog {
     pub groups: Vec<AxisGroupMeta>,
     pub axes: Vec<AxisSpec>,
-}
-
-/// Single canonical catalog of all 19 competition/tuning axes, consumed by `lablife-codegen`
-/// (emitting `@lablife/contract/src/generated/axisCatalog.json`) and future `lablife-lab` sweeps.
-pub fn canonical_axis_catalog() -> AxisCatalog {
-    let opt = |value: &'static str, label: &'static str, description: &'static str| AxisOptionSpec {
-        value,
-        label,
-        description,
-    };
-
-    AxisCatalog {
-        groups: vec![
-            AxisGroupMeta {
-                id: AxisGroup::TurnSetup,
-                label: "Turn & Setup",
-                description: "Turn sequence, opening hand size, mid-stride flow, and endgame cadence.",
-            },
-            AxisGroupMeta {
-                id: AxisGroup::MovementHazards,
-                label: "Movement & Hazards",
-                description: "Explorer steps, dead-ends, voids, goal swaps, and fresh-hex scoring.",
-            },
-            AxisGroupMeta {
-                id: AxisGroup::Powers,
-                label: "Powers",
-                description: "Power variants, Sanctuary protection, Side Hustle, and optional power use.",
-            },
-            AxisGroupMeta {
-                id: AxisGroup::ScoringEndgame,
-                label: "Scoring & Endgame",
-                description: "Match/hazard points, Chapters milestones, and deck exhaustion.",
-            },
-            AxisGroupMeta {
-                id: AxisGroup::TablePlaymat,
-                label: "Table & Play Mat",
-                description: "Open table vs. 37-hex Play Mat and rim loop layouts.",
-            },
-        ],
-        axes: vec![
-            AxisSpec {
-                id: AxisId::Board,
-                short_key: AxisId::Board.short_key(),
-                group: AxisId::Board.group(),
-                label: "Board topology",
-                description: "Open tabletop expansion vs. 37-hex bounded Play Mat with rim loops.",
-                default_value: "open",
-                options: vec![
-                    opt("open", "Open Table", "Unbounded tabletop expansion."),
-                    opt("pm9", "Play Mat (9 loops)", "37-hex mat with 9 alternating rim loops."),
-                    opt("pm18", "Play Mat (18 loops)", "37-hex mat with 18 smooth rim loops."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::TurnOrder,
-                short_key: AxisId::TurnOrder.short_key(),
-                group: AxisId::TurnOrder.group(),
-                label: "Turn order",
-                description: "Order of moving your explorer and playing a card each turn.",
-                default_value: "choice",
-                options: vec![
-                    opt("choice", "Choice each turn", "Pick Move-then-Play or Play-then-Move every turn."),
-                    opt("move-first", "Move then Play", "Move your explorer first, then play a card."),
-                    opt("play-first", "Play then Move", "Play a card and power before moving."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::Hazards,
-                short_key: AxisId::Hazards.short_key(),
-                group: AxisId::Hazards.group(),
-                label: "Scoring & hazard points",
-                description: "Match, mismatch, dead-end, and void point values.",
-                default_value: "phys0",
-                options: vec![
-                    opt("phys0", "+3 / 0 / -1 / -1", "Physical zero-mismatch scoring (+3 match, -1 wall/void)."),
-                    opt("canon", "+2 / -1 / -1 / 0", "Classic +2 match, -1 mismatch, -1 wall, 0 void."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::VoidRule,
-                short_key: AxisId::VoidRule.short_key(),
-                group: AxisId::VoidRule.group(),
-                label: "Void goal rule",
-                description: "What happens to your Goal card when stepping into the Void.",
-                default_value: "optional-swap",
-                options: vec![
-                    opt("optional-swap", "Optional goal swap", "Choose whether to keep or swap your Goal."),
-                    opt("replace-goal", "Forced goal swap", "Always discard and replace your Goal."),
-                    opt("keep-goal", "Always keep goal", "Reorient without changing your Goal."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::HazardMove,
-                short_key: AxisId::HazardMove.short_key(),
-                group: AxisId::HazardMove.group(),
-                label: "Hazard movement",
-                description: "How movement behaves when hitting a dead-end wall or open void.",
-                default_value: "stop",
-                options: vec![
-                    opt("stop", "Stop on hazard", "Reorient and end remaining steps immediately."),
-                    opt("ricochet", "Ricochet", "Bounce back and continue spending remaining steps."),
-                    opt("ricochet-wall", "Bounce walls, stop on void", "Ricochet off walls, stop on voids."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::Luck,
-                short_key: AxisId::Luck.short_key(),
-                group: AxisId::Luck.group(),
-                label: "Luck variant",
-                description: "Card-cycling behavior of Luck (when not assigned Sanctuary).",
-                default_value: "draw3-keep3",
-                options: vec![
-                    opt("draw3-keep3", "Draw 3, keep 3", "Draw 3 cards then trim hand down to 3."),
-                    opt("draw2-keep3", "Draw 2, keep 3", "Draw 2 cards then trim hand down to 3."),
-                    opt("discard-draw", "Replace hand", "Discard entire hand and draw 3 fresh cards."),
-                    opt("top-deck-power", "Top-deck power", "Reveal top deck card and use either of its powers."),
-                    opt("sanctuary", "Sanctuary", "Luck becomes the Sanctuary protection power."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::SanctuarySlot,
-                short_key: AxisId::SanctuarySlot.short_key(),
-                group: AxisId::SanctuarySlot.group(),
-                label: "Sanctuary power slot",
-                description: "Which power (if any) serves as Sanctuary protection.",
-                default_value: "deviance",
-                options: vec![
-                    opt("deviance", "Deviance -> Sanctuary", "Deviance protects; Know-How removes cards."),
-                    opt("know-how", "Know-How -> Sanctuary", "Know-How protects; Deviance swaps cards."),
-                    opt("luck", "Luck -> Sanctuary", "Luck protects; Deviance swaps & Know-How removes."),
-                    opt("none", "No Sanctuary", "All printed sabotage powers remain active."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::SanctuaryMode,
-                short_key: AxisId::SanctuaryMode.short_key(),
-                group: AxisId::SanctuaryMode.group(),
-                label: "Sanctuary scope",
-                description: "What Sanctuary protects until your next turn.",
-                default_value: "perim-inhab",
-                options: vec![
-                    opt("perim-inhab", "Ring + inhabitants", "Protects 7-card ring and explorers on it."),
-                    opt("perim-only", "Ring only", "Protects the 7-card perimeter around your explorer."),
-                    opt("self-or-perim", "Self or ring", "Choose explorer immunity or 7-card perimeter shield."),
-                    opt("self-and-perim", "Self and ring", "Protects both your explorer and the 7-card perimeter."),
-                    opt("self-only", "Self only", "Protects your explorer from sabotage."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::KnowHowOverride,
-                short_key: AxisId::KnowHowOverride.short_key(),
-                group: AxisId::KnowHowOverride.group(),
-                label: "Know-How action",
-                description: "Card removal behavior of Know-How when not Sanctuary.",
-                default_value: "remove-only",
-                options: vec![
-                    opt("remove-only", "Remove only", "Discard one uninhabited maze card."),
-                    opt("remove-and-draw", "Remove + draw", "Discard one uninhabited card and draw a card."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::Command,
-                short_key: AxisId::Command.short_key(),
-                group: AxisId::Command.group(),
-                label: "Command rule",
-                description: "Who picks forks and scores points during Command movement.",
-                default_value: "canonical",
-                options: vec![
-                    opt("canonical", "Canonical (5 steps)", "Target scores/penalties apply normally."),
-                    opt("hijack-3", "Hijack Score (3 steps)", "Caster moves target 3 steps and claims matches."),
-                    opt("positional-3", "Positional (3 steps)", "Move target 3 steps with zero score changes."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::DeckExhaustion,
-                short_key: AxisId::DeckExhaustion.short_key(),
-                group: AxisId::DeckExhaustion.group(),
-                label: "Deck exhaustion",
-                description: "What happens when the draw pile runs empty.",
-                default_value: "reshuffle-sd",
-                options: vec![
-                    opt("reshuffle-sd", "Reshuffle then SD", "Reshuffle once, then trigger Sudden Death."),
-                    opt("no-reshuffle-sd", "Sudden Death only", "No reshuffle; empty deck starts Sudden Death."),
-                    opt("reshuffle", "Always reshuffle", "Always reshuffle discard pile into draw pile."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::PowerUse,
-                short_key: AxisId::PowerUse.short_key(),
-                group: AxisId::PowerUse.group(),
-                label: "Power activation",
-                description: "Whether using a power on a played card is mandatory or optional.",
-                default_value: "mandatory",
-                options: vec![
-                    opt("mandatory", "Mandatory", "Must choose one of the played card's two powers."),
-                    opt("optional", "Optional", "May decline both powers on a played card."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::FreshHex,
-                short_key: AxisId::FreshHex.short_key(),
-                group: AxisId::FreshHex.group(),
-                label: "Fresh-hex scoring",
-                description: "Whether re-entering the same card in one turn can score again.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Every entry", "Every card entry during movement scores normally."),
-                    opt("once-per-turn", "Once per hex/turn", "Each card scores positive points at most once/turn."),
-                    opt("exclude-start", "Exclude starting hex", "Once per hex/turn, excluding starting hex."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::GoalSwap,
-                short_key: AxisId::GoalSwap.short_key(),
-                group: AxisId::GoalSwap.group(),
-                label: "Void goal draw",
-                description: "How a replacement Goal card is selected when swapping.",
-                default_value: "blind-top",
-                options: vec![
-                    opt("blind-top", "Blind top", "Draw the top deck card as your new Goal."),
-                    opt("draw2-pick1", "Draw 2, pick 1", "Reveal 2 cards, keep 1 as Goal, discard the other."),
-                    opt("crossroads3", "Crossroads (1 of 3)", "Draft from a shared 3-card face-up display."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::Chapters,
-                short_key: AxisId::Chapters.short_key(),
-                group: AxisId::Chapters.group(),
-                label: "Chapters (Goal milestones)",
-                description: "Proportional one-way milestone Goal pivots across the score race.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Off", "No milestone Goal pivots."),
-                    opt("midlife-50", "Midlife (50%)", "One Goal pivot at 50% of target score."),
-                    opt("late-twist-66", "Late Twist (66%)", "One Goal pivot at 66% of target score."),
-                    opt("three-act-33-66", "Three-Act (33% & 66%)", "Two Goal pivots at 33% and 66% of target."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::SideHustle,
-                short_key: AxisId::SideHustle.short_key(),
-                group: AxisId::SideHustle.group(),
-                label: "Side Hustle follow-up",
-                description: "Grant the played card's other power as a free follow-up for one designated power.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Off", "Every card grants at most one power."),
-                    opt("luck-only", "Luck follow-up", "Using Luck also unlocks the card's paired power."),
-                    opt("know-how-only", "Know-How follow-up", "Using Know-How also unlocks the card's paired power."),
-                    opt("greed-only", "Greed follow-up", "Using Greed also unlocks the card's paired power."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::GreedReinvention,
-                short_key: AxisId::GreedReinvention.short_key(),
-                group: AxisId::GreedReinvention.group(),
-                label: "Greed reinvention",
-                description: "Allow Greed's bonus play to swap a hand card directly into your Goal.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Off", "Greed bonus play must place a maze card."),
-                    opt("on", "On", "Greed bonus play may swap a hand card into your Goal."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::LastLap,
-                short_key: AxisId::LastLap.short_key(),
-                group: AxisId::LastLap.group(),
-                label: "Last Lap finale",
-                description: "Reverse explorer setup order plus equal-turns final round with earliest-seat tiebreak.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Immediate win", "First player to reach target points wins immediately."),
-                    opt("earliest-tie", "Equal turns (earliest-seat tie)", "Finish the round so all seats take equal turns."),
-                ],
-            },
-            AxisSpec {
-                id: AxisId::MidStride,
-                short_key: AxisId::MidStride.short_key(),
-                group: AxisId::MidStride.group(),
-                label: "Mid-Stride card play",
-                description: "Pause once at any step 0..=5 of your move to play a card and power, then resume walking.",
-                default_value: "off",
-                options: vec![
-                    opt("off", "Discrete phases", "Complete Move and Play as separate turn phases."),
-                    opt("on", "Mid-Stride pause", "Pause mid-move at any step 0..=5 to play your card."),
-                ],
-            },
-        ],
-    }
 }
 
 /// Ordered map of `AxisId -> value` producing deterministic, self-describing `ConfigKey`s
@@ -747,6 +483,36 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "off" | "false" => false,
                 "on" | "true" => true,
                 _ => return Err(format!("unknown mid-stride value '{value}'")),
+            };
+        }
+        AxisId::Market => {
+            cfg.market_mode = match value {
+                "blind-deck" => MarketMode::BlindDeck,
+                "open-2" | "open2" => MarketMode::Open2,
+                "open-3" | "open3" => MarketMode::Open3,
+                _ => return Err(format!("unknown market value '{value}'")),
+            };
+        }
+        AxisId::Creativity => {
+            cfg.creativity_mode = match value {
+                "board-only" => CreativityMode::BoardOnly,
+                "board-or-market" => CreativityMode::BoardOrMarket,
+                _ => return Err(format!("unknown creativity value '{value}'")),
+            };
+        }
+        AxisId::Faith => {
+            cfg.faith_mode = match value {
+                "own-goal-only" => FaithMode::OwnGoalOnly,
+                "table-goal-fallback" => FaithMode::TableGoalFallback,
+                _ => return Err(format!("unknown faith value '{value}'")),
+            };
+        }
+        AxisId::TwoPlayerMode => {
+            cfg.two_player_mode = match value {
+                "standard" => TwoPlayerMode::Standard,
+                "twin-explorers-min" => TwoPlayerMode::TwinExplorersMin,
+                "twin-explorers-sum" => TwoPlayerMode::TwinExplorersSum,
+                _ => return Err(format!("unknown two-player-mode value '{value}'")),
             };
         }
     }

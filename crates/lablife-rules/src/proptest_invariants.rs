@@ -1,8 +1,9 @@
 use crate::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use crate::types::{
-    CardDef, ChaptersMode, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase,
-    GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig,
-    SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
+    CardDef, ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode,
+    FaithMode, FreshHexMode, GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode,
+    MarketMode, PlaymatRimMode, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode,
+    TwoPlayerMode, VoidBehavior, default_canonical_deck,
 };
 use lablife_core::DeckGenerationConfig;
 use proptest::prelude::*;
@@ -103,11 +104,32 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
         any::<bool>(),
         any::<bool>(),
     );
-    (part1, part2, part3).prop_map(
+    let part4 = (
+        prop_oneof![
+            Just(MarketMode::BlindDeck),
+            Just(MarketMode::Open2),
+            Just(MarketMode::Open3),
+        ],
+        prop_oneof![
+            Just(CreativityMode::BoardOnly),
+            Just(CreativityMode::BoardOrMarket),
+        ],
+        prop_oneof![
+            Just(FaithMode::OwnGoalOnly),
+            Just(FaithMode::TableGoalFallback),
+        ],
+        prop_oneof![
+            Just(TwoPlayerMode::Standard),
+            Just(TwoPlayerMode::TwinExplorersMin),
+            Just(TwoPlayerMode::TwinExplorersSum),
+        ],
+    );
+    (part1, part2, part3, part4).prop_map(
         |(
             (turn_order, (mm, de, vp), void_behavior, goal_swap, hazard_move, luck),
             ((kh, dev), sanc_mode, (cmd_mode, cmd_steps), deck_mode, fresh_hex, (opt_pow, playmat)),
             (greed_reinv, chapters_mode, side_hustle, last_lap, mid_stride),
+            (market_mode, creativity_mode, faith_mode, two_player_mode),
         )| {
             RulesetConfig {
                 turn_order_mode: turn_order,
@@ -138,6 +160,10 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 side_hustle_mode: side_hustle,
                 last_lap_finale: last_lap,
                 mid_stride_play: mid_stride,
+                market_mode,
+                creativity_mode,
+                faith_mode,
+                two_player_mode,
                 ..RulesetConfig::canonical()
             }
         },
@@ -145,7 +171,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     /// Unconditional state-machine invariant check across randomized legal action sequences
     /// covering every rule axis, 2P-6P, and running even in `--release` builds!

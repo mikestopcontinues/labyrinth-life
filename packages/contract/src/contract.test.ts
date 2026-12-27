@@ -22,7 +22,7 @@ import {
 
 describe('@lablife/contract generated single-source-of-truth', () => {
   test('exposes exact canonical Card_N print and interactive geometry without runtime math', () => {
-    expect(RULESET_SCHEMA_VERSION).toBe(2);
+    expect(RULESET_SCHEMA_VERSION).toBe(3);
     expect(CARD_OUTER_R).toBe(100);
     expect(CARD_INNER_R / CARD_OUTER_R).toBeCloseTo(
       CARD_DEFAULT_INNER_RADIUS / CARD_DEFAULT_OUTER_RADIUS,

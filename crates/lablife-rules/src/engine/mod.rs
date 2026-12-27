@@ -1,19 +1,31 @@
 mod actions;
+mod chapters;
+mod faith;
+mod invariants;
+mod market;
 mod powers;
+mod sanctuary;
 mod scoring;
+mod twin;
 
 pub use actions::{
     board_has_k_disjoint_open_frontier_pairs, get_legal_actions, has_any_placement_for_hand,
+    power_is_live,
+};
+pub use faith::legal_faith_choices;
+pub use invariants::validate_invariants;
+pub use twin::{
+    effective_team_score, is_teammate, partner_seat, team_id, winning_seats_for_seat,
 };
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
     default_canonical_deck, AfterMove, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
     CommandMode, DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice,
-    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase,
-    GameState, GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, PendingPowerContext,
+    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase, GameState,
+    GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, MarketMode, PendingPowerContext,
     PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power, PowerSourceKey,
-    RulesetConfig, TurnOrderChoice, VoidBehavior,
+    RulesetConfig, STEPS_PER_MOVE, TurnOrderChoice, TwoPlayerMode, VoidBehavior,
 };
 use actions::{can_use_avatar_ability, validate_single_placement};
 use lablife_core::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
@@ -52,15 +64,18 @@ pub fn create_game(
     let ids: Vec<CardId> = (1..=(cards.len() as CardId)).collect();
     let (mut draw_pile, rng_state) = shuffle_with_rng(&ids, hash_seed(&format!("shuffle:{seed}")));
 
+    let is_twin_explorers =
+        player_count == 2 && ruleset.two_player_mode != TwoPlayerMode::Standard;
+    let seat_count = if is_twin_explorers { 4 } else { player_count };
     let hand_size = ruleset.initial_hand_size as usize;
-    let mut players = Vec::with_capacity(player_count);
+    let mut players = Vec::with_capacity(seat_count);
     let mut ability_order = AvatarAbility::ALL;
     let (shuffled_abilities, next_rng) = shuffle_with_rng(&ability_order, rng_state);
     for (i, &ab) in shuffled_abilities.iter().enumerate() {
         ability_order[i] = ab;
     }
     let rng_state = next_rng;
-    for idx in 0..player_count {
+    for idx in 0..seat_count {
         let hand: Vec<CardId> = draw_pile.drain(0..hand_size).collect();
         players.push(PlayerState {
             id: idx as PlayerId,
@@ -80,7 +95,9 @@ pub fn create_game(
         });
     }
 
-    let crossroads_cards: Vec<CardId> = if ruleset.void_behavior == VoidBehavior::OptionalSwap
+    let market_cards = market::init_market_cards(&mut draw_pile, &ruleset);
+    let crossroads_cards: Vec<CardId> = if ruleset.market_mode == MarketMode::BlindDeck
+        && ruleset.void_behavior == VoidBehavior::OptionalSwap
         && ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
     {
         let take_n = 3usize.min(draw_pile.len());
@@ -115,6 +132,10 @@ pub fn create_game(
         move_start_had_safe_neg_path: false,
         turn_scored_coords: Vec::new(),
         crossroads_cards,
+        market_cards,
+        market_blind_streak: 0,
+        pending_chapter_pivots: 0,
+        is_twin_explorers,
         final_round_triggered: false,
         side_hustle_followup: None,
         paused_move: None,
@@ -137,6 +158,7 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
+        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. } => Some(state.active_player_index),
         GamePhase::DrawExhausted {
             decider_player_id, ..
@@ -321,13 +343,7 @@ pub fn move_scorer_id(state: &GameState, mv: crate::types::ActiveMoveContext) ->
 }
 
 pub fn get_leader_ids(state: &GameState) -> Vec<PlayerId> {
-    let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
-    state
-        .players
-        .iter()
-        .filter(|p| p.score == best)
-        .map(|p| p.id)
-        .collect()
+    twin::get_leader_ids_for_state(state)
 }
 
 pub fn get_exhaustion_decider_id(state: &GameState) -> PlayerId {
@@ -458,7 +474,13 @@ pub(super) fn refill_crossroads_if_available(state: &mut GameState) {
 pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
     let m_idx = mv.target_player_id as usize;
     let effective_gs = if state.ruleset.void_behavior == VoidBehavior::OptionalSwap {
-        state.ruleset.goal_swap_mode
+        if state.ruleset.market_mode != MarketMode::BlindDeck
+            && state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+        {
+            GoalSwapMode::Draw2Pick1
+        } else {
+            state.ruleset.goal_swap_mode
+        }
     } else {
         GoalSwapMode::BlindTop
     };
@@ -712,6 +734,13 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 }
                 state.paused_move = Some(mv);
                 state.telemetry.mid_stride_pauses += 1;
+                if mv.steps_remaining >= STEPS_PER_MOVE {
+                    state.telemetry.mid_stride_pause_step0 += 1;
+                } else if mv.steps_remaining <= 1 {
+                    state.telemetry.mid_stride_pause_last += 1;
+                } else {
+                    state.telemetry.mid_stride_pause_mid += 1;
+                }
                 state.phase = GamePhase::PlayCard {
                     is_greed_bonus: false,
                     greed_depth: 0,
@@ -907,14 +936,14 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         return Err(EngineError::IllegalTarget("card not in drawn goal choices"));
                     };
                     cands.remove(cpos);
-                    if let Some(old) = state.players[m_idx].goal_card_id {
-                        state.discard_pile.push(old);
-                    }
-                    state.discard_pile.extend(cands);
-                    state.players[m_idx].goal_card_id = Some(card_id);
                     if mv.after_move == AfterMove::ChapterPivotEndTurn {
-                        scoring::finish_advance_turn(state);
+                        chapters::resolve_chapter_pivot_choice(state, player_id, card_id, cands);
                     } else {
+                        if let Some(old) = state.players[m_idx].goal_card_id {
+                            state.discard_pile.push(old);
+                        }
+                        state.discard_pile.extend(cands);
+                        state.players[m_idx].goal_card_id = Some(card_id);
                         finish_hazard_step(state, mv, true);
                     }
                 }
@@ -1098,6 +1127,12 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             pending,
             is_greed_bonus,
         } => apply_power_action(state, &pending, is_greed_bonus, action),
+        GamePhase::DraftMarket { resume } => {
+            let GameAction::DraftMarketCard { card_id } = action else {
+                return Err(EngineError::InvalidPhase("expected DraftMarketCard"));
+            };
+            market::apply_draft_market_action(state, resume, card_id)
+        }
         GamePhase::TrimHand { max_hand, resume } => {
             let GameAction::DiscardHandCard { card_id } = action else {
                 return Err(EngineError::InvalidPhase("expected DiscardHandCard"));
@@ -1139,139 +1174,5 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
         );
     }
     res
-}
-
-
-pub fn validate_invariants(state: &GameState) -> Vec<String> {
-    let mut violations = Vec::new();
-    let total_cards = state.cards.len();
-    let mut seen = vec![false; total_cards];
-    let mut seen_count = 0usize;
-
-    let mut mark = |id: CardId, zone: &str, violations: &mut Vec<String>| {
-        if id == 0 || (id as usize) > total_cards {
-            violations.push(format!("Invalid card id {id} in {zone}"));
-            return;
-        }
-        let idx = (id - 1) as usize;
-        if seen[idx] {
-            violations.push(format!("Duplicate card {id} in {zone}"));
-        } else {
-            seen[idx] = true;
-            seen_count += 1;
-        }
-    };
-
-    for &id in &state.draw_pile {
-        mark(id, "draw_pile", &mut violations);
-    }
-    for &id in &state.discard_pile {
-        mark(id, "discard_pile", &mut violations);
-    }
-    for &id in &state.crossroads_cards {
-        mark(id, "crossroads_cards", &mut violations);
-    }
-    if let GamePhase::SelectSwappedGoal {
-        source: GoalSwapSource::Drawn(ref cands),
-        ..
-    } = state.phase
-    {
-        for &id in cands {
-            mark(id, "drawn_goal_candidates", &mut violations);
-        }
-    }
-    for placed in state.board.values() {
-        mark(placed.card_id, "board", &mut violations);
-        for &u in placed.under_stack_slice() {
-            mark(u, "under_stack", &mut violations);
-        }
-    }
-    let is_setup = matches!(
-        state.phase,
-        GamePhase::SetupGoal { .. }
-            | GamePhase::SetupPlace { .. }
-            | GamePhase::SetupExplorer { .. }
-    );
-    let active_max_hand: usize = match state.phase {
-        GamePhase::TrimHand { .. } | GamePhase::DrawExhausted { .. } => usize::MAX,
-        GamePhase::PlayCard {
-            is_greed_bonus: true,
-            ..
-        } => 4,
-        GamePhase::SetupGoal { .. }
-        | GamePhase::SetupPlace { .. }
-        | GamePhase::SetupExplorer { .. }
-        | GamePhase::ChooseTurnOrder
-        | GamePhase::Move(_)
-        | GamePhase::ChooseVoidGoal { .. }
-        | GamePhase::SelectSwappedGoal { .. }
-        | GamePhase::PlayCard {
-            is_greed_bonus: false,
-            ..
-        }
-        | GamePhase::ChoosePower { .. }
-        | GamePhase::ResolvePower { .. }
-        | GamePhase::GameOver { .. } => 3,
-    };
-    if let GamePhase::ResolvePower { ref pending, .. } = state.phase
-        && state.ruleset.is_power_disabled(pending.power)
-    {
-        violations.push(format!(
-            "Disabled power {:?} entered ResolvePower",
-            pending.power
-        ));
-    }
-    for (coord, placed) in state.board.iter() {
-        match state.board.get(coord) {
-            Some(found) if found.card_id == placed.card_id => {}
-            _ => violations.push(format!("BoardMap grid/entries mismatch at {coord:?}")),
-        }
-    }
-    for p in &state.players {
-        if let Some(gid) = p.goal_card_id {
-            mark(gid, "goal", &mut violations);
-        }
-        for &cid in &p.hand {
-            mark(cid, "hand", &mut violations);
-        }
-        let mut max_allowed = if p.id == state.active_player_index {
-            active_max_hand
-        } else {
-            3
-        };
-        if p.id == state.active_player_index
-            && state.turn_used_avatar
-            && p.avatar_ability == AvatarAbility::CycleHand
-            && max_allowed < 6
-        {
-            max_allowed += 2;
-        }
-        if !is_setup && p.hand.len() > max_allowed {
-            violations.push(format!(
-                "Player {} exceeded {max_allowed}-card hand cap ({}) in phase {:?}",
-                p.id,
-                p.hand.len(),
-                state.phase
-            ));
-        }
-        if let Some(ex) = p.explorer
-            && !is_valid_tile_pos(&state.board, &state.cards, ex.pos)
-        {
-            violations.push(format!("Player {} stands on invalid tile", p.id));
-        }
-        if !state.ruleset.allow_negative_scores && p.score < 0 {
-            violations.push(format!("Player {} negative score {}", p.id, p.score));
-        }
-    }
-
-    if seen_count != total_cards {
-        violations.push(format!("Card conservation: saw {seen_count}/{total_cards}"));
-    }
-    if !matches!(state.phase, GamePhase::GameOver { .. }) && get_legal_actions(state, 1).is_empty()
-    {
-        violations.push(format!("Deadlock: 0 legal actions in {:?}", state.phase));
-    }
-
-    violations
 }
 

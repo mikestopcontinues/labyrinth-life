@@ -1,13 +1,14 @@
 pub use lablife_core::{
     AvatarAbility, AvatarRules, BoardModifyScope, BoardTopology, CardDef, CardId, ChaptersMode,
-    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DeckRules, DefenseSlot,
-    DevianceMode, EdgeIdx, ExplorerState, Facing, FreshHexMode, GoalSwapMode, HazardMoveMode,
-    HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode, LuckRule, OverdriveMode,
-    PlacementOverflowMode, PlayerId, PlaymatRimMode, PlaymatSpec, Portal, Power, PowerChainMode,
-    PowerRules, PowerSpec, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetSpec,
-    STEPS_PER_MOVE, SanctuaryMode, ScoringRules, SideHustleMode, StealthScoring, TileLoop,
-    TilePos, TileType, TurnOrderChoice, TurnOrderMode, TurnRules, VoidBehavior, VoidOnEmptyDeck,
-    default_canonical_deck, resolve_deck_cards,
+    CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DeckRules,
+    DefenseSlot, DevianceMode, EdgeIdx, ExplorerState, Facing, FaithMode, FreshHexMode,
+    GoalSwapMode, HazardMoveMode, HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode,
+    LuckRule, MarketMode, OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode,
+    PlaymatSpec, Portal, Power, PowerChainMode, PowerRules, PowerSpec, RULESET_SCHEMA_VERSION,
+    RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE, SanctuaryMode, ScoringRules,
+    SideHustleMode, StealthScoring, TileLoop, TilePos, TileType, TurnOrderChoice, TurnOrderMode,
+    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, default_canonical_deck,
+    resolve_deck_cards,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -344,6 +345,7 @@ pub enum GamePhase {
         luck_chain: Option<Box<LuckChainState>>,
     },
     ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
+    DraftMarket { resume: ExhaustionResume },
     TrimHand { max_hand: u8, resume: ExhaustionResume },
     DrawExhausted { decider_player_id: PlayerId, resume: ExhaustionResume },
     GameOver { winner_ids: Vec<PlayerId>, reason: GameOverReason },
@@ -382,6 +384,7 @@ pub enum GameAction {
     PowerBrawn { from: HexCoord, to: HexCoord, rotation: EdgeIdx },
     PowerDeviance { coord_a: HexCoord, coord_b: HexCoord, rotation_a: EdgeIdx, rotation_b: EdgeIdx },
     PowerCreativity { hand_card_id: CardId, target: HexCoord, rotation: EdgeIdx },
+    PowerCreativityMarket { hand_card_id: CardId, market_card_id: CardId },
     PowerKnowHow { coord: HexCoord },
     PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
@@ -391,6 +394,7 @@ pub enum GameAction {
     PowerGreed,
     PowerLust { hand_card_id: CardId, power: Power },
     DiscardHandCard { card_id: CardId },
+    DraftMarketCard { card_id: Option<CardId> },
     ChooseExhaustion { mode: ExhaustionChoice },
 }
 
@@ -432,6 +436,19 @@ pub struct GameTelemetry {
     pub chapter_pivots: u32,
     pub side_hustle_triggers: u32,
     pub mid_stride_pauses: u32,
+    pub mid_stride_pause_step0: u32,
+    pub mid_stride_pause_mid: u32,
+    pub mid_stride_pause_last: u32,
+    pub market_drafts: u32,
+    pub market_blind_draws: u32,
+    pub market_conveyor_flushes: u32,
+    pub creativity_market_swaps: u32,
+    pub faith_table_fallbacks: u32,
+    pub chapter_pivot_match_sum: u32,
+    pub chapter_pivot_match_sq_sum: u32,
+    pub chapter_pivot_delta_abs_sum: u32,
+    pub leader_sabotage_uses: u32,
+    pub non_leader_sabotage_uses: u32,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -463,6 +480,10 @@ pub struct GameState {
     pub move_start_had_safe_neg_path: bool,
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     pub crossroads_cards: Vec<CardId>,
+    pub market_cards: Vec<CardId>,
+    pub market_blind_streak: u8,
+    pub pending_chapter_pivots: u8,
+    pub is_twin_explorers: bool,
     pub final_round_triggered: bool,
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
     pub paused_move: Option<ActiveMoveContext>,

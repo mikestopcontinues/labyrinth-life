@@ -1,8 +1,8 @@
+use super::sanctuary::push_sanctuary_actions;
 use super::scoring::can_invoke_armageddon;
 use super::{
-    active_goal_power_mask, get_inhabited_coords, get_modifiable_coords, is_coord_in_scope,
-    is_coord_in_scope_slice, is_player_sabotage_protected, place_card_in_board,
-    remove_card_from_board, InhabitedCoords,
+    get_inhabited_coords, get_modifiable_coords, is_coord_in_scope, is_coord_in_scope_slice,
+    is_player_sabotage_protected, place_card_in_board, remove_card_from_board, InhabitedCoords,
 };
 use crate::graph::{
     card_outer_portal_mask, compute_neighbor_portal_mask, get_all_board_tiles,
@@ -16,7 +16,7 @@ use crate::types::{
     AfterMove, AvatarAbility, BoardModifyScope, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
     DevianceMode, ExhaustionChoice, Facing, GameAction, GamePhase, GameState, HexCoord,
     KnowHowMode, LuckMode, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
-    RulesetConfig, SanctuaryMode, TurnOrderChoice,
+    RulesetConfig, TurnOrderChoice,
 };
 use lablife_core::{CardId, EdgeIdx};
 
@@ -462,6 +462,7 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
         | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
+        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. }
         | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => false,
@@ -590,49 +591,9 @@ pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
     any_with_cards
 }
 
-pub(super) fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
+pub fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
     let acts = get_legal_power_actions(state, pending, 1);
     !acts.is_empty() && !matches!(acts[0], GameAction::PowerFizzle)
-}
-
-fn push_sanctuary_actions(
-    state: &GameState,
-    has_explorer: bool,
-    actions: &mut Vec<GameAction>,
-    limit: usize,
-) {
-    if actions.len() >= limit {
-        return;
-    }
-    match state.ruleset.sanctuary_mode {
-        SanctuaryMode::SelfOrPerimeter => {
-            actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: false,
-            });
-            if has_explorer && actions.len() < limit {
-                actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: true,
-                });
-            }
-        }
-        SanctuaryMode::SelfOnly => {
-            actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: false,
-            });
-        }
-        SanctuaryMode::PerimeterOnly | SanctuaryMode::PerimeterAndInhabitants => {
-            if has_explorer {
-                actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: true,
-                });
-            }
-        }
-        SanctuaryMode::SelfAndPerimeter => {
-            actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: has_explorer,
-            });
-        }
-    }
 }
 
 pub(super) fn get_legal_power_actions(
@@ -663,7 +624,9 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Charm => {
             for other in &state.players {
-                if other.id == active.id || is_player_sabotage_protected(state, other.id) {
+                if super::twin::is_teammate(state, other.id, active.id)
+                    || is_player_sabotage_protected(state, other.id)
+                {
                     continue;
                 }
                 if let Some(ex) = other.explorer {
@@ -690,7 +653,7 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Command => {
             for other in &state.players {
-                if other.id == active.id
+                if super::twin::is_teammate(state, other.id, active.id)
                     || other.explorer.is_none()
                     || is_player_sabotage_protected(state, other.id)
                 {
@@ -938,16 +901,42 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Creativity => {
-            let uninhabited = get_modifiable_coords(state);
+            if state.ruleset.creativity_mode == crate::types::CreativityMode::BoardOrMarket
+                && !state.market_cards.is_empty()
+            {
+                'mkt: for &hand_card_id in &active.hand {
+                    for &market_card_id in &state.market_cards {
+                        actions.push(GameAction::PowerCreativityMarket {
+                            hand_card_id,
+                            market_card_id,
+                        });
+                        if actions.len() >= limit {
+                            break 'mkt;
+                        }
+                    }
+                }
+            }
+            let mut uninhabited = get_modifiable_coords(state);
+            sort_coords_by_explorer_proximity(state, &mut uninhabited);
             let nbr_masks: Vec<u8> = uninhabited
                 .iter()
                 .map(|&target| {
                     compute_neighbor_portal_mask(&state.board, &state.cards, target, playmat_radius)
                 })
                 .collect();
-            'outer_creat: for &hand_card_id in &active.hand {
+            let hand_len = active.hand.len();
+            for (h_idx, &hand_card_id) in active.hand.iter().enumerate() {
+                let rem = limit.saturating_sub(actions.len());
+                if rem == 0 {
+                    break;
+                }
+                let card_cap = if limit == usize::MAX {
+                    usize::MAX
+                } else {
+                    actions.len() + rem.div_ceil((hand_len - h_idx).max(1))
+                };
                 let local_mask = card_outer_portal_mask(&state.cards, hand_card_id);
-                for (&target, &nbr_mask) in uninhabited.iter().zip(nbr_masks.iter()) {
+                'card_creat: for (&target, &nbr_mask) in uninhabited.iter().zip(nbr_masks.iter()) {
                     for rotation in ALL_EDGES {
                         let pre_ok = (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0;
                         let valid = if !pre_ok {
@@ -974,8 +963,8 @@ pub(super) fn get_legal_power_actions(
                                 target,
                                 rotation,
                             });
-                            if actions.len() >= limit {
-                                break 'outer_creat;
+                            if actions.len() >= card_cap {
+                                break 'card_creat;
                             }
                         }
                     }
@@ -986,7 +975,9 @@ pub(super) fn get_legal_power_actions(
             if state.ruleset.know_how_mode == KnowHowMode::Sanctuary {
                 push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             } else {
-                for coord in get_modifiable_coords(state) {
+                let mut modifiable = get_modifiable_coords(state);
+                sort_coords_by_explorer_proximity(state, &mut modifiable);
+                for coord in modifiable {
                     let mut nb = state.board.clone();
                     remove_card_from_board(&mut nb, coord);
                     if is_board_connectivity_valid(
@@ -1042,27 +1033,10 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Faith => {
-            if let Some(goal_id) = active.goal_card_id {
-                let goal = state.card(goal_id);
-                let src = PowerSourceKey::Faith(goal_id);
-                let goal_mask = active_goal_power_mask(state, active);
-                for p in goal.powers {
-                    if (goal_mask & p.bit()) != 0
-                        && can_chain_into_power(&state.ruleset, pending, src, p)
-                    {
-                        let mut child_sources = pending.chain_sources.clone();
-                        child_sources.push(src);
-                        let child = PendingPowerContext {
-                            power: p,
-                            source_key: src,
-                            chain_sources: child_sources,
-                            chain_powers_mask: pending.chain_powers_mask | p.bit(),
-                            greed_depth: pending.greed_depth,
-                        };
-                        if power_is_live(state, &child) {
-                            actions.push(GameAction::PowerFaith { power: p });
-                        }
-                    }
+            for (_, p, _) in super::faith::legal_faith_choices(state, pending) {
+                actions.push(GameAction::PowerFaith { power: p });
+                if actions.len() >= limit {
+                    break;
                 }
             }
         }
@@ -1383,6 +1357,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             actions
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
+        GamePhase::DraftMarket { .. } => super::market::get_legal_market_actions(state, limit),
         GamePhase::TrimHand { .. } => {
             let active = &state.players[state.active_player_index as usize];
             active

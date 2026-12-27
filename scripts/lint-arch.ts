@@ -17,8 +17,6 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-ai/src/encoder/action.rs': 1857,
   'crates/lablife-ai/src/heuristic.rs': 1615,
   'crates/lablife-ai/src/mcts.rs': 2385,
-  'crates/lablife-core/src/axes.rs': 754,
-  'crates/lablife-core/src/ruleset.rs': 896,
   'crates/lablife-nn/src/linalg.rs': 694,
   'crates/lablife-rules/src/engine/actions.rs': 1409,
   'crates/lablife-rules/src/engine/mod.rs': 1277,
