@@ -1,14 +1,19 @@
-//! SQLite WAL sweep loader, rules scatter pool, on-demand config details, and 1-edit tuner
-//! neighborhood endpoints backed by `lablife_lab` and `lablife_audience`.
+//! SQLite WAL sweep loader, rules scatter pool, lightweight meta header, on-demand config
+//! details, and 1-edit tuner neighborhood endpoints backed by `lablife_lab` and `lablife_audience`.
 
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::LabdResult;
 use crate::manifest::MP_SQLITE_FILENAME;
 use crate::rules_keys::{
-    compute_pareto_frontier_keys, enumerate_active_one_edit_keys, select_ui_summary_records,
+    compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys,
+    select_ui_summary_records_typed,
 };
-use crate::rules_synth::{enrich_record_with_cqr, synthesize_unmaterialized_config};
-use lablife_audience::BggCqrModelV3;
+use crate::rules_model::{
+    AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
+    JointSummaryRecord, RulesMetaHeader, TargetCurvePoint,
+};
+use crate::rules_synth::{enrich_summary_record_with_cqr, synthesize_unmaterialized_config_typed};
+use lablife_audience::{BggCqrModelV3, RulesetAxes};
 use lablife_lab::OnDemandSurrogateEngine;
 use serde_json::{Map, Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -19,6 +24,8 @@ use std::time::Duration;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
+const SUMMARY_SELECT_COLS: &str = "key, id, label, coherent, ok_all, joint_pareto_std, \
+    joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json";
 
 async fn open_read_only_pool(db_path: &Path) -> LabdResult<SqlitePool> {
     let opts = SqliteConnectOptions::new()
@@ -33,7 +40,7 @@ async fn open_read_only_pool(db_path: &Path) -> LabdResult<SqlitePool> {
     Ok(pool)
 }
 
-fn parse_summary_row(row: &sqlx::sqlite::SqliteRow) -> Option<Value> {
+fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRecord> {
     let key: String = row.try_get("key").ok()?;
     let id: String = row.try_get("id").ok()?;
     let label: String = row.try_get("label").ok()?;
@@ -48,41 +55,32 @@ fn parse_summary_row(row: &sqlx::sqlite::SqliteRow) -> Option<Value> {
     let aud_json: String = row.try_get("audience_summary_json").ok()?;
     let bayes_json: Option<String> = row.try_get("bayes_json").ok();
 
-    let tags: Value = serde_json::from_str(&tags_json).unwrap_or_else(|_| json!([]));
-    let axes: Value = serde_json::from_str(&axes_json).ok()?;
-    let ai: Value = serde_json::from_str(&ai_json).ok()?;
-    let mut aud_obj = serde_json::from_str::<Value>(&aud_json)
-        .ok()?
-        .as_object()?
-        .clone();
-    aud_obj.entry("frictions".to_owned()).or_insert_with(|| json!([]));
-    aud_obj.entry("cohorts".to_owned()).or_insert_with(|| json!([]));
-    aud_obj.entry("poll".to_owned()).or_insert_with(|| json!([]));
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    let axes: RulesetAxes = serde_json::from_str(&axes_json).ok()?;
+    let ai: AiSummaryWire = serde_json::from_str(&ai_json).ok()?;
+    let audience: AudienceSummaryWire = serde_json::from_str(&aud_json).ok()?;
+    let bayes = bayes_json
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<BayesSummaryWire>(&s).ok());
 
-    let mut rec = json!({
-        "key": key,
-        "id": id,
-        "label": label,
-        "tags": tags,
-        "axes": axes,
-        "coherent": coherent != 0,
-        "okAll": ok_all != 0,
-        "ai": ai,
-        "cellCount": 4,
-        "cells": [],
-        "audience": Value::Object(aud_obj),
-        "jointScore": joint_score,
-        "jointScore5p": joint_score_5p,
-        "jointParetoStd": joint_pareto_std != 0,
-    });
-    if let Some(bj) = bayes_json
-        && !bj.is_empty()
-        && let Ok(bv) = serde_json::from_str::<Value>(&bj)
-        && let Some(m) = rec.as_object_mut()
-    {
-        m.insert("bayes".to_owned(), bv);
-    }
-    Some(rec)
+    Some(JointSummaryRecord {
+        key,
+        id,
+        label,
+        tags,
+        axes,
+        coherent: coherent != 0,
+        ok_all: ok_all != 0,
+        ai,
+        cell_count: 4,
+        cells: Vec::new(),
+        audience,
+        joint_score,
+        joint_score_5p,
+        joint_pareto_std: joint_pareto_std != 0,
+        bayes,
+        extra: Map::new(),
+    })
 }
 
 async fn read_meta_map(pool: &SqlitePool) -> LabdResult<HashMap<String, String>> {
@@ -98,23 +96,38 @@ async fn read_meta_map(pool: &SqlitePool) -> LabdResult<HashMap<String, String>>
     Ok(map)
 }
 
+/// Reads only the SQLite `meta` table (`model`, `generatedAt`) without scanning `configs`.
+pub async fn load_rules_meta_header(cfg: &LabdConfig) -> LabdResult<RulesMetaHeader> {
+    let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
+        return Ok(RulesMetaHeader::default());
+    };
+    if stat_sqlite_with_wal(&db_path).is_none() {
+        return Ok(RulesMetaHeader::default());
+    }
+    let pool = open_read_only_pool(&db_path).await?;
+    let meta = read_meta_map(&pool).await?;
+    pool.close().await;
+    Ok(RulesMetaHeader {
+        model: meta.get("model").cloned(),
+        generated_at: meta.get("generatedAt").cloned(),
+    })
+}
+
 #[must_use]
 pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
     meta: &HashMap<String, String, S>,
     cqr_model: Option<&BggCqrModelV3>,
 ) -> bool {
     let Some(m) = cqr_model else { return false };
-    if let Some(fp) = meta.get("cqrModelFingerprint") {
-        return fp == &m.fingerprint();
-    }
-    false
+    meta.get("cqrModelFingerprint")
+        .is_some_and(|fp| fp == &m.fingerprint())
 }
 
 async fn query_target_curves(
     pool: &SqlitePool,
     keys: &[String],
-) -> LabdResult<HashMap<String, Vec<Value>>> {
-    let mut by_key: HashMap<String, Vec<Value>> = HashMap::new();
+) -> LabdResult<HashMap<String, Vec<TargetCurvePoint>>> {
+    let mut by_key: HashMap<String, Vec<TargetCurvePoint>> = HashMap::new();
     if keys.is_empty() {
         return Ok(by_key);
     }
@@ -159,42 +172,36 @@ async fn query_target_curves(
     let rows = q.fetch_all(pool).await?;
     for r in rows {
         let cfg_key: String = r.try_get("config_key")?;
-        let mut obj = json!({
-            "players": r.try_get::<i64, _>("players")?,
-            "target": r.try_get::<i64, _>("target")?,
-            "n": r.try_get::<i64, _>("n")?,
-            "isOpt": r.try_get::<i64, _>("is_opt")? != 0,
-            "pm": r.try_get::<f64, _>("pm")?,
-            "se": r.try_get::<f64, _>("se")?,
-            "ci90Lo": r.try_get::<f64, _>("ci90_lo")?,
-            "ci90Hi": r.try_get::<f64, _>("ci90_hi")?,
-            "turns": r.try_get::<f64, _>("turns")?,
-            "sdPct": r.try_get::<f64, _>("sd_pct")?,
-            "skill": r.try_get::<f64, _>("skill")?,
-            "pacing": r.try_get::<f64, _>("pacing")?,
-            "arc": r.try_get::<f64, _>("arc")?,
-            "fairness": r.try_get::<f64, _>("fairness")?,
-            "lossPct": r.try_get::<f64, _>("loss_pct")?,
-            "pOk": r.try_get::<f64, _>("p_ok")?,
-            "jointP": r.try_get::<f64, _>("joint_p")?,
-        });
-        if let Some(m) = obj.as_object_mut() {
-            if let Ok(Some(p95)) = r.try_get::<Option<f64>, _>("p95") {
-                m.insert("p95".to_owned(), json!(p95));
-            }
-            if let Ok(Some(bd)) = r.try_get::<Option<f64>, _>("bgg_delta") {
-                m.insert("bggDelta".to_owned(), json!(bd));
-            }
-        }
-        by_key.entry(cfg_key).or_default().push(obj);
+        let pt = TargetCurvePoint {
+            players: r.try_get("players")?,
+            target: r.try_get("target")?,
+            n: r.try_get("n")?,
+            is_opt: r.try_get::<i64, _>("is_opt")? != 0,
+            pm: r.try_get("pm")?,
+            se: r.try_get("se")?,
+            ci90_lo: r.try_get("ci90_lo")?,
+            ci90_hi: r.try_get("ci90_hi")?,
+            turns: r.try_get("turns")?,
+            p95: r.try_get::<Option<f64>, _>("p95").ok().flatten(),
+            sd_pct: r.try_get("sd_pct")?,
+            skill: r.try_get("skill")?,
+            pacing: r.try_get("pacing")?,
+            arc: r.try_get("arc")?,
+            fairness: r.try_get("fairness")?,
+            loss_pct: r.try_get("loss_pct")?,
+            p_ok: r.try_get("p_ok")?,
+            bgg_delta: r.try_get::<Option<f64>, _>("bgg_delta").ok().flatten(),
+            joint_p: r.try_get("joint_p")?,
+        };
+        by_key.entry(cfg_key).or_default().push(pt);
     }
     Ok(by_key)
 }
 
-fn parse_detail_json(key: &str, raw: &str) -> Option<Value> {
-    let mut obj = serde_json::from_str::<Value>(raw).ok()?.as_object()?.clone();
-    obj.insert("key".to_owned(), Value::from(key));
-    Some(Value::Object(obj))
+fn parse_detail_record(key: &str, raw: &str) -> Option<JointConfigDetailRecord> {
+    let mut det: JointConfigDetailRecord = serde_json::from_str(raw).ok()?;
+    key.clone_into(&mut det.key);
+    Some(det)
 }
 
 /// Fetches `GET /api/rules` payload (shared scatter pool, Pareto flags, initial default detail).
@@ -212,21 +219,16 @@ pub async fn load_rules_payload(
     let meta = read_meta_map(&pool).await?;
     let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
-    let pareto_rows = sqlx::query(
-        "SELECT key, id, label, coherent, ok_all, joint_pareto_std, joint_score, joint_score_5p, \
-         tags_json, axes_json, ai_json, audience_summary_json, bayes_json \
-         FROM configs WHERE joint_pareto_std = 1",
-    )
-    .fetch_all(&pool)
-    .await?;
-    let measured_rows = sqlx::query(
-        "SELECT key, id, label, coherent, ok_all, joint_pareto_std, joint_score, joint_score_5p, \
-         tags_json, axes_json, ai_json, audience_summary_json, bayes_json \
-         FROM configs WHERE source = 'measured' ORDER BY joint_score_5p DESC LIMIT ?",
-    )
-    .bind(MAX_UI_SUMMARY_RECORDS as i64)
-    .fetch_all(&pool)
-    .await?;
+    let pareto_sql = format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
+    let measured_sql = format!(
+        "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
+         ORDER BY joint_score_5p DESC LIMIT ?"
+    );
+    let pareto_rows = sqlx::query(&pareto_sql).fetch_all(&pool).await?;
+    let measured_rows = sqlx::query(&measured_sql)
+        .bind(MAX_UI_SUMMARY_RECORDS as i64)
+        .fetch_all(&pool)
+        .await?;
 
     let mut seen = HashSet::new();
     let mut records = Vec::new();
@@ -234,59 +236,44 @@ pub async fn load_rules_payload(
         if records.len() >= MAX_UI_SUMMARY_RECORDS {
             break;
         }
-        if let Some(mut rec) = parse_summary_row(row)
-            && let Some(k) = rec.get("key").and_then(Value::as_str)
-            && seen.insert(k.to_owned())
+        if let Some(mut rec) = parse_summary_record(row)
+            && seen.insert(rec.key.clone())
         {
-            enrich_record_with_cqr(&mut rec, cqr_model, trust_cqr);
+            enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
             records.push(rec);
         }
     }
 
     if records.len() < MAX_UI_SUMMARY_RECORDS {
         let rem = (MAX_UI_SUMMARY_RECORDS - records.len()) as i64;
-        let surr_rows = sqlx::query(
-            "SELECT key, id, label, coherent, ok_all, joint_pareto_std, joint_score, joint_score_5p, \
-             tags_json, axes_json, ai_json, audience_summary_json, bayes_json \
-             FROM configs WHERE source != 'measured' ORDER BY joint_score_5p DESC LIMIT ?",
-        )
-        .bind(rem)
-        .fetch_all(&pool)
-        .await?;
+        let surr_sql = format!(
+            "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source != 'measured' \
+             ORDER BY joint_score_5p DESC LIMIT ?"
+        );
+        let surr_rows = sqlx::query(&surr_sql).bind(rem).fetch_all(&pool).await?;
         for row in &surr_rows {
-            if let Some(mut rec) = parse_summary_row(row)
-                && let Some(k) = rec.get("key").and_then(Value::as_str)
-                && seen.insert(k.to_owned())
+            if let Some(mut rec) = parse_summary_record(row)
+                && seen.insert(rec.key.clone())
             {
-                enrich_record_with_cqr(&mut rec, cqr_model, trust_cqr);
+                enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
                 records.push(rec);
             }
         }
     }
 
     // Recompute exact global 2-5P x CQR Pareto frontier and pin per-board frontiers
-    let frontier_keys = compute_pareto_frontier_keys(&records);
+    let frontier_keys = compute_pareto_frontier_keys_typed(&records);
     let mut pinned = frontier_keys.clone();
     for board in ["open", "pm18", "pm9"] {
-        let board_recs: Vec<Value> = records
+        let board_recs: Vec<JointSummaryRecord> = records
             .iter()
-            .filter(|r| {
-                r.get("axes")
-                    .and_then(|a| a.get("board"))
-                    .and_then(Value::as_str)
-                    == Some(board)
-            })
+            .filter(|r| r.axes.board == board)
             .cloned()
             .collect();
-        pinned.extend(compute_pareto_frontier_keys(&board_recs));
+        pinned.extend(compute_pareto_frontier_keys_typed(&board_recs));
     }
     for r in &mut records {
-        if let Some(k) = r.get("key").and_then(Value::as_str) {
-            let on_front = frontier_keys.contains(k);
-            if let Some(obj) = r.as_object_mut() {
-                obj.insert("jointParetoStd".to_owned(), Value::Bool(on_front));
-            }
-        }
+        r.joint_pareto_std = frontier_keys.contains(&r.key);
     }
 
     let bayesian_run = meta
@@ -302,22 +289,19 @@ pub async fn load_rules_payload(
     if let Some(ref tk) = top_config_key {
         pinned.insert(tk.clone());
     }
-    if let Some(first_k) = records.first().and_then(|r| r.get("key").and_then(Value::as_str)) {
-        pinned.insert(first_k.to_owned());
+    if let Some(first) = records.first() {
+        pinned.insert(first.key.clone());
     }
 
-    let ui_records = select_ui_summary_records(&records, &pinned, MAX_CLIENT_SUMMARY_RECORDS);
-    let default_key = top_config_key.or_else(|| {
-        ui_records
-            .first()
-            .and_then(|r| r.get("key").and_then(Value::as_str).map(ToOwned::to_owned))
-    });
+    let ui_records = select_ui_summary_records_typed(&records, &pinned, MAX_CLIENT_SUMMARY_RECORDS);
+    let default_key = top_config_key.or_else(|| ui_records.first().map(|r| r.key.clone()));
 
     let mut initial_details = Map::new();
     if let Some(ref dk) = default_key {
-        let dets = load_config_details_inner(&pool, &db_path, std::slice::from_ref(dk), cqr_model).await?;
+        let dets =
+            load_config_details_inner(&pool, &db_path, std::slice::from_ref(dk), cqr_model).await?;
         for (k, v) in dets {
-            initial_details.insert(k, v);
+            initial_details.insert(k, serde_json::to_value(v)?);
         }
     }
     pool.close().await;
@@ -358,7 +342,7 @@ async fn load_config_details_inner(
     db_path: &Path,
     keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
-) -> LabdResult<HashMap<String, Value>> {
+) -> LabdResult<HashMap<String, JointConfigDetailRecord>> {
     let mut out = HashMap::new();
     let unique: Vec<String> = keys
         .iter()
@@ -377,16 +361,14 @@ async fn load_config_details_inner(
         q = q.bind(k);
     }
     let rows = q.fetch_all(pool).await?;
-    let curves_map = query_target_curves(pool, &unique).await?;
+    let mut curves_map = query_target_curves(pool, &unique).await?;
 
     for r in rows {
         let key: String = r.try_get("key")?;
         let raw: String = r.try_get("detail_json")?;
-        if let Some(mut det) = parse_detail_json(&key, &raw) {
-            if let Some(curves) = curves_map.get(&key)
-                && let Some(m) = det.as_object_mut()
-            {
-                m.insert("targetCurves".to_owned(), Value::Array(curves.clone()));
+        if let Some(mut det) = parse_detail_record(&key, &raw) {
+            if let Some(curves) = curves_map.remove(&key) {
+                det.target_curves = Some(curves);
             }
             out.insert(key, det);
         }
@@ -397,7 +379,9 @@ async fn load_config_details_inner(
         match OnDemandSurrogateEngine::load_from_sqlite(db_path).await {
             Ok(engine) => {
                 for k in missing {
-                    if let Some((_, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
+                    if let Some((_, det)) =
+                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model)
+                    {
                         out.insert(k.clone(), det);
                     }
                 }
@@ -430,7 +414,7 @@ pub async fn load_config_details(
     let pool = open_read_only_pool(&db_path).await?;
     let map = load_config_details_inner(&pool, &db_path, keys, cqr_model).await?;
     pool.close().await;
-    Ok(Value::Object(map.into_iter().collect()))
+    Ok(serde_json::to_value(map)?)
 }
 
 /// Fetches `POST /api/rules/tuner` (focus keys + 1-edit active-sweep neighbors, synthesizing
@@ -479,36 +463,31 @@ pub async fn load_tuner_neighborhood(
 
     let placeholders = vec!["?"; wanted.len()].join(",");
     let sql = format!(
-        "SELECT key, id, label, coherent, ok_all, joint_pareto_std, joint_score, joint_score_5p, \
-         tags_json, axes_json, ai_json, audience_summary_json, bayes_json, detail_json \
-         FROM configs WHERE key IN ({placeholders})"
+        "SELECT {SUMMARY_SELECT_COLS}, detail_json FROM configs WHERE key IN ({placeholders})"
     );
     let mut q = sqlx::query(&sql);
     for k in &wanted {
         q = q.bind(k);
     }
     let rows = q.fetch_all(&pool).await?;
-    let curves_map = query_target_curves(&pool, &clean_focus).await?;
+    let mut curves_map = query_target_curves(&pool, &clean_focus).await?;
 
     let mut records = Vec::new();
-    let mut details = Map::new();
+    let mut details: HashMap<String, JointConfigDetailRecord> = HashMap::new();
     let mut found = HashSet::new();
 
     for row in &rows {
-        if let Some(mut rec) = parse_summary_row(row)
-            && let Some(key) = rec.get("key").and_then(Value::as_str).map(ToOwned::to_owned)
-        {
+        if let Some(mut rec) = parse_summary_record(row) {
+            let key = rec.key.clone();
             found.insert(key.clone());
-            enrich_record_with_cqr(&mut rec, cqr_model, trust_cqr);
+            enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
             records.push(rec);
             if focus_set.contains(key.as_str())
                 && let Ok(det_raw) = row.try_get::<String, _>("detail_json")
-                && let Some(mut det) = parse_detail_json(&key, &det_raw)
+                && let Some(mut det) = parse_detail_record(&key, &det_raw)
             {
-                if let Some(curves) = curves_map.get(&key)
-                    && let Some(m) = det.as_object_mut()
-                {
-                    m.insert("targetCurves".to_owned(), Value::Array(curves.clone()));
+                if let Some(curves) = curves_map.remove(&key) {
+                    det.target_curves = Some(curves);
                 }
                 details.insert(key, det);
             }
@@ -521,7 +500,9 @@ pub async fn load_tuner_neighborhood(
         match OnDemandSurrogateEngine::load_from_sqlite(&db_path).await {
             Ok(engine) => {
                 for k in missing {
-                    if let Some((rec, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
+                    if let Some((rec, det)) =
+                        synthesize_unmaterialized_config_typed(k, &engine, cqr_model)
+                    {
                         synthesized_keys.push(k.clone());
                         records.push(rec);
                         if focus_set.contains(k.as_str()) {
@@ -544,7 +525,7 @@ pub async fn load_tuner_neighborhood(
 
     Ok(json!({
         "records": records,
-        "details": Value::Object(details),
+        "details": details,
         "synthesizedKeys": synthesized_keys,
     }))
 }

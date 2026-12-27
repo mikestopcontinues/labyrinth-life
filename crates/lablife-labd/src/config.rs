@@ -1,17 +1,15 @@
 //! Runtime configuration, path-traversal-safe resolution, file metadata probing,
-//! and crash-safe atomic JSON writes for `lablife-labd`.
+//! unified audience lookup, and crash-safe atomic JSON writes for `lablife-labd`.
 
 use crate::error::{LabdError, LabdResult};
 use jiff::Timestamp;
+use lablife_jury::JuryError;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::UNIX_EPOCH;
-
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Per-file async mutex registry serializing concurrent read-modify-write JSON mutations.
 #[derive(Default)]
@@ -81,6 +79,28 @@ impl LabdConfig {
     }
 
     #[must_use]
+    pub fn sweep_config_path(&self) -> PathBuf {
+        self.data_dir.join("sweep-config.json")
+    }
+
+    #[must_use]
+    pub fn priority_requests_path(&self) -> PathBuf {
+        self.data_dir.join("priority-requests.json")
+    }
+
+    #[must_use]
+    pub fn role_browser_state_path(&self) -> PathBuf {
+        self.data_dir
+            .join("audience/user-role-selections-live.json")
+    }
+
+    #[must_use]
+    pub fn role_browser_state_backup_path(&self) -> PathBuf {
+        self.data_dir
+            .join("audience/user-role-selections-live.bak.json")
+    }
+
+    #[must_use]
     pub fn ratings_store_path(&self) -> PathBuf {
         self.audience_dir.join("human-role-ratings.json")
     }
@@ -89,19 +109,43 @@ impl LabdConfig {
     pub fn ratings_backup_path(&self) -> PathBuf {
         self.audience_dir.join("human-role-ratings.bak.json")
     }
+
+    /// Returns prioritized candidate paths for an audience JSON artifact across
+    /// `data_dir/audience`, `data_dir`, `audience_dir`, and `repo_root/data/audience`,
+    /// paired with its source tag (`"drop"` or `"sims-worktree"`).
+    #[must_use]
+    pub fn audience_candidate_paths(&self, filename: &str) -> Vec<(&'static str, PathBuf)> {
+        let mut out = Vec::with_capacity(4);
+        if let Some(p) = safe_resolve(&self.data_dir, &format!("audience/{filename}")) {
+            out.push(("drop", p));
+        }
+        if let Some(p) = safe_resolve(&self.data_dir, filename) {
+            out.push(("drop", p));
+        }
+        if let Some(p) = safe_resolve(&self.audience_dir, filename) {
+            out.push(("sims-worktree", p));
+        }
+        if let Some(p) = safe_resolve(&self.repo_audience_dir(), filename) {
+            out.push(("drop", p));
+        }
+        out
+    }
+
+    /// Loads the highest-priority existing audience JSON file, returning `(value, source, mtime_iso)`.
+    #[must_use]
+    pub fn load_audience_json(&self, filename: &str) -> Option<(Value, &'static str, String)> {
+        for (source, path) in self.audience_candidate_paths(filename) {
+            if let Some((val, _, iso)) = read_json_with_stat(&path) {
+                return Some((val, source, iso));
+            }
+        }
+        None
+    }
 }
 
 #[must_use]
 pub fn resolve_default_data_dir() -> PathBuf {
-    for key in ["LABLIFE_DATA_DIR", "LLLAB_DATA_DIR"] {
-        if let Ok(val) = std::env::var(key)
-            && !val.trim().is_empty()
-        {
-            return PathBuf::from(val.trim());
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(home).join(".local/share/lablife")
+    lablife_jury::resolve_default_data_dir()
 }
 
 /// Rejects null bytes, absolute paths, and `..` traversal components.
@@ -215,36 +259,27 @@ pub fn read_json_with_stat(path: &Path) -> Option<(Value, u64, String)> {
 }
 
 pub fn write_json_atomic<T: Serialize>(target: &Path, value: &T) -> LabdResult<()> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        std::fs::create_dir_all(parent).map_err(|source| LabdError::Io {
-            path: parent.display().to_string(),
-            source,
-        })?;
+    lablife_jury::write_json_atomically(target, value).map_err(|err| match err {
+        JuryError::Io { path, source } => LabdError::Io { path, source },
+        JuryError::Json(source) => LabdError::Json(source),
+        JuryError::Http(_)
+        | JuryError::ProviderFailed { .. }
+        | JuryError::InvalidInput(_)
+        | JuryError::RuleBlurbLeak { .. }
+        | JuryError::Audience(_) => LabdError::Internal(anyhow::anyhow!("{err}")),
+    })
+}
+
+/// Copies an existing `target` file to `backup` (best-effort) before atomically writing `value`.
+pub fn write_json_atomic_with_backup<T: Serialize>(
+    target: &Path,
+    backup: &Path,
+    value: &T,
+) -> LabdResult<()> {
+    if target.exists() {
+        let _ = std::fs::copy(target, backup);
     }
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("payload.json");
-    let tmp = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-    let mut body = serde_json::to_string_pretty(value)?;
-    body.push('\n');
-    if let Err(source) = std::fs::write(&tmp, body) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(LabdError::Io {
-            path: tmp.display().to_string(),
-            source,
-        });
-    }
-    if let Err(source) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(LabdError::Io {
-            path: target.display().to_string(),
-            source,
-        });
-    }
-    Ok(())
+    write_json_atomic(target, value)
 }
 
 #[must_use]

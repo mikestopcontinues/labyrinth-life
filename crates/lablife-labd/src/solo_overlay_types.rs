@@ -2,7 +2,67 @@
 //! `solo-cqr-v2-calibration.json`, and legacy Phase 1 / 1.5 Solo audience studies.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Wire-exact per-cohort score entry embedded in `SoloVariantOverlay`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SoloCohortOverlay {
+    #[serde(rename = "score1To5")]
+    pub score_1_to_5: f64,
+    pub action_app: f64,
+}
+
+/// Wire-exact Wave-2 zero-component enhancement summary embedded in finalist overlays.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SoloWave2Overlay {
+    pub unified_solo_bgg: f64,
+    pub unified_ci80: [f64; 2],
+    #[serde(rename = "poll1PRecPlusPct")]
+    pub poll_1p_rec_plus_pct: f64,
+    pub avatar_rec_plus_pct: f64,
+    pub avatar_bounce_pct: f64,
+    pub structural_lift_bgg: f64,
+    pub avatar_lift_bgg: f64,
+    #[serde(rename = "byCohortD1To5")]
+    pub by_cohort_d1_to_5: BTreeMap<String, f64>,
+}
+
+/// Wire-exact per-variant / per-archetype Solo audience overlay serialized cleanly once.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SoloVariantOverlay {
+    pub archetype: String,
+    pub variant_id: String,
+    pub unified_solo_bgg: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_solo_bgg: Option<f64>,
+    pub quant_solo_cqr_bgg: f64,
+    pub quant_cqr80: Option<[f64; 2]>,
+    #[serde(rename = "unified1PApprovalPct")]
+    pub unified_1p_approval_pct: f64,
+    pub top_choice_share_pct: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_best_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_rec_plus_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_bounce_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mech_delta_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_finalist_unified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_wave2_enhanced: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r10_policy_undertrained: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r10_note: Option<String>,
+    pub by_cohort: BTreeMap<String, SoloCohortOverlay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wave2: Option<SoloWave2Overlay>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
