@@ -204,7 +204,7 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
         card_count: 1,
     };
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
-    let count = ship_deck_with_rasterizer(&cfg, |_| Ok(tiny_png.clone()))
+    let count = ship_deck_with_rasterizer(&cfg, move |_| Ok(tiny_png.clone()))
         .await
         .unwrap();
     assert_eq!(count, 1);
@@ -710,5 +710,379 @@ async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_erro
     assert!(err_str.contains("[REDACTED]"));
 
     server.abort();
+    let _ = std::fs::remove_dir_all(&build_dir);
+}
+
+async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> String {
+    let mut raw = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    let mut expected_total: Option<usize> = None;
+
+    loop {
+        let n = stream.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if expected_total.is_none()
+            && let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let body_start = header_end + 4;
+            let header_str = String::from_utf8_lossy(&raw[..header_end]);
+            let content_len = header_str
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            expected_total = Some(body_start + content_len);
+        }
+        if let Some(total) = expected_total
+            && raw.len() >= total
+        {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+fn query_param(request_line: &str, key: &str) -> Option<String> {
+    let target = request_line.split_whitespace().nth(1)?;
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v.to_owned());
+        }
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_integrity() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const CARD_COUNT: usize = 12;
+    const EXISTING_CARDS: usize = 6;
+    const EXISTING_FILES: usize = 12;
+    const OP_DELAY_MS: u64 = 25;
+
+    #[derive(Default)]
+    struct MockState {
+        deleted_cards: Vec<String>,
+        deleted_files: Vec<String>,
+        uploaded_files: HashSet<String>,
+        created_cards: HashMap<String, (String, String)>,
+        deck_back_id: Option<String>,
+        events: Vec<String>,
+    }
+
+    let build_dir =
+        std::env::temp_dir().join(format!("lablife-tgc-concurrent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    for idx in 1..=CARD_COUNT {
+        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+
+    let state = Arc::new(Mutex::new(MockState::default()));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state_srv = Arc::clone(&state);
+    let in_flight_srv = Arc::clone(&in_flight);
+    let peak_srv = Arc::clone(&peak_in_flight);
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let state = Arc::clone(&state_srv);
+            let in_flight = Arc::clone(&in_flight_srv);
+            let peak = Arc::clone(&peak_srv);
+            tokio::spawn(async move {
+                let req = read_full_http_request(&mut stream).await;
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+                let is_mutating = first_line.starts_with("DELETE /api/")
+                    || first_line.starts_with("POST /api/file")
+                    || first_line.starts_with("POST /api/card")
+                    || first_line.starts_with("PUT /api/deck/");
+
+                if is_mutating {
+                    let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(OP_DELAY_MS)).await;
+                }
+
+                let body = if first_line.starts_with("GET /api/deck/d1/cards") {
+                    let items: Vec<String> = (1..=EXISTING_CARDS)
+                        .map(|i| format!(r#"{{"id":"old-c{i}"}}"#))
+                        .collect();
+                    format!(r#"{{"result":{{"items":[{}]}}}}"#, items.join(","))
+                } else if first_line.starts_with("DELETE /api/card/") {
+                    let id = first_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .trim_start_matches("/api/card/")
+                        .split('?')
+                        .next()
+                        .unwrap()
+                        .to_owned();
+                    let mut guard = state.lock().unwrap();
+                    guard.deleted_cards.push(id);
+                    guard.events.push("del_card".to_owned());
+                    r#"{"result":{}}"#.to_owned()
+                } else if first_line.starts_with("GET /api/session/") {
+                    r#"{"result":{"id":"sess-conc","user_id":"u-42"}}"#.to_owned()
+                } else if first_line.starts_with("GET /api/user/u-42") {
+                    r#"{"result":{"id":"u-42","root_folder_id":"root-f"}}"#.to_owned()
+                } else if first_line.starts_with("GET /api/folder/root-f/folders") {
+                    r#"{"result":{"items":[{"id":"f1","name":"labyrinth-life-cards"}]}}"#.to_owned()
+                } else if first_line.starts_with("GET /api/folder/f1/files") {
+                    let items: Vec<String> = (1..=EXISTING_FILES)
+                        .map(|i| format!(r#"{{"id":"old-f{i}","name":"old-{i}.png"}}"#))
+                        .collect();
+                    format!(r#"{{"result":{{"items":[{}]}}}}"#, items.join(","))
+                } else if first_line.starts_with("DELETE /api/file/") {
+                    let id = first_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .trim_start_matches("/api/file/")
+                        .split('?')
+                        .next()
+                        .unwrap()
+                        .to_owned();
+                    let mut guard = state.lock().unwrap();
+                    guard.deleted_files.push(id);
+                    guard.events.push("del_file".to_owned());
+                    r#"{"result":{}}"#.to_owned()
+                } else if first_line.starts_with("POST /api/file") {
+                    let filename = req
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|s| s.split('"').next())
+                        .unwrap_or("unknown.png")
+                        .to_owned();
+                    let stem = filename.trim_end_matches(".png");
+                    let file_id = format!("file-{stem}");
+                    let mut guard = state.lock().unwrap();
+                    guard.uploaded_files.insert(filename.clone());
+                    guard.events.push("upload".to_owned());
+                    format!(r#"{{"result":{{"id":"{file_id}","name":"{filename}"}}}}"#)
+                } else if first_line.starts_with("POST /api/card") {
+                    let name = query_param(&first_line, "name").unwrap();
+                    let face_id = query_param(&first_line, "face_id").unwrap();
+                    let back_id = query_param(&first_line, "back_id").unwrap();
+                    let mut guard = state.lock().unwrap();
+                    guard.created_cards.insert(name.clone(), (face_id, back_id));
+                    guard.events.push("create_card".to_owned());
+                    format!(r#"{{"result":{{"id":"card-{name}"}}}}"#)
+                } else if first_line.starts_with("PUT /api/deck/d1") {
+                    let back_id = query_param(&first_line, "back_id").unwrap();
+                    let mut guard = state.lock().unwrap();
+                    guard.deck_back_id = Some(back_id);
+                    guard.events.push("update_back".to_owned());
+                    r#"{"result":{"id":"d1","name":"Labyrinth Life"}}"#.to_owned()
+                } else {
+                    r#"{"result":{}}"#.to_owned()
+                };
+
+                if is_mutating {
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: "sess-conc".to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: build_dir.clone(),
+        card_count: CARD_COUNT,
+    };
+
+    let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
+    let started = Instant::now();
+    let count = ship_deck_with_rasterizer(&cfg, move |_svg_path| {
+        std::thread::sleep(Duration::from_millis(OP_DELAY_MS));
+        Ok(tiny_png.clone())
+    })
+    .await
+    .unwrap();
+    let elapsed_ms = started.elapsed().as_millis();
+    server.abort();
+
+    assert_eq!(count, CARD_COUNT);
+
+    // Sequential baseline:
+    //   6 card deletes + 12 file deletes + 24 rasterizes + 24 uploads + 12 card creates + 1 deck back
+    //   = 79 ops * 25 ms = 1,975 ms (even the 12-card upload+rasterize+create phase alone is 1,525 ms).
+    let sequential_total_ms =
+        u128::from(OP_DELAY_MS) * ((EXISTING_CARDS + EXISTING_FILES + CARD_COUNT * 5 + 1) as u128);
+    let speedup = (sequential_total_ms as f64) / (elapsed_ms.max(1) as f64);
+    eprintln!(
+        "[bench:lablife-print] 12-card ship + cleanup: {elapsed_ms} ms (sequential baseline: {sequential_total_ms} ms, speedup: {speedup:.2}x, peak remote in-flight: {})",
+        peak_in_flight.load(Ordering::SeqCst)
+    );
+    assert!(
+        speedup > 3.0,
+        "expected >3.0x speedup over sequential baseline ({sequential_total_ms} ms), got {elapsed_ms} ms ({speedup:.2}x)"
+    );
+    assert!(
+        peak_in_flight.load(Ordering::SeqCst) >= 4,
+        "expected concurrent remote API calls, peak in-flight was {}",
+        peak_in_flight.load(Ordering::SeqCst)
+    );
+
+    // Verify exact delete ordering, card integrity, and deck back ID.
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.deleted_cards.len(), EXISTING_CARDS);
+    assert_eq!(guard.deleted_files.len(), EXISTING_FILES);
+    assert_eq!(guard.uploaded_files.len(), CARD_COUNT * 2);
+    assert_eq!(guard.created_cards.len(), CARD_COUNT);
+    for idx in 1..=CARD_COUNT {
+        let id = format!("{idx:03}");
+        let (face_id, back_id) = guard
+            .created_cards
+            .get(&id)
+            .unwrap_or_else(|| panic!("missing created card {id}"));
+        assert_eq!(face_id, &format!("file-game-{id}"));
+        assert_eq!(back_id, &format!("file-maze-{id}"));
+    }
+    assert_eq!(guard.deck_back_id.as_deref(), Some("file-maze-001"));
+
+    // Verify strict phase boundaries: all card deletes < all file deletes < all uploads < deck back update.
+    let last_card_del = guard.events.iter().rposition(|e| e == "del_card").unwrap();
+    let first_file_del = guard.events.iter().position(|e| e == "del_file").unwrap();
+    let last_file_del = guard.events.iter().rposition(|e| e == "del_file").unwrap();
+    let first_upload = guard.events.iter().position(|e| e == "upload").unwrap();
+    let back_idx = guard
+        .events
+        .iter()
+        .position(|e| e == "update_back")
+        .unwrap();
+    assert!(last_card_del < first_file_del);
+    assert!(last_file_del < first_upload);
+    assert_eq!(back_idx, guard.events.len() - 1);
+
+    let _ = std::fs::remove_dir_all(&build_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let build_dir =
+        std::env::temp_dir().join(format!("lablife-tgc-failfast-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    for idx in 1..=8 {
+        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+
+    let back_updated = Arc::new(AtomicBool::new(false));
+    let back_srv = Arc::clone(&back_updated);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let back_srv = Arc::clone(&back_srv);
+            tokio::spawn(async move {
+                let req = read_full_http_request(&mut stream).await;
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+                let (status, body) = if first_line.starts_with("GET /api/deck/d1/cards")
+                    || first_line.starts_with("GET /api/folder/f1/files")
+                {
+                    ("200 OK", r#"{"result":{"items":[]}}"#.to_owned())
+                } else if first_line.starts_with("GET /api/session/") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"id":"s","user_id":"u1"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/user/u1") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"id":"u1","root_folder_id":"rf"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/rf/folders") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"f1","name":"labyrinth-life-cards"}]}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("POST /api/file") {
+                    if req.contains("game-003.png") {
+                        (
+                            "503 Service Unavailable",
+                            r#"{"error":"boom-card-3"}"#.to_owned(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            r#"{"result":{"id":"f-ok","name":"ok.png"}}"#.to_owned(),
+                        )
+                    }
+                } else if first_line.starts_with("POST /api/card") {
+                    ("200 OK", r#"{"result":{"id":"c-ok"}}"#.to_owned())
+                } else if first_line.starts_with("PUT /api/deck/d1") {
+                    back_srv.store(true, Ordering::SeqCst);
+                    (
+                        "200 OK",
+                        r#"{"result":{"id":"d1","name":"Labyrinth Life"}}"#.to_owned(),
+                    )
+                } else {
+                    ("200 OK", r#"{"result":{}}"#.to_owned())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: "s".to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: build_dir.clone(),
+        card_count: 8,
+    };
+
+    let err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3, 4]))
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(err.to_string().contains("503"), "unexpected err: {err}");
+    assert!(
+        !back_updated.load(Ordering::SeqCst),
+        "deck back must not be updated when a card upload fails"
+    );
     let _ = std::fs::remove_dir_all(&build_dir);
 }

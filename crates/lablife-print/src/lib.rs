@@ -27,10 +27,11 @@ pub use logo_cutout::{
     is_point_in_logo_cutout,
 };
 pub use maze::{GeneratedMaze, GeneratedMazeCard, MazeSegment, generate_maze};
-pub use raster::{encode_rgba_png, rasterize_svg_file_to_png};
+pub use raster::{encode_rgba_png, rasterize_svg_file_to_png, rasterize_svg_file_to_png_async};
 pub use svg_game::{render_game_card_svg, render_style_guide_svg};
 pub use svg_maze::{missing_maze_chips, render_maze_card_svg};
 pub use tgc::{
     DEFAULT_TGC_BASE_URL, TGC_CARD_PNG_HEIGHT, TGC_CARD_PNG_WIDTH, TgcCard, TgcClient, TgcConfig,
-    TgcDeck, TgcFile, TgcFolder, ship_deck, ship_deck_with_rasterizer,
+    TgcDeck, TgcFile, TgcFolder, ship_deck, ship_deck_with_async_rasterizer,
+    ship_deck_with_rasterizer,
 };

@@ -195,17 +195,17 @@ pub fn build_evaluated_custom_option(
     }
 }
 
-/// Pure immutable upsert of an evaluated option into a `WritersRoomPayload` with explicit
-/// provenance (`mechanism`, `author_model`, `is_user_custom`).
-pub fn upsert_evaluated_option(
-    wr_payload: &WritersRoomPayload,
+/// Mutates `wr_payload` in place to upsert an evaluated option with explicit provenance
+/// (`mechanism`, `author_model`, `is_user_custom`), avoiding full-payload clones in batch loops.
+pub fn upsert_evaluated_option_in_place(
+    wr_payload: &mut WritersRoomPayload,
     all120_audit: &All120Audit,
     card_id: &str,
     formatted: &FormattedCustomRoleText,
     panel: &FiveModelPanelResult,
     pooled_stats: Option<PooledModelStats>,
     meta: UpsertOptionMetadata<'_>,
-) -> JuryResult<(WritersRoomPayload, EvaluatedWritersRoomOption, WritersRoomCardEntry)> {
+) -> JuryResult<(EvaluatedWritersRoomOption, WritersRoomCardEntry)> {
     let audit_card = all120_audit
         .ranked120
         .iter()
@@ -344,14 +344,37 @@ pub fn upsert_evaluated_option(
     card.best_new_composite100 = Some(round2(best_new));
     card.best_delta_vs_original100 = Some(round2(best_new - orig_comp));
 
-    let mut updated = wr_payload.clone();
     if let Some(idx) = existing_wr_idx {
-        updated.cards[idx] = card.clone();
+        wr_payload.cards[idx] = card.clone();
     } else if let Some(idx) = existing_prior_idx {
-        updated.prior_clinic_cards[idx] = card.clone();
+        wr_payload.prior_clinic_cards[idx] = card.clone();
     } else {
-        updated.prior_clinic_cards.push(card.clone());
+        wr_payload.prior_clinic_cards.push(card.clone());
     }
+    Ok((saved, card))
+}
+
+/// Pure immutable upsert of an evaluated option into a `WritersRoomPayload` with explicit
+/// provenance (`mechanism`, `author_model`, `is_user_custom`).
+pub fn upsert_evaluated_option(
+    wr_payload: &WritersRoomPayload,
+    all120_audit: &All120Audit,
+    card_id: &str,
+    formatted: &FormattedCustomRoleText,
+    panel: &FiveModelPanelResult,
+    pooled_stats: Option<PooledModelStats>,
+    meta: UpsertOptionMetadata<'_>,
+) -> JuryResult<(WritersRoomPayload, EvaluatedWritersRoomOption, WritersRoomCardEntry)> {
+    let mut updated = wr_payload.clone();
+    let (saved, card) = upsert_evaluated_option_in_place(
+        &mut updated,
+        all120_audit,
+        card_id,
+        formatted,
+        panel,
+        pooled_stats,
+        meta,
+    )?;
     Ok((updated, saved, card))
 }
 
