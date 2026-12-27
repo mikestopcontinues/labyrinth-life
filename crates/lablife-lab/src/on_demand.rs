@@ -61,13 +61,19 @@ pub struct OnDemandSurrogateEngine {
 }
 
 impl OnDemandSurrogateEngine {
+    /// Loads a self-describing surrogate bundle from an already-open `SweepSqliteReader`.
+    pub async fn load_from_reader(reader: &SweepSqliteReader) -> Result<Self> {
+        let feature_plan = reader.read_feature_plan().await?;
+        let models = reader.read_surrogate_models().await?;
+        Self::try_from_parts(feature_plan, models)
+    }
+
     /// Loads a self-describing surrogate bundle directly from a SQLite sweep database.
     pub async fn load_from_sqlite(db_path: &Path) -> Result<Self> {
         let reader = SweepSqliteReader::open_read_only(db_path).await?;
-        let feature_plan = reader.read_feature_plan().await?;
-        let models = reader.read_surrogate_models().await?;
+        let engine = Self::load_from_reader(&reader).await;
         reader.close().await;
-        Self::try_from_parts(feature_plan, models)
+        engine
     }
 
     /// Constructs the engine after validating every loaded Ridge model's dimension matches `feature_plan.dim`.

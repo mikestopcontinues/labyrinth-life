@@ -1,10 +1,4 @@
-use super::keys::{
-    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
-    effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
-    effective_know_how, effective_last_lap_finale, effective_market_mode,
-    effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, read_axis_for_interaction,
-};
+use super::keys::NormalizedAxes;
 use super::types::{
     FeatureInteractionSpec, FeaturePlanDomains, FeaturePlanSpec, PRIMARY_PLAYERS, SparseRow,
     TargetRangeConfig, TargetSlopeInteractionSpec,
@@ -43,50 +37,32 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &RulesetAxes) -> RuleBas
         col += list.len();
     };
 
-    let sk_key = format!(
-        "{}|{}|{}",
-        ax.sanctuary_slot,
-        ax.sanctuary_mode,
-        effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
-    );
-    let deck_key = effective_deck_exhaustion(&ax.deck_exhaustion);
-    let ms_key = effective_move_steps(&ax.move_steps);
-    let pu_key = effective_power_use(&ax.power_use);
-    let fh_key = effective_fresh_hex(&ax.fresh_hex);
-    let gs_key = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
-    let mkt_key = effective_market_mode(&ax.market_mode);
-    let ch_key = effective_chapters_mode(&ax.chapters_mode);
-    let sh_key = effective_side_hustle_mode(&ax.side_hustle_mode);
-    let gr_key = effective_greed_reinvention(&ax.greed_reinvention);
-    let ll_key = effective_last_lap_finale(&ax.last_lap_finale);
-    let mid_key = effective_mid_stride_play(&ax.mid_stride_play);
-    let cr_key = effective_creativity_mode(mkt_key, &ax.creativity_mode);
-    let fa_key = effective_faith_mode(&ax.faith_mode);
-    let tp_key = effective_two_player_mode(&ax.two_player_mode);
+    let n = NormalizedAxes::from_axes(ax);
+    let sk_key = n.sk_key();
 
-    push_one_hot(&spec.boards, &ax.board);
-    push_one_hot(&spec.turns, &ax.turn_order);
-    push_one_hot(&spec.hazards, &ax.hazards);
-    push_one_hot(&spec.voids, &ax.void_rule);
-    push_one_hot(&spec.hmoves, &ax.hazard_move);
-    push_one_hot(&spec.lucks, &ax.luck);
+    push_one_hot(&spec.boards, n.board);
+    push_one_hot(&spec.turns, n.turn_order);
+    push_one_hot(&spec.hazards, n.hazards);
+    push_one_hot(&spec.voids, n.void_rule);
+    push_one_hot(&spec.hmoves, n.hazard_move);
+    push_one_hot(&spec.lucks, n.luck);
     push_one_hot(&spec.sks, &sk_key);
-    push_one_hot(&spec.cmds, &ax.command);
-    push_one_hot(&spec.decks, deck_key);
+    push_one_hot(&spec.cmds, n.command);
+    push_one_hot(&spec.decks, n.deck_exhaustion);
     push_one_hot(&spec.ladders, "");
-    push_one_hot(&spec.move_steps, ms_key);
-    push_one_hot(&spec.power_uses, pu_key);
-    push_one_hot(&spec.fresh_hexes, fh_key);
-    push_one_hot(&spec.goal_swaps, gs_key);
-    push_one_hot(&spec.market_modes, mkt_key);
-    push_one_hot(&spec.chapters_modes, ch_key);
-    push_one_hot(&spec.side_hustle_modes, sh_key);
-    push_one_hot(&spec.greed_reinventions, gr_key);
-    push_one_hot(&spec.last_lap_finales, ll_key);
-    push_one_hot(&spec.mid_stride_plays, mid_key);
-    push_one_hot(&spec.creativity_modes, cr_key);
-    push_one_hot(&spec.faith_modes, fa_key);
-    push_one_hot(&spec.two_player_modes, tp_key);
+    push_one_hot(&spec.move_steps, n.move_steps);
+    push_one_hot(&spec.power_uses, n.power_use);
+    push_one_hot(&spec.fresh_hexes, n.fresh_hex);
+    push_one_hot(&spec.goal_swaps, n.goal_swap);
+    push_one_hot(&spec.market_modes, n.market_mode);
+    push_one_hot(&spec.chapters_modes, n.chapters_mode);
+    push_one_hot(&spec.side_hustle_modes, n.side_hustle_mode);
+    push_one_hot(&spec.greed_reinventions, n.greed_reinvention);
+    push_one_hot(&spec.last_lap_finales, n.last_lap_finale);
+    push_one_hot(&spec.mid_stride_plays, n.mid_stride_play);
+    push_one_hot(&spec.creativity_modes, n.creativity_mode);
+    push_one_hot(&spec.faith_modes, n.faith_mode);
+    push_one_hot(&spec.two_player_modes, n.two_player_mode);
 
     let z_col = col as u16;
     if spec.use_cont_target {
@@ -97,9 +73,7 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &RulesetAxes) -> RuleBas
     debug_assert_eq!(col, spec.main_end);
 
     for (i, it) in spec.interactions.iter().enumerate() {
-        if read_axis_for_interaction(ax, &it.a_axis) == it.a_val
-            && read_axis_for_interaction(ax, &it.b_axis) == it.b_val
-        {
+        if n.axis_value(&it.a_axis) == it.a_val && n.axis_value(&it.b_axis) == it.b_val {
             static_ones.push((col + i) as u16);
         }
     }
@@ -107,7 +81,7 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &RulesetAxes) -> RuleBas
 
     let mut active_slope_cols = Vec::with_capacity(8);
     for (i, it) in spec.target_slope_interactions.iter().enumerate() {
-        if read_axis_for_interaction(ax, &it.axis) == it.val {
+        if n.axis_value(&it.axis) == it.val {
             active_slope_cols.push((col + i) as u16);
         }
     }

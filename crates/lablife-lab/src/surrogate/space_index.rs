@@ -1,18 +1,17 @@
 use super::features::{build_feature_plan_spec, eval_feature_sparse_avg};
 use super::keys::{
-    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
+    NormalizedAxes, effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
     effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
-    effective_know_how, effective_last_lap_finale, effective_market_mode,
-    effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, format_decoupled_label, full_key,
-    parse_config_key_axes,
+    effective_last_lap_finale, effective_market_mode, effective_mid_stride_play,
+    effective_move_steps, effective_power_use, effective_side_hustle_mode,
+    effective_two_player_mode, format_decoupled_label, full_key, parse_config_key_axes,
 };
 use super::space_core::{CartesianSpace, dedup_strings};
 use super::types::{
     BoardId, FeaturePlanDomains, FeaturePlanSpec, GridConfig, HazardVoidPair, SkCombo, SweepConfig,
 };
 use crate::row::LabRow;
-use lablife_audience::{RulesetAxes, count_rules_weight, try_build_ruleset_from_axes};
+use lablife_audience::{RulesetAxes, try_build_ruleset_from_axes};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +35,38 @@ pub struct GridConfigChoices<'a> {
     pub two_player_mode: &'a str,
 }
 
+impl<'a> GridConfigChoices<'a> {
+    fn normalized(&self) -> NormalizedAxes<'a> {
+        let market_mode = effective_market_mode(&self.hv.market_mode);
+        NormalizedAxes {
+            board: self.board.as_str(),
+            turn_order: self.turn_order,
+            hazards: self.hv.hazards.as_str(),
+            void_rule: self.hv.void_rule.as_str(),
+            hazard_move: self.hazard_move,
+            luck: self.sk.luck.as_str(),
+            sanctuary_slot: self.sk.slot.as_str(),
+            sanctuary_mode: self.sk.mode.as_str(),
+            command: self.command,
+            know_how_override: self.sk.kh_ov.as_str(),
+            deck_exhaustion: effective_deck_exhaustion(self.deck_exhaustion),
+            move_steps: effective_move_steps(self.move_steps),
+            power_use: effective_power_use(self.power_use),
+            fresh_hex: effective_fresh_hex(self.fresh_hex),
+            goal_swap: effective_goal_swap(&self.hv.void_rule, &self.hv.goal_swap),
+            market_mode,
+            chapters_mode: effective_chapters_mode(self.chapters_mode),
+            side_hustle_mode: effective_side_hustle_mode(self.side_hustle_mode),
+            greed_reinvention: effective_greed_reinvention(self.greed_reinvention),
+            last_lap_finale: effective_last_lap_finale(self.last_lap_finale),
+            mid_stride_play: effective_mid_stride_play(self.mid_stride_play),
+            creativity_mode: effective_creativity_mode(market_mode, &self.hv.creativity_mode),
+            faith_mode: effective_faith_mode(self.faith_mode),
+            two_player_mode: effective_two_player_mode(self.two_player_mode),
+        }
+    }
+}
+
 fn push_extra(val: &str, reference: &str, base: &[String], extra: &mut BTreeSet<String>) {
     if val != reference && !base.iter().any(|s| s == val) {
         extra.insert(val.to_owned());
@@ -46,6 +77,64 @@ fn extend_domain(active: &[String], extra: BTreeSet<String>) -> Vec<String> {
     let mut out = active.to_vec();
     out.extend(extra);
     out
+}
+
+fn format_extra_slug(n: &NormalizedAxes<'_>) -> String {
+    let mut s = String::new();
+    if n.deck_exhaustion == "no-reshuffle-sd" {
+        s.push_str("-nosd");
+    }
+    if n.power_use == "optional" {
+        s.push_str("-optp");
+    }
+    match n.fresh_hex {
+        "once-per-turn" => s.push_str("-fh1"),
+        "exclude-turn-start" => s.push_str("-fhx"),
+        _ => {}
+    }
+    match n.goal_swap {
+        "draw2-pick1" => s.push_str("-gd2"),
+        "crossroads3" => s.push_str("-gc3"),
+        _ => {}
+    }
+    match n.market_mode {
+        "open-2" => s.push_str("-m2"),
+        "open-3" => s.push_str("-m3"),
+        _ => {}
+    }
+    match n.chapters_mode {
+        "midlife-50" => s.push_str("-c50"),
+        "late-twist-66" => s.push_str("-c66"),
+        "three-act-33-66" => s.push_str("-c33"),
+        _ => {}
+    }
+    match n.side_hustle_mode {
+        "luck-only" => s.push_str("-shl"),
+        "know-how-only" => s.push_str("-shk"),
+        "greed-only" => s.push_str("-shg"),
+        _ => {}
+    }
+    if n.greed_reinvention == "on" {
+        s.push_str("-gr");
+    }
+    if n.last_lap_finale == "on" {
+        s.push_str("-ll");
+    }
+    if n.mid_stride_play == "on" {
+        s.push_str("-ms");
+    }
+    if n.creativity_mode == "board-or-market" {
+        s.push_str("-crm");
+    }
+    if n.faith_mode == "table-goal-fallback" {
+        s.push_str("-fat");
+    }
+    match n.two_player_mode {
+        "twin-explorers-min" => s.push_str("-twm"),
+        "twin-explorers-sum" => s.push_str("-tws"),
+        _ => {}
+    }
+    s
 }
 
 impl CartesianSpace {
@@ -81,16 +170,16 @@ impl CartesianSpace {
         let mut ex_fa = BTreeSet::new();
         let mut ex_tp = BTreeSet::new();
 
+        let ref_hv = self.hazard_void_pairs.first();
+        let ref_sk_obj = self.sk_combos.first();
         let ref_board = self.boards.first().map_or("open", |b| b.as_str());
         let ref_turn = self.turns.first().map_or("choice", String::as_str);
-        let ref_hv = self.hazard_void_pairs.first();
         let ref_hazard = ref_hv.map_or("physical-only", |p| p.hazards.as_str());
         let ref_void = ref_hv.map_or("optional-swap", |p| p.void_rule.as_str());
         let ref_gs = ref_hv.map_or("blind-top", |p| p.goal_swap.as_str());
         let ref_mkt = ref_hv.map_or("blind-deck", |p| p.market_mode.as_str());
         let ref_cr = ref_hv.map_or("board-only", |p| p.creativity_mode.as_str());
         let ref_hmove = self.hmoves.first().map_or("ricochet", String::as_str);
-        let ref_sk_obj = self.sk_combos.first();
         let ref_luck = ref_sk_obj.map_or("draw2-keep3", |s| s.luck.as_str());
         let ref_sk = ref_sk_obj.map_or("know-how|self-and-perim|", |s| s.sk_key.as_str());
         let ref_slot = ref_sk_obj.map_or("know-how", |s| s.slot.as_str());
@@ -104,114 +193,37 @@ impl CartesianSpace {
         let ref_gr = self.greed_reinventions.first().map_or("off", String::as_str);
         let ref_ll = self.last_lap_finales.first().map_or("off", String::as_str);
         let ref_mid = self.mid_stride_plays.first().map_or("off", String::as_str);
-        let ref_fa = self
-            .faith_modes
-            .first()
-            .map_or("own-goal-only", String::as_str);
-        let ref_tp = self
-            .two_player_modes
-            .first()
-            .map_or("standard", String::as_str);
+        let ref_fa = self.faith_modes.first().map_or("own-goal-only", String::as_str);
+        let ref_tp = self.two_player_modes.first().map_or("standard", String::as_str);
 
         let base = &self.feature_plan;
         for ax in wal_axes {
-            push_extra(&ax.board, ref_board, &base.boards, &mut ex_boards);
-            push_extra(&ax.turn_order, ref_turn, &base.turns, &mut ex_turns);
-            push_extra(&ax.hazards, ref_hazard, &base.hazards, &mut ex_hazards);
-            push_extra(&ax.void_rule, ref_void, &base.voids, &mut ex_voids);
-            push_extra(&ax.hazard_move, ref_hmove, &base.hmoves, &mut ex_hmoves);
-            push_extra(&ax.luck, ref_luck, &base.lucks, &mut ex_lucks);
-            let sk_key = format!(
-                "{}|{}|{}",
-                ax.sanctuary_slot,
-                ax.sanctuary_mode,
-                effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
-            );
-            push_extra(&sk_key, ref_sk, &base.sks, &mut ex_sks);
-            if ax.sanctuary_slot != ref_slot {
-                ex_slots.insert(ax.sanctuary_slot.clone());
+            let n = NormalizedAxes::from_axes(ax);
+            push_extra(n.board, ref_board, &base.boards, &mut ex_boards);
+            push_extra(n.turn_order, ref_turn, &base.turns, &mut ex_turns);
+            push_extra(n.hazards, ref_hazard, &base.hazards, &mut ex_hazards);
+            push_extra(n.void_rule, ref_void, &base.voids, &mut ex_voids);
+            push_extra(n.hazard_move, ref_hmove, &base.hmoves, &mut ex_hmoves);
+            push_extra(n.luck, ref_luck, &base.lucks, &mut ex_lucks);
+            push_extra(&n.sk_key(), ref_sk, &base.sks, &mut ex_sks);
+            if n.sanctuary_slot != ref_slot {
+                ex_slots.insert(n.sanctuary_slot.to_owned());
             }
-            push_extra(&ax.command, ref_cmd, &base.cmds, &mut ex_cmds);
-            push_extra(
-                effective_deck_exhaustion(&ax.deck_exhaustion),
-                ref_deck,
-                &base.decks,
-                &mut ex_decks,
-            );
-            push_extra(
-                effective_move_steps(&ax.move_steps),
-                ref_ms,
-                &base.move_steps,
-                &mut ex_ms,
-            );
-            push_extra(
-                effective_power_use(&ax.power_use),
-                ref_pu,
-                &base.power_uses,
-                &mut ex_pu,
-            );
-            push_extra(
-                effective_fresh_hex(&ax.fresh_hex),
-                ref_fh,
-                &base.fresh_hexes,
-                &mut ex_fh,
-            );
-            push_extra(
-                effective_goal_swap(&ax.void_rule, &ax.goal_swap),
-                ref_gs,
-                &base.goal_swaps,
-                &mut ex_gs,
-            );
-            let mkt = effective_market_mode(&ax.market_mode);
-            push_extra(mkt, ref_mkt, &base.market_modes, &mut ex_mkt);
-            push_extra(
-                effective_chapters_mode(&ax.chapters_mode),
-                ref_ch,
-                &base.chapters_modes,
-                &mut ex_ch,
-            );
-            push_extra(
-                effective_side_hustle_mode(&ax.side_hustle_mode),
-                ref_sh,
-                &base.side_hustle_modes,
-                &mut ex_sh,
-            );
-            push_extra(
-                effective_greed_reinvention(&ax.greed_reinvention),
-                ref_gr,
-                &base.greed_reinventions,
-                &mut ex_gr,
-            );
-            push_extra(
-                effective_last_lap_finale(&ax.last_lap_finale),
-                ref_ll,
-                &base.last_lap_finales,
-                &mut ex_ll,
-            );
-            push_extra(
-                effective_mid_stride_play(&ax.mid_stride_play),
-                ref_mid,
-                &base.mid_stride_plays,
-                &mut ex_mid,
-            );
-            push_extra(
-                effective_creativity_mode(mkt, &ax.creativity_mode),
-                ref_cr,
-                &base.creativity_modes,
-                &mut ex_cr,
-            );
-            push_extra(
-                effective_faith_mode(&ax.faith_mode),
-                ref_fa,
-                &base.faith_modes,
-                &mut ex_fa,
-            );
-            push_extra(
-                effective_two_player_mode(&ax.two_player_mode),
-                ref_tp,
-                &base.two_player_modes,
-                &mut ex_tp,
-            );
+            push_extra(n.command, ref_cmd, &base.cmds, &mut ex_cmds);
+            push_extra(n.deck_exhaustion, ref_deck, &base.decks, &mut ex_decks);
+            push_extra(n.move_steps, ref_ms, &base.move_steps, &mut ex_ms);
+            push_extra(n.power_use, ref_pu, &base.power_uses, &mut ex_pu);
+            push_extra(n.fresh_hex, ref_fh, &base.fresh_hexes, &mut ex_fh);
+            push_extra(n.goal_swap, ref_gs, &base.goal_swaps, &mut ex_gs);
+            push_extra(n.market_mode, ref_mkt, &base.market_modes, &mut ex_mkt);
+            push_extra(n.chapters_mode, ref_ch, &base.chapters_modes, &mut ex_ch);
+            push_extra(n.side_hustle_mode, ref_sh, &base.side_hustle_modes, &mut ex_sh);
+            push_extra(n.greed_reinvention, ref_gr, &base.greed_reinventions, &mut ex_gr);
+            push_extra(n.last_lap_finale, ref_ll, &base.last_lap_finales, &mut ex_ll);
+            push_extra(n.mid_stride_play, ref_mid, &base.mid_stride_plays, &mut ex_mid);
+            push_extra(n.creativity_mode, ref_cr, &base.creativity_modes, &mut ex_cr);
+            push_extra(n.faith_mode, ref_fa, &base.faith_modes, &mut ex_fa);
+            push_extra(n.two_player_mode, ref_tp, &base.two_player_modes, &mut ex_tp);
         }
 
         let any_extra = [
@@ -338,53 +350,8 @@ impl CartesianSpace {
         for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
             targets_by_p[p] = def.clamp(self.target_range.min, self.target_range.max);
         }
-        let eff_deck = effective_deck_exhaustion(c.deck_exhaustion);
-        let eff_ms = effective_move_steps(c.move_steps);
-        let eff_pu = effective_power_use(c.power_use);
-        let eff_fh = effective_fresh_hex(c.fresh_hex);
-        let eff_gs = effective_goal_swap(&c.hv.void_rule, &c.hv.goal_swap);
-        let eff_mkt = effective_market_mode(&c.hv.market_mode);
-        let eff_ch = effective_chapters_mode(c.chapters_mode);
-        let eff_sh = effective_side_hustle_mode(c.side_hustle_mode);
-        let eff_gr = effective_greed_reinvention(c.greed_reinvention);
-        let eff_ll = effective_last_lap_finale(c.last_lap_finale);
-        let eff_mid = effective_mid_stride_play(c.mid_stride_play);
-        let eff_cr = effective_creativity_mode(eff_mkt, &c.hv.creativity_mode);
-        let eff_fa = effective_faith_mode(c.faith_mode);
-        let eff_tp = effective_two_player_mode(c.two_player_mode);
-        let mut axes = RulesetAxes {
-            board: c.board.as_str().to_owned(),
-            turn_order: c.turn_order.to_owned(),
-            hazards: c.hv.hazards.clone(),
-            void_rule: c.hv.void_rule.clone(),
-            hazard_move: c.hazard_move.to_owned(),
-            luck: c.sk.luck.clone(),
-            sanctuary_slot: c.sk.slot.clone(),
-            sanctuary_mode: c.sk.mode.clone(),
-            command: c.command.to_owned(),
-            rules_weight: 0,
-            know_how_override: c.sk.kh_ov.clone(),
-            target_offset: 0,
-            deck_exhaustion: if eff_deck == "no-reshuffle-sd" {
-                "no-reshuffle-sd".to_owned()
-            } else {
-                String::new()
-            },
-            move_steps: eff_ms.to_owned(),
-            power_use: eff_pu.to_owned(),
-            fresh_hex: eff_fh.to_owned(),
-            goal_swap: eff_gs.to_owned(),
-            market_mode: eff_mkt.to_owned(),
-            chapters_mode: eff_ch.to_owned(),
-            side_hustle_mode: eff_sh.to_owned(),
-            greed_reinvention: eff_gr.to_owned(),
-            last_lap_finale: eff_ll.to_owned(),
-            mid_stride_play: eff_mid.to_owned(),
-            creativity_mode: eff_cr.to_owned(),
-            faith_mode: eff_fa.to_owned(),
-            two_player_mode: eff_tp.to_owned(),
-        };
-        axes.rules_weight = count_rules_weight(&axes);
+        let norm = c.normalized();
+        let axes = norm.into_canonical_ruleset_axes();
 
         let v_slug = if c.hv.void_rule == "optional-swap" {
             "os"
@@ -396,60 +363,7 @@ impl CartesianSpace {
             "ricochet" => "rc",
             _ => "rw",
         };
-        let mut extra_slug = String::new();
-        if eff_deck == "no-reshuffle-sd" {
-            extra_slug.push_str("-nosd");
-        }
-        if eff_pu == "optional" {
-            extra_slug.push_str("-optp");
-        }
-        match eff_fh {
-            "once-per-turn" => extra_slug.push_str("-fh1"),
-            "exclude-turn-start" => extra_slug.push_str("-fhx"),
-            _ => {}
-        }
-        match eff_gs {
-            "draw2-pick1" => extra_slug.push_str("-gd2"),
-            "crossroads3" => extra_slug.push_str("-gc3"),
-            _ => {}
-        }
-        match eff_mkt {
-            "open-2" => extra_slug.push_str("-m2"),
-            "open-3" => extra_slug.push_str("-m3"),
-            _ => {}
-        }
-        match eff_ch {
-            "midlife-50" => extra_slug.push_str("-c50"),
-            "late-twist-66" => extra_slug.push_str("-c66"),
-            "three-act-33-66" => extra_slug.push_str("-c33"),
-            _ => {}
-        }
-        match eff_sh {
-            "luck-only" => extra_slug.push_str("-shl"),
-            "know-how-only" => extra_slug.push_str("-shk"),
-            "greed-only" => extra_slug.push_str("-shg"),
-            _ => {}
-        }
-        if eff_gr == "on" {
-            extra_slug.push_str("-gr");
-        }
-        if eff_ll == "on" {
-            extra_slug.push_str("-ll");
-        }
-        if eff_mid == "on" {
-            extra_slug.push_str("-ms");
-        }
-        if eff_cr == "board-or-market" {
-            extra_slug.push_str("-crm");
-        }
-        if eff_fa == "table-goal-fallback" {
-            extra_slug.push_str("-fat");
-        }
-        match eff_tp {
-            "twin-explorers-min" => extra_slug.push_str("-twm"),
-            "twin-explorers-sum" => extra_slug.push_str("-tws"),
-            _ => {}
-        }
+        let extra_slug = format_extra_slug(&norm);
 
         let id = format!(
             "mp-{}-{}-{}-{v_slug}-{hm_slug}-{}-{}{extra_slug}-opt",
@@ -542,74 +456,48 @@ impl CartesianSpace {
     }
 
     pub(super) fn resolve_axes_to_config(&self, ax: &RulesetAxes) -> Option<GridConfig> {
-        let board = BoardId::from_str_opt(&ax.board)?;
-        if !self.board_set.contains(&board) || !self.turn_set.contains(&ax.turn_order) {
+        let n = NormalizedAxes::from_axes(ax);
+        let board = BoardId::from_str_opt(n.board)?;
+        if !self.board_set.contains(&board) || !self.turn_set.contains(n.turn_order) {
             return None;
         }
-        let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
-        let eff_mkt = effective_market_mode(&ax.market_mode);
-        let eff_cr = effective_creativity_mode(eff_mkt, &ax.creativity_mode);
-        let hv_idx = *self.hv_map.get(&(
-            ax.hazards.clone(),
-            ax.void_rule.clone(),
-            eff_gs.to_owned(),
-            eff_mkt.to_owned(),
-            eff_cr.to_owned(),
-        ))?;
-        if !self.hm_set.contains(&ax.hazard_move) || !self.cmd_set.contains(&ax.command) {
+        let hv_idx = *self.hv_map.get(&n.hv_key())?;
+        if !self.hm_set.contains(n.hazard_move) || !self.cmd_set.contains(n.command) {
             return None;
         }
-        let combo_key = format!(
-            "{}|{}|{}|{}",
-            ax.luck,
-            ax.sanctuary_slot,
-            ax.sanctuary_mode,
-            effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
-        );
-        let sk_idx = *self.sk_by_key.get(&combo_key)?;
-        let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
-        let eff_ms = effective_move_steps(&ax.move_steps);
-        let eff_pu = effective_power_use(&ax.power_use);
-        let eff_fh = effective_fresh_hex(&ax.fresh_hex);
-        let eff_ch = effective_chapters_mode(&ax.chapters_mode);
-        let eff_sh = effective_side_hustle_mode(&ax.side_hustle_mode);
-        let eff_gr = effective_greed_reinvention(&ax.greed_reinvention);
-        let eff_ll = effective_last_lap_finale(&ax.last_lap_finale);
-        let eff_mid = effective_mid_stride_play(&ax.mid_stride_play);
-        let eff_fa = effective_faith_mode(&ax.faith_mode);
-        let eff_tp = effective_two_player_mode(&ax.two_player_mode);
-        if !self.deck_set.contains(eff_deck)
-            || !self.ms_set.contains(eff_ms)
-            || !self.pu_set.contains(eff_pu)
-            || !self.fh_set.contains(eff_fh)
-            || !self.ch_set.contains(eff_ch)
-            || !self.sh_set.contains(eff_sh)
-            || !self.gr_set.contains(eff_gr)
-            || !self.ll_set.contains(eff_ll)
-            || !self.mid_set.contains(eff_mid)
-            || !self.fa_set.contains(eff_fa)
-            || !self.tp_set.contains(eff_tp)
+        let sk_idx = *self.sk_by_key.get(&n.combo_key())?;
+        if !self.deck_set.contains(n.deck_exhaustion)
+            || !self.ms_set.contains(n.move_steps)
+            || !self.pu_set.contains(n.power_use)
+            || !self.fh_set.contains(n.fresh_hex)
+            || !self.ch_set.contains(n.chapters_mode)
+            || !self.sh_set.contains(n.side_hustle_mode)
+            || !self.gr_set.contains(n.greed_reinvention)
+            || !self.ll_set.contains(n.last_lap_finale)
+            || !self.mid_set.contains(n.mid_stride_play)
+            || !self.fa_set.contains(n.faith_mode)
+            || !self.tp_set.contains(n.two_player_mode)
         {
             return None;
         }
         self.try_make_config(&GridConfigChoices {
             board,
-            turn_order: &ax.turn_order,
+            turn_order: n.turn_order,
             hv: &self.hazard_void_pairs[hv_idx],
-            hazard_move: &ax.hazard_move,
+            hazard_move: n.hazard_move,
             sk: &self.sk_combos[sk_idx],
-            command: &ax.command,
-            deck_exhaustion: eff_deck,
-            move_steps: eff_ms,
-            power_use: eff_pu,
-            fresh_hex: eff_fh,
-            chapters_mode: eff_ch,
-            side_hustle_mode: eff_sh,
-            greed_reinvention: eff_gr,
-            last_lap_finale: eff_ll,
-            mid_stride_play: eff_mid,
-            faith_mode: eff_fa,
-            two_player_mode: eff_tp,
+            command: n.command,
+            deck_exhaustion: n.deck_exhaustion,
+            move_steps: n.move_steps,
+            power_use: n.power_use,
+            fresh_hex: n.fresh_hex,
+            chapters_mode: n.chapters_mode,
+            side_hustle_mode: n.side_hustle_mode,
+            greed_reinvention: n.greed_reinvention,
+            last_lap_finale: n.last_lap_finale,
+            mid_stride_play: n.mid_stride_play,
+            faith_mode: n.faith_mode,
+            two_player_mode: n.two_player_mode,
         })
         .ok()
     }

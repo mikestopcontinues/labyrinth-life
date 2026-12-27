@@ -23,5 +23,5 @@ pub use row::{
 };
 pub use store::{
     PublishSummary, SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow,
-    SweepSqliteReader, SweepSqliteWriter,
+    SweepSqliteReader, SweepSqliteWriter, open_sqlite_read_only,
 };

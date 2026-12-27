@@ -4,7 +4,7 @@
 mod reader;
 mod writer;
 
-pub use reader::{LoadedSurrogateModel, SweepSqliteReader};
+pub use reader::{LoadedSurrogateModel, SweepSqliteReader, open_sqlite_read_only};
 pub use writer::SweepSqliteWriter;
 
 use anyhow::Result;
