@@ -219,6 +219,10 @@ describe('ablationsLoader', () => {
       label: 'Tainted',
       tone: 'danger',
     });
+    expect(getAblationStatusMeta('tested')).toEqual({
+      label: 'Tested',
+      tone: 'neutral',
+    });
     expect(formatAblationBoard('pm9')).toBe('PM9');
     expect(await getAblationsFingerprintFromDir(dir)).toContain('ab/index.json:');
   });

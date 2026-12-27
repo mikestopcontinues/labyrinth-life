@@ -30,6 +30,7 @@ export type AblationsIndex = v.InferOutput<typeof AblationsIndexSchema>;
 export const AblationVariantStatusSchema = v.picklist([
   'baseline',
   'winner',
+  'tested',
   'superseded',
   'needs-fix',
   'hold-for-v12',
@@ -193,6 +194,8 @@ export function getAblationStatusMeta(status: AblationVariantStatus): {
       return { label: 'Tainted', tone: 'danger' };
     case 'superseded':
       return { label: 'Superseded', tone: 'neutral' };
+    case 'tested':
+      return { label: 'Tested', tone: 'neutral' };
     case 'diagnostic':
       return { label: 'Diagnostic', tone: 'neutral' };
     default:

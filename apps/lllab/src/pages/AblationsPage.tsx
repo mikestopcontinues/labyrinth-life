@@ -105,13 +105,6 @@ function PairedAblationView(props: {
   const boards = createMemo(() => [...new Set(props.experiment.variants.map((vr) => vr.board))]);
   const showBoardColumn = createMemo(() => boards().length > 1);
 
-  const baseline = createMemo(
-    () =>
-      props.experiment.variants.find((vr) => vr.id === props.experiment.baselineId) ??
-      props.experiment.variants.find((vr) => vr.status === 'baseline') ??
-      null,
-  );
-
   const filteredVariants = createMemo(() => {
     const b = props.boardFilter;
     const pool =
@@ -128,6 +121,21 @@ function PairedAblationView(props: {
       if (hit) return hit;
     }
     return list[0] ?? props.experiment.variants[0] ?? null;
+  });
+
+  const baseline = createMemo(() => {
+    const sel = selectedVariant();
+    if (sel) {
+      const boardBase = props.experiment.variants.find(
+        (vr) => vr.status === 'baseline' && vr.board === sel.board,
+      );
+      if (boardBase) return boardBase;
+    }
+    return (
+      props.experiment.variants.find((vr) => vr.id === props.experiment.baselineId) ??
+      props.experiment.variants.find((vr) => vr.status === 'baseline') ??
+      null
+    );
   });
 
   const baselineByPlayers = createMemo(() => {
