@@ -1054,20 +1054,21 @@ pub fn run_arena_match(
                     }
                 }
 
+                let cur_team_scs: Vec<i16> = (0..n)
+                    .map(|i| lablife_rules::engine::effective_team_score(&state, i as u8))
+                    .collect();
                 if state.turn > last_recorded_turn {
                     last_recorded_turn = state.turn;
-                    turn_scores_history
-                        .push((state.turn, state.players.iter().map(|p| p.score).collect()));
+                    turn_scores_history.push((state.turn, cur_team_scs.clone()));
                 }
 
                 // Track sole-leader changes (both all-game and late-game >= 35% target!)
-                let max_sc = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+                let max_sc = cur_team_scs.iter().copied().max().unwrap_or(0);
                 if max_sc > 0 {
-                    let leaders: Vec<usize> = state
-                        .players
+                    let leaders: Vec<usize> = cur_team_scs
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| p.score == max_sc)
+                        .filter(|&(_, &sc)| sc == max_sc)
                         .map(|(i, _)| i)
                         .collect();
                     if leaders.len() == 1 {
@@ -1102,14 +1103,15 @@ pub fn run_arena_match(
                     }
                 }
 
-            // Continuous finishing-rank score per original agent (1.0 = 1st, 0.0 = last; ties split evenly)
+            let final_team_scs: Vec<i16> = (0..n)
+                .map(|i| lablife_rules::engine::effective_team_score(&state, i as u8))
+                .collect();
             let mut rank_scores = vec![0.0f32; n];
             if n > 1 {
-                let mut scores_by_seat: Vec<(usize, i16, bool)> = state
-                    .players
+                let mut scores_by_seat: Vec<(usize, i16, bool)> = final_team_scs
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| (i, p.score, phys_wins[i] > 0.0))
+                    .map(|(i, &sc)| (i, sc, phys_wins[i] > 0.0))
                     .collect();
                 scores_by_seat.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
                 let mut idx = 0usize;
@@ -1171,7 +1173,7 @@ pub fn run_arena_match(
                 brier_cnt += 1;
             }
 
-            let mut sorted_final: Vec<i16> = state.players.iter().map(|p| p.score).collect();
+            let mut sorted_final = final_team_scs.clone();
             sorted_final.sort_by(|a, b| b.cmp(a));
             let max_s = sorted_final.first().copied().unwrap_or(0);
             let second_s = sorted_final.get(1).copied().unwrap_or(max_s);
@@ -1181,9 +1183,9 @@ pub fn run_arena_match(
 
             let mut norm_scores = vec![0.0f32; n];
             let inv_target = 1.0 / (target_points.max(1) as f32);
-            for (seat, p) in state.players.iter().enumerate() {
+            for (seat, &sc) in final_team_scs.iter().enumerate() {
                 let orig = (seat + rot) % n;
-                norm_scores[orig] = (p.score as f32) * inv_target;
+                norm_scores[orig] = (sc as f32) * inv_target;
             }
 
             SingleGameStats {
