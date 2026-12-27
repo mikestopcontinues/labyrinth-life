@@ -279,34 +279,6 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@22.13.10)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.1(@types/node@22.13.10)(jiti@2.4.2)(tsx@4.19.3))
 
-  packages/jury:
-    dependencies:
-      '@lablife/contract':
-        specifier: workspace:*
-        version: link:../contract
-      '@lablife/engine':
-        specifier: workspace:*
-        version: link:../engine
-      sharp:
-        specifier: 0.34.2
-        version: 0.34.2
-      valibot:
-        specifier: 1.6.0
-        version: 1.6.0(typescript@7.1.2)
-    devDependencies:
-      '@types/node':
-        specifier: 22.13.10
-        version: 22.13.10
-      tsx:
-        specifier: 4.19.3
-        version: 4.19.3
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: 5.1.2
-        version: 5.1.2(@types/node@22.13.10)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.1(@types/node@22.13.10)(jiti@2.4.2)(tsx@4.19.3))
-
   packages/ui:
     dependencies:
       '@kobalte/core':

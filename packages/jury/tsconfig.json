@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "paths": {},
-    "lib": ["es2023"],
-    "types": ["node"]
-  },
-  "include": ["src"]
-}

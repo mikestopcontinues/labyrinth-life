@@ -217,7 +217,6 @@ export default defineConfig({
         'src/commands/*.sh.ts',
         'scripts/**',
         'packages/audience/scripts/**',
-        'packages/jury/**',
         'packages/engine/src/cli.ts',
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',

@@ -40,7 +40,6 @@ const dataDir = process.env.LABLIFE_DATA_DIR?.trim()
   : process.env.LLLAB_DATA_DIR?.trim()
     ? path.resolve(process.env.LLLAB_DATA_DIR.trim())
     : defaultDataDir;
-const juryCliDir = path.join(repoRoot, 'packages', 'jury', 'src', 'cli');
 
 const POLL_MS = 750;
 const HEARTBEAT_MS = 3_000;
@@ -121,15 +120,25 @@ function writeJsonAtomicSync(targetPath: string, value: unknown): void {
   renameSync(tmpPath, targetPath);
 }
 
-function resolveWorkspaceTsxBin(): string {
+function resolveJuryInvocation(subArgs: readonly string[]): {
+  readonly command: string;
+  readonly args: readonly string[];
+} {
+  const configured = process.env.LABLIFE_JURY_BIN?.trim();
   const candidates = [
-    path.join(repoRoot, 'node_modules', '.bin', 'tsx'),
-    path.join(lllabRoot, 'node_modules', '.bin', 'tsx'),
+    ...(configured ? [path.resolve(configured)] : []),
+    path.join(repoRoot, 'target', 'release', 'lablife-jury'),
+    path.join(repoRoot, 'target', 'debug', 'lablife-jury'),
   ];
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
+  for (const bin of candidates) {
+    if (existsSync(bin)) {
+      return { command: bin, args: subArgs };
+    }
   }
-  return 'tsx';
+  return {
+    command: 'cargo',
+    args: ['run', '--release', '--bin', 'lablife-jury', '--', ...subArgs],
+  };
 }
 
 function runEvaluateCustomRoleJob(
@@ -138,8 +147,13 @@ function runEvaluateCustomRoleJob(
   onChild: (child: ChildProcess | null) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const tsxBin = resolveWorkspaceTsxBin();
-    const evalScript = path.join(juryCliDir, 'evaluateCustomRole.ts');
+    const { command, args } = resolveJuryInvocation([
+      'eval-role',
+      '--card',
+      job.payload.cardId,
+      '--text',
+      job.payload.customText,
+    ]);
     const startedMs = Date.now();
 
     store.updateJobProgress(job.id, {
@@ -149,19 +163,15 @@ function runEvaluateCustomRoleJob(
       totalUnits: 1,
     });
 
-    const child = spawn(
-      tsxBin,
-      [evalScript, '--card', job.payload.cardId, '--text', job.payload.customText],
-      {
-        cwd: repoRoot,
-        env: {
-          ...process.env,
-          LABLIFE_DATA_DIR: dataDir,
-          LLLAB_DATA_DIR: dataDir,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(command, [...args], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        LABLIFE_DATA_DIR: dataDir,
+        LLLAB_DATA_DIR: dataDir,
       },
-    );
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     onChild(child);
 
     let stdout = '';
@@ -277,11 +287,16 @@ function runGenerateRoleIdeasJob(
   onChild: (child: ChildProcess | null) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const tsxBin = resolveWorkspaceTsxBin();
-    const genScript = path.join(juryCliDir, 'generateQueuedRoleIdeas.ts');
     const artifactsDir = getJobArtifactsDir(dataDir);
     const requestPath = path.join(artifactsDir, `${job.id}-request.json`);
     const statusPath = path.join(artifactsDir, `${job.id}-status.json`);
+    const { command, args } = resolveJuryInvocation([
+      'gen-roles',
+      '--request',
+      requestPath,
+      '--status',
+      statusPath,
+    ]);
     const startedMs = Date.now();
 
     writeJsonAtomicSync(requestPath, {
@@ -298,7 +313,7 @@ function runGenerateRoleIdeasJob(
       totalUnits: 10,
     });
 
-    const child = spawn(tsxBin, [genScript, '--request', requestPath, '--status', statusPath], {
+    const child = spawn(command, [...args], {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -460,10 +475,7 @@ async function main(): Promise<void> {
     currentWorkerPid: process.pid,
     jobStatusDir: getJobArtifactsDir(dataDir),
   });
-  log(
-    'INFO',
-    `LLLab job worker started (db=${dbPath}, juryCliDir=${juryCliDir}, recoveredOrphans=${recovered}).`,
-  );
+  log('INFO', `LLLab job worker started (db=${dbPath}, recoveredOrphans=${recovered}).`);
 
   const heartbeatTimer = setInterval(touchHeartbeat, HEARTBEAT_MS);
 

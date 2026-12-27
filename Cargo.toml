@@ -8,6 +8,7 @@ members = [
     "crates/lablife-ai",
     "crates/lablife-audience",
     "crates/lablife-lab",
+    "crates/lablife-jury",
     "crates/lablife-train",
     "crates/lablife-wasm",
     "crates/lablife-solo",
@@ -31,6 +32,7 @@ tokio = { version = "1", features = ["rt", "macros", "time", "signal"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 jiff = "0.2"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 anyhow = "1"
 thiserror = "2"
 toml = "1"

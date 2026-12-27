@@ -1,0 +1,267 @@
+//! Data transfer types and calibrated pooled-model normalization tables for role evaluation.
+
+use crate::linguistics::{
+    RoleComedicDevice, RoleHumanDomain, RoleOntology, RoleRegister, RoleSyntacticFrame,
+    RoleWorldLayer,
+};
+use lablife_core::Power;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStatPair {
+    pub mean10: f64,
+    pub sd10: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PooledModelStats {
+    pub grok: ModelStatPair,
+    pub fable: ModelStatPair,
+    pub astra: ModelStatPair,
+    pub carbon: ModelStatPair,
+    pub decision2: ModelStatPair,
+}
+
+pub const DEFAULT_POOLED_582_STATS: PooledModelStats = PooledModelStats {
+    grok: ModelStatPair { mean10: 7.9253, sd10: 1.2745 },
+    fable: ModelStatPair { mean10: 7.5886, sd10: 1.0527 },
+    astra: ModelStatPair { mean10: 8.2815, sd10: 1.0816 },
+    carbon: ModelStatPair { mean10: 7.9442, sd10: 1.0952 },
+    decision2: ModelStatPair { mean10: 6.5013, sd10: 1.0796 },
+};
+
+pub const CANONICAL_120_POOLED_STATS: PooledModelStats = PooledModelStats {
+    grok: ModelStatPair { mean10: 6.5368, sd10: 1.8201 },
+    fable: ModelStatPair { mean10: 7.1738, sd10: 1.3075 },
+    astra: ModelStatPair { mean10: 7.9428, sd10: 1.3795 },
+    carbon: ModelStatPair { mean10: 7.5260, sd10: 1.3575 },
+    decision2: ModelStatPair { mean10: 5.1388, sd10: 1.3339 },
+};
+
+pub const AI_1222_POOLED_STATS: PooledModelStats = PooledModelStats {
+    grok: ModelStatPair { mean10: 8.1422, sd10: 0.9888 },
+    fable: ModelStatPair { mean10: 7.5567, sd10: 1.0616 },
+    astra: ModelStatPair { mean10: 8.3583, sd10: 1.0305 },
+    carbon: ModelStatPair { mean10: 7.9225, sd10: 1.0682 },
+    decision2: ModelStatPair { mean10: 6.6760, sd10: 0.8303 },
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingleCriticEvaluation {
+    pub note: String,
+    pub labyrinth_wit10: f64,
+    pub deck_fit_and_appeal10: f64,
+    pub inhabitable_agency10: f64,
+    pub ontology: RoleOntology,
+    pub world_layer: RoleWorldLayer,
+    pub register: RoleRegister,
+    pub human_domain: RoleHumanDomain,
+    pub comedic_device: RoleComedicDevice,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision2SingleEvaluation {
+    pub voice1_to5: f64,
+    pub agency1_to5: f64,
+    pub score10_equiv: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiveModelPanelResult {
+    pub grok: SingleCriticEvaluation,
+    pub fable: SingleCriticEvaluation,
+    pub astra: SingleCriticEvaluation,
+    pub carbon: SingleCriticEvaluation,
+    pub decision2: Decision2SingleEvaluation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawModelScores10 {
+    pub grok: f64,
+    pub fable: f64,
+    pub astra: f64,
+    pub carbon: f64,
+    pub decision2: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CriticNotes {
+    #[serde(default)]
+    pub grok: String,
+    #[serde(default)]
+    pub fable: String,
+    #[serde(default)]
+    pub astra: String,
+    #[serde(default)]
+    pub carbon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct EvaluatedWritersRoomOption {
+    pub option_number: u32,
+    pub is_original: bool,
+    #[serde(default)]
+    pub is_coordinate_ascent_optimal: bool,
+    #[serde(default)]
+    pub is_prior_suggestion: bool,
+    #[serde(default)]
+    pub is_user_custom: bool,
+    #[serde(default)]
+    pub mechanism: String,
+    #[serde(default)]
+    pub author_model: String,
+    pub flat_name: String,
+    pub print_name: String,
+    #[serde(default)]
+    pub min_clearance_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ontology: Option<RoleOntology>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_layer: Option<RoleWorldLayer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register: Option<RoleRegister>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub human_domain: Option<RoleHumanDomain>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comedic_device: Option<RoleComedicDevice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub syntactic_frame: Option<RoleSyntacticFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inhabitable_agency10: Option<f64>,
+    #[serde(default)]
+    pub composite100: f64,
+    #[serde(default)]
+    pub delta_vs_original100: f64,
+    #[serde(default)]
+    pub mean_punch10: f64,
+    #[serde(default)]
+    pub mean_appeal10: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw10: Option<RawModelScores10>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<CriticNotes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub punch_note: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritersRoomCardEntry {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deck_rank: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_deck_composite100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_new_composite100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_delta_vs_original100: Option<f64>,
+    pub options: Vec<EvaluatedWritersRoomOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_options: Vec<EvaluatedWritersRoomOption>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritersRoomPayload {
+    pub study_id: String,
+    pub cards: Vec<WritersRoomCardEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_clinic_cards: Vec<WritersRoomCardEntry>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct All120AuditRow {
+    pub id: String,
+    pub deck_rank: u32,
+    pub powers: [Power; 2],
+    pub flat_name: String,
+    pub print_name: String,
+    pub tier: String,
+    pub min_clearance_mm: f64,
+    pub iterate_votes_out_of4: u32,
+    pub deck_composite100: f64,
+    pub mean_punch10: f64,
+    pub mean_appeal10: f64,
+    pub raw10: RawModelScores10,
+    pub notes: CriticNotes,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct All120Audit {
+    pub ranked120: Vec<All120AuditRow>,
+    #[serde(default)]
+    pub pooled_model_calibration_stats: Option<PooledModelStats>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedGenRequest {
+    pub job_id: String,
+    pub card_ids: Vec<String>,
+    #[serde(default)]
+    pub ideas_per_card: Option<usize>,
+    #[serde(default)]
+    pub active_flat_names_by_card: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedGenStatus {
+    pub job_id: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub started_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    pub card_ids: Vec<String>,
+    pub ideas_per_card_target: usize,
+    pub phase: String,
+    pub phase_label: String,
+    pub completed_units: usize,
+    pub total_units: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cards_updated: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ideas_added_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_by_card: Option<BTreeMap<String, usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawWriterSeed {
+    pub card_id: String,
+    pub writer: String,
+    pub slot_tag: String,
+    pub raw_line: String,
+}
