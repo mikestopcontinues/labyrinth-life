@@ -13,7 +13,7 @@ import {
 import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
 import { useNavigate } from '@solidjs/router';
 import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucide/solid';
-import { createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js';
+import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'solid-js';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -425,13 +425,27 @@ export function SplashPage() {
       </main>
 
       <Show when={showHowToPlay()}>
-        <Loading fallback={null}>
-          <HowToPlayModal
-            ruleset={activeRuleset()}
-            targetPoints={getDefaultTargetPoints(players(), activeRuleset())}
-            onClose={() => setShowHowToPlay(false)}
-          />
-        </Loading>
+        <Errored
+          fallback={(_err, reset) => (
+            <div role="alert" style={{ padding: '1rem', 'text-align': 'center' }}>
+              <p>Could not load the How to Play guide.</p>
+              <button type="button" onClick={reset}>
+                Retry
+              </button>{' '}
+              <button type="button" onClick={() => setShowHowToPlay(false)}>
+                Close
+              </button>
+            </div>
+          )}
+        >
+          <Loading fallback={null}>
+            <HowToPlayModal
+              ruleset={activeRuleset()}
+              targetPoints={getDefaultTargetPoints(players(), activeRuleset())}
+              onClose={() => setShowHowToPlay(false)}
+            />
+          </Loading>
+        </Errored>
       </Show>
     </div>
   );

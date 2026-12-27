@@ -1,5 +1,14 @@
 import { initEngine, type CoordKey, type PowerName } from '@lablife/engine';
-import { createEffect, createMemo, createSignal, lazy, Loading, onSettled, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Errored,
+  lazy,
+  Loading,
+  onSettled,
+  Show,
+} from 'solid-js';
 import { FloatingHandDock } from '../components/FloatingHandDock';
 import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
 import { HexBoard } from '../components/HexBoard';
@@ -301,13 +310,27 @@ function PlayTabletop() {
 
       {/* How to Play Primer */}
       <Show when={showHowToPlay()}>
-        <Loading fallback={null}>
-          <HowToPlayModal
-            ruleset={session.displayedState().ruleset}
-            targetPoints={session.displayedState().targetPoints}
-            onClose={() => setShowHowToPlay(false)}
-          />
-        </Loading>
+        <Errored
+          fallback={(_err, reset) => (
+            <div role="alert" style={{ padding: '1rem', 'text-align': 'center' }}>
+              <p>Could not load the How to Play guide.</p>
+              <button type="button" onClick={reset}>
+                Retry
+              </button>{' '}
+              <button type="button" onClick={() => setShowHowToPlay(false)}>
+                Close
+              </button>
+            </div>
+          )}
+        >
+          <Loading fallback={null}>
+            <HowToPlayModal
+              ruleset={session.displayedState().ruleset}
+              targetPoints={session.displayedState().targetPoints}
+              onClose={() => setShowHowToPlay(false)}
+            />
+          </Loading>
+        </Errored>
       </Show>
     </div>
   );

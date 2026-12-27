@@ -1,14 +1,15 @@
 use lablife_core::{
-    GameReplay, ModelManifest, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetSpec, Seed,
+    GameReplay, ModelManifest, RulesetConfig, RulesetSpec, Seed, RULESET_SCHEMA_VERSION,
 };
 use lablife_worker::{
-    IMMUTABLE_CACHE_CONTROL, IfNoneMatch, InMemoryStore, MAX_REPLAY_BYTES, RoomActionRecord,
-    RoomEvent, RoomMeta, RoomMutation, WorkerRequest, canonical_model_manifest,
-    canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match,
-    handle_request, list_canonical_models, list_canonical_models_json, replay_etag,
-    resolve_canonical_model, resolve_canonical_model_json, validate_room_id,
+    canonical_model_manifest, canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag,
+    evaluate_if_none_match, handle_request, is_immutable_model_id, list_canonical_models,
+    list_canonical_models_json, replay_etag, resolve_canonical_model, resolve_canonical_model_json,
+    validate_room_id, IfNoneMatch, InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta,
+    RoomMutation, WorkerRequest, IMMUTABLE_CACHE_CONTROL, MAX_REPLAY_BYTES,
+    REVALIDATE_CACHE_CONTROL,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 fn req(method: &str, path: &str, body: Vec<u8>) -> WorkerRequest {
@@ -90,12 +91,12 @@ fn health_decks_models_and_replays_roundtrip() {
     assert_eq!(h_json["service"], "lablife-worker");
     assert_eq!(h_json["rulesetSchemaVersion"], RULESET_SCHEMA_VERSION);
 
-    // 2. Deterministic deck generation + D1 cache hit + immutable ETag + 304 Not Modified
+    // 2. Deterministic deck generation + D1 cache hit + must-revalidate ETag + 304 Not Modified
     let d1 = handle_request(&req("GET", "/api/decks/cf-seed-42", Vec::new()), &mut store);
     assert_eq!(d1.status, 200);
     assert_eq!(
         d1.headers.get("Cache-Control").map(String::as_str),
-        Some(IMMUTABLE_CACHE_CONTROL)
+        Some(REVALIDATE_CACHE_CONTROL)
     );
     let d1_etag = d1.headers.get("ETag").expect("deck ETag").clone();
     let d1_json: Value = serde_json::from_slice(&d1.body).expect("deck json");
@@ -119,7 +120,7 @@ fn health_decks_models_and_replays_roundtrip() {
     assert_eq!(d_304.headers.get("ETag"), Some(&d1_etag));
     assert_eq!(
         d_304.headers.get("Cache-Control").map(String::as_str),
-        Some(IMMUTABLE_CACHE_CONTROL)
+        Some(REVALIDATE_CACHE_CONTROL)
     );
 
     let list = handle_request(&req("GET", "/api/decks", Vec::new()), &mut store);
@@ -135,11 +136,9 @@ fn health_decks_models_and_replays_roundtrip() {
     let m_list = handle_request(&req("GET", "/api/models", Vec::new()), &mut store);
     assert_eq!(m_list.status, 200);
     let m_list_json: Value = serde_json::from_slice(&m_list.body).expect("models list");
-    assert!(
-        m_list_json["models"]
-            .as_array()
-            .is_some_and(|arr| !arr.is_empty())
-    );
+    assert!(m_list_json["models"]
+        .as_array()
+        .is_some_and(|arr| !arr.is_empty()));
     assert_ne!(list_canonical_models().expect("manifest models").len(), 0);
     assert_eq!(
         resolve_canonical_model(&first_id).expect("resolve").sha256,
@@ -147,6 +146,11 @@ fn health_decks_models_and_replays_roundtrip() {
     );
     assert!(resolve_canonical_model("../escape").is_err());
 
+    let expected_model_cc = if is_immutable_model_id(&first_id) {
+        IMMUTABLE_CACHE_CONTROL
+    } else {
+        REVALIDATE_CACHE_CONTROL
+    };
     let m_res = handle_request(
         &req("GET", &format!("/api/models/{first_id}"), Vec::new()),
         &mut store,
@@ -155,8 +159,11 @@ fn health_decks_models_and_replays_roundtrip() {
     assert_eq!(m_res.body, b"LAZ4-FAKE-WEIGHTS");
     assert_eq!(
         m_res.headers.get("Cache-Control").map(String::as_str),
-        Some(IMMUTABLE_CACHE_CONTROL)
+        Some(expected_model_cc)
     );
+    assert!(is_immutable_model_id("mp.alphazero.v12"));
+    assert!(!is_immutable_model_id("mp.alphazero.active"));
+    assert!(!is_immutable_model_id("audience.cqr.mp"));
     assert_eq!(
         m_res.headers.get("X-Model-Sha256"),
         Some(&first_entry.sha256)

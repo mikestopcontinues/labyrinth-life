@@ -416,7 +416,12 @@ export default function RulesPage() {
       void fetchTunerNeighborhood(missingFocus, epoch)
         .then((res) => {
           if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
-          for (const k of missingFocus) fetchedFocusKeys.add(k);
+          const returnedRecordKeys = new Set(res.records.map((r) => r.key));
+          for (const k of missingFocus) {
+            if (Object.hasOwn(res.details, k) || returnedRecordKeys.has(k)) {
+              fetchedFocusKeys.add(k);
+            }
+          }
           setNeighborhoodError(null);
           if (res.records.length > 0) {
             const baseByKey = untrack(baseRecordsByKey);
@@ -428,7 +433,8 @@ export default function RulesPage() {
                 const existing = byKey.get(r.key) ?? baseByKey.get(r.key);
                 if (
                   !existing ||
-                  (existing.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')
+                  existing.bayes?.source === 'surrogate' ||
+                  r.bayes?.source === 'measured'
                 ) {
                   byKey.set(r.key, r);
                   changed = true;

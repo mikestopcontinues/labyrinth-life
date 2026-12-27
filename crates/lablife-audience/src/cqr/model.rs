@@ -1,4 +1,4 @@
-use super::specs::{DENSE_FEATURE_SPECS, compute_feature_spec_hash};
+use super::specs::{compute_feature_spec_hash, DENSE_FEATURE_SPECS};
 use crate::error::{AudienceError, AudienceResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -403,6 +403,16 @@ pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
             expected: expected_len,
         });
     }
+    {
+        let mut seen_tags = std::collections::HashSet::with_capacity(model.selected_tags.len());
+        for tag in &model.selected_tags {
+            if !seen_tags.insert(tag.as_str()) {
+                return Err(AudienceError::InvalidInput(format!(
+                    "CQR v3 selectedTags contains duplicate tag `{tag}`"
+                )));
+            }
+        }
+    }
     let ridge = &model.full_mult_ridge;
     validate_ridge_block(ridge, expected_len, "fullMultRidge")?;
     for (j, &(name, sign)) in DENSE_FEATURE_SPECS.iter().enumerate() {
@@ -442,11 +452,31 @@ pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
     }
 
     let tree_dim = 1 + DENSE_FEATURE_SPECS.len() + 6;
-    validate_ridge_block(&model.residual_q05_head.irls_ridge, tree_dim, "residualQ05Head.irlsRidge")?;
-    validate_ridge_block(&model.residual_q10_head.irls_ridge, tree_dim, "residualQ10Head.irlsRidge")?;
-    validate_ridge_block(&model.residual_q50_head.irls_ridge, tree_dim, "residualQ50Head.irlsRidge")?;
-    validate_ridge_block(&model.residual_q90_head.irls_ridge, tree_dim, "residualQ90Head.irlsRidge")?;
-    validate_ridge_block(&model.residual_q95_head.irls_ridge, tree_dim, "residualQ95Head.irlsRidge")?;
+    validate_ridge_block(
+        &model.residual_q05_head.irls_ridge,
+        tree_dim,
+        "residualQ05Head.irlsRidge",
+    )?;
+    validate_ridge_block(
+        &model.residual_q10_head.irls_ridge,
+        tree_dim,
+        "residualQ10Head.irlsRidge",
+    )?;
+    validate_ridge_block(
+        &model.residual_q50_head.irls_ridge,
+        tree_dim,
+        "residualQ50Head.irlsRidge",
+    )?;
+    validate_ridge_block(
+        &model.residual_q90_head.irls_ridge,
+        tree_dim,
+        "residualQ90Head.irlsRidge",
+    )?;
+    validate_ridge_block(
+        &model.residual_q95_head.irls_ridge,
+        tree_dim,
+        "residualQ95Head.irlsRidge",
+    )?;
     validate_ridge_block(&model.full_stddev_ridge, tree_dim, "fullStddevRidge")?;
     validate_ridge_block(&model.full_churn_ridge, tree_dim, "fullChurnRidge")?;
 
@@ -463,11 +493,26 @@ pub fn validate_cqr_model_v3(model: &BggCqrModelV3) -> AudienceResult<()> {
         Some(&main_monotone),
     )?;
     for (ens, label) in [
-        (&model.residual_q05_head.gbdt_ensemble, "residualQ05Head.gbdtEnsemble"),
-        (&model.residual_q10_head.gbdt_ensemble, "residualQ10Head.gbdtEnsemble"),
-        (&model.residual_q50_head.gbdt_ensemble, "residualQ50Head.gbdtEnsemble"),
-        (&model.residual_q90_head.gbdt_ensemble, "residualQ90Head.gbdtEnsemble"),
-        (&model.residual_q95_head.gbdt_ensemble, "residualQ95Head.gbdtEnsemble"),
+        (
+            &model.residual_q05_head.gbdt_ensemble,
+            "residualQ05Head.gbdtEnsemble",
+        ),
+        (
+            &model.residual_q10_head.gbdt_ensemble,
+            "residualQ10Head.gbdtEnsemble",
+        ),
+        (
+            &model.residual_q50_head.gbdt_ensemble,
+            "residualQ50Head.gbdtEnsemble",
+        ),
+        (
+            &model.residual_q90_head.gbdt_ensemble,
+            "residualQ90Head.gbdtEnsemble",
+        ),
+        (
+            &model.residual_q95_head.gbdt_ensemble,
+            "residualQ95Head.gbdtEnsemble",
+        ),
     ] {
         validate_flat_gbdt_block(ens, tree_dim, label, None)?;
     }
@@ -583,7 +628,10 @@ pub fn predict_residual_quantile_head(head: &SerializedResidualQuantileHead, xt:
 }
 
 #[must_use]
-pub fn predict_voter_arrival_shares6(heads: &[SerializedRidgeWeights], dense76: &[f64]) -> [f64; 6] {
+pub fn predict_voter_arrival_shares6(
+    heads: &[SerializedRidgeWeights],
+    dense76: &[f64],
+) -> [f64; 6] {
     if heads.len() != 6 {
         return [0.1667, 0.1667, 0.1667, 0.1667, 0.1667, 0.1665];
     }

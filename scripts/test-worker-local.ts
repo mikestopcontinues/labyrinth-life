@@ -290,7 +290,7 @@ async function main() {
 
     const modelBinRes = await fetch(`${baseUrl}/api/models/mp.alphazero.active`);
     assert.equal(modelBinRes.status, 200);
-    assert.ok(modelBinRes.headers.get('cache-control')?.includes('immutable'));
+    assert.ok(modelBinRes.headers.get('cache-control')?.includes('must-revalidate'));
     assert.equal(modelBinRes.headers.get('x-model-sha256'), activeModel.sha256);
     assert.equal(modelBinRes.headers.get('etag'), `"${activeModel.sha256}"`);
     const modelBytes = Buffer.from(await modelBinRes.arrayBuffer());

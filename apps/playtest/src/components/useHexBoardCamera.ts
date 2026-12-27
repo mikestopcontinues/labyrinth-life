@@ -66,18 +66,22 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     pendingCameraUpdate = null;
   };
 
-  const flushPendingCameraUpdate = () => {
+  const flushPendingCameraUpdate = (): {
+    readonly pan: { readonly x: number; readonly y: number };
+    readonly zoom?: number;
+  } | null => {
     if (moveRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(moveRafId);
     }
     moveRafId = null;
     const pending = pendingCameraUpdate;
-    if (!pending) return;
+    if (!pending) return null;
     pendingCameraUpdate = null;
     if (pending.zoom !== undefined) {
       setZoom(pending.zoom);
     }
     setPan(pending.pan);
+    return pending;
   };
 
   const scheduleCameraUpdate = (
@@ -203,16 +207,16 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
   );
 
   const zoomAtClientPoint = (clientX: number, clientY: number, factor: number) => {
-    flushPendingCameraUpdate();
+    const flushed = flushPendingCameraUpdate();
     const el = svgEl();
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const cx = clientX - rect.left - rect.width / 2;
     const cy = clientY - rect.top - rect.height / 2;
-    const oldZoom = zoom();
+    const oldZoom = flushed?.zoom ?? zoom();
     const nextZoom = Math.min(2.6, Math.max(0.18, oldZoom * factor));
     const ratio = nextZoom / oldZoom;
-    const curr = pan();
+    const curr = flushed?.pan ?? pan();
     setZoom(nextZoom);
     setPan({
       x: cx - (cx - curr.x) * ratio,
@@ -241,7 +245,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
 
   const handlePointerUp = (e: PointerEvent) => {
     if (!pointers.has(e.pointerId) && !capturedPointerIds.has(e.pointerId)) return;
-    flushPendingCameraUpdate();
+    const flushed = flushPendingCameraUpdate();
     pointers.delete(e.pointerId);
     releasePointer(e.pointerId);
 
@@ -252,7 +256,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     if (pointers.size === 1) {
       const remaining = pointers.values().next().value;
       if (remaining) {
-        const curr = pan();
+        const curr = flushed?.pan ?? pan();
         dragStart = { x: remaining.x, y: remaining.y, panX: curr.x, panY: curr.y };
       }
       return;
@@ -289,13 +293,13 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
 
   const handlePointerDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    flushPendingCameraUpdate();
+    const flushed = flushPendingCameraUpdate();
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     attachWindowPointerListeners();
 
     if (pointers.size === 1) {
       movedDistance = 0;
-      const curr = pan();
+      const curr = flushed?.pan ?? pan();
       dragStart = { x: e.clientX, y: e.clientY, panX: curr.x, panY: curr.y };
       pinchStart = null;
     } else if (pointers.size === 2) {
@@ -303,12 +307,12 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
       const rect = el?.getBoundingClientRect();
       const pts = Array.from(pointers.values());
       const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
-      const curr = pan();
+      const curr = flushed?.pan ?? pan();
       const midX = (pts[0]!.x + pts[1]!.x) / 2;
       const midY = (pts[0]!.y + pts[1]!.y) / 2;
       pinchStart = {
         dist: Math.max(10, dist),
-        zoom: zoom(),
+        zoom: flushed?.zoom ?? zoom(),
         midX,
         midY,
         panX: curr.x,

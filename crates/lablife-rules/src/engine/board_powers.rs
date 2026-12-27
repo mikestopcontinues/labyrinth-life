@@ -204,7 +204,7 @@ pub(super) fn push_brawn_actions(state: &GameState, actions: &mut Vec<GameAction
                     board_valid_overlay(
                         state,
                         &state.board,
-                        &touched_buf[1..2],
+                        &touched_buf,
                         BoardOverlay2::Two(
                             BoardOverlayEntry::Removed { coord: from },
                             BoardOverlayEntry::Placed {
@@ -297,7 +297,7 @@ pub(super) fn apply_brawn(
         if !board_valid_overlay(
             state,
             &state.board,
-            &[to],
+            &[from, to],
             BoardOverlay2::Two(
                 BoardOverlayEntry::Removed { coord: from },
                 BoardOverlayEntry::Placed {

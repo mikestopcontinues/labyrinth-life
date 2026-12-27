@@ -22,8 +22,10 @@ import {
 import wasmModule from '../pkg/lablife_worker_bg.wasm';
 import {
   IMMUTABLE_CACHE_CONTROL,
+  REVALIDATE_CACHE_CONTROL,
   checkIfNoneMatch,
   decodeSegment,
+  isImmutableModelId,
   jsonResponse,
   methodNotAllowed,
   notModifiedResponse,
@@ -394,7 +396,8 @@ async function handleRoomRoute(
       const afterSeqRaw = url.searchParams.get('afterSeq');
       let afterSeq = 0;
       if (afterSeqRaw !== null) {
-        afterSeq = Number(afterSeqRaw);
+        const trimmed = afterSeqRaw.trim();
+        afterSeq = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
         if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
           return jsonResponse({ error: 'afterSeq must be a non-negative integer' }, 400);
         }
@@ -465,7 +468,7 @@ export default {
         const etag = compute_deck_etag(seed);
         const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
         if (inm === 'match' || inm === 'wildcard') {
-          return notModifiedResponse(etag);
+          return notModifiedResponse(etag, REVALIDATE_CACHE_CONTROL);
         }
 
         const existing = await env.DB.prepare(
@@ -485,7 +488,7 @@ export default {
             `"source":"store"}`;
           return rawJsonResponse(body, 200, {
             ETag: etag,
-            'Cache-Control': IMMUTABLE_CACHE_CONTROL,
+            'Cache-Control': REVALIDATE_CACHE_CONTROL,
           });
         }
 
@@ -517,7 +520,7 @@ export default {
         }
         return rawJsonResponse(responseJson, 200, {
           ETag: etag,
-          'Cache-Control': IMMUTABLE_CACHE_CONTROL,
+          'Cache-Control': REVALIDATE_CACHE_CONTROL,
         });
       }
 
@@ -534,16 +537,19 @@ export default {
         }
         const entry = JSON.parse(resolve_model_entry_json(modelId)) as ResolvedModelEntry;
         const etag = `"${entry.sha256}"`;
+        const cacheControl = isImmutableModelId(modelId)
+          ? IMMUTABLE_CACHE_CONTROL
+          : REVALIDATE_CACHE_CONTROL;
         const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
         if (inm === 'match') {
-          return notModifiedResponse(etag, { 'X-Model-Sha256': entry.sha256 });
+          return notModifiedResponse(etag, cacheControl, { 'X-Model-Sha256': entry.sha256 });
         }
         if (inm === 'wildcard') {
           const head = await env.MODELS_BUCKET.head(entry.r2Key);
           if (!head) {
             return jsonResponse({ error: `Model weights missing in R2 for '${entry.id}'` }, 404);
           }
-          return notModifiedResponse(etag, { 'X-Model-Sha256': entry.sha256 });
+          return notModifiedResponse(etag, cacheControl, { 'X-Model-Sha256': entry.sha256 });
         }
         const obj = await env.MODELS_BUCKET.get(entry.r2Key);
         if (!obj) {
@@ -553,7 +559,7 @@ export default {
         obj.writeHttpMetadata(headers);
         headers.set('ETag', etag);
         headers.set('X-Model-Sha256', entry.sha256);
-        headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+        headers.set('Cache-Control', cacheControl);
         if (!headers.has('Content-Type')) {
           headers.set('Content-Type', 'application/octet-stream');
         }
@@ -579,7 +585,7 @@ export default {
           actionCount = validated.actionCount;
           const canonicalJson = validated.takeCanonicalJson();
           await env.DB.prepare(
-            'INSERT OR REPLACE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            'INSERT OR IGNORE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
           )
             .bind(
               id,
@@ -612,7 +618,7 @@ export default {
           if (!found) {
             return jsonResponse({ error: `Replay not found: ${replayId}` }, 404);
           }
-          return notModifiedResponse(replayEtag(found.id));
+          return notModifiedResponse(replayEtag(found.id), IMMUTABLE_CACHE_CONTROL);
         }
 
         const row = await env.DB.prepare(

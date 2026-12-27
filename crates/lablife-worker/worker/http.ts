@@ -5,6 +5,14 @@
  */
 
 export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+export const REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+
+export function isImmutableModelId(modelId: string): boolean {
+  const idx = modelId.lastIndexOf('.v');
+  if (idx < 0) return false;
+  const suffix = modelId.slice(idx + 2);
+  return suffix.length > 0 && /^\d+$/.test(suffix);
+}
 
 export interface StructuredError {
   readonly status: number;
@@ -37,13 +45,14 @@ export function jsonResponse(
 
 export function notModifiedResponse(
   etag: string,
+  cacheControl: string = REVALIDATE_CACHE_CONTROL,
   extraHeaders: Record<string, string> = {},
 ): Response {
   return new Response(null, {
     status: 304,
     headers: {
       ETag: etag,
-      'Cache-Control': IMMUTABLE_CACHE_CONTROL,
+      'Cache-Control': cacheControl,
       ...extraHeaders,
     },
   });

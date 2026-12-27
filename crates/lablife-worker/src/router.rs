@@ -1,20 +1,32 @@
 use crate::error::{WorkerError, WorkerResult};
 use crate::store::{DeckStore, ModelStore, ReplayStore, StoredReplayRecord};
 use lablife_core::{
-    DeckCard, DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest,
-    ModelPillar, ModelStatus, Power, RULESET_SCHEMA_VERSION, RoleCandidate, RulesetSpec, Seed,
-    WireRulesetConfig, compute_spec_hash, fnv1a_64_bytes, generate_deck,
+    compute_spec_hash, fnv1a_64_bytes, generate_deck, DeckCard, DeckGenerationConfig, DeckSpec,
+    GameReplay, GeneratedDeck, ModelManifest, ModelPillar, ModelStatus, Power, RoleCandidate,
+    RulesetSpec, Seed, WireRulesetConfig, RULESET_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const BASE_ROLES_JSON: &str = include_str!("../../../data/roles/base.json");
 const MODEL_MANIFEST_TOML: &str = include_str!("../../../data/models/manifest.toml");
 
-/// Immutable HTTP cache header for content-addressed decks, replays, and model binaries.
+/// Immutable HTTP cache header for strictly content-addressed or version-pinned resources.
 pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+/// Revalidating HTTP cache header for non-versioned URLs backed by strong `ETag` (`304`).
+pub const REVALIDATE_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
+
+/// Returns `true` only for explicitly version-pinned model IDs (e.g. `mp.alphazero.v12`),
+/// excluding mutable aliases such as `mp.alphazero.active` or `audience.cqr.mp`.
+#[must_use]
+pub fn is_immutable_model_id(model_id: &str) -> bool {
+    let Some((_, suffix)) = model_id.rsplit_once(".v") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+}
 
 #[derive(Deserialize)]
 struct BaseRolesFile {
@@ -324,11 +336,12 @@ impl WorkerResponse {
     }
 
     #[must_use]
-    pub fn not_modified(etag: String, mut headers: BTreeMap<String, String>) -> Self {
-        headers.insert(
-            "Cache-Control".to_owned(),
-            IMMUTABLE_CACHE_CONTROL.to_owned(),
-        );
+    pub fn not_modified(
+        etag: String,
+        cache_control: &str,
+        mut headers: BTreeMap<String, String>,
+    ) -> Self {
+        headers.insert("Cache-Control".to_owned(), cache_control.to_owned());
         headers.insert("ETag".to_owned(), etag);
         Self {
             status: 304,
@@ -344,12 +357,9 @@ impl WorkerResponse {
     }
 }
 
-fn immutable_headers(etag: String) -> BTreeMap<String, String> {
+fn cache_headers(etag: String, cache_control: &str) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
-    headers.insert(
-        "Cache-Control".to_owned(),
-        IMMUTABLE_CACHE_CONTROL.to_owned(),
-    );
+    headers.insert("Cache-Control".to_owned(), cache_control.to_owned());
     headers.insert("ETag".to_owned(), etag);
     headers
 }
@@ -435,13 +445,17 @@ where
             evaluate_if_none_match(req.header("if-none-match"), &etag),
             IfNoneMatch::Match | IfNoneMatch::Wildcard
         ) {
-            return Ok(WorkerResponse::not_modified(etag, BTreeMap::new()));
+            return Ok(WorkerResponse::not_modified(
+                etag,
+                REVALIDATE_CACHE_CONTROL,
+                BTreeMap::new(),
+            ));
         }
         if let Some(existing) = store.get_deck(seed.as_str(), spec_hash)? {
             return Ok(WorkerResponse::raw_json(
                 200,
                 serialize_deck_with_source(&existing, "store")?,
-                immutable_headers(etag),
+                cache_headers(etag, REVALIDATE_CACHE_CONTROL),
             ));
         }
         let spec = canonical_deck_spec(seed.as_str())?;
@@ -450,7 +464,7 @@ where
         return Ok(WorkerResponse::raw_json(
             200,
             serialize_deck_with_source(&generated, "generated")?,
-            immutable_headers(etag),
+            cache_headers(etag, REVALIDATE_CACHE_CONTROL),
         ));
     }
 
@@ -474,11 +488,16 @@ where
             .get(model_id)
             .ok_or_else(|| WorkerError::NotFound(format!("unknown model '{model_id}'")))?;
         let etag = format!("\"{}\"", entry.sha256);
+        let cache_control = if is_immutable_model_id(model_id) {
+            IMMUTABLE_CACHE_CONTROL
+        } else {
+            REVALIDATE_CACHE_CONTROL
+        };
         let inm = evaluate_if_none_match(req.header("if-none-match"), &etag);
         if inm == IfNoneMatch::Match {
             let mut extra = BTreeMap::new();
             extra.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
-            return Ok(WorkerResponse::not_modified(etag, extra));
+            return Ok(WorkerResponse::not_modified(etag, cache_control, extra));
         }
         let bytes = store.get_model_bytes(&entry.path)?.ok_or_else(|| {
             WorkerError::NotFound(format!("model weights missing for '{model_id}'"))
@@ -486,9 +505,9 @@ where
         if inm == IfNoneMatch::Wildcard {
             let mut extra = BTreeMap::new();
             extra.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
-            return Ok(WorkerResponse::not_modified(etag, extra));
+            return Ok(WorkerResponse::not_modified(etag, cache_control, extra));
         }
-        let mut headers = immutable_headers(etag);
+        let mut headers = cache_headers(etag, cache_control);
         headers.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
         return Ok(WorkerResponse {
             status: 200,
@@ -535,12 +554,16 @@ where
             evaluate_if_none_match(req.header("if-none-match"), &etag),
             IfNoneMatch::Match | IfNoneMatch::Wildcard
         ) {
-            return Ok(WorkerResponse::not_modified(etag, BTreeMap::new()));
+            return Ok(WorkerResponse::not_modified(
+                etag,
+                IMMUTABLE_CACHE_CONTROL,
+                BTreeMap::new(),
+            ));
         }
         return Ok(WorkerResponse::raw_json(
             200,
             serde_json::to_vec(&record)?,
-            immutable_headers(etag),
+            cache_headers(etag, IMMUTABLE_CACHE_CONTROL),
         ));
     }
 

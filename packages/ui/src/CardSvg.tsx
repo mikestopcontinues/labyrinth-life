@@ -33,7 +33,7 @@ export type CardSvgGroupProps = {
   readonly onClick?: () => void;
 };
 
-export type CardSvgProps = CardSvgGroupProps & {
+export type CardSvgProps = Omit<CardSvgGroupProps, 'sharedClipPrefix'> & {
   readonly class?: string;
 };
 
