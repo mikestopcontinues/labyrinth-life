@@ -69,7 +69,6 @@ export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set(['canonical', '
 export const WARN_YELLOW_CONFIGS = 5_000;
 export const WARN_ORANGE_CONFIGS = 15_000;
 export const LAZY_SURROGATE_THRESHOLD = 30_000;
-export const DEFAULT_GAMES_PER_SEC = 5.5;
 export const TARGET_RANGE_MIN_BOUND = 3;
 export const TARGET_RANGE_MAX_BOUND = 50;
 
@@ -96,26 +95,6 @@ export const DEFAULT_TARGET_RANGE: TargetRange = {
   max: 30,
   coarseStep: 3,
 };
-
-const TargetPointSchema = v.pipe(v.number(), v.integer(), v.minValue(7), v.maxValue(36));
-
-export const FixedTargetsSchema = v.object({
-  '2': TargetPointSchema,
-  '3': TargetPointSchema,
-  '4': TargetPointSchema,
-  '5': TargetPointSchema,
-  '6': TargetPointSchema,
-});
-
-export const TargetLadderSchema = v.object({
-  id: v.pipe(v.string(), v.minLength(1)),
-  label: v.pipe(v.string(), v.minLength(1)),
-  mode: v.picklist(['fixed', 'auto']),
-  targets: v.optional(FixedTargetsSchema),
-  autoOffset: v.optional(v.number()),
-});
-
-export type TargetLadder = v.InferOutput<typeof TargetLadderSchema>;
 
 export const SweepAxesSchema = v.object({
   board: v.pipe(v.array(v.picklist(SWEEP_BOARD_VALUES)), v.minLength(1)),
@@ -246,7 +225,6 @@ export const SweepConfigSchema = v.object({
   updatedBy: v.optional(v.string()),
   axes: SweepAxesSchema,
   targetRange: v.optional(TargetRangeSchema),
-  targetLadders: v.optional(v.array(TargetLadderSchema)),
   constraints: v.object({
     requireCoherent: v.boolean(),
   }),
@@ -284,88 +262,42 @@ export const SweepStatusSchema = v.object({
 
 export type SweepStatus = v.InferOutput<typeof SweepStatusSchema>;
 
-export const BUILTIN_TARGET_LADDERS: readonly TargetLadder[] = [
-  {
-    id: '2p24-3p20-4p18-5p16-6p15',
-    label: '24 / 20 / 18 / 16 / 15 (v9 base)',
-    mode: 'fixed',
-    targets: { '2': 24, '3': 20, '4': 18, '5': 16, '6': 15 },
-  },
-  {
-    id: '2p21-3p18-4p16-5p15-6p14',
-    label: '21 / 18 / 16 / 15 / 14 (faster)',
-    mode: 'fixed',
-    targets: { '2': 21, '3': 18, '4': 16, '5': 15, '6': 14 },
-  },
-  {
-    id: '2p27-3p22-4p20-5p18-6p17',
-    label: '27 / 22 / 20 / 18 / 17 (longer)',
-    mode: 'fixed',
-    targets: { '2': 27, '3': 22, '4': 20, '5': 18, '6': 17 },
-  },
-  {
-    id: '2p18-3p16-4p15-5p14-6p12',
-    label: '18 / 16 / 15 / 14 / 12 (short / harsh hazards)',
-    mode: 'fixed',
-    targets: { '2': 18, '3': 16, '4': 15, '5': 14, '6': 12 },
-  },
-  {
-    id: '2p15-3p14-4p13-5p12-6p11',
-    label: '15 / 14 / 13 / 12 / 11 (sprint / move-first)',
-    mode: 'fixed',
-    targets: { '2': 15, '3': 14, '4': 13, '5': 12, '6': 11 },
-  },
-  {
-    id: 'auto-0',
-    label: 'Auto-scaled per ruleset (0)',
-    mode: 'auto',
-    autoOffset: 0,
-  },
-  {
-    id: 'auto-m2',
-    label: 'Auto-scaled per ruleset (−2 pts)',
-    mode: 'auto',
-    autoOffset: -2,
-  },
-  {
-    id: 'auto-p2',
-    label: 'Auto-scaled per ruleset (+2 pts)',
-    mode: 'auto',
-    autoOffset: 2,
-  },
-];
-
-export const BUILTIN_LADDER_IDS: ReadonlySet<string> = new Set(
-  BUILTIN_TARGET_LADDERS.map((l) => l.id),
-);
-
 export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
   schemaVersion: 1,
-  updatedAt: '2026-12-22T00:22:00.000Z',
-  updatedBy: 'initial-4board-default',
+  updatedAt: '2026-12-27T00:00:00Z',
+  updatedBy: 'default',
   axes: {
-    board: ['open', 'pm18', 'pm9'],
+    board: ['open', 'pm9'],
     turn_order: ['choice'],
     hazards: ['physical-only'],
-    void_rule: ['optional-swap', 'auto-replace'],
-    hazard_move: ['stop', 'ricochet-walls-stop-void', 'ricochet'],
-    luck: ['draw3-keep3', 'draw2-keep3', 'replace-hand'],
-    sanctuary_slot: ['none', 'know-how', 'deviance'],
-    sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-only'],
-    know_how_override: ['remove-only', 'remove-and-draw'],
-    command: ['pos5', 'canon5', 'hijack3'],
+    void_rule: ['optional-swap'],
+    hazard_move: ['stop', 'ricochet'],
+    luck: ['draw2-keep3', 'draw3-keep3'],
+    sanctuary_slot: ['know-how', 'luck'],
+    sanctuary_mode: ['self-or-perim', 'self-and-perim'],
+    know_how_override: ['remove-only'],
+    command: ['hijack3', 'canon3'],
     deck_exhaustion: ['reshuffle'],
     move_steps: ['5'],
-    power_use: ['mandatory'],
-    fresh_hex: ['off'],
-    goal_swap: ['blind-top'],
+    power_use: ['optional'],
+    fresh_hex: ['once-per-turn', 'off'],
+    goal_swap: ['draw2-pick1', 'blind-top'],
+    market_mode: ['blind-deck', 'open-2', 'open-3'],
+    chapters_mode: ['off', 'midlife-50', 'three-act-33-66'],
+    side_hustle_mode: ['off', 'luck-only', 'know-how-only', 'greed-only'],
+    greed_reinvention: ['off', 'on'],
+    last_lap_finale: ['off', 'on'],
+    mid_stride_play: ['off', 'on'],
+    creativity_mode: ['board-only'],
+    faith_mode: ['own-goal-only'],
+    two_player_mode: ['standard', 'twin-explorers-sum'],
   },
   targetRange: { ...DEFAULT_TARGET_RANGE },
   constraints: {
     requireCoherent: true,
   },
   sampler: {
-    maxCellN: 180,
+    maxCellN: 120,
     frontierAlpha: 0.55,
     openWeight: 0.8,
     batchGames: 1900,
@@ -605,31 +537,31 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       {
         value: 'canon5',
         label: formatAxisValue('command', 'canon5'),
-        hint: 'caster picks forks · up to 5',
+        hint: 'target scores & hazards apply · 5 steps',
         swatch: POWER_HUES.command,
       },
       {
         value: 'pos5',
         label: formatAxisValue('command', 'pos5'),
-        hint: 'fixed path · 5',
+        hint: 'zero score or hazard changes · 5 steps',
         swatch: POWER_HUES.command,
       },
       {
         value: 'canon3',
         label: formatAxisValue('command', 'canon3'),
-        hint: 'caster picks forks · up to 3',
+        hint: 'target scores & hazards apply · 3 steps',
         swatch: POWER_HUES.command,
       },
       {
         value: 'pos3',
         label: formatAxisValue('command', 'pos3'),
-        hint: 'fixed path · 3',
+        hint: 'zero score or hazard changes · 3 steps',
         swatch: POWER_HUES.command,
       },
       {
         value: 'hijack3',
         label: formatAxisValue('command', 'hijack3'),
-        hint: 'move opponent 3 · caster scores',
+        hint: 'move opponent 3 · caster claims matches',
         swatch: POWER_HUES.command,
       },
     ],
@@ -673,26 +605,30 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-only'],
     options: [
-      { value: 'self-only', label: SANCTUARY_MODE_DISPLAY['self-only']!, hint: 'center tile' },
+      {
+        value: 'self-only',
+        label: SANCTUARY_MODE_DISPLAY['self-only']!,
+        hint: 'explorer immune to Charm/Command',
+      },
       {
         value: 'perim-only',
         label: SANCTUARY_MODE_DISPLAY['perim-only']!,
-        hint: '6 surrounding tiles',
+        hint: '7-card perimeter shield',
       },
       {
         value: 'self-and-perim',
         label: SANCTUARY_MODE_DISPLAY['self-and-perim']!,
-        hint: 'full 7-tile cluster',
+        hint: 'explorer + 7-card perimeter',
       },
       {
         value: 'perim-inhab',
         label: SANCTUARY_MODE_DISPLAY['perim-inhab']!,
-        hint: 'ring & pawns inside',
+        hint: '7-card perimeter & explorers on it',
       },
       {
         value: 'self-or-perim',
         label: SANCTUARY_MODE_DISPLAY['self-or-perim']!,
-        hint: 'pick center or ring',
+        hint: 'pick explorer or 7-card ring',
       },
     ],
   },
@@ -724,18 +660,23 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['off', 'luck-only', 'know-how-only', 'greed-only'],
     options: [
-      { value: 'off', label: 'Off', hint: 'no power bonus point' },
-      { value: 'luck-only', label: 'Luck (+1)', hint: '+1 pt on Luck', swatch: POWER_HUES.luck },
+      { value: 'off', label: 'Off', hint: 'at most one power per played card' },
+      {
+        value: 'luck-only',
+        label: 'Luck follow-up',
+        hint: 'Luck also unlocks paired power',
+        swatch: POWER_HUES.luck,
+      },
       {
         value: 'know-how-only',
-        label: 'Know-How (+1)',
-        hint: '+1 pt on Know-How',
+        label: 'Know-How follow-up',
+        hint: 'Know-How also unlocks paired power',
         swatch: POWER_HUES['know-how'],
       },
       {
         value: 'greed-only',
-        label: 'Greed (+1)',
-        hint: '+1 pt on Greed',
+        label: 'Greed follow-up',
+        hint: 'Greed also unlocks paired power',
         swatch: POWER_HUES.greed,
       },
     ],
@@ -747,11 +688,16 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['off', 'on'],
     options: [
-      { value: 'off', label: 'Standard Greed', hint: 'draw only', swatch: POWER_HUES.greed },
+      {
+        value: 'off',
+        label: 'Standard Greed',
+        hint: 'bonus card play onto maze only',
+        swatch: POWER_HUES.greed,
+      },
       {
         value: 'on',
         label: 'Greed Reinvention',
-        hint: 'draw + optional goal swap',
+        hint: 'bonus play may swap a hand card into Goal',
         swatch: POWER_HUES.greed,
       },
     ],
@@ -766,13 +712,13 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       {
         value: 'board-only',
         label: 'Board only',
-        hint: 'reposition board tiles',
+        hint: 'swap hand card with board card',
         swatch: POWER_HUES.creativity,
       },
       {
         value: 'board-or-market',
         label: 'Board or Market',
-        hint: 'requires Open Market',
+        hint: 'swap hand card with board or Open Market',
         swatch: POWER_HUES.creativity,
       },
     ],
@@ -787,13 +733,13 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       {
         value: 'own-goal-only',
         label: 'Own goal only',
-        hint: 'standard Faith',
+        hint: 'channel power from your own Goal card',
         swatch: POWER_HUES.faith,
       },
       {
         value: 'table-goal-fallback',
         label: 'Table fallback',
-        hint: 'fallback to public goal if none on board',
+        hint: 'fallback to another player’s Goal if yours cannot fire',
         swatch: POWER_HUES.faith,
       },
     ],
@@ -1047,46 +993,6 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   };
 }
 
-export function formatDurationCompact(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
-  if (seconds < 60) return '<1m';
-  const minutes = seconds / 60;
-  if (minutes < 60) return `${Math.round(minutes)}m`;
-  const hours = minutes / 60;
-  if (hours < 24) return `${hours.toFixed(1)}h`;
-  const days = hours / 24;
-  if (days < 14) return `${days.toFixed(1)}d`;
-  return `${Math.round(days)}d`;
-}
-
-export interface CoverageTimeline {
-  readonly gamesPerSec: number;
-  readonly usingFallbackRate: boolean;
-  readonly roughMap: string;
-  readonly solidConf: string;
-  readonly fullCap: string;
-}
-
-export function estimateCoverageTimeline(
-  totalConfigs: number,
-  maxCellN: number,
-  liveGamesPerSec?: number | null,
-): CoverageTimeline {
-  const validLive =
-    typeof liveGamesPerSec === 'number' &&
-    Number.isFinite(liveGamesPerSec) &&
-    liveGamesPerSec > 0.2;
-  const rate = validLive ? liveGamesPerSec : DEFAULT_GAMES_PER_SEC;
-  const totalCells = totalConfigs * 4;
-  return {
-    gamesPerSec: rate,
-    usingFallbackRate: !validLive,
-    roughMap: formatDurationCompact((totalCells * 12) / rate),
-    solidConf: formatDurationCompact((totalCells * 36) / rate),
-    fullCap: formatDurationCompact((totalCells * maxCellN) / rate),
-  };
-}
-
 export function computeBoardWeightSplit(
   boards: readonly string[],
   openWeight: number,
@@ -1106,110 +1012,6 @@ export function computeBoardWeightSplit(
     pct: board === 'open' ? openPct : pmPct,
   }));
 }
-
-export function clampTargetPoint(n: number): number {
-  if (!Number.isFinite(n)) return 18;
-  return Math.max(7, Math.min(36, Math.round(n)));
-}
-
-export function makeCustomLadder(
-  raw: { '2': number; '3': number; '4': number; '5': number; '6': number },
-  customNote?: string,
-): TargetLadder {
-  const targets = {
-    '2': clampTargetPoint(raw['2']),
-    '3': clampTargetPoint(raw['3']),
-    '4': clampTargetPoint(raw['4']),
-    '5': clampTargetPoint(raw['5']),
-    '6': clampTargetPoint(raw['6']),
-  };
-  const id = `2p${targets['2']}-3p${targets['3']}-4p${targets['4']}-5p${targets['5']}-6p${targets['6']}`;
-  const note = customNote?.trim();
-  const baseLabel = `${targets['2']} / ${targets['3']} / ${targets['4']} / ${targets['5']} / ${targets['6']}`;
-  return {
-    id,
-    label: note ? `${baseLabel} (${note})` : `${baseLabel} (custom)`,
-    mode: 'fixed',
-    targets,
-  };
-}
-
-export interface SweepPreset {
-  readonly id: string;
-  readonly label: string;
-  readonly description: string;
-  readonly apply: (current: SweepConfig) => SweepConfig;
-}
-
-export const SWEEP_PRESETS: readonly SweepPreset[] = [
-  {
-    id: 'core-3board',
-    label: '3-Board Core',
-    description: 'Baseline 3-board search across Open Table and Play Mat 18/9 loops (10–30 pts).',
-    apply: (current) => ({
-      ...current,
-      axes: { ...DEFAULT_SWEEP_CONFIG.axes },
-      targetRange: { ...DEFAULT_TARGET_RANGE },
-      constraints: { requireCoherent: true },
-    }),
-  },
-  {
-    id: 'broad-discovery',
-    label: 'Broad Discovery',
-    description:
-      'Adds Canonical & Mismatch-only hazards, Move-first, self-or-perim Sanctuary, and auto-optimized 10–30 pt targets.',
-    apply: (current) => ({
-      ...current,
-      axes: {
-        board: ['open', 'pm18', 'pm9'],
-        turn_order: ['choice', 'move-first'],
-        hazards: ['physical-only', 'canonical', 'mismatch-only'],
-        void_rule: ['optional-swap', 'auto-replace'],
-        hazard_move: ['stop', 'ricochet-walls-stop-void'],
-        luck: ['draw3-keep3', 'draw2-keep3'],
-        sanctuary_slot: ['none', 'know-how', 'deviance'],
-        sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-or-perim'],
-        know_how_override: ['remove-only', 'remove-and-draw'],
-        command: ['canon5', 'pos5', 'hijack3'],
-        deck_exhaustion: ['reshuffle'],
-        move_steps: ['5'],
-        power_use: ['mandatory'],
-        fresh_hex: ['off'],
-        goal_swap: ['blind-top'],
-      },
-      targetRange: { ...DEFAULT_TARGET_RANGE },
-      constraints: { requireCoherent: true },
-    }),
-  },
-  {
-    id: 'all-hazards-targets',
-    label: 'All Hazards & Wide Targets',
-    description:
-      'Explores all 4 hazard profiles across all 3 boards with a wider 8–36 pt target range.',
-    apply: (current) => ({
-      ...current,
-      axes: {
-        board: ['open', 'pm18', 'pm9'],
-        turn_order: ['choice'],
-        hazards: [...SWEEP_HAZARD_VALUES],
-        void_rule: ['optional-swap', 'auto-replace'],
-        hazard_move: ['stop', 'ricochet-walls-stop-void'],
-        luck: ['draw3-keep3', 'draw2-keep3'],
-        sanctuary_slot: ['none', 'know-how', 'deviance'],
-        sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim'],
-        know_how_override: ['remove-only', 'remove-and-draw'],
-        command: ['canon5', 'pos5', 'hijack3'],
-        deck_exhaustion: ['reshuffle'],
-        move_steps: ['5'],
-        power_use: ['mandatory'],
-        fresh_hex: ['off'],
-        goal_swap: ['blind-top'],
-      },
-      targetRange: { min: 8, max: 36, coarseStep: 3 },
-      constraints: { requireCoherent: true },
-    }),
-  },
-];
 
 export function sweepConfigDraftEqual(a: SweepConfig, b: SweepConfig): boolean {
   const norm = (c: SweepConfig) =>

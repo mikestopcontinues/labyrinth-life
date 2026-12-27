@@ -117,6 +117,13 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   const bggUrl = page.url();
   expect(decodeURIComponent(bggUrl)).toContain(FIXTURE_KEYS.bestBgg);
   expect(bggUrl).not.toBe(aiUrl);
+  // Verify Wave-A/B Playtest deep-link carries Open Market & Twin Explorers cleanly
+  const playtestLink = page.getByRole('link', { name: /Playtest/i }).first();
+  await expect(playtestLink).toBeVisible();
+  const playtestHref = (await playtestLink.getAttribute('href')) ?? '';
+  expect(playtestHref).toContain('marketMode%3Aopen3');
+  expect(playtestHref).toContain('twoPlayerMode%3Atwin-explorers-sum');
+  expect(playtestHref).toContain('players=2');
 
   await bestTradeoffBtn.click();
   await expect(bestTradeoffBtn).toHaveAttribute('aria-pressed', 'true');
@@ -255,15 +262,15 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   await expect(
     page.getByRole('checkbox', { name: /Mismatch, Walls, & Void.*−1 \/ −1 \/ −1/ }),
   ).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /Free Path \(5\)/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Canonical \(5\)/ })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /Ring & Pawns/ })).toBeVisible();
 
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
 
-  const optionalPowerChip = page.getByRole('checkbox', { name: /Optional/i }).first();
-  await expect(optionalPowerChip).toBeVisible();
-  await optionalPowerChip.click();
+  const pm18Chip = page.getByRole('checkbox', { name: /Play Mat · 18 loops/i });
+  await expect(pm18Chip).toBeVisible();
+  await pm18Chip.click();
   await saveBtn.click();
   await expect(page.getByText(/Saved .* rulesets/i)).toBeVisible({ timeout: 10_000 });
   const raw = v.parse(SweepConfigSchema, JSON.parse(readFileSync(sweepPath, 'utf8')));
@@ -370,6 +377,15 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(page.getByText('Audience report body A.')).toBeVisible();
 
   await visitHop('/');
+
+  // Verify bare parent routes redirect cleanly instead of rendering empty <main>
+  await page.goto('/roles');
+  await expect(page).toHaveURL(/\/roles\/cards$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+
+  await page.goto('/style');
+  await expect(page).toHaveURL(/\/style\/overview$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
 
   inv.assertClean();
 });

@@ -57,6 +57,25 @@
   margin-top: 4px;
 }
 
+.shellErrorWrap {
+  max-width: 620px;
+  margin: 48px auto;
+  padding: 0 20px;
+}
+
+.shellErrorBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shellErrorHint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-primary);
+  line-height: 1.45;
+}
+
 @media (max-width: 900px) {
   .mobileBar {
     display: flex;

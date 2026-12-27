@@ -96,7 +96,10 @@ export function buildPlaytestHref(
   activeTargets?: readonly [number, number, number, number, number] | null,
   origin?: string,
 ): string {
-  const envUrl: unknown = import.meta.env.VITE_PLAYTEST_URL;
+  const envUrl: unknown =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? import.meta.env.VITE_PLAYTEST_URL
+      : undefined;
   const base =
     origin ??
     (typeof envUrl === 'string' && envUrl.length > 0 ? envUrl : undefined) ??
@@ -124,10 +127,15 @@ export function buildPlaytestHref(
     rules.push('mismatchPoints:-1', 'deadEndPenalty:-1', 'voidPoints:-1');
   }
 
+  const effMarket = mapMarketMode(axes.market_mode);
+  const rawGoalSwap =
+    axes.void_rule === 'optional-swap' ? axes.goal_swap || 'blind-top' : 'blind-top';
+  const effGoalSwap =
+    effMarket !== 'blind-deck' && rawGoalSwap === 'crossroads3' ? 'draw2-pick1' : rawGoalSwap;
   rules.push(
     `voidBehavior:${axes.void_rule === 'optional-swap' ? 'optional-swap' : 'replace-goal'}`,
   );
-  rules.push(`goalSwapMode:${axes.goal_swap || 'blind-top'}`);
+  rules.push(`goalSwapMode:${effGoalSwap}`);
   rules.push(`freshHexMode:${axes.fresh_hex || 'off'}`);
   rules.push(`hazardMoveMode:${mapHazardMove(axes.hazard_move)}`);
 
@@ -159,13 +167,15 @@ export function buildPlaytestHref(
   const [cmdMode, cmdSteps] = mapCommand(axes.command);
   rules.push(`commandMode:${cmdMode}`, `commandSteps:${String(cmdSteps)}`);
 
-  if (axes.deck_exhaustion === 'no-reshuffle-sd') {
+  if (axes.deck_exhaustion === 'no-reshuffle-sd' || axes.deck_exhaustion === 'sudden-death-only') {
     rules.push('deckExhaustionMode:sudden-death-only');
+  } else if (axes.deck_exhaustion === 'no-reshuffle-draw') {
+    rules.push('deckExhaustionMode:no-reshuffle-draw');
   } else {
     rules.push('deckExhaustionMode:reshuffle-then-sudden-death');
   }
 
-  rules.push(`marketMode:${mapMarketMode(axes.market_mode)}`);
+  rules.push(`marketMode:${effMarket}`);
   rules.push(`chaptersMode:${axes.chapters_mode || 'off'}`);
   rules.push(`sideHustleMode:${axes.side_hustle_mode || 'off'}`);
   rules.push(`greedReinvention:${axes.greed_reinvention === 'on' ? 'true' : 'false'}`);

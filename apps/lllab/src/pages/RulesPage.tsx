@@ -50,6 +50,7 @@ import {
   applyTargetOverrides,
   formatTargetVector,
   getRecordTargetOpt,
+  hasActiveTargetAtBound,
   monotonicDirectionLabel,
   parseTargetsParam,
   serializeTargetsParam,
@@ -96,7 +97,7 @@ const RulesStorageSchema = v.object({
 });
 
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
-  { key: 'eb5', label: 'Δ AI (2–6P)' },
+  { key: 'eb5', label: 'Δ AI (2P–5P)' },
   { key: 'cqrBgg', label: 'Δ BGG' },
   { key: 'lossPct', label: 'Δ Setbacks' },
   { key: 'teachMin', label: 'Δ Teach' },
@@ -187,25 +188,6 @@ export default function RulesPage() {
   const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
     const cfg = data().activeSweepConfig;
     if (!cfg) return {};
-    const isV2Dataset = data().records.some((r) => r.key.endsWith('|opt'));
-    const targetVals: string[] = [];
-    if (
-      !isV2Dataset &&
-      cfg.targetLadders &&
-      cfg.axes.target_ladders &&
-      cfg.axes.target_ladders.length > 0
-    ) {
-      const ladderMap = new Map(cfg.targetLadders.map((l) => [l.id, l]));
-      for (const lid of cfg.axes.target_ladders) {
-        const ladder = ladderMap.get(lid);
-        if (!ladder) continue;
-        targetVals.push(
-          ladder.mode === 'fixed' ? ladder.id : String(Math.round(ladder.autoOffset ?? 0)),
-        );
-      }
-    } else {
-      targetVals.push('opt');
-    }
     return {
       board: cfg.axes.board,
       turn_order: cfg.axes.turn_order,
@@ -230,7 +212,7 @@ export default function RulesPage() {
       deck_exhaustion: cfg.axes.deck_exhaustion,
       chapters_mode: cfg.axes.chapters_mode,
       last_lap_finale: cfg.axes.last_lap_finale,
-      target_offset: targetVals,
+      target_offset: ['opt'],
     };
   });
 
@@ -521,7 +503,7 @@ export default function RulesPage() {
       key: best.key,
       label: 'Best AI score',
       scoreText: score,
-      title: `Highest 2–6P AI score (${score}): ${formatRulesetRowLabel(best.axes)}`,
+      title: `Highest 2P–5P AI score (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
@@ -817,7 +799,7 @@ export default function RulesPage() {
                         Targets (2P–5P)
                       </th>
                     </Show>
-                    <th class="num">AI (2–6P)</th>
+                    <th class="num">AI (2P–5P)</th>
                     <th class="num">Games</th>
                     <th class="num">BGG</th>
                     <th class="num">Setbacks</th>
@@ -867,7 +849,7 @@ export default function RulesPage() {
                                   title={`Optimal: ${formatTargetVector(opt().optimal)} · Monotonic (${monotonicDirectionLabel(opt().monotonic)}): ${formatTargetVector(opt().monotonic)}`}
                                 >
                                   {formatTargetVector(opt().optimal)}
-                                  <Show when={opt().atBounds.some(Boolean)}>
+                                  <Show when={hasActiveTargetAtBound(opt())}>
                                     {' '}
                                     <Badge tone="caution">bound</Badge>
                                   </Show>

@@ -51,6 +51,15 @@ interface FixtureConfigSpec {
   readonly powerUse: string;
   readonly freshHex: string;
   readonly goalSwap: string;
+  readonly marketMode?: string;
+  readonly chaptersMode?: string;
+  readonly sideHustleMode?: string;
+  readonly greedReinvention?: string;
+  readonly lastLapFinale?: string;
+  readonly midStridePlay?: string;
+  readonly creativityMode?: string;
+  readonly faithMode?: string;
+  readonly twoPlayerMode?: string;
   readonly rulesWeight: number;
   readonly eb246: number;
   readonly eb5: number;
@@ -70,11 +79,13 @@ interface FixtureConfigSpec {
 }
 
 const WAVE_TAIL = 'blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|opt';
+const WAVE_B_TAIL =
+  'open-3|three-act-33-66|luck-only|on|on|on|board-or-market|own-goal-only|twin-explorers-sum|opt';
 
 export const FIXTURE_KEYS = {
   globalBest: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
   bestAi: `pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|${WAVE_TAIL}`,
-  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3|||5|mandatory|off|draw2-pick1|${WAVE_TAIL}`,
+  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3|||5|mandatory|off|draw2-pick1|${WAVE_B_TAIL}`,
   neighborMoveFirst: `open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
   neighborPowerMandatory: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|${WAVE_TAIL}`,
   neighborStopHit: `open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
@@ -178,6 +189,15 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     powerUse: 'mandatory',
     freshHex: 'off',
     goalSwap: 'draw2-pick1',
+    marketMode: 'open-3',
+    chaptersMode: 'three-act-33-66',
+    sideHustleMode: 'luck-only',
+    greedReinvention: 'on',
+    lastLapFinale: 'on',
+    midStridePlay: 'on',
+    creativityMode: 'board-or-market',
+    faithMode: 'own-goal-only',
+    twoPlayerMode: 'twin-explorers-sum',
     rulesWeight: 4,
     eb246: 83.2,
     eb5: 84.1,
@@ -481,6 +501,15 @@ function buildFixtureSqlite(dbPath: string): void {
     powerUses: [],
     freshHexes: [],
     goalSwaps: [],
+    marketModes: [],
+    chaptersModes: [],
+    sideHustleModes: [],
+    greedReinventions: [],
+    lastLapFinales: [],
+    midStridePlays: [],
+    creativityModes: [],
+    faithModes: [],
+    twoPlayerModes: [],
     useContTarget: true,
     contTargetCenter: 22.0,
     contTargetScale: 6.0,
@@ -564,11 +593,32 @@ function buildFixtureSqlite(dbPath: string): void {
       power_use: cfg.powerUse,
       fresh_hex: cfg.freshHex,
       goal_swap: cfg.goalSwap,
+      market_mode: cfg.marketMode ?? 'blind-deck',
+      chapters_mode: cfg.chaptersMode ?? 'off',
+      side_hustle_mode: cfg.sideHustleMode ?? 'off',
+      greed_reinvention: cfg.greedReinvention ?? 'off',
+      last_lap_finale: cfg.lastLapFinale ?? 'off',
+      mid_stride_play: cfg.midStridePlay ?? 'off',
+      creativity_mode: cfg.creativityMode ?? 'board-only',
+      faith_mode: cfg.faithMode ?? 'own-goal-only',
+      two_player_mode: cfg.twoPlayerMode ?? 'standard',
     };
 
     const targetOpt = {
-      optimal: [...cfg.optimalTargets],
-      monotonic: [...cfg.optimalTargets],
+      optimal: [
+        cfg.optimalTargets[0],
+        cfg.optimalTargets[1],
+        cfg.optimalTargets[2],
+        cfg.optimalTargets[3],
+        cfg.optimalTargets[3],
+      ],
+      monotonic: [
+        cfg.optimalTargets[0],
+        cfg.optimalTargets[1],
+        cfg.optimalTargets[2],
+        cfg.optimalTargets[3],
+        cfg.optimalTargets[3],
+      ],
       atBounds: [false, false, false, false, false],
       range: [10, 40],
     };
@@ -825,16 +875,17 @@ export function buildE2eFixture(dataDir = E2E_DATA_DIR): string {
       {
         status: 'running',
         iteration: 42,
-        activeGridSize: 3965760,
+        activeGridSize: 110_592,
         measuredConfigs: FIXTURE_CONFIGS.length,
-        measuredCells: FIXTURE_CONFIGS.length * 5,
-        totalCells: 19828800,
+        measuredCells: FIXTURE_CONFIGS.length * 4,
+        totalCells: 110_592 * 4,
+        walCellCount: FIXTURE_CONFIGS.length * 4,
         totalGames: 48200,
         evalsPerSec: 84200,
         gamesPerSec: 52.4,
         lastBatchSummary: 'Batch #42: 64 cells (e2e fixture)',
         configUpdatedAt: DEFAULT_SWEEP_CONFIG.updatedAt,
-        updatedAt: '2026-12-23T08:00:00.000Z',
+        updatedAt: '2026-12-27T08:00:00.000Z',
         warning: null,
       },
       null,
@@ -847,16 +898,18 @@ export function buildE2eFixture(dataDir = E2E_DATA_DIR): string {
     path.join(dataDir, 'loops.json'),
     `${JSON.stringify(
       {
-        generatedAt: '2026-12-23T08:00:00.000Z',
+        schemaVersion: 2,
+        updatedAt: '2026-12-27T08:00:00.000Z',
         loops: [
           {
             loop: 1,
             name: 'E2E Baseline Loop',
-            date: '2026-12-23',
+            completedAt: '2026-12-27T08:00:00.000Z',
             cumulativeGames: 48200,
             totalConfigs: FIXTURE_CONFIGS.length,
-            headline: 'Isolated deterministic fixture loop for Playwright verification',
-            keyDiscoveries: ['Open table choice leads 2P–6P combined score (91.75)'],
+            summary: 'Isolated deterministic fixture loop for Playwright verification',
+            keyDiscoveries: ['Open table choice leads 2P–5P combined score (91.75)'],
+            nextOpportunities: ['Confirm Open Market + Twin Explorers frontier'],
           },
         ],
       },

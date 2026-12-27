@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from '@solidjs/router';
+import { revalidate, useLocation, useNavigate } from '@solidjs/router';
 import { Menu } from '@lucide/solid';
 import {
   createDeferred,
@@ -7,6 +7,7 @@ import {
   Errored,
   Loading,
   onSettled,
+  Show,
   untrack,
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -166,13 +167,63 @@ function AppShell(props: { children?: JSX.Element }) {
   );
 }
 
+function ShellErrorFallback(props: { error: () => unknown; reset: () => void }) {
+  const message = () => {
+    const err = props.error();
+    return err instanceof Error ? err.message : String(err);
+  };
+  const isBackendUnreachable = () => {
+    const m = message();
+    return m.includes('API 502') || m.includes('API 503') || m.includes('Failed to fetch');
+  };
+
+  return (
+    <div class={styles.shellErrorWrap}>
+      <EmptyState
+        variant="danger"
+        role="alert"
+        eyebrow={isBackendUnreachable() ? 'Local API unreachable' : 'LLLab failed to load'}
+        title={
+          isBackendUnreachable()
+            ? 'Could not reach the lablife-labd API server'
+            : 'LLLab ran into an unexpected error'
+        }
+        description={
+          <div class={styles.shellErrorBody}>
+            <span class={`mono ${styles.errorMsg}`}>{message()}</span>
+            <Show when={isBackendUnreachable()}>
+              <p class={styles.shellErrorHint}>
+                Start the local API daemon (<code>:4175</code>) alongside Vite (<code>:4174</code>)
+                from the repo root with <code>pnpm dev</code> (or <code>pnpm lllab</code>).
+              </p>
+            </Show>
+          </div>
+        }
+        actions={
+          <Button
+            variant="primary"
+            onClick={() => {
+              revalidate('lllab:manifest');
+              props.reset();
+            }}
+          >
+            Retry
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <Router>
       {(props) => (
-        <Loading fallback={<Plate class={styles.loadingPlate}>Loading LLLab…</Plate>}>
-          <AppShell>{props.children}</AppShell>
-        </Loading>
+        <Errored fallback={(err, reset) => <ShellErrorFallback error={err} reset={reset} />}>
+          <Loading fallback={<Plate class={styles.loadingPlate}>Loading LLLab…</Plate>}>
+            <AppShell>{props.children}</AppShell>
+          </Loading>
+        </Errored>
       )}
     </Router>
   );

@@ -1,6 +1,6 @@
-import { createRouter, intentPreload } from '@solidjs/router';
+import { createRouter, intentPreload, useNavigate } from '@solidjs/router';
 import { HUE_PAIRED_ORDER } from '@lablife/ui';
-import { lazy } from 'solid-js';
+import { lazy, onSettled } from 'solid-js';
 import * as v from 'valibot';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
@@ -26,7 +26,7 @@ const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore
 const RulesSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
-  epoch: v.optional(v.picklist(['mp', 'v7'])),
+  epoch: v.optional(v.picklist(['mp'])),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
   turn: v.optional(v.picklist(['all', 'choice', 'play-then-move', 'move-first'])),
@@ -81,7 +81,17 @@ function parseSoloDbSearch(search: string): SoloDatasetKey | null {
 
 function parseEpochSearch(search: string): DatasetEpoch | null {
   const raw = new URLSearchParams(search).get('epoch');
-  return raw === 'mp' || raw === 'v7' ? raw : null;
+  return raw === 'mp' ? raw : null;
+}
+
+function makeRedirect(to: string) {
+  return function RedirectRoute() {
+    const navigate = useNavigate();
+    onSettled(() => {
+      navigate(to, { replace: true });
+    });
+    return null;
+  };
 }
 
 function parseIconPowerSearch(search: string): string | null {
@@ -137,6 +147,10 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/SoloPage')),
     },
     {
+      path: '/roles',
+      component: makeRedirect('/roles/cards'),
+    },
+    {
       path: '/roles/cards',
       search: RoleSearchSchema,
       preload: () => {
@@ -165,6 +179,10 @@ export const Router = createRouter({
         void getHumanRoleRaterQuery();
       },
       component: lazy(() => import('./pages/RoleInsightsPage')),
+    },
+    {
+      path: '/style',
+      component: makeRedirect('/style/overview'),
     },
     {
       path: '/style/overview',
@@ -201,6 +219,10 @@ export const Router = createRouter({
         }
       },
       component: ReportsPage,
+    },
+    {
+      path: '*',
+      component: makeRedirect('/'),
     },
   ],
 });

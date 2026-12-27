@@ -19,6 +19,7 @@ import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/
 import {
   formatTargetVector,
   getRecordTargetOpt,
+  hasActiveTargetAtBound,
   isDecoupledTargetRecord,
   monotonicDirectionLabel,
   targetsEqual,
@@ -84,10 +85,10 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         return PLAYERS.map((p, i) => ov[p] ?? opt.optimal[i]!);
       }
       const cells = props.detail?.cells ?? props.record.cells;
-      if (cells.length >= 5) {
+      if (cells.length >= PLAYERS.length) {
         return PLAYERS.map((p) => ov[p] ?? cells.find((c) => c.p === p)?.t ?? 18);
       }
-      return [24, 20, 18, 16, 15];
+      return [24, 20, 18, 16];
     });
 
     const isOverridden = createMemo(() => {
@@ -96,7 +97,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
       return !targetsEqual(activeVec(), opt.optimal);
     });
 
-    const anyAtBound = createMemo(() => Boolean(targetOpt()?.atBounds.some(Boolean)));
+    const anyAtBound = createMemo(() => hasActiveTargetAtBound(targetOpt()));
     const monotonicDiffers = createMemo(() => {
       const opt = targetOpt();
       return Boolean(opt && !targetsEqual(opt.optimal, opt.monotonic));
@@ -276,7 +277,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                         class={`${styles.popItem} ${styles.isUnsim}`}
                         title={
                           props.epoch === 'mp'
-                            ? 'Not included in the live search grid (switch to v7/v8 Archive to inspect earlier runs)'
+                            ? 'Not included in the active search grid'
                             : 'Not tested from this ruleset'
                         }
                       >

@@ -22,7 +22,7 @@
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
     "dev": "cargo run --release --bin lablife-labd -- dev",
     "lllab": "cargo run --release --bin lablife-labd -- dev",
-    "lllab:spa": "pnpm --filter @lablife/lllab dev",
+    "lllab:spa": "pnpm --filter @lablife/lllab dev:spa",
     "lllab:build": "pnpm --filter @lablife/lllab build",
     "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
     "simulate": "pnpm --filter @lablife/engine simulate",

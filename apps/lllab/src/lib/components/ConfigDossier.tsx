@@ -14,13 +14,13 @@ import {
   formatAxisValue,
   formatCompactAxisValue,
   formatRulesetLines,
-  isZeroTensionHazard,
   readRecordAxisValue,
 } from '~/lib/domain/ruleset';
 import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   formatTargetVector,
   getRecordTargetOpt,
+  hasActiveTargetAtBound,
   targetsEqual,
   type TargetOverrideMap,
   type TargetOverrideSummary,
@@ -169,9 +169,6 @@ export function ConfigDossier(props: ConfigDossierProps) {
               <Show when={props.record.bayes}>
                 {(b) => <Badge>{bucketLabel(b().acquisitionBucket)}</Badge>}
               </Show>
-              <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
-                <Badge tone="caution">No hazard stakes</Badge>
-              </Show>
               <Badge
                 title={
                   confidence() === 'estimated'
@@ -277,7 +274,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                     {props.targetOverrideSummary
                       ? `Custom T ${formatTargetVector(props.targetOverrideSummary.activeTargets)}`
                       : `T* ${formatTargetVector(opt().optimal)}`}
-                    <Show when={!props.targetOverrideSummary && opt().atBounds.some(Boolean)}>
+                    <Show when={!props.targetOverrideSummary && hasActiveTargetAtBound(opt())}>
                       {' '}
                       <Badge tone="caution">bound</Badge>
                     </Show>
@@ -312,7 +309,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <div class={styles.metricTable}>
               <div class={styles.mtRow}>
                 <span title="Sample-size-adjusted AI balance across all four box player counts (2P–5P)">
-                  AI Score (2–6P){' '}
+                  AI Score (2P–5P){' '}
                   <em class={styles.mtSub}>
                     {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
                       ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`

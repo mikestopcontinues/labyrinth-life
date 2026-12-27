@@ -145,4 +145,37 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     expect(twin.ruleset.twoPlayerMode).toBe('twin-explorers-sum');
     expect(twin.ruleset.marketMode).toBe('open2');
   });
+
+  it('preserves deck exhaustion modes and guards goal_swap under auto-replace and OpenMarket', () => {
+    const sdHref = buildPlaytestHref(
+      { ...BASE_AXES, deck_exhaustion: 'sudden-death-only' },
+      null,
+      'http://localhost:4173',
+    );
+    expect(decodeHref(sdHref).ruleset.deckExhaustionMode).toBe('sudden-death-only');
+
+    const noReshuffleDrawHref = buildPlaytestHref(
+      { ...BASE_AXES, deck_exhaustion: 'no-reshuffle-draw' },
+      null,
+      'http://localhost:4173',
+    );
+    expect(decodeHref(noReshuffleDrawHref).ruleset.deckExhaustionMode).toBe('no-reshuffle-draw');
+
+    const autoVoidHref = buildPlaytestHref(
+      { ...BASE_AXES, void_rule: 'auto-replace', goal_swap: 'crossroads3' },
+      null,
+      'http://localhost:4173',
+    );
+    expect(decodeHref(autoVoidHref).ruleset.goalSwapMode).toBe('blind-top');
+
+    const marketCrossroadsHref = buildPlaytestHref(
+      { ...BASE_AXES, market_mode: 'open-2', goal_swap: 'crossroads3' },
+      null,
+      'http://localhost:4173',
+    );
+    const decoded = decodeHref(marketCrossroadsHref);
+    expect(decoded.invalidTokens).toEqual([]);
+    expect(decoded.ruleset.marketMode).toBe('open2');
+    expect(decoded.ruleset.goalSwapMode).toBe('draw2-pick1');
+  });
 });

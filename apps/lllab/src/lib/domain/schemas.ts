@@ -26,7 +26,7 @@ import {
 } from './axisSchemas';
 import * as v from 'valibot';
 
-export const DatasetEpochSchema = v.picklist(['mp', 'v7']);
+export const DatasetEpochSchema = v.picklist(['mp']);
 export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
 
 export const AxesSchema = v.object({

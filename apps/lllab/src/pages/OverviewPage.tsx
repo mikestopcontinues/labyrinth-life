@@ -274,7 +274,7 @@ export default function OverviewPage() {
 
                   <MetricGrid columns={4}>
                     <MetricTile
-                      label="Joint 5P"
+                      label="Joint (2P–5P)"
                       value={(bayes()?.joint5Mean ?? jointScoreValue(rec())).toFixed(2)}
                       note={
                         bayes()
@@ -283,7 +283,7 @@ export default function OverviewPage() {
                       }
                     />
                     <MetricTile
-                      label="AI (2–6P)"
+                      label="AI (2P–5P)"
                       value={aiScore().toFixed(2)}
                       note={`${rec().ai.avgN} games avg · ${
                         bayes()

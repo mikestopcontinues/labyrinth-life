@@ -2,7 +2,6 @@ import {
   CANONICAL_AXIS_VALUES,
   compareTargetAxisValues,
   EDITABLE_AXES,
-  isZeroTensionHazard,
   readRecordAxisValue,
   type EditableAxisKey,
 } from './ruleset';
@@ -156,9 +155,6 @@ export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter)
   if (filter.requireCoherent && !rec.coherent)
     reasons.push('invalid combo (0-pt void + optional swap)');
   if (filter.requireGatePass && !rec.okAll) reasons.push('failed playability check');
-  if (isZeroTensionHazard(rec.axes.hazards)) {
-    reasons.push('no hazard stakes');
-  }
   if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {
     reasons.push(`Dead-end dodges ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
   }

@@ -1,3 +1,4 @@
+import { contractAxisDescription } from './axisContract';
 import type { ConfigAxes } from './schemas';
 
 export const POWER_HUES: Record<string, string> = {
@@ -105,43 +106,42 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Board',
     shortLabel: 'Board',
     group: 'turn',
-    description: 'Open unbounded table vs. 37-hex Play Mat with 18 or 9 rim U-turn loops.',
+    description: contractAxisDescription('board'),
   },
   {
     key: 'turn_order',
     label: 'Turn order',
     shortLabel: 'Turn',
     group: 'turn',
-    description: 'Whether players pick phase order each turn or follow a fixed sequence.',
+    description: contractAxisDescription('turn_order'),
   },
   {
     key: 'power_use',
     label: 'Power activation',
     shortLabel: 'Power',
     group: 'turn',
-    description: 'Whether activating a power each turn is mandatory or optional (may decline).',
+    description: contractAxisDescription('power_use'),
   },
   {
     key: 'fresh_hex',
     label: 'Fresh-hex scoring',
     shortLabel: 'Fresh hex',
     group: 'turn',
-    description:
-      'Whether each hex can score repeatedly, once per turn, or excluding your turn-start tile.',
+    description: contractAxisDescription('fresh_hex'),
   },
   {
     key: 'mid_stride_play',
     label: 'Mid-stride play',
     shortLabel: 'Mid-stride',
     group: 'turn',
-    description: 'Allow playing your card & power mid-move, then resuming remaining steps.',
+    description: contractAxisDescription('mid_stride_play'),
   },
   {
     key: 'two_player_mode',
     label: '2P mode',
     shortLabel: '2P mode',
     group: 'turn',
-    description: 'Standard 1 pawn/player vs. Twin Explorers (2 pawns each, Min or Sum score).',
+    description: contractAxisDescription('two_player_mode'),
   },
   {
     key: 'move_steps',
@@ -155,43 +155,42 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Hazard penalties',
     shortLabel: 'Hazards',
     group: 'hazards',
-    description: 'Which hazards cost −1 point: Mismatch, Walls, and/or Void.',
+    description: contractAxisDescription('hazards'),
   },
   {
     key: 'hazard_move',
     label: 'Hazard movement',
     shortLabel: 'Movement',
     group: 'hazards',
-    description: 'Stop on hazard, bounce walls and stop in Void, or bounce both.',
+    description: contractAxisDescription('hazard_move'),
   },
   {
     key: 'void_rule',
     label: 'Void goal rule',
     shortLabel: 'Void',
     group: 'void',
-    description: 'Forced goal replacement vs. optional swap when landing in a Void.',
+    description: contractAxisDescription('void_rule'),
   },
   {
     key: 'goal_swap',
     label: 'Void goal swap',
     shortLabel: 'Goal swap',
     group: 'void',
-    description:
-      'Under optional goal swap: blind top card, draw 2 pick 1, or Crossroads (pick 1 of 3).',
+    description: contractAxisDescription('goal_swap'),
   },
   {
     key: 'market_mode',
     label: 'Open market',
     shortLabel: 'Market',
     group: 'void',
-    description: 'Blind deck draw vs. 2- or 3-card face-up drafting market.',
+    description: contractAxisDescription('market_mode'),
   },
   {
     key: 'luck',
     label: 'Luck',
     shortLabel: 'Luck',
     group: 'powers',
-    description: 'Card draw & 3-card trim rule (or Sanctuary when Luck holds Sanctuary).',
+    description: contractAxisDescription('luck'),
     powerSwatch: () => POWER_HUES.luck ?? null,
   },
   {
@@ -199,7 +198,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Command',
     shortLabel: 'Command',
     group: 'powers',
-    description: 'Who picks forks and max movement steps when pushing with Command.',
+    description: contractAxisDescription('command'),
     powerSwatch: () => POWER_HUES.command ?? null,
   },
   {
@@ -207,7 +206,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Sanctuary',
     shortLabel: 'Sanctuary',
     group: 'powers',
-    description: 'Which power slot Sanctuary replaces (or none).',
+    description: contractAxisDescription('sanctuary_slot'),
     powerSwatch: (v) => (v === 'none' ? null : (POWER_HUES[v] ?? null)),
   },
   {
@@ -215,14 +214,14 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Sanctuary scope',
     shortLabel: 'Scope',
     group: 'powers',
-    description: 'What Sanctuary protects: Self, Ring, and/or Pawns.',
+    description: contractAxisDescription('sanctuary_mode'),
   },
   {
     key: 'know_how_override',
     label: 'Know-How',
     shortLabel: 'Know-How',
     group: 'powers',
-    description: 'Standard remove-and-draw vs. strict remove-only variant.',
+    description: contractAxisDescription('know_how_override'),
     powerSwatch: () => POWER_HUES['know-how'] ?? null,
   },
   {
@@ -230,14 +229,14 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Side hustle',
     shortLabel: 'Side hustle',
     group: 'powers',
-    description: 'Single-power +1 bonus scoring when activating that designated power.',
+    description: contractAxisDescription('side_hustle_mode'),
   },
   {
     key: 'greed_reinvention',
     label: 'Greed reinvention',
     shortLabel: 'Greed+',
     group: 'powers',
-    description: 'Allow Greed to optionally swap your Goal card in addition to drawing.',
+    description: contractAxisDescription('greed_reinvention'),
     powerSwatch: () => POWER_HUES.greed ?? null,
   },
   {
@@ -245,7 +244,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Creativity source',
     shortLabel: 'Creativity',
     group: 'powers',
-    description: 'Move tiles from board only vs. board or Open Market.',
+    description: contractAxisDescription('creativity_mode'),
     powerSwatch: () => POWER_HUES.creativity ?? null,
   },
   {
@@ -253,7 +252,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Faith fallback',
     shortLabel: 'Faith',
     group: 'powers',
-    description: 'Own goal tiles only vs. table-goal fallback when none on board.',
+    description: contractAxisDescription('faith_mode'),
     powerSwatch: () => POWER_HUES.faith ?? null,
   },
   {
@@ -261,21 +260,21 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Empty deck',
     shortLabel: 'Empty deck',
     group: 'endgame',
-    description: 'Reshuffle discard pile vs. Sudden Death once the 120-card deck runs dry.',
+    description: contractAxisDescription('deck_exhaustion'),
   },
   {
     key: 'chapters_mode',
     label: 'Chapters of life',
     shortLabel: 'Chapters',
     group: 'endgame',
-    description: 'Proportional one-way goal-change checkpoints (50%, 66%, or 33%/66% of target).',
+    description: contractAxisDescription('chapters_mode'),
   },
   {
     key: 'last_lap_finale',
     label: 'Last lap finale',
     shortLabel: 'Last lap',
     group: 'endgame',
-    description: 'Equal-turns final round once any player reaches the point target.',
+    description: contractAxisDescription('last_lap_finale'),
   },
   {
     key: 'target_offset',
@@ -372,10 +371,10 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   },
   sanctuary_mode: SANCTUARY_MODE_DISPLAY,
   command: {
-    canon5: 'Free Path (5)',
-    pos5: 'Fixed Path (5)',
-    canon3: 'Free Path (3)',
-    pos3: 'Fixed Path (3)',
+    canon5: 'Canonical (5)',
+    pos5: 'Positional (5)',
+    canon3: 'Canonical (3)',
+    pos3: 'Positional (3)',
     hijack3: 'Hijack (3)',
   },
   know_how_override: {
@@ -400,9 +399,9 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   },
   side_hustle_mode: {
     off: 'Off',
-    'luck-only': 'Luck (+1)',
-    'know-how-only': 'Know-How (+1)',
-    'greed-only': 'Greed (+1)',
+    'luck-only': 'Luck follow-up',
+    'know-how-only': 'Know-How follow-up',
+    'greed-only': 'Greed follow-up',
   },
   greed_reinvention: {
     off: 'Standard Greed',
@@ -710,10 +709,6 @@ export function formatRulesetRowLabel(axes: ConfigAxes): string {
     .join(' · ');
 }
 
-export function isZeroTensionHazard(_hazards: string): boolean {
-  return false;
-}
-
 export interface MetricGuideItem {
   readonly key: string;
   readonly name: string;
@@ -727,23 +722,23 @@ export interface MetricGuideItem {
 export const METRIC_GUIDE: readonly MetricGuideItem[] = [
   {
     key: 'eb246',
-    name: 'AI Score (2·4·6P)',
+    name: 'AI Score (2·4P Anchor)',
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
     plainEnglish:
-      'Sample-size-adjusted AI balance score across 2, 4, and 6 players (averaging Skill, Pacing, Drama, and Fairness). Pulls noisy small-sample spikes back toward the average.',
+      'Sample-size-adjusted AI balance score across 2P and 4P anchor counts (averaging Skill, Pacing, Drama, and Fairness). Pulls noisy small-sample spikes back toward the average.',
     caveat:
-      'Rank by the adjusted score rather than unadjusted averages so 24-game flukes do not outrank 180-game winners.',
+      'Rank by the full 2P–5P adjusted score rather than unadjusted averages so small-sample flukes do not outrank confirmed winners.',
   },
   {
     key: 'eb5',
-    name: 'AI Score (2–6P)',
+    name: 'AI Score (2P–5P)',
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
     plainEnglish:
-      'Adjusted AI balance score across all five player counts (2P, 3P, 4P, 5P, and 6P) whenever all five were tested (falls back to 2·4·6P on older 3-count runs).',
+      'Adjusted AI balance score across all four multiplayer box counts (2P, 3P, 4P, and 5P).',
   },
   {
     key: 'raw',
@@ -867,21 +862,21 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
   },
   {
     key: 'jointScore',
-    name: 'Combined Score (2·4·6P)',
+    name: 'Combined Score (Anchor)',
     group: 'audience',
     unit: '0–100',
     direction: 'Reference only',
     plainEnglish:
-      'Blends AI Balance (2·4·6P) with Expected BGG Rating into one summary number. Use it as a quick guide, not the sole truth — always inspect both axes.',
+      'Blends anchor AI Balance with Expected BGG Rating into one summary number. Use it as a quick guide, not the sole truth — always inspect both axes.',
   },
   {
     key: 'jointScore5p',
-    name: 'Combined Score (2–6P)',
+    name: 'Combined Score (2P–5P)',
     group: 'audience',
     unit: '0–100',
     direction: 'Reference only',
     plainEnglish:
-      'Blends full 5-player-count AI Balance (2–6P) with Expected BGG Rating for rulesets tested across all five player counts.',
+      'Blends full 4-player-count AI Balance (2P–5P) with Expected BGG Rating across all active multiplayer counts.',
   },
   {
     key: 'role_comp',

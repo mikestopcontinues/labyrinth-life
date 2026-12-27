@@ -9,9 +9,9 @@ import {
   jointScoreValue,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import { formatRulesetLines, isZeroTensionHazard } from '~/lib/domain/ruleset';
+import { formatRulesetLines } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
-import { formatTargetVector } from '~/lib/domain/targetOverrides';
+import { formatTargetVector, hasActiveTargetAtBound } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
 import { LowConfMark } from '~/ui';
 import styles from './ParetoScatter.module.css';
@@ -192,7 +192,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (fIdx) flags.push(`Top Trade-Off #${fIdx}`);
           if (!rec.coherent) flags.push('invalid combo');
           if (!rec.okAll) flags.push('failed check');
-          if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
           const tOpt = rec.bayes?.targetOpt;
           const lines = formatRulesetLines(rec.axes);
           const turnLine = lines.turn.map((t) => t.text).join(' · ');
@@ -206,9 +205,9 @@ export function ParetoScatter(props: ParetoScatterProps) {
             `<div style="font-size:10.5px;color:#5a605e;">${powLine}</div>`,
             `</div>`,
             tOpt
-              ? `Targets (2P–5P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
+              ? `Targets (2P–5P) <b>${formatTargetVector(tOpt.optimal)}</b>${hasActiveTargetAtBound(tOpt) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',
-            `AI (2–6P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
+            `AI (2P–5P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
             rec.audience.cqr80 !== undefined
               ? `BGG <b>${cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}]`
               : `BGG <b>${cqrBgg.toFixed(3)}</b>`,
@@ -221,7 +220,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       },
       xAxis: {
         type: 'value',
-        name: 'AI Score (2–6P)',
+        name: 'AI Score (2P–5P)',
         nameLocation: 'middle',
         nameGap: 30,
         min: xLo,

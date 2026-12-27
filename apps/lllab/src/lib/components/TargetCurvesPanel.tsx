@@ -8,8 +8,10 @@ import {
   type PlayerTargetPosterior,
 } from '~/lib/domain/targetConfidence';
 import {
+  formatTargetVector,
   monotonicDirectionLabel,
   semanticPriorityCellKey,
+  targetsEqual,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
@@ -163,7 +165,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   const monotonicDiffers = createMemo(() => {
     const opt = targetOpt();
     if (!opt) return false;
-    return opt.optimal.some((t, i) => t !== opt.monotonic[i]);
+    return !targetsEqual(opt.optimal, opt.monotonic);
   });
 
   const monotonicJointDelta = createMemo(() => {
@@ -390,7 +392,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                 <>
                   <div class={styles.pillGroup}>
                     <span class="eyebrow">Optimal T*</span>
-                    <span class={`mono ${styles.vecVal}`}>{opt().optimal.join(' / ')}</span>
+                    <span class={`mono ${styles.vecVal}`}>
+                      {formatTargetVector(opt().optimal, ' / ')}
+                    </span>
                     <span class={`mono ${styles.rangeHint}`}>
                       range {opt().range[0]}–{opt().range[1]}
                     </span>
@@ -401,7 +405,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                       Monotonic ({monotonicDirectionLabel(opt().monotonic)})
                     </span>
                     <span class={`mono ${styles.vecVal}`}>
-                      {monotonicDiffers() ? opt().monotonic.join(' / ') : 'Matches optimal'}
+                      {monotonicDiffers()
+                        ? formatTargetVector(opt().monotonic, ' / ')
+                        : 'Matches optimal'}
                     </span>
                     <Show when={monotonicDiffers() && props.onApplyMonotonic}>
                       <Button
@@ -476,7 +482,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
             <EChart
               option={chartOption()}
               height="300px"
-              ariaLabel="Point target confidence bell curves across 2 to 6 players"
+              ariaLabel="Point target confidence bell curves across 2 to 5 players"
               onPointClick={handlePointClick}
             />
           </div>

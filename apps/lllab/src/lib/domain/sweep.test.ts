@@ -6,25 +6,61 @@ import {
   computeSweepStats,
   DEFAULT_SWEEP_CONFIG,
   DEFAULT_TARGET_RANGE,
-  estimateCoverageTimeline,
   LAZY_SURROGATE_THRESHOLD,
   resolveTargetRange,
   SWEEP_AXIS_META,
   SWEEP_HAZARD_VALUES,
-  SWEEP_PRESETS,
   SweepConfigSchema,
   SweepStatusSchema,
+  type SweepConfig,
 } from './sweep';
 
+const COMPACT_3BOARD_CONFIG: SweepConfig = {
+  schemaVersion: 1,
+  updatedAt: '2026-12-27T00:00:00Z',
+  updatedBy: 'test',
+  axes: {
+    board: ['open', 'pm18', 'pm9'],
+    turn_order: ['choice'],
+    hazards: ['physical-only'],
+    void_rule: ['optional-swap', 'auto-replace'],
+    hazard_move: ['stop', 'ricochet-walls-stop-void', 'ricochet'],
+    luck: ['draw3-keep3', 'draw2-keep3', 'replace-hand'],
+    sanctuary_slot: ['none', 'know-how', 'deviance'],
+    sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-only'],
+    know_how_override: ['remove-only', 'remove-and-draw'],
+    command: ['pos5', 'canon5', 'hijack3'],
+    deck_exhaustion: ['reshuffle'],
+    move_steps: ['5'],
+    power_use: ['mandatory'],
+    fresh_hex: ['off'],
+    goal_swap: ['blind-top'],
+  },
+  targetRange: { ...DEFAULT_TARGET_RANGE },
+  constraints: { requireCoherent: true },
+  sampler: { maxCellN: 120, frontierAlpha: 0.55, openWeight: 0.8, batchGames: 1900 },
+};
+
 describe('sweep domain math & schemas', () => {
-  it('computes exact configs for the default 3-board config', () => {
+  it('matches lablife-labd default Wave-A/B SweepConfig exactly', () => {
     const parsed = v.parse(SweepConfigSchema, DEFAULT_SWEEP_CONFIG);
     const stats = computeSweepStats(parsed);
-    // 3 boards × 1 turn × 2 (hazards×void) × 3 move × 3 luck × (2 + 4 + 8 = 14) sanctuary × 3 command × 1 deck × 1 ladder
+    expect(stats.validationErrors).toEqual([]);
+    // 2 boards x 1 turn x 6 (2 gs x 3 mkt) x 2 hm x 6 (know-how x 2 luck x 2 sm + luck x 2 sm)
+    // x 2 cmd x 1 deck x 1 ms x 1 pu x 2 fh x 3 ch x 4 sh x 2 gr x 2 ll x 2 ms x 1 cr x 1 fa x 2 tp = 110,592
+    expect(stats.totalConfigs).toBe(110_592);
+    expect(stats.totalCells).toBe(110_592 * 4);
+    expect(stats.guardrail).toBe('massive');
+  });
+
+  it('computes exact configs for a compact 3-board config', () => {
+    const parsed = v.parse(SweepConfigSchema, COMPACT_3BOARD_CONFIG);
+    const stats = computeSweepStats(parsed);
+    // 3 boards × 1 turn × 2 (hazards×void) × 3 move × 3 luck × (2 + 4 + 8 = 14) sanctuary × 3 command × 1 deck
     expect(stats.sanctuaryComboCount).toBe(14);
     expect(stats.hazardVoidPairs).toBe(2);
     expect(stats.excludedIncoherentPairs).toBe(0);
-    expect(stats.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1 * 1);
+    expect(stats.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1);
     expect(stats.totalCells).toBe(stats.totalConfigs * 4);
     expect(stats.guardrail).toBe('ok');
     expect(stats.validationErrors).toEqual([]);
@@ -32,9 +68,9 @@ describe('sweep domain math & schemas', () => {
 
   it('auto-excludes incoherent 0-pt void + optional-swap pairs when requireCoherent is true', () => {
     const withAllHazards = {
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       axes: {
-        ...DEFAULT_SWEEP_CONFIG.axes,
+        ...COMPACT_3BOARD_CONFIG.axes,
         hazards: [...SWEEP_HAZARD_VALUES],
       },
       constraints: { requireCoherent: true },
@@ -53,9 +89,9 @@ describe('sweep domain math & schemas', () => {
 
   it('allows uncapped massive grids in Lazy Bayesian Surrogate mode without blocking', () => {
     const huge = {
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       axes: {
-        ...DEFAULT_SWEEP_CONFIG.axes,
+        ...COMPACT_3BOARD_CONFIG.axes,
         turn_order: ['choice', 'move-first', 'play-then-move'] as const,
         hazards: [...SWEEP_HAZARD_VALUES],
         command: ['canon5', 'pos5', 'canon3', 'pos3', 'hijack3'] as const,
@@ -85,39 +121,33 @@ describe('sweep domain math & schemas', () => {
     expect(resolveTargetRange({ targetRange: undefined })).toEqual(DEFAULT_TARGET_RANGE);
 
     const invalid = computeSweepStats({
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       targetRange: { min: 28, max: 18, coarseStep: 3 },
     });
     expect(invalid.validationErrors.length).toBeGreaterThan(0);
 
     const valid = computeSweepStats({
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       targetRange: { min: 8, max: 36, coarseStep: 3 },
     });
     expect(valid.validationErrors).toEqual([]);
-    // 1 row = 1 unique ruleset (no target ladder cartesian multiplier)
     expect(valid.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1);
   });
 
-  it('computes board weight splits and coverage timelines cleanly', () => {
+  it('computes board weight splits cleanly', () => {
     const split = computeBoardWeightSplit(['open', 'pm18', 'pm9'], 0.8);
     expect(split[0]).toEqual({ board: 'open', pct: 80 });
     expect(split[1]?.pct).toBeCloseTo(10, 4);
 
     const pmOnly = computeBoardWeightSplit(['pm18', 'pm9'], 0.8);
     expect(pmOnly.map((s) => s.pct)).toEqual([50, 50]);
-
-    const timeline = estimateCoverageTimeline(2160, 180, 10);
-    expect(timeline.usingFallbackRate).toBe(false);
-    expect(timeline.roughMap).toBe('2.9h');
-    expect(timeline.solidConf).toBe('8.6h');
   });
 
-  it('expands v10 optional axes accurately and collapses goal_swap under auto-replace', () => {
+  it('expands optional axes accurately and collapses goal_swap under auto-replace', () => {
     const v10 = v.parse(SweepConfigSchema, {
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       axes: {
-        ...DEFAULT_SWEEP_CONFIG.axes,
+        ...COMPACT_3BOARD_CONFIG.axes,
         turn_order: ['choice', 'play-then-move'],
         luck: ['draw3-keep3', 'top-deck-power'],
         command: ['canon5', 'pos5', 'hijack3'],
@@ -129,22 +159,9 @@ describe('sweep domain math & schemas', () => {
     });
     const stats = computeSweepStats(v10);
     expect(stats.usesGoalSwap).toBe(true);
-    // 1 hazard (physical-only): optional-swap × 3 goal_swap + auto-replace × 1 = 4 pairs
     expect(stats.hazardVoidPairs).toBe(4);
     expect(stats.validationErrors).toEqual([]);
-    expect(stats.totalConfigs).toBe(
-      3 * // board
-        2 * // turn_order
-        4 * // hazardVoidPairs (3 optional-swap + 1 auto-replace)
-        3 * // hazard_move
-        2 * // luck
-        14 * // sanctuaryComboCount
-        3 * // command
-        1 * // deck_exhaustion
-        1 * // move_steps
-        2 * // power_use
-        3, // fresh_hex
-    );
+    expect(stats.totalConfigs).toBe(3 * 2 * 4 * 3 * 2 * 14 * 3 * 1 * 1 * 2 * 3);
 
     const autoOnly = computeSweepStats({
       ...v10,
@@ -154,34 +171,25 @@ describe('sweep domain math & schemas', () => {
     expect(autoOnly.hazardVoidPairs).toBe(1);
   });
 
-  it('keeps all quick presets valid with zero validation errors', () => {
-    for (const preset of SWEEP_PRESETS) {
-      const cfg = preset.apply(DEFAULT_SWEEP_CONFIG);
-      const stats = computeSweepStats(cfg);
-      expect(stats.validationErrors).toEqual([]);
-      expect(stats.totalConfigs).toBeGreaterThan(0);
-    }
-  });
-
   it('parses SweepStatusSchema telemetry payloads cleanly', () => {
     const parsed = v.parse(SweepStatusSchema, {
       status: 'running',
-      configUpdatedAt: '2026-12-22T00:22:00.000Z',
-      activeGridSize: 2160,
-      measuredConfigs: 192,
-      measuredCells: 960,
-      totalCells: 10800,
-      walCellCount: 1120,
-      totalGames: 38994,
-      iteration: 22,
-      evalsPerSec: 56532,
-      gamesPerSec: 6.4,
-      lastBatchSummary: 'Batch 22: 1,900 games across 4 boards',
+      configUpdatedAt: '2026-12-27T00:00:00.000Z',
+      activeGridSize: 221_184,
+      measuredConfigs: 1_158,
+      measuredCells: 4_632,
+      totalCells: 884_736,
+      walCellCount: 1_268,
+      totalGames: 3_804,
+      iteration: 2,
+      evalsPerSec: 154_502,
+      gamesPerSec: 27.93,
+      lastBatchSummary: 'Batch #2: 634 cells',
       warning: null,
-      updatedAt: '2026-12-22T00:25:00.000Z',
+      updatedAt: '2026-12-27T00:05:00.000Z',
     });
     expect(parsed.status).toBe('running');
-    expect(parsed.activeGridSize).toBe(2160);
+    expect(parsed.activeGridSize).toBe(221_184);
   });
 
   it('keeps SWEEP_AXIS_META and EDITABLE_AXES strictly aligned with RULE_CATEGORIES order', () => {
@@ -225,7 +233,7 @@ describe('sweep domain math & schemas', () => {
     ]);
     expect(lines.powersEndgame.map((t) => t.text)).toEqual([
       'Draw 3, keep 3',
-      'Free Path (3)',
+      'Canonical (3)',
       'Know-How · Self & Ring',
       'Reshuffle',
     ]);
@@ -233,7 +241,7 @@ describe('sweep domain math & schemas', () => {
 
   it('enforces Wave-B coherence (Luck=Sanctuary, OpenMarket x Crossroads3, Creativity x OpenMarket)', () => {
     const waveB = v.parse(SweepConfigSchema, {
-      ...DEFAULT_SWEEP_CONFIG,
+      ...COMPACT_3BOARD_CONFIG,
       axes: {
         board: ['open', 'pm9'],
         turn_order: ['choice'],
@@ -263,10 +271,8 @@ describe('sweep domain math & schemas', () => {
     });
     const stats = computeSweepStats(waveB);
     expect(stats.validationErrors).toEqual([]);
-    // Hazard/Market pairs: blind-deck x {draw2-pick1, crossroads3} x 1 + open-3 x {draw2-pick1} x 2 = 4
     expect(stats.hazardVoidPairs).toBe(4);
     expect(stats.excludedIncoherentPairs).toBe(1);
-    // 2 boards x 1 turn x 4 hv x 2 hm x 2 luckSanc x 1 cmd x 1 deck x 1 ms x 1 pu x 1 fh x 2^6 = 2048
     expect(stats.totalConfigs).toBe(2048);
     expect(stats.totalCells).toBe(2048 * 4);
     expect(stats.usesLuck).toBe(true);

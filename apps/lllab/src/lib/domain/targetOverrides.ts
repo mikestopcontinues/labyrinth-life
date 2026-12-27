@@ -92,6 +92,13 @@ export function formatTargetVector(targets: readonly number[], sep = '/'): strin
   return targets.slice(0, PLAYERS.length).join(sep);
 }
 
+export function hasActiveTargetAtBound(
+  opt: Pick<TargetOpt, 'atBounds'> | null | undefined,
+): boolean {
+  if (!opt) return false;
+  return opt.atBounds.slice(0, PLAYERS.length).some(Boolean);
+}
+
 export function monotonicDirectionLabel(targets: readonly number[]): string {
   const active = targets.slice(0, PLAYERS.length);
   if (active.length < 2) return 'monotonic';

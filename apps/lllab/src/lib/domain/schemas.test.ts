@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { formatAxisValue, readAxisValue } from './ruleset';
 import { JointDatasetSchema, LoopsFileSchema } from './schemas';
 
-describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
-  it('validates a v9-joint-rules-audience.json payload with bayesianRun, surrogate N=0 row, and self-only/remove-and-draw axes', () => {
-    const sampleV9 = {
-      schemaVersion: 2,
-      generatedAt: '2026-12-21T17:30:00.000Z',
-      epoch: 'v9-bayesian',
-      model: 'alphazero-generalist-v9.laz',
+describe('MP Streaming Bayesian Valibot schema contract', () => {
+  it('validates a 25-segment mp-sweep.sqlite payload with Wave-A/B axes, bayesianRun, and surrogate N=0 row', () => {
+    const sampleMp = {
+      schemaVersion: 3,
+      generatedAt: '2026-12-27T09:00:00.000Z',
+      epoch: 'mp-bayesian',
+      model: 'alphazero-generalist-v12.llnn',
       totalConfigs: 540,
       standardPlayCoherentPassing: 412,
       bayesianRun: {
@@ -24,16 +24,17 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
         paretoFrontierCount: 9,
         topJoint5: 91.42,
         topJoint5Ci90: [90.1, 92.7],
-        topConfigKey: 'v9-top-1',
+        topConfigKey:
+          'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
         acquisitionMix: { lucbFrac: 0.85, coverageFrac: 0.15 },
-        updatedAt: '2026-12-21T17:30:00.000Z',
+        updatedAt: '2026-12-27T09:00:00.000Z',
       },
       records: [
         {
-          key: 'v9-top-1',
-          id: 'v9-top-1',
-          label: 'Open · Physical-only · Self-only',
-          tags: ['v9'],
+          key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+          id: 'mp-top-1',
+          label: 'Open · Physical-only · Self-only · Open Market (3)',
+          tags: ['mp'],
           coherent: true,
           okAll: true,
           axes: {
@@ -50,6 +51,15 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
             know_how_override: '',
             deck_exhaustion: 'reshuffle',
             target_offset: 0,
+            market_mode: 'open-3',
+            chapters_mode: 'three-act-33-66',
+            side_hustle_mode: 'luck-only',
+            greed_reinvention: 'on',
+            last_lap_finale: 'on',
+            mid_stride_play: 'on',
+            creativity_mode: 'board-or-market',
+            faith_mode: 'table-goal-fallback',
+            two_player_mode: 'twin-explorers-sum',
           },
           ai: {
             raw: 87.2,
@@ -222,13 +232,18 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
       ],
     };
 
-    const parsed = v.parse(JointDatasetSchema, sampleV9);
-    expect(parsed.epoch).toBe('v9-bayesian');
+    const parsed = v.parse(JointDatasetSchema, sampleMp);
+    expect(parsed.epoch).toBe('mp-bayesian');
     expect(parsed.bayesianRun?.activeGridSize).toBe(540);
+    expect(parsed.records[0]?.key.split('|')).toHaveLength(25);
+    expect(parsed.records[0]?.axes.market_mode).toBe('open-3');
     expect(parsed.records[0]?.bayes?.source).toBe('measured');
     expect(parsed.records[1]?.bayes?.source).toBe('surrogate');
     expect(readAxisValue(parsed.records[0]!.axes, 'know_how_override')).toBe('default');
     expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe('Self');
+    expect(formatAxisValue('side_hustle_mode', parsed.records[0]!.axes.side_hustle_mode!)).toBe(
+      'Luck follow-up',
+    );
     expect(formatAxisValue('know_how_override', parsed.records[1]!.axes.know_how_override!)).toBe(
       'Remove & draw',
     );
@@ -237,22 +252,23 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
   it('validates Loop 5+ Bayesian streaming entries with convergenceHistory', () => {
     const sampleLoops = {
       schemaVersion: 2,
-      updatedAt: '2026-12-21T17:30:00.000Z',
+      updatedAt: '2026-12-27T09:00:00.000Z',
       loops: [
         {
           loop: 5,
-          name: 'v9 Streaming Bayesian Explorer',
-          completedAt: '2026-12-21T17:30:00.000Z',
+          name: 'MP Streaming Bayesian Explorer',
+          completedAt: '2026-12-27T09:00:00.000Z',
           totalConfigs: 540,
           cumulativeGames: 18_400,
-          datasetFile: 'v9-joint-rules-audience.json',
-          epoch: 'v9-bayesian',
+          datasetFile: 'mp-sweep.sqlite',
+          epoch: 'mp-bayesian',
           mode: 'bayesian-streaming',
           paretoHypervolume: 814.2,
           topEb5: 86.9,
           topJoint5: 91.42,
           topJoint5Ci90: [90.1, 92.7],
-          bestConfigKey: 'v9-top-1',
+          bestConfigKey:
+            'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
           configsEvaluated: 128,
           activeGridSize: 540,
           promotedCount: 9,
@@ -268,7 +284,7 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
               topJoint5: 88.9,
               topJoint5Ci90: [86.0, 91.8],
               frontierWidthMean: 4.8,
-              timestamp: '2026-12-21T17:20:00.000Z',
+              timestamp: '2026-12-27T08:50:00.000Z',
             },
             {
               iteration: 14,
@@ -279,12 +295,12 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
               topJoint5: 91.42,
               topJoint5Ci90: [90.1, 92.7],
               frontierWidthMean: 1.9,
-              timestamp: '2026-12-21T17:30:00.000Z',
+              timestamp: '2026-12-27T09:00:00.000Z',
             },
           ],
           summary: 'Streaming Bayesian loop converges on 540-config Open-Table grid.',
-          keyDiscoveries: ['Self-only Sanctuary competitive at 2P–6P'],
-          nextOpportunities: ['Confirm Top-4 with N=180 on 2P'],
+          keyDiscoveries: ['Self-only Sanctuary competitive across 2P–5P'],
+          nextOpportunities: ['Confirm Top-4 with N=120 on 2P'],
         },
       ],
     };
