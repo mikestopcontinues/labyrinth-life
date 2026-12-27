@@ -15,24 +15,6 @@ path = "apps/playtest/public/models/alphazero-generalist-v11.laz"
 sha256 = "886962fc5fb6bea045d55399ed4d348aab7adba968d051648ab01f8eea0422be"
 notes = "Calibrated SWA FiLM 6x512 Gumbel-16 generalist shipped in Playtest."
 
-[models."mp.alphazero.fixture_v10"]
-pillar = "player"
-family = "mp-alphazero"
-format = "LAZ4"
-status = "fixture"
-path = "apps/playtest/public/models/alphazero-generalist-v10.laz"
-sha256 = "db3b8dac17e3688208832b8334a9f2047e78a490950494a593e2ec8d2ba85125"
-notes = "Pinned temporarily for legacy Rust/TS test fixtures; replace with synthetic fixture in Phase 2."
-
-[models."mp.alphazero.fixture_v9"]
-pillar = "player"
-family = "mp-alphazero"
-format = "LAZ4"
-status = "fixture"
-path = "apps/playtest/public/models/alphazero-generalist-v9.laz"
-sha256 = "2a4f715c17bba9aa9534ccd3be2c3a767c057ce2abe019d5804dc2f2f065fcef"
-notes = "Pinned temporarily for legacy Rust/TS test fixtures; replace with synthetic fixture in Phase 2."
-
 [models."solo.alphazero.active"]
 pillar = "player"
 family = "solo-alphazero"

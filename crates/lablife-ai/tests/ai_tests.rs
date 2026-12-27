@@ -978,9 +978,9 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
     // 4. MctsSession root-eval skip parity: `record_features: false` must produce identical
     //    `chosen_action`, `visit_policy`, and `root_value` as `record_features: true` across
     //    multi-phase turns (`ChooseTurnOrder -> PlayCard -> ChoosePower -> ResolvePower`)!
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
-        .expect("read alphazero-generalist-v9.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v9.laz");
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+        .expect("read alphazero-generalist-v11.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
     let mut rs = RulesetConfig::canonical();
     rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
     rs.hazard_move_mode = HazardMoveMode::Ricochet;
@@ -1078,9 +1078,9 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
     use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
     use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
 
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
-        .expect("read alphazero-generalist-v9.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v9.laz");
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+        .expect("read alphazero-generalist-v11.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
 
     let mut rs = RulesetConfig::canonical();
     rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
@@ -1260,9 +1260,9 @@ fn probe_mcts_transposition_and_clinch() {
         }
     }
 
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v10.laz")
-        .expect("read v10.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v10.laz");
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+        .expect("read alphazero-generalist-v11.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
 
     let mut rs = RulesetConfig::canonical();
     rs.match_points = 3;

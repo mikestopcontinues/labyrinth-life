@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/lablife-nn",
     "crates/lablife-core",
+    "crates/lablife-codegen",
     "crates/lablife-rules",
     "crates/lablife-ai",
     "crates/lablife-train",

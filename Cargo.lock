@@ -3881,6 +3881,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lablife-codegen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lablife-core",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "lablife-core"
 version = "0.1.0"
 dependencies = [

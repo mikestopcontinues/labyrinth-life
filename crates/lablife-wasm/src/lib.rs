@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
 pub mod wire;
@@ -16,24 +17,160 @@ use lablife_core::{
     hash_seed, DeckCard, DeckGenerationConfig, DeckSpec, Portal,
 };
 use lablife_rules::engine::{
-    apply_action, create_game, get_acting_player_index, get_legal_actions, validate_invariants,
+    apply_action, create_game, get_legal_actions, validate_invariants,
 };
+use lablife_rules::{GameSession, synthesize_turn_events};
 use lablife_rules::graph::{
     get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
     is_board_connectivity_valid, step_explorer, StepOutcome,
 };
 use lablife_rules::types::{
-    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GameOverReason,
-    GamePhase, GameState, Power,
+    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GameState, Power,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
+const DEFAULT_MODEL_SLOT: &str = "default";
+
 thread_local! {
-    static ALPHAZERO_NET: RefCell<Option<FastNet>> = const { RefCell::new(None) };
+    static MODEL_SLOTS: RefCell<HashMap<String, FastNet>> = RefCell::new(HashMap::new());
+}
+
+/// Stateful WASM handle over `lablife_rules::GameSession` eliminating per-click full-state JSON
+/// marshaling and exposing 1-click schema-versioned `GameReplay` export/import.
+#[wasm_bindgen]
+pub struct WasmGameSession {
+    inner: GameSession,
+}
+
+#[wasm_bindgen]
+impl WasmGameSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(request_json: &str) -> Result<Self, JsValue> {
+        let req: CreateGameRequest =
+            serde_json::from_str(request_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let player_names: Vec<String> = req.players.iter().map(|p| p.name.clone()).collect();
+        let mut role_names = HashMap::new();
+        let prebuilt_deck = if let Some(ref raw_deck) = req.deck {
+            let mut by_id = BTreeMap::new();
+            for c in raw_deck {
+                role_names.insert(c.id, c.role_name.clone());
+                by_id.insert(c.id.to_string(), c.clone());
+            }
+            Some(wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?)
+        } else {
+            None
+        };
+        let inner = GameSession::new(
+            req.seed,
+            player_names,
+            req.target_points,
+            req.ruleset.to_core(),
+            prebuilt_deck,
+            role_names,
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    pub fn from_replay_json(replay_json: &str) -> Result<Self, JsValue> {
+        let replay: lablife_core::GameReplay<GameAction> =
+            serde_json::from_str(replay_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let inner = GameSession::replay_from(&replay, None, None)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    pub fn apply_action_json(&mut self, action_json: &str) -> Result<String, JsValue> {
+        let wire_act: WireGameAction =
+            serde_json::from_str(action_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let core_act = wire_act.to_core().map_err(|e| JsValue::from_str(&e))?;
+        let delta = self
+            .inner
+            .apply(core_act)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&delta).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn legal_actions_json(&self, max_actions: usize) -> Result<String, JsValue> {
+        let acts: Vec<WireGameAction> = self
+            .inner
+            .legal_actions(max_actions)
+            .into_iter()
+            .map(WireGameAction::from_core)
+            .collect();
+        serde_json::to_string(&acts).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn events_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(self.inner.events()).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn to_replay_json(&self) -> Result<String, JsValue> {
+        let replay = self
+            .inner
+            .to_replay()
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&replay).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn is_game_over(&self) -> bool {
+        self.inner.is_game_over()
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn choose_ai_action_json(
+        &self,
+        difficulty: &str,
+        rng_seed: &str,
+        alphazero_sims: u32,
+        model_slot: Option<String>,
+    ) -> Result<String, JsValue> {
+        let mut rng_state = hash_seed(rng_seed);
+        let slot = model_slot.as_deref().unwrap_or(DEFAULT_MODEL_SLOT);
+        let act = choose_action_for_state(
+            self.inner.state(),
+            difficulty,
+            &mut rng_state,
+            alphazero_sims,
+            slot,
+        );
+        serde_json::to_string(&WireGameAction::from_core(act))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+fn choose_action_for_state(
+    state: &GameState,
+    difficulty: &str,
+    rng_state: &mut u32,
+    alphazero_sims: u32,
+    slot: &str,
+) -> GameAction {
+    if let Some(tier) = AlphaZeroTier::from_difficulty_str(difficulty) {
+        let mut mcts_cfg = tier.mcts_config();
+        if alphazero_sims > 0 {
+            mcts_cfg.simulations = alphazero_sims as usize;
+        }
+        MODEL_SLOTS.with(|cell| {
+            let borrow = cell.borrow();
+            if let Some(net) = borrow.get(slot) {
+                run_mcts(state, net, &mcts_cfg, rng_state).chosen_action
+            } else {
+                choose_ai_action(state, AiDifficulty::Hard, rng_state)
+            }
+        })
+    } else {
+        let diff = match difficulty {
+            "easy" => AiDifficulty::Easy,
+            "hard" => AiDifficulty::Hard,
+            _ => AiDifficulty::Medium,
+        };
+        choose_ai_action(state, diff, rng_state)
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,310 +235,30 @@ fn synthesize_events(
 ) -> Vec<WireGameEvent> {
     let mut events = prev.events.clone();
     let mut next_seq = events.last().map_or(1, |e| e.seq + 1);
-    let mut push = |player_id: u8,
-                    kind: &str,
-                    summary: String,
-                    power: Option<Power>,
-                    fizzled: Option<bool>,
-                    points_delta: Option<i16>| {
-        events.push(WireGameEvent {
-            seq: next_seq,
-            turn: prev_core.turn,
-            player_id,
-            kind: kind.to_string(),
-            summary,
-            power,
-            fizzled,
-            points_delta,
-        });
-        next_seq += 1;
-    };
-
-    let actor_id = get_acting_player_index(prev_core).unwrap_or(prev_core.active_player_index);
-    let actor_name = &prev.players[actor_id as usize].name;
-
-    match action {
-        GameAction::SetupGoal { card_id } => {
-            let role = prev
-                .cards_by_id
-                .get(&card_id.to_string())
-                .map_or_default(|c| {
-                    c.role_name.split_whitespace().collect::<Vec<_>>().join(" ")
-                });
-            push(
-                actor_id,
-                "setup-goal",
-                format!("{actor_name} chose goal \"{role}\"."),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::SetupPlace { coord, .. } => {
-            push(
-                actor_id,
-                "setup-place",
-                format!("{actor_name} placed starting card at ({}, {}).", coord.q, coord.r),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::SetupExplorer { pos, .. } => {
-            push(
-                actor_id,
-                "setup-explorer",
-                format!("{actor_name} placed explorer on ({}).", coord_key(pos.coord)),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::StepMove { .. } => {
-            if let GamePhase::Move(mv) = &prev_core.phase {
-                let mid = mv.target_player_id;
-                let mname = &prev.players[mid as usize].name;
-                let score_delta =
-                    next_core.players[mid as usize].score - prev_core.players[mid as usize].score;
-                if next_core.telemetry.dead_ends > prev_core.telemetry.dead_ends {
-                    push(
-                        mid,
-                        "dead-end",
-                        format!("{mname} hit a dead-end, reoriented ({score_delta} pt)."),
-                        None,
-                        None,
-                        Some(score_delta),
-                    );
-                } else if next_core.telemetry.voids > prev_core.telemetry.voids {
-                    push(
-                        mid,
-                        "void",
-                        format!("{mname} entered the void and reoriented."),
-                        None,
-                        None,
-                        None,
-                    );
-                } else {
-                    let prev_c = prev_core.players[mid as usize].explorer.map(|e| e.pos.coord);
-                    let next_c = next_core.players[mid as usize].explorer.map(|e| e.pos.coord);
-                    if let (Some(pc), Some(nc)) = (prev_c, next_c)
-                        && pc != nc
-                    {
-                        let sign = if score_delta >= 0 { "+" } else { "" };
-                        push(
-                            mid,
-                            "enter-card",
-                            format!(
-                                "{mname} entered ({}): {sign}{score_delta} pts (now {}).",
-                                coord_key(nc),
-                                next_core.players[mid as usize].score
-                            ),
-                            None,
-                            None,
-                            Some(score_delta),
-                        );
-                    }
-                }
-            }
-        }
-        GameAction::PlayCard { card_id, coord, .. } => {
-            push(
-                actor_id,
-                "play-card",
-                format!("{actor_name} placed card #{card_id} at ({}, {}).", coord.q, coord.r),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::ChooseTurnOrder { order } => {
-            push(
-                actor_id,
-                "turn-order",
-                format!("{actor_name} chose {order:?} this turn."),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::UseAvatarAbility => {
-            let ab = prev_core.players[actor_id as usize].avatar_ability;
-            push(
-                actor_id,
-                "avatar-ability",
-                format!("{actor_name} activated avatar ability {ab:?}."),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::ChoosePower { .. }
-        | GameAction::ChooseExhaustion { .. }
-        | GameAction::ChooseVoidGoal { .. }
-        | GameAction::SelectSwappedGoal { .. }
-        | GameAction::DiscardHandCard { .. } => {}
-        GameAction::GreedReinventGoal { card_id } => {
-            push(
-                actor_id,
-                "power",
-                format!("{actor_name} reinvented their Goal with card #{card_id}."),
-                Some(Power::Greed),
-                None,
-                None,
-            );
-        }
-        GameAction::PauseMoveToPlay => {
-            push(
-                actor_id,
-                "turn-order",
-                format!("{actor_name} paused mid-stride to play a card."),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::DeclinePower => {
-            push(
-                actor_id,
-                "power",
-                format!("{actor_name} declined to use a power."),
-                None,
-                None,
-                None,
-            );
-        }
-        GameAction::PowerFizzle => {
-            if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
-                push(
-                    actor_id,
-                    "power",
-                    format!("{actor_name}'s {:?} fizzled.", pending.power),
-                    Some(pending.power),
-                    Some(true),
-                    None,
-                );
-            }
-        }
-        GameAction::PowerCuriosity { .. }
-        | GameAction::PowerCharm { .. }
-        | GameAction::PowerGusto
-        | GameAction::PowerCommand { .. }
-        | GameAction::PowerStealth { .. }
-        | GameAction::PowerLogic { .. }
-        | GameAction::PowerBrawn { .. }
-        | GameAction::PowerDeviance { .. }
-        | GameAction::PowerCreativity { .. }
-        | GameAction::PowerKnowHow { .. }
-        | GameAction::PowerSanctuary { .. }
-        | GameAction::PowerLuck
-        | GameAction::PowerPhilosophy { .. }
-        | GameAction::PowerFaith { .. }
-        | GameAction::PowerWit { .. }
-        | GameAction::PowerGreed
-        | GameAction::PowerLust { .. } => {
-            if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
-                let score_delta = next_core.players[actor_id as usize].score
-                    - prev_core.players[actor_id as usize].score;
-                let pts = if pending.power == Power::Stealth {
-                    Some(score_delta)
-                } else {
-                    None
-                };
-                push(
-                    actor_id,
-                    "power",
-                    format!("{actor_name} used {:?}.", pending.power),
-                    Some(pending.power),
-                    None,
-                    pts,
-                );
-            }
-        }
-    }
-
-    if next_core.telemetry.reshuffles > prev_core.telemetry.reshuffles {
-        push(
-            prev_core.active_player_index,
-            "reshuffle",
-            "Draw pile empty — reshuffled discard pile into draw pile.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if next_core.telemetry.armageddons > prev_core.telemetry.armageddons {
-        push(
-            actor_id,
-            "armageddon",
-            "Armageddon! Uninhabited cards and discards reshuffled into draw pile.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if next_core.sudden_death && !prev_core.sudden_death {
-        push(
-            actor_id,
-            "sudden-death",
-            "Sudden Death invoked — no more draws!".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if matches!(next_core.phase, GamePhase::DrawExhausted { .. })
-        && !matches!(prev_core.phase, GamePhase::DrawExhausted { .. })
-    {
-        push(
-            actor_id,
-            "draw-exhausted",
-            "Draw pile exhausted — leader must choose Sudden Death or Armageddon.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if let GamePhase::GameOver { winner_ids, reason } = &next_core.phase {
-        match reason {
-            GameOverReason::DeadlockTie => {
-                push(
-                    prev_core.active_player_index,
-                    "deadlock-tie",
-                    "Sealed-maze deadlock — game ends in a tie!".to_string(),
-                    None,
-                    None,
-                    None,
-                );
-            }
-            GameOverReason::DrawExhausted => {
-                push(
-                    prev_core.active_player_index,
-                    "draw-exhausted-draw",
-                    "Draw pile, discard pile, and all hands are empty — game ends in a draw."
-                        .to_string(),
-                    None,
-                    None,
-                    None,
-                );
-            }
-            GameOverReason::TargetReached | GameOverReason::SuddenDeathEnded => {
-                let names = winner_ids
-                    .iter()
-                    .map(|&id| prev.players[id as usize].name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                push(
-                    winner_ids.first().copied().unwrap_or(actor_id),
-                    "game-over",
-                    format!("Game over — winner(s): {names}."),
-                    None,
-                    None,
-                    None,
-                );
-            }
-        }
-    }
-
+    let player_names: Vec<String> = prev.players.iter().map(|p| p.name.clone()).collect();
+    let role_names: HashMap<u16, String> = prev
+        .cards_by_id
+        .values()
+        .map(|c| (c.id, c.role_name.clone()))
+        .collect();
+    let delta = synthesize_turn_events(
+        prev_core,
+        next_core,
+        action,
+        &player_names,
+        &role_names,
+        &mut next_seq,
+    );
+    events.extend(delta.into_iter().map(|ev| WireGameEvent {
+        seq: ev.seq,
+        turn: ev.turn,
+        player_id: ev.player_id,
+        kind: ev.kind,
+        summary: ev.summary,
+        power: ev.power,
+        fizzled: ev.fizzled,
+        points_delta: ev.points_delta,
+    }));
     events
 }
 
@@ -852,17 +709,27 @@ pub fn wasm_is_board_connectivity_valid(
 }
 
 #[wasm_bindgen]
-pub fn wasm_load_alphazero_weights(bytes: &[u8]) -> Result<(), JsValue> {
+pub fn wasm_load_model_slot(slot: &str, bytes: &[u8]) -> Result<(), JsValue> {
     let net = FastNet::from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
-    ALPHAZERO_NET.with(|cell| {
-        *cell.borrow_mut() = Some(net);
+    MODEL_SLOTS.with(|cell| {
+        cell.borrow_mut().insert(slot.to_string(), net);
     });
     Ok(())
 }
 
 #[wasm_bindgen]
+pub fn wasm_has_model_slot(slot: &str) -> bool {
+    MODEL_SLOTS.with(|cell| cell.borrow().contains_key(slot))
+}
+
+#[wasm_bindgen]
+pub fn wasm_load_alphazero_weights(bytes: &[u8]) -> Result<(), JsValue> {
+    wasm_load_model_slot(DEFAULT_MODEL_SLOT, bytes)
+}
+
+#[wasm_bindgen]
 pub fn wasm_has_alphazero_weights() -> bool {
-    ALPHAZERO_NET.with(|cell| cell.borrow().is_some())
+    wasm_has_model_slot(DEFAULT_MODEL_SLOT)
 }
 
 #[wasm_bindgen]
@@ -876,29 +743,7 @@ pub fn wasm_choose_ai_action(
         serde_json::from_str(state_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let mut rng_state = hash_seed(rng_seed);
-
-    let act = if let Some(tier) = AlphaZeroTier::from_difficulty_str(difficulty) {
-        let mut mcts_cfg = tier.mcts_config();
-        if alphazero_sims > 0 {
-            mcts_cfg.simulations = alphazero_sims as usize;
-        }
-        ALPHAZERO_NET.with(|cell| {
-            let borrow = cell.borrow();
-            if let Some(net) = borrow.as_ref() {
-                run_mcts(&core, net, &mcts_cfg, &mut rng_state).chosen_action
-            } else {
-                // Graceful fallback to Stage-1 Hard if weights haven't finished loading yet
-                choose_ai_action(&core, AiDifficulty::Hard, &mut rng_state)
-            }
-        })
-    } else {
-        let diff = match difficulty {
-            "easy" => AiDifficulty::Easy,
-            "hard" => AiDifficulty::Hard,
-            _ => AiDifficulty::Medium,
-        };
-        choose_ai_action(&core, diff, &mut rng_state)
-    };
+    let act = choose_action_for_state(&core, difficulty, &mut rng_state, alphazero_sims, DEFAULT_MODEL_SLOT);
 
     serde_json::to_string(&WireGameAction::from_core(act))
         .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -952,27 +797,8 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.check_invariants,
         |state, actor, rng| {
             let d = diffs[actor].as_str();
-            if let Some(tier) = AlphaZeroTier::from_difficulty_str(d) {
-                let mut mcts_cfg = tier.mcts_config();
-                if req.alphazero_sims.is_some() {
-                    mcts_cfg.simulations = sims;
-                }
-                ALPHAZERO_NET.with(|cell| {
-                    let borrow = cell.borrow();
-                    if let Some(net) = borrow.as_ref() {
-                        run_mcts(state, net, &mcts_cfg, rng).chosen_action
-                    } else {
-                        choose_ai_action(state, AiDifficulty::Hard, rng)
-                    }
-                })
-            } else {
-                let diff = match d {
-                    "easy" => AiDifficulty::Easy,
-                    "hard" => AiDifficulty::Hard,
-                    _ => AiDifficulty::Medium,
-                };
-                choose_ai_action(state, diff, rng)
-            }
+            let override_sims = req.alphazero_sims.map_or(0, |_| sims as u32);
+            choose_action_for_state(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
         },
     )
     .map_err(|e| JsValue::from_str(&e.to_string()))?;

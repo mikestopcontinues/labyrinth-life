@@ -412,19 +412,9 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
 
     if next_core.telemetry.reshuffles > prev_core.telemetry.reshuffles {
         push(
-            actor_id,
+            prev_core.active_player_index,
             "reshuffle",
-            "Discard pile reshuffled into draw pile.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if next_core.sudden_death && !prev_core.sudden_death {
-        push(
-            actor_id,
-            "sudden-death",
-            "Sudden Death activated!".to_string(),
+            "Draw pile empty — reshuffled discard pile into draw pile.".to_string(),
             None,
             None,
             None,
@@ -434,7 +424,29 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
         push(
             actor_id,
             "armageddon",
-            "Armageddon invoked: uninhabited cards reshuffled.".to_string(),
+            "Armageddon! Uninhabited cards and discards reshuffled into draw pile.".to_string(),
+            None,
+            None,
+            None,
+        );
+    }
+    if next_core.sudden_death && !prev_core.sudden_death {
+        push(
+            actor_id,
+            "sudden-death",
+            "Sudden Death invoked — no more draws!".to_string(),
+            None,
+            None,
+            None,
+        );
+    }
+    if matches!(next_core.phase, GamePhase::DrawExhausted { .. })
+        && !matches!(prev_core.phase, GamePhase::DrawExhausted { .. })
+    {
+        push(
+            actor_id,
+            "draw-exhausted",
+            "Draw pile exhausted — leader must choose Sudden Death or Armageddon.".to_string(),
             None,
             None,
             None,
@@ -443,13 +455,41 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
     if let GamePhase::GameOver { winner_ids, reason } = &next_core.phase
         && !matches!(prev_core.phase, GamePhase::GameOver { .. })
     {
-        let summary = if winner_ids.is_empty() {
-            format!("Game ended in a draw ({reason:?}).")
-        } else {
-            let names: Vec<String> = winner_ids.iter().map(|&id| name_of(id)).collect();
-            format!("Game over ({reason:?}) — winner: {}.", names.join(", "))
-        };
-        push(actor_id, "game-over", summary, None, None, None);
+        match reason {
+            crate::types::GameOverReason::DeadlockTie => {
+                push(
+                    prev_core.active_player_index,
+                    "deadlock-tie",
+                    "Sealed-maze deadlock — game ends in a tie!".to_string(),
+                    None,
+                    None,
+                    None,
+                );
+            }
+            crate::types::GameOverReason::DrawExhausted => {
+                push(
+                    prev_core.active_player_index,
+                    "draw-exhausted-draw",
+                    "Draw pile, discard pile, and all hands are empty — game ends in a draw."
+                        .to_string(),
+                    None,
+                    None,
+                    None,
+                );
+            }
+            crate::types::GameOverReason::TargetReached
+            | crate::types::GameOverReason::SuddenDeathEnded => {
+                let names: Vec<String> = winner_ids.iter().map(|&id| name_of(id)).collect();
+                push(
+                    winner_ids.first().copied().unwrap_or(actor_id),
+                    "game-over",
+                    format!("Game over — winner(s): {}.", names.join(", ")),
+                    None,
+                    None,
+                    None,
+                );
+            }
+        }
     }
 
     out

@@ -1,6 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_wasmgamesession_free: (a: number, b: number) => void;
 export const wasm_apply_action: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const wasm_compute_power_value_delta: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -15,11 +16,21 @@ export const wasm_get_path_connected_neighbors: (a: number, b: number, c: number
 export const wasm_get_power_specs: () => [number, number, number, number];
 export const wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const wasm_has_alphazero_weights: () => number;
+export const wasm_has_model_slot: (a: number, b: number) => number;
 export const wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
 export const wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
+export const wasm_load_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
 export const wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
+export const wasmgamesession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
+export const wasmgamesession_choose_ai_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+export const wasmgamesession_events_json: (a: number) => [number, number, number, number];
+export const wasmgamesession_from_replay_json: (a: number, b: number) => [number, number, number];
+export const wasmgamesession_is_game_over: (a: number) => number;
+export const wasmgamesession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
+export const wasmgamesession_new: (a: number, b: number) => [number, number, number];
+export const wasmgamesession_to_replay_json: (a: number) => [number, number, number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

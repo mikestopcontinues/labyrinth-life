@@ -2828,9 +2828,9 @@ mod tests {
         use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
         use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
-        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
-            .expect("read alphazero-generalist-v9.laz");
-        let net = FastNet::from_bytes(&bytes).expect("decode v9.laz");
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+            .expect("read alphazero-generalist-v11.laz");
+        let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
         let server = GpuEvalServer::spawn(&net);
         let pool = server.spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
             let mut rs = RulesetConfig::canonical();
@@ -2881,9 +2881,9 @@ mod tests {
         use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
         use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
-        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
-            .expect("read alphazero-generalist-v9.laz");
-        let net = FastNet::from_bytes(&bytes).expect("decode v9.laz");
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+            .expect("read alphazero-generalist-v11.laz");
+        let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
         let t_init = Instant::now();
         let server = GpuEvalServer::spawn(&net);
         eprintln!(
@@ -3044,9 +3044,9 @@ mod tests {
             })
             .collect();
 
-        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v10.laz")
-            .expect("read alphazero-generalist-v10.laz");
-        let net = FastNet::from_bytes(&bytes).expect("decode v10.laz");
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+            .expect("read alphazero-generalist-v11.laz");
+        let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
         let server = GpuEvalServer::spawn(&net);
 
         let mut crn_decks = HashMap::new();

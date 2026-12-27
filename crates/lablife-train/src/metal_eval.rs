@@ -2853,9 +2853,9 @@ mod tests {
     use std::time::Instant;
 
     fn load_v9_net() -> FastNet {
-        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
-            .expect("read alphazero-generalist-v9.laz");
-        FastNet::from_bytes(&bytes).expect("decode v9.laz")
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
+            .expect("read alphazero-generalist-v11.laz");
+        FastNet::from_bytes(&bytes).expect("decode v11.laz")
     }
 
     #[test]

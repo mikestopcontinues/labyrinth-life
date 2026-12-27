@@ -1,0 +1,511 @@
+{
+  "groups": [
+    {
+      "id": "turn-setup",
+      "label": "Turn & Setup",
+      "description": "Turn sequence, opening hand size, mid-stride flow, and endgame cadence."
+    },
+    {
+      "id": "movement-hazards",
+      "label": "Movement & Hazards",
+      "description": "Explorer steps, dead-ends, voids, goal swaps, and fresh-hex scoring."
+    },
+    {
+      "id": "powers",
+      "label": "Powers",
+      "description": "Power variants, Sanctuary protection, Side Hustle, and optional power use."
+    },
+    {
+      "id": "scoring-endgame",
+      "label": "Scoring & Endgame",
+      "description": "Match/hazard points, Chapters milestones, and deck exhaustion."
+    },
+    {
+      "id": "table-playmat",
+      "label": "Table & Play Mat",
+      "description": "Open table vs. 37-hex Play Mat and rim loop layouts."
+    }
+  ],
+  "axes": [
+    {
+      "id": "board",
+      "shortKey": "bd",
+      "group": "table-playmat",
+      "label": "Board topology",
+      "description": "Open tabletop expansion vs. 37-hex bounded Play Mat with rim loops.",
+      "defaultValue": "open",
+      "options": [
+        {
+          "value": "open",
+          "label": "Open Table",
+          "description": "Unbounded tabletop expansion."
+        },
+        {
+          "value": "pm9",
+          "label": "Play Mat (9 loops)",
+          "description": "37-hex mat with 9 alternating rim loops."
+        },
+        {
+          "value": "pm18",
+          "label": "Play Mat (18 loops)",
+          "description": "37-hex mat with 18 smooth rim loops."
+        }
+      ]
+    },
+    {
+      "id": "turn-order",
+      "shortKey": "to",
+      "group": "turn-setup",
+      "label": "Turn order",
+      "description": "Order of moving your explorer and playing a card each turn.",
+      "defaultValue": "choice",
+      "options": [
+        {
+          "value": "choice",
+          "label": "Choice each turn",
+          "description": "Pick Move-then-Play or Play-then-Move every turn."
+        },
+        {
+          "value": "move-first",
+          "label": "Move then Play",
+          "description": "Move your explorer first, then play a card."
+        },
+        {
+          "value": "play-first",
+          "label": "Play then Move",
+          "description": "Play a card and power before moving."
+        }
+      ]
+    },
+    {
+      "id": "hazards",
+      "shortKey": "hz",
+      "group": "scoring-endgame",
+      "label": "Scoring & hazard points",
+      "description": "Match, mismatch, dead-end, and void point values.",
+      "defaultValue": "phys0",
+      "options": [
+        {
+          "value": "phys0",
+          "label": "+3 / 0 / -1 / -1",
+          "description": "Physical zero-mismatch scoring (+3 match, -1 wall/void)."
+        },
+        {
+          "value": "canon",
+          "label": "+2 / -1 / -1 / 0",
+          "description": "Classic +2 match, -1 mismatch, -1 wall, 0 void."
+        }
+      ]
+    },
+    {
+      "id": "void-rule",
+      "shortKey": "vr",
+      "group": "movement-hazards",
+      "label": "Void goal rule",
+      "description": "What happens to your Goal card when stepping into the Void.",
+      "defaultValue": "optional-swap",
+      "options": [
+        {
+          "value": "optional-swap",
+          "label": "Optional goal swap",
+          "description": "Choose whether to keep or swap your Goal."
+        },
+        {
+          "value": "replace-goal",
+          "label": "Forced goal swap",
+          "description": "Always discard and replace your Goal."
+        },
+        {
+          "value": "keep-goal",
+          "label": "Always keep goal",
+          "description": "Reorient without changing your Goal."
+        }
+      ]
+    },
+    {
+      "id": "hazard-move",
+      "shortKey": "hm",
+      "group": "movement-hazards",
+      "label": "Hazard movement",
+      "description": "How movement behaves when hitting a dead-end wall or open void.",
+      "defaultValue": "stop",
+      "options": [
+        {
+          "value": "stop",
+          "label": "Stop on hazard",
+          "description": "Reorient and end remaining steps immediately."
+        },
+        {
+          "value": "ricochet",
+          "label": "Ricochet",
+          "description": "Bounce back and continue spending remaining steps."
+        },
+        {
+          "value": "ricochet-wall",
+          "label": "Bounce walls, stop on void",
+          "description": "Ricochet off walls, stop on voids."
+        }
+      ]
+    },
+    {
+      "id": "luck",
+      "shortKey": "lk",
+      "group": "powers",
+      "label": "Luck variant",
+      "description": "Card-cycling behavior of Luck (when not assigned Sanctuary).",
+      "defaultValue": "draw3-keep3",
+      "options": [
+        {
+          "value": "draw3-keep3",
+          "label": "Draw 3, keep 3",
+          "description": "Draw 3 cards then trim hand down to 3."
+        },
+        {
+          "value": "draw2-keep3",
+          "label": "Draw 2, keep 3",
+          "description": "Draw 2 cards then trim hand down to 3."
+        },
+        {
+          "value": "discard-draw",
+          "label": "Replace hand",
+          "description": "Discard entire hand and draw 3 fresh cards."
+        },
+        {
+          "value": "top-deck-power",
+          "label": "Top-deck power",
+          "description": "Reveal top deck card and use either of its powers."
+        },
+        {
+          "value": "sanctuary",
+          "label": "Sanctuary",
+          "description": "Luck becomes the Sanctuary protection power."
+        }
+      ]
+    },
+    {
+      "id": "sanctuary-slot",
+      "shortKey": "ss",
+      "group": "powers",
+      "label": "Sanctuary power slot",
+      "description": "Which power (if any) serves as Sanctuary protection.",
+      "defaultValue": "deviance",
+      "options": [
+        {
+          "value": "deviance",
+          "label": "Deviance -> Sanctuary",
+          "description": "Deviance protects; Know-How removes cards."
+        },
+        {
+          "value": "know-how",
+          "label": "Know-How -> Sanctuary",
+          "description": "Know-How protects; Deviance swaps cards."
+        },
+        {
+          "value": "luck",
+          "label": "Luck -> Sanctuary",
+          "description": "Luck protects; Deviance swaps & Know-How removes."
+        },
+        {
+          "value": "none",
+          "label": "No Sanctuary",
+          "description": "All printed sabotage powers remain active."
+        }
+      ]
+    },
+    {
+      "id": "sanctuary-mode",
+      "shortKey": "sm",
+      "group": "powers",
+      "label": "Sanctuary scope",
+      "description": "What Sanctuary protects until your next turn.",
+      "defaultValue": "perim-inhab",
+      "options": [
+        {
+          "value": "perim-inhab",
+          "label": "Ring + inhabitants",
+          "description": "Protects 7-card ring and explorers on it."
+        },
+        {
+          "value": "perim-only",
+          "label": "Ring only",
+          "description": "Protects the 7-card perimeter around your explorer."
+        },
+        {
+          "value": "self-or-perim",
+          "label": "Self or ring",
+          "description": "Choose explorer immunity or 7-card perimeter shield."
+        },
+        {
+          "value": "self-and-perim",
+          "label": "Self and ring",
+          "description": "Protects both your explorer and the 7-card perimeter."
+        },
+        {
+          "value": "self-only",
+          "label": "Self only",
+          "description": "Protects your explorer from sabotage."
+        }
+      ]
+    },
+    {
+      "id": "know-how-override",
+      "shortKey": "kh",
+      "group": "powers",
+      "label": "Know-How action",
+      "description": "Card removal behavior of Know-How when not Sanctuary.",
+      "defaultValue": "remove-only",
+      "options": [
+        {
+          "value": "remove-only",
+          "label": "Remove only",
+          "description": "Discard one uninhabited maze card."
+        },
+        {
+          "value": "remove-and-draw",
+          "label": "Remove + draw",
+          "description": "Discard one uninhabited card and draw a card."
+        }
+      ]
+    },
+    {
+      "id": "command",
+      "shortKey": "cm",
+      "group": "powers",
+      "label": "Command rule",
+      "description": "Who picks forks and scores points during Command movement.",
+      "defaultValue": "canonical",
+      "options": [
+        {
+          "value": "canonical",
+          "label": "Canonical (5 steps)",
+          "description": "Target scores/penalties apply normally."
+        },
+        {
+          "value": "hijack-3",
+          "label": "Hijack Score (3 steps)",
+          "description": "Caster moves target 3 steps and claims matches."
+        },
+        {
+          "value": "positional-3",
+          "label": "Positional (3 steps)",
+          "description": "Move target 3 steps with zero score changes."
+        }
+      ]
+    },
+    {
+      "id": "deck-exhaustion",
+      "shortKey": "de",
+      "group": "scoring-endgame",
+      "label": "Deck exhaustion",
+      "description": "What happens when the draw pile runs empty.",
+      "defaultValue": "reshuffle-sd",
+      "options": [
+        {
+          "value": "reshuffle-sd",
+          "label": "Reshuffle then SD",
+          "description": "Reshuffle once, then trigger Sudden Death."
+        },
+        {
+          "value": "no-reshuffle-sd",
+          "label": "Sudden Death only",
+          "description": "No reshuffle; empty deck starts Sudden Death."
+        },
+        {
+          "value": "reshuffle",
+          "label": "Always reshuffle",
+          "description": "Always reshuffle discard pile into draw pile."
+        }
+      ]
+    },
+    {
+      "id": "power-use",
+      "shortKey": "pu",
+      "group": "powers",
+      "label": "Power activation",
+      "description": "Whether using a power on a played card is mandatory or optional.",
+      "defaultValue": "mandatory",
+      "options": [
+        {
+          "value": "mandatory",
+          "label": "Mandatory",
+          "description": "Must choose one of the played card's two powers."
+        },
+        {
+          "value": "optional",
+          "label": "Optional",
+          "description": "May decline both powers on a played card."
+        }
+      ]
+    },
+    {
+      "id": "fresh-hex",
+      "shortKey": "fh",
+      "group": "movement-hazards",
+      "label": "Fresh-hex scoring",
+      "description": "Whether re-entering the same card in one turn can score again.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Every entry",
+          "description": "Every card entry during movement scores normally."
+        },
+        {
+          "value": "once-per-turn",
+          "label": "Once per hex/turn",
+          "description": "Each card scores positive points at most once/turn."
+        },
+        {
+          "value": "exclude-start",
+          "label": "Exclude starting hex",
+          "description": "Once per hex/turn, excluding starting hex."
+        }
+      ]
+    },
+    {
+      "id": "goal-swap",
+      "shortKey": "gs",
+      "group": "movement-hazards",
+      "label": "Void goal draw",
+      "description": "How a replacement Goal card is selected when swapping.",
+      "defaultValue": "blind-top",
+      "options": [
+        {
+          "value": "blind-top",
+          "label": "Blind top",
+          "description": "Draw the top deck card as your new Goal."
+        },
+        {
+          "value": "draw2-pick1",
+          "label": "Draw 2, pick 1",
+          "description": "Reveal 2 cards, keep 1 as Goal, discard the other."
+        },
+        {
+          "value": "crossroads3",
+          "label": "Crossroads (1 of 3)",
+          "description": "Draft from a shared 3-card face-up display."
+        }
+      ]
+    },
+    {
+      "id": "chapters",
+      "shortKey": "ch",
+      "group": "scoring-endgame",
+      "label": "Chapters (Goal milestones)",
+      "description": "Proportional one-way milestone Goal pivots across the score race.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "description": "No milestone Goal pivots."
+        },
+        {
+          "value": "midlife-50",
+          "label": "Midlife (50%)",
+          "description": "One Goal pivot at 50% of target score."
+        },
+        {
+          "value": "late-twist-66",
+          "label": "Late Twist (66%)",
+          "description": "One Goal pivot at 66% of target score."
+        },
+        {
+          "value": "three-act-33-66",
+          "label": "Three-Act (33% & 66%)",
+          "description": "Two Goal pivots at 33% and 66% of target."
+        }
+      ]
+    },
+    {
+      "id": "side-hustle",
+      "shortKey": "sh",
+      "group": "powers",
+      "label": "Side Hustle follow-up",
+      "description": "Grant the played card's other power as a free follow-up for one designated power.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "description": "Every card grants at most one power."
+        },
+        {
+          "value": "luck-only",
+          "label": "Luck follow-up",
+          "description": "Using Luck also unlocks the card's paired power."
+        },
+        {
+          "value": "know-how-only",
+          "label": "Know-How follow-up",
+          "description": "Using Know-How also unlocks the card's paired power."
+        },
+        {
+          "value": "greed-only",
+          "label": "Greed follow-up",
+          "description": "Using Greed also unlocks the card's paired power."
+        }
+      ]
+    },
+    {
+      "id": "greed-reinvention",
+      "shortKey": "gr",
+      "group": "powers",
+      "label": "Greed reinvention",
+      "description": "Allow Greed's bonus play to swap a hand card directly into your Goal.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "description": "Greed bonus play must place a maze card."
+        },
+        {
+          "value": "on",
+          "label": "On",
+          "description": "Greed bonus play may swap a hand card into your Goal."
+        }
+      ]
+    },
+    {
+      "id": "last-lap",
+      "shortKey": "ll",
+      "group": "turn-setup",
+      "label": "Last Lap finale",
+      "description": "Reverse explorer setup order plus equal-turns final round with earliest-seat tiebreak.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Immediate win",
+          "description": "First player to reach target points wins immediately."
+        },
+        {
+          "value": "earliest-tie",
+          "label": "Equal turns (earliest-seat tie)",
+          "description": "Finish the round so all seats take equal turns."
+        }
+      ]
+    },
+    {
+      "id": "mid-stride",
+      "shortKey": "ms",
+      "group": "turn-setup",
+      "label": "Mid-Stride card play",
+      "description": "Pause once at any step 0..=5 of your move to play a card and power, then resume walking.",
+      "defaultValue": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "Discrete phases",
+          "description": "Complete Move and Play as separate turn phases."
+        },
+        {
+          "value": "on",
+          "label": "Mid-Stride pause",
+          "description": "Pause mid-move at any step 0..=5 to play your card."
+        }
+      ]
+    }
+  ]
+}

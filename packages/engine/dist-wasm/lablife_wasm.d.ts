@@ -1,6 +1,23 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * Stateful WASM handle over `lablife_rules::GameSession` eliminating per-click full-state JSON
+ * marshaling and exposing 1-click schema-versioned `GameReplay` export/import.
+ */
+export class WasmGameSession {
+    free(): void;
+    [Symbol.dispose](): void;
+    apply_action_json(action_json: string): string;
+    choose_ai_action_json(difficulty: string, rng_seed: string, alphazero_sims: number, model_slot?: string | null): string;
+    events_json(): string;
+    static from_replay_json(replay_json: string): WasmGameSession;
+    is_game_over(): boolean;
+    legal_actions_json(max_actions: number): string;
+    constructor(request_json: string);
+    to_replay_json(): string;
+}
+
 export function wasm_apply_action(state_json: string, action_json: string): string;
 
 export function wasm_choose_ai_action(state_json: string, difficulty: string, rng_seed: string, alphazero_sims: number): string;
@@ -29,9 +46,13 @@ export function wasm_get_stealth_shortcuts(board_json: string, cards_json: strin
 
 export function wasm_has_alphazero_weights(): boolean;
 
+export function wasm_has_model_slot(slot: string): boolean;
+
 export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
 
 export function wasm_load_alphazero_weights(bytes: Uint8Array | number[]): void;
+
+export function wasm_load_model_slot(slot: string, bytes: Uint8Array | number[]): void;
 
 export function wasm_run_simulation(options_json: string): string;
 
@@ -43,6 +64,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_wasmgamesession_free: (a: number, b: number) => void;
     readonly wasm_apply_action: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_compute_power_value_delta: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -57,11 +79,21 @@ export interface InitOutput {
     readonly wasm_get_power_specs: () => [number, number, number, number];
     readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_has_alphazero_weights: () => number;
+    readonly wasm_has_model_slot: (a: number, b: number) => number;
     readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
+    readonly wasm_load_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
     readonly wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
+    readonly wasmgamesession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmgamesession_choose_ai_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly wasmgamesession_events_json: (a: number) => [number, number, number, number];
+    readonly wasmgamesession_from_replay_json: (a: number, b: number) => [number, number, number];
+    readonly wasmgamesession_is_game_over: (a: number) => number;
+    readonly wasmgamesession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
+    readonly wasmgamesession_new: (a: number, b: number) => [number, number, number];
+    readonly wasmgamesession_to_replay_json: (a: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
