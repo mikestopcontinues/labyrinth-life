@@ -91,6 +91,15 @@ export const rulesetSchema = v.object({
   optionalPower: v.optional(v.boolean()),
   freshHexMode: v.optional(v.picklist(['off', 'once-per-turn', 'exclude-turn-start'])),
   goalSwapMode: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
+  greedReinvention: v.optional(v.boolean()),
+  chaptersMode: v.optional(v.picklist(['off', 'midlife-50', 'late-twist-66', 'three-act-33-66'])),
+  sideHustleMode: v.optional(v.picklist(['off', 'luck-only', 'know-how-only', 'greed-only'])),
+  lastLapFinale: v.optional(v.boolean()),
+  midStridePlay: v.optional(v.boolean()),
+  marketMode: v.optional(v.picklist(['blind-deck', 'open2', 'open3'])),
+  creativityMode: v.optional(v.picklist(['board-only', 'board-or-market'])),
+  faithMode: v.optional(v.picklist(['own-goal-only', 'table-goal-fallback'])),
+  twoPlayerMode: v.optional(v.picklist(['standard', 'twin-explorers-min', 'twin-explorers-sum'])),
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {

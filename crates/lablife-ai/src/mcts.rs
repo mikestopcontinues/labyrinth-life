@@ -464,59 +464,7 @@ fn capture_all_goals(state: &GameState) -> [Option<lablife_core::CardId>; MAX_PL
     goals
 }
 
-/// Checks exact equality of all public state + `actor`'s private hand between a cached
-/// determinized MCTS node and the live `root_state` (~50ns, catches opponent goal swaps,
-/// board rotations, sanctuary/ward flags, sudden death, overdrive reshuffles, and caller edits).
-#[inline]
-fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> bool {
-    if a.phase != b.phase
-        || a.turn != b.turn
-        || a.active_player_index != b.active_player_index
-        || a.sudden_death != b.sudden_death
-        || a.turn_moved != b.turn_moved
-        || a.turn_played_card != b.turn_played_card
-        || a.turn_used_avatar != b.turn_used_avatar
-        || a.pending_hand_trim != b.pending_hand_trim
-        || a.bonus_move_steps != b.bonus_move_steps
-        || a.draw_pile.len() != b.draw_pile.len()
-        || a.discard_pile.len() != b.discard_pile.len()
-        || a.telemetry.reshuffles != b.telemetry.reshuffles
-        || a.telemetry.dead_ends != b.telemetry.dead_ends
-        || a.telemetry.voids != b.telemetry.voids
-        || a.players.len() != b.players.len()
-        || a.crossroads_cards != b.crossroads_cards
-        || a.turn_scored_coords != b.turn_scored_coords
-        || a.final_round_triggered != b.final_round_triggered
-        || a.side_hustle_followup != b.side_hustle_followup
-        || a.paused_move != b.paused_move
-        || a.deferred_greed_depth != b.deferred_greed_depth
-        || a.board != b.board
-    {
-        return false;
-    }
-    for (pa, pb) in a.players.iter().zip(b.players.iter()) {
-        if pa.id != pb.id
-            || pa.score != pb.score
-            || pa.goal_card_id != pb.goal_card_id
-            || pa.explorer != pb.explorer
-            || pa.avatar_ability != pb.avatar_ability
-            || pa.avatar_charges != pb.avatar_charges
-            || pa.ward_until_turn != pb.ward_until_turn
-            || pa.sabotage_immune_until_turn != pb.sabotage_immune_until_turn
-            || pa.perimeter_shield_coord != pb.perimeter_shield_coord
-            || pa.perimeter_shield_until_turn != pb.perimeter_shield_until_turn
-            || pa.perimeter_protects_inhabitants != pb.perimeter_protects_inhabitants
-            || pa.chapters_completed != pb.chapters_completed
-            || pa.hand.len() != pb.hand.len()
-        {
-            return false;
-        }
-        if pa.id == actor && pa.hand != pb.hand {
-            return false;
-        }
-    }
-    true
-}
+use crate::mcts_state::public_and_actor_state_eq;
 
 impl SessionPrevMeta {
     #[inline]
@@ -955,6 +903,11 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameSt
 }
 
 #[inline]
+fn actor_val_sum(is_twin: bool, value_sum: &[f32; MAX_PLAYERS], actor: usize) -> f32 {
+    if is_twin { value_sum[actor] + value_sum[actor ^ 2] } else { value_sum[actor] }
+}
+
+#[inline]
 fn select_puct_slot(
     nodes: &[MctsNode],
     node_idx: usize,
@@ -963,10 +916,13 @@ fn select_puct_slot(
     fpu_reduction: f32,
 ) -> usize {
     let node = &nodes[node_idx];
+    let is_twin = node.state.is_twin_explorers;
     let total_v = (node.visits + node.in_flight as u32).max(1) as f32;
     let parent_sqrt = total_v.sqrt();
     let parent_q = if node.visits > 0 {
-        node.value_sum[actor] / (node.visits as f32)
+        actor_val_sum(is_twin, &node.value_sum, actor) / (node.visits as f32)
+    } else if is_twin {
+        0.5
     } else {
         1.0 / (node.state.players.len().max(1) as f32)
     };
@@ -979,11 +935,8 @@ fn select_puct_slot(
             Some(c_idx) => {
                 let cn = &nodes[c_idx];
                 let eff_v = cn.visits + cn.in_flight as u32;
-                // Visit-only virtual loss: keep real Q uncorrupted (avoid slashing winning moves to 0!)
-                // while adding `in_flight` to the PUCT exploration denominator (1 + eff_v) + gentle
-                // small penalty (-0.04 * in_flight) so batched leaves spread across top moves cleanly.
                 if cn.visits > 0 {
-                    let base_q = cn.value_sum[actor] / (cn.visits as f32);
+                    let base_q = actor_val_sum(is_twin, &cn.value_sum, actor) / (cn.visits as f32);
                     let vl_q = (base_q - 0.04 * (cn.in_flight as f32)).max(0.0);
                     (vl_q, eff_v)
                 } else {
@@ -1300,9 +1253,10 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             break;
         };
         let actor = actor_id as usize;
+        let is_twin = nodes[curr].state.is_twin_explorers;
         let visits = nodes[curr].visits.max(1) as f32;
         let parent_sqrt = visits.sqrt();
-        let parent_q = nodes[curr].value_sum[actor] / visits;
+        let parent_q = actor_val_sum(is_twin, &nodes[curr].value_sum, actor) / visits;
         let fpu_q = (parent_q - cfg.fpu_reduction).clamp(0.0, 1.0);
 
         let mut best_slot = 0usize;
@@ -1312,7 +1266,7 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
                 Some(c_idx) => {
                     let cn = &nodes[c_idx];
                     if cn.visits > 0 {
-                        (cn.value_sum[actor] / (cn.visits as f32), cn.visits)
+                        (actor_val_sum(is_twin, &cn.value_sum, actor) / (cn.visits as f32), cn.visits)
                     } else {
                         (fpu_q, 0)
                     }
@@ -1607,8 +1561,9 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     let mut max_v_now_u = 0u32;
                     let mut stats_buf = [(0usize, 0u32, 0.0f32, 0.0f32); 4];
                     for (ai, &s) in active.iter().enumerate() {
+                        let is_twin = nodes[root_idx].state.is_twin_explorers;
                         let (vv, ss) = nodes[root_idx].children[s].map_or((0u32, 0.0f32), |c| {
-                            (nodes[c].visits, nodes[c].value_sum[actor_u])
+                            (nodes[c].visits, actor_val_sum(is_twin, &nodes[c].value_sum, actor_u))
                         });
                         min_v = min_v.min(vv);
                         max_v_now_u = max_v_now_u.max(vv);
@@ -1684,7 +1639,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                             if let Some(ci) = nodes[root_idx].children[i] {
                                 let cn = &nodes[ci];
                                 if cn.visits > 0 {
-                                    let qi = cn.value_sum[actor_u] / (cn.visits as f32);
+                                    let qi = actor_val_sum(nodes[root_idx].state.is_twin_explorers, &cn.value_sum, actor_u) / (cn.visits as f32);
                                     if root_logits[i] + sigma_q(qi, max_v_now, n) >= lead_now
                                         || root_logits[i] + sigma_q(qi, check_v_fin, n) >= lead_fin
                                     {
@@ -1809,17 +1764,18 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                 .max()
                 .unwrap_or(1) as f32;
 
+            let is_twin_r = nodes[root_idx].state.is_twin_explorers;
             active.sort_by(|&a, &b| {
                 let qa = nodes[root_idx].children[a]
                     .and_then(|c| {
                         let cn = &nodes[c];
-                        (cn.visits > 0).then(|| cn.value_sum[actor_u] / (cn.visits as f32))
+                        (cn.visits > 0).then(|| actor_val_sum(is_twin_r, &cn.value_sum, actor_u) / (cn.visits as f32))
                     })
                     .unwrap_or(ego_v[0]);
                 let qb = nodes[root_idx].children[b]
                     .and_then(|c| {
                         let cn = &nodes[c];
-                        (cn.visits > 0).then(|| cn.value_sum[actor_u] / (cn.visits as f32))
+                        (cn.visits > 0).then(|| actor_val_sum(is_twin_r, &cn.value_sum, actor_u) / (cn.visits as f32))
                     })
                     .unwrap_or(ego_v[0]);
                 let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v, n);
@@ -1837,8 +1793,9 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         while budget_used < cfg.simulations && !active.is_empty() {
             if can_fast_clinch && active.len() == 1 {
                 let lead_s = active[0];
+                let is_twin_f = nodes[root_idx].state.is_twin_explorers;
                 let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
-                    (nodes[c].visits, nodes[c].value_sum[actor_u])
+                    (nodes[c].visits, actor_val_sum(is_twin_f, &nodes[c].value_sum, actor_u))
                 });
                 if (lv as usize) >= (cfg.simulations / 5).max(12) {
                     let rem_f = (cfg.simulations - budget_used) as f32;
@@ -1954,7 +1911,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
             if cn.visits > 0 {
                 let v = cn.visits as f32;
                 visits[i] = v;
-                q_sums[i] = cn.value_sum[actor_u];
+                q_sums[i] = actor_val_sum(r.state.is_twin_explorers, &cn.value_sum, actor_u);
                 q_counts[i] = v;
             }
         }
@@ -1990,6 +1947,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         && (root_state.ruleset.goal_swap_mode != GoalSwapMode::Crossroads3
             || root_state.crossroads_cards.is_empty());
     let is_blind_root = is_blind_void_root
+        || matches!(root_state.phase, GamePhase::DraftMarket { .. })
         || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
             let ps = root_state.card(played_card_id).powers;
             ps.contains(&lablife_rules::types::Power::Luck)

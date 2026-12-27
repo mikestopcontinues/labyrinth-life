@@ -145,10 +145,46 @@ describe('everystate formal TLA+ verification', () => {
         },
         targetPoints: 16,
       },
+      {
+        seed: 'conform-v12-open3-chapters',
+        playerCount: 3,
+        ruleset: {
+          turnOrderMode: 'choice-per-turn' as const,
+          marketMode: 'open3' as const,
+          creativityMode: 'board-or-market' as const,
+          faithMode: 'table-goal-fallback' as const,
+          chaptersMode: 'midlife-50' as const,
+          greedReinvention: true,
+          sideHustleMode: 'luck-only' as const,
+          lastLapFinale: true,
+          voidBehavior: 'optional-swap' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 16,
+      },
+      {
+        seed: 'conform-v12-twin-explorers',
+        playerCount: 2,
+        ruleset: {
+          turnOrderMode: 'choice-per-turn' as const,
+          marketMode: 'open2' as const,
+          twoPlayerMode: 'twin-explorers-min' as const,
+          chaptersMode: 'three-act-33-66' as const,
+          voidBehavior: 'optional-swap' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 14,
+      },
     ];
 
     for (const c of cases) {
-      const { observations } = recordGameTrace({
+      const { observations, finalState } = recordGameTrace({
         seed: c.seed,
         playerCount: c.playerCount,
         difficulty: 'medium',
@@ -156,12 +192,13 @@ describe('everystate formal TLA+ verification', () => {
         ruleset: c.ruleset,
       });
       const jsonl = formatTraceJsonl(observations);
+      const seatCount = finalState.players.length;
       const caseSpec =
-        c.playerCount === 2
+        seatCount === 2
           ? spec
           : {
               ...spec,
-              config: spec.config.replace('NumPlayers = 2', `NumPlayers = ${c.playerCount}`),
+              config: spec.config.replace('NumPlayers = 2', `NumPlayers = ${seatCount}`),
             };
       const conf = conform({
         ...caseSpec,

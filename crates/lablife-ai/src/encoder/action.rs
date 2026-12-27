@@ -1,3 +1,7 @@
+use super::action_ext::{
+    action_kind_index, fill_extended_action_features, has_imminent_turn_end_hook,
+    preview_playcard_powers,
+};
 use super::{
     is_effective_sabotage, is_power_sanctuary, power_semantic_tags_for_ruleset, EncodedContext,
     ACTION_DIM,
@@ -26,128 +30,6 @@ use lablife_rules::types::{
     KnowHowMode, LuckMode, OverdriveMode, PlayerId, Power, SanctuaryMode, StealthScoring,
     TurnOrderChoice, TurnOrderMode,
 };
-
-#[inline]
-fn action_kind_index(action: GameAction) -> usize {
-    match action {
-        GameAction::SetupGoal { .. } => 0,
-        GameAction::SetupPlace { .. } => 1,
-        GameAction::SetupExplorer { .. } => 2,
-        GameAction::StepMove { .. } => 3,
-        GameAction::PlayCard { .. } => 4,
-        GameAction::ChoosePower { .. } => 5,
-        GameAction::PowerFizzle | GameAction::DeclinePower | GameAction::ChooseExhaustion { .. } => 6,
-        GameAction::PowerCuriosity { .. } => 7,
-        GameAction::PowerCharm { .. } => 8,
-        GameAction::PowerGusto => 9,
-        GameAction::PowerCommand { .. } => 10,
-        GameAction::PowerStealth { .. } => 11,
-        GameAction::PowerLogic { .. } => 12,
-        GameAction::PowerBrawn { .. } => 13,
-        GameAction::PowerDeviance { .. } => 14,
-        GameAction::PowerCreativity { .. } => 15,
-        GameAction::PowerKnowHow { .. } => 16,
-        GameAction::PowerLuck => 17,
-        GameAction::PowerPhilosophy { .. }
-        | GameAction::SelectSwappedGoal { .. }
-        | GameAction::GreedReinventGoal { .. } => 18,
-        GameAction::PowerFaith { .. } => 19,
-        GameAction::PowerWit { .. } => 20,
-        GameAction::PowerGreed | GameAction::PowerLust { .. } => 21,
-        GameAction::ChooseTurnOrder { .. } | GameAction::PauseMoveToPlay => 22,
-        GameAction::UseAvatarAbility => 23,
-        GameAction::PowerSanctuary { protect_perimeter: false } => 24,
-        GameAction::PowerSanctuary { protect_perimeter: true } => 25,
-        GameAction::DiscardHandCard { .. } => 26,
-        GameAction::ChooseVoidGoal { .. } => 27,
-    }
-}
-
-#[inline]
-fn preview_playcard_powers(
-    state: &GameState,
-    actor_id: PlayerId,
-    card_id: lablife_core::CardId,
-    t1_opt: Option<PlayerId>,
-    hand_len_after: usize,
-    board_len_after: usize,
-) -> [f32; 4] {
-    let card = state.card(card_id);
-    let me = &state.players[actor_id as usize];
-    let rs = &state.ruleset;
-    let mut live_cnt = 0.0f32;
-    let mut move_or_reorient = 0.0f32;
-    let mut sabotage_live = 0.0f32;
-    let mut greed_or_fizzle = 0.0f32;
-
-    for p in card.powers {
-        if rs.is_power_disabled(p) {
-            continue;
-        }
-        let is_sanctuary = is_power_sanctuary(p, rs);
-        let live = if is_sanctuary {
-            true
-        } else {
-            match p {
-                Power::Charm | Power::Command => state.players.iter().any(|o| {
-                    o.id != actor_id
-                        && o.explorer.is_some()
-                        && !is_player_sabotage_protected(state, o.id)
-                }),
-                Power::Gusto | Power::Curiosity | Power::Stealth | Power::Wit => {
-                    me.explorer.is_some()
-                }
-                Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
-                Power::Faith => me.goal_card_id.is_some(),
-                Power::Logic | Power::Brawn | Power::KnowHow => {
-                    board_len_after > state.players.len()
-                }
-                Power::Deviance => board_len_after > state.players.len() + 1,
-                Power::Greed => {
-                    !state.draw_pile.is_empty()
-                        || (!state.sudden_death && !state.discard_pile.is_empty())
-                }
-                Power::Luck => match rs.luck_mode {
-                    LuckMode::Sanctuary => true,
-                    LuckMode::DiscardAndDraw => {
-                        hand_len_after > 0
-                            || !state.draw_pile.is_empty()
-                            || (!state.sudden_death && !state.discard_pile.is_empty())
-                    }
-                    LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::TopDeckPower => {
-                        !state.draw_pile.is_empty()
-                            || (!state.sudden_death && !state.discard_pile.is_empty())
-                    }
-                },
-            }
-        };
-        if !live {
-            continue;
-        }
-        live_cnt += 1.0;
-        if matches!(p, Power::Gusto | Power::Stealth | Power::Curiosity) {
-            move_or_reorient = 1.0;
-        }
-        if !is_sanctuary && p.is_sabotage() {
-            let targets_threat = if matches!(p, Power::Charm | Power::Command) {
-                t1_opt.is_some_and(|tid| !is_player_sabotage_protected(state, tid))
-            } else {
-                true
-            };
-            if targets_threat {
-                sabotage_live = 1.0;
-            }
-        }
-        if p == Power::Greed {
-            greed_or_fizzle = 1.0;
-        }
-    }
-    if live_cnt == 0.0 {
-        greed_or_fizzle = -1.0;
-    }
-    [live_cnt / 2.0, move_or_reorient, sabotage_live, greed_or_fizzle]
-}
-
 
 struct EncodeScratch {
     outlook_memo: OutlookMemo,
@@ -356,6 +238,10 @@ fn encode_actions_with_ctx_inner(
                 (rotation as f32) / 5.0,
                 None,
             ),
+            GameAction::PowerCreativityMarket {
+                market_card_id, ..
+            } => (Some(market_card_id), Some(Power::Creativity), None, 0.5, None),
+            GameAction::DraftMarketCard { card_id } => (card_id, None, None, if card_id.is_some() { 1.0 } else { -1.0 }, None),
             GameAction::PowerKnowHow { coord } => (
                 state.board.get(&coord).map(|p| p.card_id),
                 Some(Power::KnowHow),
@@ -543,17 +429,15 @@ fn encode_actions_with_ctx_inner(
         a[45] = rot_or_face;
 
         // 4. Multi-opponent exact 1-step post-action deltas (22 dims: 46..68)
-        // P0.1: NEVER peek at hidden draw_pile on blind-draw actions (ChooseVoidGoal swap_goal=true, PowerLuck)!
+        // P0.1: NEVER peek at hidden draw_pile on blind-draw actions (ChooseVoidGoal swap_goal=true, PowerLuck, blind DraftMarket)!
         let is_blind_draw = matches!(
             action,
-            GameAction::ChooseVoidGoal { swap_goal: true } | GameAction::PowerLuck
+            GameAction::ChooseVoidGoal { swap_goal: true }
+                | GameAction::PowerLuck
+                | GameAction::DraftMarketCard { card_id: None }
         );
 
-        let wave_a_turn_end_hooks = state.paused_move.is_some()
-            || state.final_round_triggered
-            || rs.last_lap_finale
-            || rs.chapters_mode != lablife_rules::types::ChaptersMode::Off
-            || rs.side_hustle_mode != lablife_rules::types::SideHustleMode::Off;
+        let wave_a_turn_end_hooks = has_imminent_turn_end_hook(state);
         let mut can_overlay_board_power = || -> bool {
             if let Some(cached) = board_power_safe_cache {
                 return cached;
@@ -1613,6 +1497,8 @@ fn encode_actions_with_ctx_inner(
             | GameAction::PowerBrawn { .. }
             | GameAction::PowerDeviance { .. }
             | GameAction::PowerCreativity { .. }
+            | GameAction::PowerCreativityMarket { .. }
+            | GameAction::DraftMarketCard { .. }
             | GameAction::PowerKnowHow { .. }
             | GameAction::PowerSanctuary { .. }
             | GameAction::PowerLuck
@@ -1665,6 +1551,8 @@ fn encode_actions_with_ctx_inner(
                     | GameAction::PowerBrawn { .. }
                     | GameAction::PowerDeviance { .. }
                     | GameAction::PowerCreativity { .. }
+                    | GameAction::PowerCreativityMarket { .. }
+                    | GameAction::DraftMarketCard { .. }
                     | GameAction::PowerKnowHow { .. }
                     | GameAction::PowerSanctuary { .. }
                     | GameAction::PowerLuck
@@ -1848,6 +1736,8 @@ fn encode_actions_with_ctx_inner(
                 my_goal_match_frac
             };
         }
+
+        fill_extended_action_features(state, action, actor_id, ctx, &mut a);
 
         out.push(a);
     }

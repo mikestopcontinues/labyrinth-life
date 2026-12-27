@@ -223,6 +223,20 @@ export type GamePhase =
       readonly isGreedBonus: boolean;
     }
   | {
+      readonly kind: 'draft-market';
+      readonly resume:
+        | { readonly kind: 'end-turn' }
+        | { readonly kind: 'after-play-move' }
+        | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
+        | {
+            readonly kind: 'void-goal';
+            readonly playerId: number;
+            readonly move: ActiveMoveContext;
+          }
+        | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
+        | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
+    }
+  | {
       readonly kind: 'trim-hand';
       readonly maxHand: number;
       readonly resume:
@@ -317,6 +331,11 @@ export type GameAction =
       readonly targetKey: CoordKey;
       readonly rotation: EdgeIdx;
     }
+  | {
+      readonly type: 'power-creativity-market';
+      readonly handCardId: number;
+      readonly marketCardId: number;
+    }
   | { readonly type: 'power-know-how'; readonly cardKey: CoordKey }
   | { readonly type: 'power-sanctuary'; readonly protectPerimeter: boolean }
   | { readonly type: 'power-luck' }
@@ -326,6 +345,7 @@ export type GameAction =
   | { readonly type: 'power-greed' }
   | { readonly type: 'power-lust'; readonly handCardId: number; readonly power: PowerName }
   | { readonly type: 'discard-hand-card'; readonly cardId: number }
+  | { readonly type: 'draft-market-card'; readonly cardId: number | null }
   | { readonly type: 'choose-exhaustion'; readonly mode: 'sudden-death' | 'armageddon' };
 
 export type GameEvent = {
@@ -443,6 +463,15 @@ export type RulesetConfig = {
   readonly optionalPower?: boolean;
   readonly freshHexMode?: 'off' | 'once-per-turn' | 'exclude-turn-start';
   readonly goalSwapMode?: 'blind-top' | 'draw2-pick1' | 'crossroads3';
+  readonly greedReinvention?: boolean;
+  readonly chaptersMode?: 'off' | 'midlife-50' | 'late-twist-66' | 'three-act-33-66';
+  readonly sideHustleMode?: 'off' | 'luck-only' | 'know-how-only' | 'greed-only';
+  readonly lastLapFinale?: boolean;
+  readonly midStridePlay?: boolean;
+  readonly marketMode?: 'blind-deck' | 'open2' | 'open3';
+  readonly creativityMode?: 'board-only' | 'board-or-market';
+  readonly faithMode?: 'own-goal-only' | 'table-goal-fallback';
+  readonly twoPlayerMode?: 'standard' | 'twin-explorers-min' | 'twin-explorers-sum';
 };
 
 export type GameState = {
@@ -454,6 +483,8 @@ export type GameState = {
   readonly drawPile: readonly number[];
   readonly discardPile: readonly number[];
   readonly crossroadsCards?: readonly number[];
+  readonly marketCards?: readonly number[];
+  readonly isTwinExplorers?: boolean;
   readonly board: Readonly<Record<CoordKey, PlacedCard>>;
   readonly players: readonly PlayerState[];
   readonly activePlayerIndex: number;

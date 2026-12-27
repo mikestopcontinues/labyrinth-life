@@ -179,6 +179,10 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         | GameAction::PowerCreativity {
             hand_card_id: card_id,
             ..
+        }
+        | GameAction::PowerCreativityMarket {
+            hand_card_id: card_id,
+            ..
         } = a
         {
             mark_card(card_id);
@@ -191,6 +195,10 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         if let GameAction::PlayCard { card_id, .. }
         | GameAction::SetupPlace { card_id, .. }
         | GameAction::PowerCreativity {
+            hand_card_id: card_id,
+            ..
+        }
+        | GameAction::PowerCreativityMarket {
             hand_card_id: card_id,
             ..
         } = a

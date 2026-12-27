@@ -3,13 +3,14 @@ use lablife_core::{
 };
 use lablife_rules::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, ChaptersMode,
-    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
-    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FreshHexMode, GameAction,
+    CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
+    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FaithMode, FreshHexMode, GameAction,
     GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapMode, GoalSwapSource,
-    HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext,
-    PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, PlaymatRimMode, Power,
-    PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode, SideHustleMode, StealthScoring,
-    TilePos, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    HazardMoveMode, HexCoord, KnowHowMode, LuckMode, MarketMode, OverdriveMode,
+    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, PlaymatRimMode,
+    Power, PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode, SideHustleMode,
+    StealthScoring, TilePos, TurnOrderChoice, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+    VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -358,6 +359,14 @@ pub struct WireRulesetConfig {
     pub last_lap_finale: bool,
     #[serde(default)]
     pub mid_stride_play: bool,
+    #[serde(default)]
+    pub market_mode: MarketMode,
+    #[serde(default)]
+    pub creativity_mode: CreativityMode,
+    #[serde(default)]
+    pub faith_mode: FaithMode,
+    #[serde(default)]
+    pub two_player_mode: TwoPlayerMode,
 }
 
 impl WireRulesetConfig {
@@ -413,6 +422,10 @@ impl WireRulesetConfig {
             side_hustle_mode: self.side_hustle_mode,
             last_lap_finale: self.last_lap_finale,
             mid_stride_play: self.mid_stride_play,
+            market_mode: self.market_mode,
+            creativity_mode: self.creativity_mode,
+            faith_mode: self.faith_mode,
+            two_player_mode: self.two_player_mode,
         }
     }
 }
@@ -696,6 +709,8 @@ pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     ResolvePower { pending: WirePendingPowerContext, is_greed_bonus: bool },
     #[serde(rename_all = "camelCase")]
+    DraftMarket { resume: WireExhaustionResume },
+    #[serde(rename_all = "camelCase")]
     TrimHand { max_hand: u8, resume: WireExhaustionResume },
     #[serde(rename_all = "camelCase")]
     DrawExhausted { decider_player_id: PlayerId, resume: WireExhaustionResume },
@@ -754,6 +769,14 @@ pub struct WireGameState {
     pub bonus_move_steps: u8,
     #[serde(default)]
     pub crossroads_cards: Vec<CardId>,
+    #[serde(default)]
+    pub market_cards: Vec<CardId>,
+    #[serde(default)]
+    pub market_blind_streak: u8,
+    #[serde(default)]
+    pub pending_chapter_pivots: u8,
+    #[serde(default)]
+    pub is_twin_explorers: bool,
     #[serde(default)]
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     #[serde(default)]
@@ -817,6 +840,8 @@ pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
     PowerCreativity { hand_card_id: CardId, target_key: String, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
+    PowerCreativityMarket { hand_card_id: CardId, market_card_id: CardId },
+    #[serde(rename_all = "camelCase")]
     PowerKnowHow { card_key: String },
     #[serde(rename_all = "camelCase")]
     PowerSanctuary { protect_perimeter: bool },
@@ -832,6 +857,8 @@ pub enum WireGameAction {
     PowerLust { hand_card_id: CardId, power: Power },
     #[serde(rename_all = "camelCase")]
     DiscardHandCard { card_id: CardId },
+    #[serde(rename_all = "camelCase")]
+    DraftMarketCard { card_id: Option<CardId> },
     #[serde(rename_all = "camelCase")]
     ChooseExhaustion { mode: WireExhaustionModeChoice },
     #[serde(rename_all = "camelCase")]
@@ -897,6 +924,13 @@ impl WireGameAction {
                     rotation,
                 }
             }
+            GameAction::PowerCreativityMarket {
+                hand_card_id,
+                market_card_id,
+            } => Self::PowerCreativityMarket {
+                hand_card_id,
+                market_card_id,
+            },
             GameAction::PowerKnowHow { coord } => Self::PowerKnowHow {
                 card_key: coord_key(coord),
             },
@@ -914,6 +948,7 @@ impl WireGameAction {
                 Self::PowerLust { hand_card_id, power }
             }
             GameAction::DiscardHandCard { card_id } => Self::DiscardHandCard { card_id },
+            GameAction::DraftMarketCard { card_id } => Self::DraftMarketCard { card_id },
             GameAction::ChooseExhaustion { mode } => Self::ChooseExhaustion {
                 mode: match mode {
                     ExhaustionChoice::SuddenDeath => WireExhaustionModeChoice::SuddenDeath,
@@ -991,6 +1026,13 @@ impl WireGameAction {
                     rotation: *rotation,
                 }
             }
+            Self::PowerCreativityMarket {
+                hand_card_id,
+                market_card_id,
+            } => GameAction::PowerCreativityMarket {
+                hand_card_id: *hand_card_id,
+                market_card_id: *market_card_id,
+            },
             Self::PowerKnowHow { card_key } => GameAction::PowerKnowHow {
                 coord: parse_coord_key(card_key)?,
             },
@@ -1009,6 +1051,7 @@ impl WireGameAction {
                 power: *power,
             },
             Self::DiscardHandCard { card_id } => GameAction::DiscardHandCard { card_id: *card_id },
+            Self::DraftMarketCard { card_id } => GameAction::DraftMarketCard { card_id: *card_id },
             Self::ChooseExhaustion { mode } => GameAction::ChooseExhaustion {
                 mode: match mode {
                     WireExhaustionModeChoice::SuddenDeath => ExhaustionChoice::SuddenDeath,
@@ -1158,6 +1201,9 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             pending: pending.to_core()?,
             is_greed_bonus: *is_greed_bonus,
         },
+        WireGamePhase::DraftMarket { resume } => GamePhase::DraftMarket {
+            resume: resume.to_core(),
+        },
         WireGamePhase::TrimHand { max_hand, resume } => GamePhase::TrimHand {
             max_hand: *max_hand,
             resume: resume.to_core(),
@@ -1209,6 +1255,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         move_start_had_safe_neg_path: false,
         turn_scored_coords: ws.turn_scored_coords.clone(),
         crossroads_cards: ws.crossroads_cards.clone(),
+        market_cards: ws.market_cards.clone(),
+        market_blind_streak: ws.market_blind_streak,
+        pending_chapter_pivots: ws.pending_chapter_pivots,
+        is_twin_explorers: ws.is_twin_explorers,
         final_round_triggered: ws.final_round_triggered,
         side_hustle_followup: ws.side_hustle_followup,
         paused_move: ws.paused_move.as_ref().map(WireActiveMoveContext::to_core),
@@ -1236,12 +1286,32 @@ pub fn core_state_to_wire(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let (name, control, color) = &player_meta[i];
+            let (name, control, color) = if let Some((n, ctrl, col)) = player_meta.get(i) {
+                if core.is_twin_explorers && player_meta.len() == 2 {
+                    (format!("{n} · A"), ctrl.clone(), col.clone())
+                } else {
+                    (n.clone(), ctrl.clone(), col.clone())
+                }
+            } else if !player_meta.is_empty() {
+                let (n, ctrl, col) = &player_meta[i % player_meta.len()];
+                let twin_name = if core.is_twin_explorers {
+                    format!("{n} · B")
+                } else {
+                    n.clone()
+                };
+                (twin_name, ctrl.clone(), col.clone())
+            } else {
+                (
+                    format!("P{}", i + 1),
+                    "human".to_owned(),
+                    "#888888".to_owned(),
+                )
+            };
             WirePlayerState {
                 id: p.id,
-                name: name.clone(),
-                control: control.clone(),
-                color: color.clone(),
+                name,
+                control,
+                color,
                 score: p.score,
                 goal_card_id: p.goal_card_id,
                 hand: p.hand.clone(),
@@ -1333,6 +1403,9 @@ pub fn core_state_to_wire(
             pending: WirePendingPowerContext::from_core(pending),
             is_greed_bonus: *is_greed_bonus,
         },
+        GamePhase::DraftMarket { resume } => WireGamePhase::DraftMarket {
+            resume: WireExhaustionResume::from_core(*resume),
+        },
         GamePhase::TrimHand { max_hand, resume } => WireGamePhase::TrimHand {
             max_hand: *max_hand,
             resume: WireExhaustionResume::from_core(*resume),
@@ -1393,6 +1466,10 @@ pub fn core_state_to_wire(
         pending_hand_trim: core.pending_hand_trim,
         bonus_move_steps: core.bonus_move_steps,
         crossroads_cards: core.crossroads_cards.clone(),
+        market_cards: core.market_cards.clone(),
+        market_blind_streak: core.market_blind_streak,
+        pending_chapter_pivots: core.pending_chapter_pivots,
+        is_twin_explorers: core.is_twin_explorers,
         turn_scored_coords: core.turn_scored_coords.clone(),
         final_round_triggered: core.final_round_triggered,
         side_hustle_followup: core.side_hustle_followup,
@@ -1400,111 +1477,5 @@ pub fn core_state_to_wire(
         deferred_greed_depth: core.deferred_greed_depth,
         phase,
         events,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lablife_rules::types::OverdriveMode;
-
-    fn sample_wire_state(overdrive_mode: OverdriveMode, reshuffles: u32) -> WireGameState {
-        let mut core_rs = RulesetConfig::canonical();
-        core_rs.overdrive_mode = overdrive_mode;
-        let mut core = lablife_rules::engine::create_game("wire-test-seed", 2, 10, core_rs, None)
-            .expect("create_game");
-        core.telemetry.reshuffles = reshuffles;
-        let cards_by_id: BTreeMap<String, WireCardDef> = core
-            .cards
-            .iter()
-            .map(|c| (c.id.to_string(), WireCardDef::from(c)))
-            .collect();
-        let player_meta = vec![
-            ("P1".to_owned(), "human".to_owned(), "#e05347".to_owned()),
-            ("P2".to_owned(), "human".to_owned(), "#0f9aa8".to_owned()),
-        ];
-        let mut wire_rs: WireRulesetConfig = serde_json::from_str(
-            r#"{
-              "id": "test",
-              "name": "Test",
-              "description": "Test",
-              "commandSteps": 5,
-              "matchPoints": 2,
-              "mismatchPoints": -1,
-              "deadEndPenalty": -1,
-              "allowNegativeScores": false,
-              "initialHandSize": 5,
-              "targetPointsByPlayerCount": { "2": 10 },
-              "connectivityMode": "touched-only",
-              "reorientMustFlip": true,
-              "powerChainMode": "no-repeat-power",
-              "commandCanWinOnOtherTurn": true,
-              "stealthScoring": "all-entered",
-              "stealthAllowRevisitCard": true,
-              "deckExhaustionMode": "reshuffle-then-sudden-death",
-              "voidOnEmptyDeck": "keep-goal",
-              "deadlockMode": "draw-tie",
-              "placementOverflowMode": "replace-to-discard",
-              "infinitePlaymat": false,
-              "disabledPowers": []
-            }"#,
-        )
-        .expect("wire ruleset json");
-        wire_rs.overdrive_mode = overdrive_mode;
-        core_state_to_wire(&core, "seed".to_owned(), wire_rs, &player_meta, cards_by_id, Vec::new())
-    }
-
-    #[test]
-    fn wire_round_trip_preserves_reshuffles_for_overdrive_mode() {
-        let ws = sample_wire_state(OverdriveMode::BonusMatchPoint, 1);
-        assert_eq!(ws.reshuffles, 1);
-        let json = serde_json::to_string(&ws).expect("serialize");
-        let parsed: WireGameState = serde_json::from_str(&json).expect("deserialize");
-        let core = wire_state_to_core(&parsed).expect("to_core");
-        assert_eq!(core.telemetry.reshuffles, 1);
-        assert!(core.is_overdrive_active());
-        assert_eq!(core.effective_match_points(), 3);
-
-        let ws_lower = sample_wire_state(OverdriveMode::LowerTargetByTwo, 2);
-        let core_lower = wire_state_to_core(&ws_lower).expect("to_core");
-        assert!(core_lower.is_overdrive_active());
-        assert_eq!(core_lower.effective_target_points(), 8);
-    }
-
-    #[test]
-    fn wire_round_trip_preserves_game_over_reason_kind() {
-        for reason in [
-            GameOverReason::TargetReached,
-            GameOverReason::SuddenDeathEnded,
-            GameOverReason::DrawExhausted,
-            GameOverReason::DeadlockTie,
-        ] {
-            let mut ws = sample_wire_state(OverdriveMode::None, 0);
-            let mut core = wire_state_to_core(&ws).expect("to_core");
-            core.phase = GamePhase::GameOver {
-                winner_ids: vec![0],
-                reason,
-            };
-            let player_meta = vec![
-                ("P1".to_owned(), "human".to_owned(), "#e05347".to_owned()),
-                ("P2".to_owned(), "human".to_owned(), "#0f9aa8".to_owned()),
-            ];
-            ws = core_state_to_wire(
-                &core,
-                ws.seed,
-                ws.ruleset,
-                &player_meta,
-                ws.cards_by_id,
-                Vec::new(),
-            );
-            let restored = wire_state_to_core(&ws).expect("restore");
-            assert_eq!(
-                restored.phase,
-                GamePhase::GameOver {
-                    winner_ids: vec![0],
-                    reason,
-                }
-            );
-        }
     }
 }

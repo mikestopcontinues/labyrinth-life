@@ -6,7 +6,7 @@
 
 use crate::encoder::{
     ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM,
-    V6_ACTION_DIM,
+    V11_ACTION_DIM, V6_ACTION_DIM,
 };
 pub use lablife_nn::{
     FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily,
@@ -522,7 +522,7 @@ impl FastNet {
             hdr.validate_with_action_dims(
                 ModelFamily::MpAz,
                 MP_MODEL_DIMS,
-                &[V6_ACTION_DIM],
+                &[V6_ACTION_DIM, V11_ACTION_DIM],
                 MP_ENCODER_HASH,
             )
             .map_err(|e| e.to_string())?;
@@ -539,14 +539,14 @@ impl FastNet {
             let n_blocks = cursor.read_u32().map_err(|e| e.to_string())? as usize;
             if r_dim != RULE_DIM
                 || s_dim != STATE_DIM
-                || (a_dim != ACTION_DIM && a_dim != V6_ACTION_DIM)
+                || (a_dim != ACTION_DIM && a_dim != V11_ACTION_DIM && a_dim != V6_ACTION_DIM)
                 || h_dim != HIDDEN_DIM
                 || rh_dim != RULE_HIDDEN_DIM
                 || ah_dim != ACTION_HIDDEN_DIM
                 || n_blocks != NUM_RES_BLOCKS
             {
                 return Err(format!(
-                    "LAZ4 dimension mismatch: file has ({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks}), expected ({RULE_DIM},{STATE_DIM},{ACTION_DIM}|{V6_ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
+                    "LAZ4 dimension mismatch: file has ({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks}), expected ({RULE_DIM},{STATE_DIM},{ACTION_DIM}|{V11_ACTION_DIM}|{V6_ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
                 ));
             }
             return Self::read_layers(&mut cursor, n_blocks, a_dim);

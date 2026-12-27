@@ -272,10 +272,21 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
         apply_action_mut(&mut state, act).expect("apply action");
     }
 
-    // 1. Opponent raw goal-power fingerprint cols 224..288 must be 0.0!
+    // 1. v12 slots 232..264 expose permutation-invariant opponent Goal demand & next-seat mask
+    //    (sum over 232..248 == 2.0 for 2-power opponent goal; market slots 264..280 == 0.0 on BlindDeck).
     let sf = encode_state(&state);
-    for (i, &val) in sf.iter().enumerate().take(288).skip(224) {
-        assert_eq!(val, 0.0, "Opponent static goal col f[{i}] must be zeroed");
+    let opp_demand_sum: f32 = sf[232..248].iter().sum();
+    let next_goal_sum: f32 = sf[248..264].iter().sum();
+    assert!(
+        (opp_demand_sum - 2.0).abs() < 1e-4,
+        "v12 threat-weighted opp goal demand must sum to 2.0, got {opp_demand_sum}"
+    );
+    assert!(
+        (next_goal_sum - 2.0).abs() < 1e-4,
+        "v12 next-seat opp goal mask must sum to 2.0, got {next_goal_sum}"
+    );
+    for (i, &val) in sf.iter().enumerate().take(280).skip(264) {
+        assert_eq!(val, 0.0, "BlindDeck OpenMarket col f[{i}] must be zeroed");
     }
 
     // 2. ChoosePower action encodings for colliding pairs must be strictly distinct
@@ -639,6 +650,8 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         | GameAction::PowerBrawn { .. }
                         | GameAction::PowerDeviance { .. }
                         | GameAction::PowerCreativity { .. }
+                        | GameAction::PowerCreativityMarket { .. }
+                        | GameAction::DraftMarketCard { .. }
                         | GameAction::PowerKnowHow { .. }
                         | GameAction::PowerSanctuary { .. }
                         | GameAction::PowerLuck
@@ -866,6 +879,8 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                         | GameAction::DiscardHandCard { .. }
                         | GameAction::ChooseExhaustion { .. }
                         | GameAction::GreedReinventGoal { .. }
+                        | GameAction::PowerCreativityMarket { .. }
+                        | GameAction::DraftMarketCard { .. }
                         | GameAction::PauseMoveToPlay => continue,
                     }
                     let Ok(ref_state) = apply_action(&state, act) else {

@@ -1,6 +1,8 @@
 mod action;
+mod action_ext;
 mod candidates;
 mod state;
+mod state_ext;
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +13,7 @@ use crate::heuristic::{
     evaluate_move_outlook_and_runway_with_overlay2, opponent_threat_weight,
 };
 use lablife_rules::engine::{
-    active_goal_power_mask, get_acting_player_index, shares_power_with_goal,
+    active_goal_power_mask, get_acting_player_index, is_teammate, shares_power_with_goal,
 };
 use lablife_rules::graph::{BoardOverlay2, HexFootprint};
 use lablife_rules::hex::{ALL_EDGES, neighbor_coord};
@@ -22,14 +24,15 @@ use lablife_rules::types::{
 
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
-pub const ACTION_DIM: usize = 112;
+pub const ACTION_DIM: usize = 128;
+pub const V11_ACTION_DIM: usize = 112;
 pub const V6_ACTION_DIM: usize = 96;
 pub const MAX_CANDIDATE_ACTIONS: usize = 64;
 pub const MAX_PLAYERS: usize = 6;
 
 /// Declarative schema fingerprint for the 2P–6P `AlphaZero` encoder (`LLNN` / `LLRB`).
 pub const MP_ENCODER_SCHEMA: lablife_nn::FeatureSchema = lablife_nn::FeatureSchema::new(
-    11,
+    12,
     &[
         lablife_nn::FeatureGroup {
             name: "rule_film",
@@ -107,7 +110,7 @@ pub(super) fn find_top_threats(state: &GameState, actor_id: PlayerId) -> (Option
     let mut best1: Option<(PlayerId, f32)> = None;
     let mut best2: Option<(PlayerId, f32)> = None;
     for p in &state.players {
-        if p.id == actor_id {
+        if is_teammate(state, p.id, actor_id) {
             continue;
         }
         let w = opponent_threat_weight(state, p, my_score) + (p.score as f32) * 0.05;
@@ -162,8 +165,8 @@ pub(super) struct EncodedContext {
     matches_before_u32: [u32; MAX_PLAYERS],
     matches_before: [f32; MAX_PLAYERS],
     pub(super) footprints: [HexFootprint; MAX_PLAYERS],
-    opp_weights: [f32; MAX_PLAYERS],
-    inv_opp_w: f32,
+    pub(super) opp_weights: [f32; MAX_PLAYERS],
+    pub(super) inv_opp_w: f32,
     seen_counts: [u16; 16],
 }
 
@@ -205,6 +208,11 @@ impl EncodedContext {
             seen_counts[c.powers[1].index()] += 1;
         }
         for &cid in &state.crossroads_cards {
+            let c = state.card(cid);
+            seen_counts[c.powers[0].index()] += 1;
+            seen_counts[c.powers[1].index()] += 1;
+        }
+        for &cid in &state.market_cards {
             let c = state.card(cid);
             seen_counts[c.powers[0].index()] += 1;
             seen_counts[c.powers[1].index()] += 1;
@@ -263,7 +271,7 @@ impl EncodedContext {
                 outlook_before[i] = out;
                 runway_before[i] = rw as f32;
             }
-            if p.id != actor_id {
+            if !is_teammate(state, p.id, actor_id) {
                 let w = opponent_threat_weight(state, p, me.score);
                 opp_weights[i] = w;
                 opp_weight_sum += w;

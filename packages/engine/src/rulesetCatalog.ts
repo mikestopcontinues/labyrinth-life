@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { CANONICAL_ONLINE_RULESET, CANONICAL_RULESET, createRuleset } from './ruleset';
+import { WAVE_AND_TABLE_VARIATION_SPECS } from './rulesetWaveSpecs';
 import { POWER_NAMES, type PowerName, type RulesetConfig } from './types';
 
 export type RulesetVariationGroup =
@@ -699,109 +700,7 @@ export const RULESET_VARIATION_CATALOG = {
       },
     ],
   },
-  boardRadiusLimit: {
-    key: 'boardRadiusLimit',
-    group: 'table-playmat',
-    label: 'Board radius cap',
-    description: 'Limit how many hex rings outward from center the maze may expand.',
-    control: 'nullable-number',
-    min: 1,
-    max: 10,
-    nullLabel: 'Unbounded table',
-    unit: 'rings',
-  },
-  connectivityMode: {
-    key: 'connectivityMode',
-    group: 'table-playmat',
-    label: 'Maze connectivity',
-    description: 'Path connection requirement when placing, rotating, or removing cards.',
-    control: 'select',
-    options: [
-      {
-        value: 'touched-only',
-        label: 'Touched cards connected',
-        description: 'Only cards touched by the action must connect to another path.',
-      },
-      {
-        value: 'all-cards',
-        label: 'No isolated cards',
-        description: 'No card anywhere on the board may be left with zero connections.',
-      },
-      {
-        value: 'single-component',
-        label: 'Single connected maze',
-        description: 'The entire maze must remain one contiguous connected component.',
-      },
-    ],
-  },
-  placementOverflowMode: {
-    key: 'placementOverflowMode',
-    group: 'table-playmat',
-    label: 'Bounded board overflow',
-    description: 'How cards are played once a bounded table has no empty legal hex slots.',
-    control: 'select',
-    options: [
-      {
-        value: 'replace-to-discard',
-        label: 'Replace to discard',
-        description: 'Replace an uninhabited card and send the old card to the discard pile.',
-      },
-      {
-        value: 'stack',
-        label: 'Skyscraper stack',
-        description: 'Bury the old card underneath in a stack.',
-      },
-    ],
-  },
-  boardModifyScope: {
-    key: 'boardModifyScope',
-    group: 'table-playmat',
-    label: 'Board-mutation reach',
-    description:
-      'Which board cards may be targeted by Logic, Brawn, Deviance, Know-How, Creativity.',
-    control: 'select',
-    options: [
-      {
-        value: 'any-board',
-        label: 'Any uninhabited card',
-        description: 'Target any uninhabited, unshielded card on the table.',
-      },
-      {
-        value: 'adjacent-to-any-player',
-        label: 'Adjacent to any explorer',
-        description: 'Only modify cards adjacent to an explorer.',
-      },
-      {
-        value: 'adjacent-to-self',
-        label: 'Adjacent to your explorer',
-        description: 'Only modify cards adjacent to your own explorer.',
-      },
-    ],
-  },
-  placementScope: {
-    key: 'placementScope',
-    group: 'table-playmat',
-    label: 'Placement reach',
-    description: 'Where new cards may be placed relative to explorers.',
-    control: 'select',
-    options: [
-      {
-        value: 'any-board',
-        label: 'Anywhere adjacent to maze',
-        description: 'Place into any legal slot connected to the maze.',
-      },
-      {
-        value: 'adjacent-to-any-player',
-        label: 'Near any explorer',
-        description: 'Place only into slots adjacent to an explorer.',
-      },
-      {
-        value: 'adjacent-to-self',
-        label: 'Near your explorer',
-        description: 'Place only into slots adjacent to your own explorer.',
-      },
-    ],
-  },
+  ...WAVE_AND_TABLE_VARIATION_SPECS,
 } as const satisfies Record<TunableRulesetKey, RulesetVariationSpec>;
 
 export const isTunableRulesetKey = (key: string): key is TunableRulesetKey =>
@@ -926,6 +825,21 @@ export const getEffectiveRulesetValue = (
       return 'off';
     case 'goalSwapMode':
       return 'blind-top';
+    case 'greedReinvention':
+    case 'lastLapFinale':
+    case 'midStridePlay':
+      return false;
+    case 'chaptersMode':
+    case 'sideHustleMode':
+      return 'off';
+    case 'marketMode':
+      return 'blind-deck';
+    case 'creativityMode':
+      return 'board-only';
+    case 'faithMode':
+      return 'own-goal-only';
+    case 'twoPlayerMode':
+      return 'standard';
     default:
       return CANONICAL_RULESET[key];
   }

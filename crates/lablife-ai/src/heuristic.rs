@@ -1070,10 +1070,13 @@ pub fn prune_candidate_indices(
                 GameAction::PowerCreativity { target, .. } => {
                     priority += 10.0 - min_dist(target) * 2.0;
                 }
+                GameAction::PowerCreativityMarket { .. } => {
+                    priority += 9.5;
+                }
                 GameAction::PowerLogic { coord, .. } | GameAction::PowerKnowHow { coord } => {
                     priority += 10.0 - min_dist(coord) * 2.0;
                 }
-                GameAction::GreedReinventGoal { .. } => {
+                GameAction::GreedReinventGoal { .. } | GameAction::DraftMarketCard { .. } => {
                     priority += 10.5;
                 }
                 GameAction::SetupGoal { .. }
@@ -1125,41 +1128,7 @@ pub fn prune_candidate_actions(
     indices.into_iter().map(|i| actions[i]).collect()
 }
 
-fn pick_best_by_score<F>(
-    actions: &[GameAction],
-    mut scorer: F,
-    rng_state: &mut u32,
-    temperature: f32,
-) -> GameAction
-where
-    F: FnMut(GameAction) -> f32,
-{
-    let mut best_score = f32::NEG_INFINITY;
-    let mut best_actions: Vec<GameAction> = Vec::new();
-
-    for &action in actions {
-        let noise = if temperature > 0.0 {
-            let (ns, r) = next_rng(*rng_state);
-            *rng_state = ns;
-            ((r as f32) - 0.5) * temperature
-        } else {
-            0.0
-        };
-        let score = scorer(action) + noise;
-        if score > best_score + 1e-6 {
-            best_score = score;
-            best_actions.clear();
-            best_actions.push(action);
-        } else if (score - best_score).abs() <= 1e-6 {
-            best_actions.push(action);
-        }
-    }
-
-    let (ns, r) = next_rng(*rng_state);
-    *rng_state = ns;
-    let idx = ((r * best_actions.len() as f64).floor() as usize).min(best_actions.len() - 1);
-    best_actions[idx]
-}
+use crate::heuristic_market::pick_best_by_score;
 
 fn evaluate_state_after_resolution(
     state: &GameState,
@@ -1212,6 +1181,7 @@ fn evaluate_state_after_resolution(
         | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
+        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. }
         | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => evaluate_state_for_player(state, actor_id, difficulty),
@@ -1503,6 +1473,15 @@ pub fn choose_ai_action(
             );
             *rng_state = local_rng;
             best
+        }
+        GamePhase::DraftMarket { .. } => {
+            let temp = if difficulty == AiDifficulty::Medium { 0.4 } else { 0.0 };
+            pick_best_by_score(
+                &actions,
+                |a| crate::heuristic_market::score_draft_market_action(state, actor_id, a),
+                rng_state,
+                temp,
+            )
         }
         GamePhase::SetupPlace { .. }
         | GamePhase::ChooseTurnOrder

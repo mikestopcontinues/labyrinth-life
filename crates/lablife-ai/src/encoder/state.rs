@@ -1,3 +1,4 @@
+use super::state_ext::fill_v12_state_block;
 use super::{
     is_effective_sabotage, is_power_sanctuary, local_neighborhood_stats, EncodedContext,
     MAX_PLAYERS, RULE_DIM, STATE_DIM,
@@ -9,10 +10,11 @@ use lablife_rules::engine::{
 use lablife_rules::graph::{step_explorer, StepOutcome};
 use lablife_rules::hex::{hex_distance, INFINITE_PLAYMAT_RADIUS};
 use lablife_rules::types::{
-    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode, FreshHexMode,
-    GamePhase, GameState, GoalSwapMode, HazardMoveMode, HexCoord, KnowHowMode, LuckMode, PlayerId,
-    PlaymatRimMode, Power, PowerChainMode, SanctuaryMode, StealthScoring, TurnOrderMode,
-    VoidBehavior, VoidOnEmptyDeck,
+    ChaptersMode, CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode,
+    DevianceMode, FaithMode, FreshHexMode, GamePhase, GameState, GoalSwapMode, HazardMoveMode,
+    HexCoord, KnowHowMode, LuckMode, MarketMode, PlayerId, PlaymatRimMode, Power, PowerChainMode,
+    SanctuaryMode, SideHustleMode, StealthScoring, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+    VoidOnEmptyDeck,
 };
 
 pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE_DIM] {
@@ -69,6 +71,30 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         DeckExhaustionMode::SuddenDeathOrArmageddon => 5,
     };
     f[idx + exhaust_idx] = 1.0;
+    // Reclaimed dead v10/v11 FiLM slots (strictly 0.0 on active v11 rulesets -> zero warm-start shift):
+    // f[17] = TwinExplorers mode | f[19] = MarketMode | f[20] = SideHustleMode
+    if state.is_twin_explorers {
+        f[idx + 2] = match rs.two_player_mode {
+            TwoPlayerMode::Standard => 0.0,
+            TwoPlayerMode::TwinExplorersMin => 0.5,
+            TwoPlayerMode::TwinExplorersSum => 1.0,
+        };
+    }
+    if rs.market_mode != MarketMode::BlindDeck {
+        f[idx + 4] = match rs.market_mode {
+            MarketMode::BlindDeck => 0.0,
+            MarketMode::Open2 => 0.5,
+            MarketMode::Open3 => 1.0,
+        };
+    }
+    if rs.side_hustle_mode != SideHustleMode::Off {
+        f[idx + 5] = match rs.side_hustle_mode {
+            SideHustleMode::Off => 0.0,
+            SideHustleMode::LuckOnly => 0.33,
+            SideHustleMode::KnowHowOnly => 0.67,
+            SideHustleMode::GreedOnly => 1.0,
+        };
+    }
     idx += 6;
 
     let conn_idx = match rs.connectivity_mode {
@@ -77,6 +103,13 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         ConnectivityMode::SingleComponent => 2,
     };
     f[idx + conn_idx] = 1.0;
+    // Reclaimed dead v10/v11 FiLM slots f[22] = LuckMode::Sanctuary | f[23] = greed_reinvention
+    if rs.luck_mode == LuckMode::Sanctuary {
+        f[idx + 1] = 1.0;
+    }
+    if rs.greed_reinvention {
+        f[idx + 2] = 1.0;
+    }
     idx += 3;
 
     f[idx] = if rs.infinite_playmat { 1.0 } else { 0.0 };
@@ -113,14 +146,30 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     } else {
         0.0
     };
-    f[idx + 4] = if rs.stealth_scoring == StealthScoring::DestinationOnly { 1.0 } else { 0.0 };
+    f[idx + 4] = if rs.stealth_scoring == StealthScoring::DestinationOnly
+        || rs.creativity_mode == CreativityMode::BoardOrMarket
+    {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 5] = if rs.stealth_allow_revisit_card { 1.0 } else { 0.0 };
-    f[idx + 6] = 0.0;
+    // Reclaimed dead slot f[40]: proportional ChaptersMode!
+    f[idx + 6] = match rs.chapters_mode {
+        ChaptersMode::Off => 0.0,
+        ChaptersMode::Midlife50 => 0.33,
+        ChaptersMode::LateTwist66 => 0.67,
+        ChaptersMode::ThreeAct33_66 => 1.0,
+    };
     f[idx + 7] = if rs.deadlock_mode == DeadlockMode::DrawTie { 1.0 } else { 0.0 };
-    f[idx + 8] = match rs.void_on_empty_deck {
-        VoidOnEmptyDeck::KeepGoal => 0.0,
-        VoidOnEmptyDeck::DrawDiscard => 0.5,
-        VoidOnEmptyDeck::NoGoal => 1.0,
+    f[idx + 8] = if rs.faith_mode == FaithMode::TableGoalFallback {
+        1.0
+    } else {
+        match rs.void_on_empty_deck {
+            VoidOnEmptyDeck::KeepGoal => 0.0,
+            VoidOnEmptyDeck::DrawDiscard => 0.5,
+            VoidOnEmptyDeck::NoGoal => 1.0,
+        }
     };
     f[idx + 9] = rs
         .effective_board_radius()
@@ -128,12 +177,13 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     idx += 10;
 
     // v7 Gated One-Hot Rule Conditioning (20 dims: 44..64)
-    // TurnOrderMode one-hot (44..48)
+    // TurnOrderMode one-hot (44..47) + reclaimed f[47] = mid_stride_play!
     match rs.turn_order_mode {
         TurnOrderMode::MoveThenPlay => f[idx] = 1.0,
         TurnOrderMode::PlayThenMove => f[idx + 1] = 1.0,
         TurnOrderMode::ChoicePerTurn => f[idx + 2] = 1.0,
     }
+    f[idx + 3] = if rs.mid_stride_play { 1.0 } else { 0.0 };
     // Gated SanctuaryMode one-hot (48..53): strictly 0.0 when Sanctuary is inactive!
     let sanc_active = rs.deviance_mode == DevianceMode::Sanctuary
         || rs.know_how_mode == KnowHowMode::Sanctuary
@@ -164,15 +214,15 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         HazardMoveMode::RicochetWallsStopVoid => 0.5,
         HazardMoveMode::Ricochet => 1.0,
     };
-    // Gated PlaymatRimMode (62..64): strictly 0.0 on Open Table!
+    // Gated PlaymatRimMode (62) + reclaimed f[63] = last_lap_finale!
     if rs.infinite_playmat {
         f[idx + 7] = match rs.playmat_rim_mode {
             PlaymatRimMode::Full18Loops => 1.0,
             PlaymatRimMode::Half9Loops => 0.5,
             PlaymatRimMode::SixLoops => 0.33,
         };
-        f[idx + 8] = 0.0;
     }
+    f[idx + 8] = if rs.last_lap_finale { 1.0 } else { 0.0 };
     idx += 9;
     debug_assert_eq!(idx, RULE_DIM);
 
@@ -241,7 +291,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
             0.0,
             0.0,
         ),
-        GamePhase::TrimHand { .. } => (10, 0.0, 0.0, 0.0),
+        GamePhase::DraftMarket { .. } | GamePhase::TrimHand { .. } => (10, 0.0, 0.0, 0.0),
     };
     // Preserve exact v4 phase indices 0..9 at 68..77, plus ChooseVoidGoal/TrimHand at 81
     if phase_i < 9 {
@@ -356,6 +406,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
+        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. }
         | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => None,
@@ -373,6 +424,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
             f[idx + 23] = 1.0; // slot 231
         }
     }
+    fill_v12_state_block(state, ctx, actor_id, eff_target, target, &mut f);
     idx += 16 * 5;
     // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
     if let GamePhase::ResolvePower { pending, .. } = &state.phase {
@@ -492,6 +544,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         | GamePhase::Move(_)
         | GamePhase::ChooseVoidGoal { .. }
         | GamePhase::PlayCard { .. }
+        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. }
         | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => {}
