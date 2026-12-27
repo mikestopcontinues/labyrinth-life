@@ -162,25 +162,31 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   const tunerGate = new Promise<void>((resolve) => {
     releaseTuner = resolve;
   });
+  let beforeH = 0;
+  let midH = 0;
+  let midCurves = 0;
   await page.route('**/api/rules/tuner', async (route) => {
     markTunerInFlight();
     await tunerGate;
     await route.continue();
   });
-
-  const beforeH = await page.evaluate(() => document.body.scrollHeight);
-  const moveFirstSwapBtn = page.getByRole('button', { name: 'Set Turn order to move-first' });
-  await expect(moveFirstSwapBtn).toBeVisible();
-  const tunerResponsePromise = page.waitForResponse(
-    (res) => res.url().includes('/api/rules/tuner') && res.status() === 200,
-  );
-  await moveFirstSwapBtn.click();
-  await tunerInFlight;
-  const midH = await page.evaluate(() => document.body.scrollHeight);
-  const midCurves = await page.locator('#tuner-target-curves').count();
-  releaseTuner();
-  await tunerResponsePromise;
-  await page.unroute('**/api/rules/tuner');
+  try {
+    beforeH = await page.evaluate(() => document.body.scrollHeight);
+    const moveFirstSwapBtn = page.getByRole('button', { name: 'Set Turn order to move-first' });
+    await expect(moveFirstSwapBtn).toBeVisible();
+    const tunerResponsePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/rules/tuner') && res.status() === 200,
+    );
+    await moveFirstSwapBtn.click();
+    await tunerInFlight;
+    midH = await page.evaluate(() => document.body.scrollHeight);
+    midCurves = await page.locator('#tuner-target-curves').count();
+    releaseTuner();
+    await tunerResponsePromise;
+  } finally {
+    releaseTuner();
+    await page.unroute('**/api/rules/tuner');
+  }
   const afterCurves = await page.locator('#tuner-target-curves').count();
 
   expect(midCurves).toBe(1);

@@ -168,6 +168,25 @@ export const createSqlitePlaytestDeckRepository = (
     return activeClient;
   };
 
+  const getReplay = async (id: string): Promise<StoredReplayRecord | null> => {
+    const db = await ensureDb();
+    const res = await db.execute({
+      sql: `SELECT id, replay_json, created_at FROM game_replay WHERE id = ? LIMIT 1`,
+      args: [id],
+    });
+    const row = res.rows[0];
+    if (!row || typeof row.id !== 'string' || typeof row.replay_json !== 'string') {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(row.replay_json);
+    const replay = v.parse(v.record(v.string(), v.unknown()), parsed);
+    return {
+      id: row.id,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+      replay,
+    };
+  };
+
   return {
     async listDecks(): Promise<readonly StoredDeckListItem[]> {
       const db = await ensureDb();
@@ -235,8 +254,8 @@ export const createSqlitePlaytestDeckRepository = (
     async saveReplay(input): Promise<StoredReplayRecord> {
       const db = await ensureDb();
       const createdAt = new Date().toISOString();
-      await db.execute({
-        sql: `INSERT OR REPLACE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      const insertRes = await db.execute({
+        sql: `INSERT OR IGNORE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         args: [
           input.id,
           input.seed,
@@ -247,26 +266,10 @@ export const createSqlitePlaytestDeckRepository = (
           createdAt,
         ],
       });
-      return { id: input.id, createdAt, replay: input.replay };
+      const existing = insertRes.rowsAffected === 0 ? await getReplay(input.id) : null;
+      return existing ?? { id: input.id, createdAt, replay: input.replay };
     },
 
-    async getReplay(id: string): Promise<StoredReplayRecord | null> {
-      const db = await ensureDb();
-      const res = await db.execute({
-        sql: `SELECT id, replay_json, created_at FROM game_replay WHERE id = ? LIMIT 1`,
-        args: [id],
-      });
-      const row = res.rows[0];
-      if (!row || typeof row.id !== 'string' || typeof row.replay_json !== 'string') {
-        return null;
-      }
-      const parsed: unknown = JSON.parse(row.replay_json);
-      const replay = v.parse(v.record(v.string(), v.unknown()), parsed);
-      return {
-        id: row.id,
-        createdAt: typeof row.created_at === 'string' ? row.created_at : '',
-        replay,
-      };
-    },
+    getReplay,
   };
 };
