@@ -8,46 +8,14 @@ use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::MctsConfig;
 use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use lablife_rules::types::{
-    BoardModifyScope, CommandMode, DeckExhaustionMode, DevianceMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode,
-    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
+    PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct V7Axes {
-    pub board: String,
-    pub turn_order: String,
-    pub hazards: String,
-    pub void_rule: String,
-    pub hazard_move: String,
-    pub luck: String,
-    pub sanctuary_slot: String,
-    pub sanctuary_mode: String,
-    pub command: String,
-    pub rules_weight: u8,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub know_how_override: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub deck_exhaustion: String,
-    #[serde(default, skip_serializing_if = "is_zero_i16")]
-    pub target_offset: i16,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub move_steps: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub power_use: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub fresh_hex: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub goal_swap: String,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_zero_i16(v: &i16) -> bool {
-    *v == 0
-}
+pub use lablife_audience::RulesetAxes as V7Axes;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V7LabRow {
@@ -690,178 +658,7 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
 }
 
 pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig, String> {
-    let mut r = RulesetConfig::canonical();
-    r.match_points = 3;
-    r.board_modify_scope = BoardModifyScope::AnyBoard;
-    r.turn_order_mode = match axes.turn_order.as_str() {
-        "move-first" => TurnOrderMode::MoveThenPlay,
-        "play-then-move" => TurnOrderMode::PlayThenMove,
-        "choice" => TurnOrderMode::ChoicePerTurn,
-        other => return Err(format!("unknown turn_order: {other}")),
-    };
-    match axes.hazards.as_str() {
-        "canonical" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = 0; }
-        "all-three" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = -1; }
-        "mismatch-only" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = 0; }
-        "physical-only" => { r.mismatch_points = 0; r.dead_end_penalty = -1; r.void_points = -1; }
-        other => return Err(format!("unknown hazards: {other}")),
-    }
-    r.void_behavior = match axes.void_rule.as_str() {
-        "optional-swap" => VoidBehavior::OptionalSwap,
-        "auto-replace" => VoidBehavior::ReplaceGoal,
-        other => return Err(format!("unknown void_rule: {other}")),
-    };
-    r.hazard_move_mode = match axes.hazard_move.as_str() {
-        "ricochet" => HazardMoveMode::Ricochet,
-        "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
-        "stop" => HazardMoveMode::StopOnHazard,
-        other => return Err(format!("unknown hazard_move: {other}")),
-    };
-    r.luck_mode = match axes.luck.as_str() {
-        "draw2-keep3" => LuckMode::Draw2Keep3,
-        "draw3-keep3" => LuckMode::Draw3Keep3,
-        "replace-hand" => LuckMode::DiscardAndDraw,
-        "top-deck-power" => LuckMode::TopDeckPower,
-        "sanctuary" => LuckMode::Sanctuary,
-        other => return Err(format!("unknown luck: {other}")),
-    };
-    let parse_sanctuary_mode = |m: &str| -> Result<SanctuaryMode, String> {
-        match m {
-            "perim-only" => Ok(SanctuaryMode::PerimeterOnly),
-            "perim-inhab" => Ok(SanctuaryMode::PerimeterAndInhabitants),
-            "self-and-perim" => Ok(SanctuaryMode::SelfAndPerimeter),
-            "self-only" => Ok(SanctuaryMode::SelfOnly),
-            "self-or-perim" => Ok(SanctuaryMode::SelfOrPerimeter),
-            other => Err(format!("unknown sanctuary_mode: {other}")),
-        }
-    };
-    match axes.sanctuary_slot.as_str() {
-        "know-how" => {
-            if axes.sanctuary_mode == "none" {
-                return Err("sanctuary_slot=know-how requires a non-none sanctuary_mode".to_owned());
-            }
-            if !axes.know_how_override.is_empty() {
-                return Err(format!(
-                    "sanctuary_slot=know-how cannot set know_how_override={}",
-                    axes.know_how_override
-                ));
-            }
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
-        }
-        "deviance" => {
-            if axes.sanctuary_mode == "none" {
-                return Err("sanctuary_slot=deviance requires a non-none sanctuary_mode".to_owned());
-            }
-            r.deviance_mode = DevianceMode::Sanctuary;
-            r.know_how_mode = match axes.know_how_override.as_str() {
-                "remove-only" => KnowHowMode::RemoveOnly,
-                "" | "remove-and-draw" => KnowHowMode::RemoveAndDraw,
-                other => return Err(format!("unknown know_how_override for deviance slot: {other}")),
-            };
-            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
-        }
-        "luck" => {
-            if axes.sanctuary_mode == "none" {
-                return Err("sanctuary_slot=luck requires a non-none sanctuary_mode".to_owned());
-            }
-            if axes.luck != "sanctuary" {
-                return Err(format!(
-                    "sanctuary_slot=luck requires luck=sanctuary, got {}",
-                    axes.luck
-                ));
-            }
-            r.luck_mode = LuckMode::Sanctuary;
-            r.know_how_mode = match axes.know_how_override.as_str() {
-                "" | "remove-only" => KnowHowMode::RemoveOnly,
-                "remove-and-draw" => KnowHowMode::RemoveAndDraw,
-                other => return Err(format!("unknown know_how_override for luck sanctuary slot: {other}")),
-            };
-            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
-        }
-        "none" => {
-            if axes.sanctuary_mode != "none" {
-                return Err(format!(
-                    "sanctuary_slot=none requires sanctuary_mode=none, got {}",
-                    axes.sanctuary_mode
-                ));
-            }
-            r.know_how_mode = match axes.know_how_override.as_str() {
-                "" | "remove-only" => KnowHowMode::RemoveOnly,
-                "remove-and-draw" => KnowHowMode::RemoveAndDraw,
-                other => return Err(format!("unknown know_how_override for none slot: {other}")),
-            };
-        }
-        other => return Err(format!("unknown sanctuary_slot: {other}")),
-    }
-    match axes.command.as_str() {
-        "canon5" => {
-            r.command_steps = 5;
-        }
-        "canon3" => {
-            r.command_steps = 3;
-        }
-        "pos3" => {
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-        }
-        "pos5" => {
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 5;
-        }
-        "hijack3" => {
-            r.command_mode = CommandMode::HijackScore;
-            r.command_steps = 3;
-        }
-        other => return Err(format!("unknown command: {other}")),
-    }
-    match axes.deck_exhaustion.as_str() {
-        "" | "reshuffle" | "reshuffle-sd" => {}
-        "no-reshuffle-sd" => {
-            r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-        }
-        other => return Err(format!("unknown deck_exhaustion: {other}")),
-    }
-    match axes.move_steps.as_str() {
-        "" | "5" => {}
-        other => return Err(format!("unknown move_steps: {other}")),
-    }
-    match axes.power_use.as_str() {
-        "" | "mandatory" => {
-            r.optional_power = false;
-        }
-        "optional" => {
-            r.optional_power = true;
-        }
-        other => return Err(format!("unknown power_use: {other}")),
-    }
-    r.fresh_hex_mode = match axes.fresh_hex.as_str() {
-        "" | "off" => FreshHexMode::Off,
-        "once-per-turn" => FreshHexMode::OncePerTurn,
-        "exclude-turn-start" => FreshHexMode::ExcludeTurnStart,
-        other => return Err(format!("unknown fresh_hex: {other}")),
-    };
-    r.goal_swap_mode = match axes.goal_swap.as_str() {
-        "" | "blind-top" => GoalSwapMode::BlindTop,
-        "draw2-pick1" => GoalSwapMode::Draw2Pick1,
-        "crossroads3" => GoalSwapMode::Crossroads3,
-        other => return Err(format!("unknown goal_swap: {other}")),
-    };
-    match axes.board.as_str() {
-        "open" => {}
-        "pm9" => {
-            r.infinite_playmat = true;
-            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-        }
-        "pm18" => {
-            r.infinite_playmat = true;
-            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-            r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-        }
-        other => return Err(format!("unknown board: {other}")),
-    }
-    Ok(r)
+    lablife_audience::try_build_ruleset_from_axes(axes).map_err(|e| e.to_string())
 }
 
 pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
@@ -869,28 +666,7 @@ pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
 }
 
 pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
-    let mut w = 0u8;
-    if a.turn_order != "move-first" { w += 1; }
-    if a.hazards != "canonical" { w += 1; }
-    if a.void_rule != "auto-replace" { w += 1; }
-    if a.hazard_move != "stop" { w += 1; }
-    if a.luck != "replace-hand" && a.sanctuary_slot != "luck" { w += 1; }
-    if a.sanctuary_slot != "none" { w += 1; }
-    if a.sanctuary_slot != "know-how"
-        && (a.know_how_override == "remove-and-draw"
-            || (a.sanctuary_slot == "deviance" && a.know_how_override.is_empty()))
-    {
-        w += 1;
-    }
-    if a.command != "canon5" { w += 1; }
-    if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
-    if !a.move_steps.is_empty() && a.move_steps != "5" { w += 1; }
-    if a.power_use == "optional" { w += 1; }
-    if !a.fresh_hex.is_empty() && a.fresh_hex != "off" { w += 1; }
-    if a.void_rule == "optional-swap" && !a.goal_swap.is_empty() && a.goal_swap != "blind-top" {
-        w += 1;
-    }
-    w
+    lablife_audience::count_rules_weight(a)
 }
 
 fn make_spec(axes: V7Axes) -> V7Spec {

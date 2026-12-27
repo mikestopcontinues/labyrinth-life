@@ -12,6 +12,7 @@ path = "src/main.rs"
 lablife-core = { path = "../lablife-core" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-ai = { path = "../lablife-ai" }
+lablife-audience = { path = "../lablife-audience" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 burn = { workspace = true }

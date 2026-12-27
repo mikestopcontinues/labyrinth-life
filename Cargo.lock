@@ -3881,6 +3881,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lablife-audience"
+version = "0.1.0"
+dependencies = [
+ "lablife-core",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lablife-codegen"
 version = "0.1.0"
 dependencies = [
@@ -3968,6 +3979,7 @@ dependencies = [
  "clap",
  "jiff",
  "lablife-ai",
+ "lablife-audience",
  "lablife-core",
  "lablife-rules",
  "mimalloc",

@@ -1,0 +1,35 @@
+//! Pure zero-Burn, zero-`unsafe` BGG audience modeling, CQR v3 conformal scorer & trainer,
+//! and calibrated Solo BGG / PPI++ estimators for Labyrinth Life.
+#![forbid(unsafe_code)]
+
+pub mod axes;
+pub mod coalition;
+pub mod cqr;
+pub mod error;
+pub mod solo;
+
+pub use axes::{
+    INFINITE_PLAYMAT_RADIUS, RulesetAxes, count_rules_weight, resolve_effective_know_how,
+    resolve_hazard_channels, try_build_ruleset_from_axes,
+};
+pub use coalition::{
+    AggregateAudienceMetrics, AudienceInput, AvatarCohortCard, AvatarCohortDeck,
+    BggPlayerCountPollRow, CohortEvalSummary, DeductionAndTeachDiagnostics, GameDesignProfile,
+    PlayerCountTelemetrySlice, RankedAudienceResult, TriggeredBounceGate,
+    compute_deduction_and_teach_diagnostics, evaluate_single_permutation,
+    predict_bgg_player_count_poll, rank_permutations_on_audience_pareto_frontier,
+    translate_telemetry_to_design_profile,
+};
+pub use cqr::{
+    BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrIntermediateDebug,
+    CqrTelemetryInput, CqrUncertaintyOptions, DENSE_FEATURE_SPECS, FlatGbdtEnsemble,
+    MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR, SerializedResidualQuantileHead,
+    SerializedRidgeWeights, WithinGameReviewModel, compute_feature_spec_hash,
+    evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug, exceedance_from_calibrated_quantiles,
+    load_cqr_model_v3, parse_and_validate_cqr_model_v3,
+};
+pub use error::{AudienceError, AudienceResult};
+pub use solo::{
+    PpiEstimate, SharedBoxUplift, SoloAudienceResult, SoloModeProfile, compute_ppi_estimate,
+    evaluate_shared_box_uplift, evaluate_solo_mode_bgg,
+};

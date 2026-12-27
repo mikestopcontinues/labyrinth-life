@@ -6,6 +6,7 @@ members = [
     "crates/lablife-codegen",
     "crates/lablife-rules",
     "crates/lablife-ai",
+    "crates/lablife-audience",
     "crates/lablife-train",
     "crates/lablife-wasm",
     "crates/lablife-solo",
