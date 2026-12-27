@@ -25,8 +25,33 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-/// Sends a JSON POST request with provider headers, enforcing HTTP success and parsing
-/// the JSON response envelope with UTF-8-safe error truncation.
+const HTTP_MAX_ATTEMPTS: usize = 3;
+const DEFAULT_HTTP_RETRY_BASE_DELAY_MS: u64 = 250;
+const MAX_RETRY_AFTER_SECS: u64 = 10;
+
+fn is_retryable_http_status(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
+}
+
+fn retry_delay_for_response(
+    headers: &reqwest::header::HeaderMap,
+    attempt: usize,
+    base_delay: Duration,
+) -> Duration {
+    if let Some(secs) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS));
+    }
+    let shift = u32::try_from(attempt).unwrap_or(u32::MAX).min(16);
+    base_delay.saturating_mul(1u32 << shift)
+}
+
+/// Sends a JSON POST request with provider headers, retrying transient HTTP `429`/`502`/`503`/`504`
+/// responses with bounded exponential backoff (honoring capped numeric `Retry-After`) and
+/// UTF-8-safe error truncation.
 async fn post_json_envelope(
     client: &reqwest::Client,
     url: &str,
@@ -34,21 +59,41 @@ async fn post_json_envelope(
     headers: &[(&str, &str)],
     body: &Value,
     provider_label: &str,
+    retry_base_delay: Duration,
 ) -> JuryResult<Value> {
-    let mut builder = client.post(url).timeout(Duration::from_secs(timeout_secs));
-    for &(name, value) in headers {
-        builder = builder.header(name, value);
-    }
-    let res = builder.json(body).send().await?;
-    let status = res.status();
-    let raw = res.text().await?;
-    if !status.is_success() {
+    let mut attempt = 0usize;
+    loop {
+        let mut builder = client.post(url).timeout(Duration::from_secs(timeout_secs));
+        for &(name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let res = builder.json(body).send().await?;
+        let status = res.status();
+        let delay = retry_delay_for_response(res.headers(), attempt, retry_base_delay);
+        let raw = res.text().await?;
+        if status.is_success() {
+            return Ok(serde_json::from_str(&raw)?);
+        }
+        if is_retryable_http_status(status.as_u16()) && attempt + 1 < HTTP_MAX_ATTEMPTS {
+            tracing::warn!(
+                provider = provider_label,
+                status = status.as_u16(),
+                attempt = attempt + 1,
+                max_attempts = HTTP_MAX_ATTEMPTS,
+                delay_ms = delay.as_millis() as u64,
+                "LLM provider returned transient HTTP status; retrying"
+            );
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            attempt += 1;
+            continue;
+        }
         return Err(JuryError::ProviderFailed {
             provider: provider_label.to_owned(),
             detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
         });
     }
-    Ok(serde_json::from_str(&raw)?)
 }
 
 /// Builds the Google Gemini `generateContent` JSON request body using `responseJsonSchema`
@@ -93,6 +138,7 @@ pub struct AnthropicJudgeProvider {
     client: reqwest::Client,
     api_key: String,
     endpoint: String,
+    retry_base_delay: Duration,
 }
 
 impl AnthropicJudgeProvider {
@@ -102,7 +148,20 @@ impl AnthropicJudgeProvider {
             client: reqwest::Client::new(),
             api_key: api_key.into(),
             endpoint: "https://api.anthropic.com/v1/messages".to_owned(),
+            retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
         }
+    }
+
+    #[must_use]
+    pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = endpoint.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_retry_base_delay_ms(mut self, delay_ms: u64) -> Self {
+        self.retry_base_delay = Duration::from_millis(delay_ms);
+        self
     }
 
     pub fn from_env() -> JuryResult<Self> {
@@ -147,6 +206,7 @@ impl JudgeProvider for AnthropicJudgeProvider {
                 ],
                 &body,
                 &provider_label,
+                self.retry_base_delay,
             )
             .await?;
             let text = envelope["content"]
@@ -170,6 +230,7 @@ pub struct GeminiJudgeProvider {
     client: reqwest::Client,
     api_key: String,
     base_url: String,
+    retry_base_delay: Duration,
 }
 
 impl GeminiJudgeProvider {
@@ -179,7 +240,23 @@ impl GeminiJudgeProvider {
             client: reqwest::Client::new(),
             api_key: api_key.into(),
             base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_owned(),
+            retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
         }
+    }
+
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        base_url
+            .into()
+            .trim_end_matches('/')
+            .clone_into(&mut self.base_url);
+        self
+    }
+
+    #[must_use]
+    pub fn with_retry_base_delay_ms(mut self, delay_ms: u64) -> Self {
+        self.retry_base_delay = Duration::from_millis(delay_ms);
+        self
     }
 
     pub fn from_env() -> JuryResult<Self> {
@@ -212,6 +289,7 @@ impl JudgeProvider for GeminiJudgeProvider {
                 &[("x-goog-api-key", self.api_key.as_str())],
                 &body,
                 &provider_label,
+                self.retry_base_delay,
             )
             .await?;
             let text = envelope["candidates"]

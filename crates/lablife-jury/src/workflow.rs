@@ -407,7 +407,7 @@ async fn run_gen_roles_inner(
                 author_model: &ready_item.seed.writer,
                 is_user_custom: false,
             };
-            upsert_evaluated_option_in_place(
+            if let Err(err) = upsert_evaluated_option_in_place(
                 &mut wr_payload,
                 &all120_audit,
                 &ready_item.seed.card_id,
@@ -415,7 +415,10 @@ async fn run_gen_roles_inner(
                 &ready_panel,
                 all120_audit.pooled_model_calibration_stats,
                 meta,
-            )?;
+            ) {
+                join_set.abort_all();
+                return Err(err);
+            }
             *added_by_card.entry(ready_item.seed.card_id).or_insert(0) += 1;
             total_added += 1;
             next_apply_idx += 1;

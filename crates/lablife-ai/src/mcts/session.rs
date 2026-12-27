@@ -293,9 +293,15 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
         || a.turn_used_avatar != b.turn_used_avatar
         || a.pending_hand_trim != b.pending_hand_trim
         || a.bonus_move_steps != b.bonus_move_steps
+        || a.turn_start_score != b.turn_start_score
+        || a.turn_raw_score_delta != b.turn_raw_score_delta
+        || a.turn_scored_positive != b.turn_scored_positive
+        || a.move_start_had_safe_path != b.move_start_had_safe_path
+        || a.move_start_had_safe_neg_path != b.move_start_had_safe_neg_path
         || a.draw_pile.len() != b.draw_pile.len()
         || a.discard_pile.len() != b.discard_pile.len()
         || a.telemetry.reshuffles != b.telemetry.reshuffles
+        || a.telemetry.armageddons != b.telemetry.armageddons
         || a.telemetry.dead_ends != b.telemetry.dead_ends
         || a.telemetry.voids != b.telemetry.voids
         || a.players.len() != b.players.len()
@@ -318,6 +324,7 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
             || pa.score != pb.score
             || pa.goal_card_id != pb.goal_card_id
             || pa.explorer != pb.explorer
+            || pa.last_score_change_turn != pb.last_score_change_turn
             || pa.avatar_ability != pb.avatar_ability
             || pa.avatar_charges != pb.avatar_charges
             || pa.ward_until_turn != pb.ward_until_turn
@@ -360,7 +367,8 @@ pub fn determinize_hidden_info(
         if p.id != root_actor {
             let hlen = p.hand.len();
             p.hand.clear();
-            p.hand.extend_from_slice(&hidden_pool[cursor..cursor + hlen]);
+            p.hand
+                .extend_from_slice(&hidden_pool[cursor..cursor + hlen]);
             cursor += hlen;
         }
     }

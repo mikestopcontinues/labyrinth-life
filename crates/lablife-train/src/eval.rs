@@ -2891,15 +2891,14 @@ pub fn run_balance_lab(
                 avg_void_keeps: r_sym.avg_void_keeps,
             });
         }
-        // Crash-safe incremental flush every 16 configs
         if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
-            std::fs::write(
-                out_path,
-                serde_json::to_string(&rows).expect("serialize balance-lab json"),
-            )
-                .expect("flush balance-lab json");
+            let json = serde_json::to_string(&rows).expect("serialize balance-lab json");
+            std::fs::write(out_path, json).expect("flush balance-lab json");
         }
     }
-
     println!("Saved v6 Balance Exploration Lab JSON -> {}", out_path.display());
 }
+
+#[cfg(test)]
+#[path = "eval_tests.rs"]
+mod tests;

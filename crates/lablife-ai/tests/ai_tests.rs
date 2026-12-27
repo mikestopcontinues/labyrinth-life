@@ -2298,3 +2298,512 @@ fn fast_net_from_bytes_rejects_malformed_llnn_and_laz4_envelopes() {
         "LLNN: LayerNorm eps=0.0 must be rejected"
     );
 }
+
+#[test]
+fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() {
+    use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_state};
+    use lablife_ai::heuristic::count_board_matches_for_card;
+    use lablife_ai::mcts::{
+        AsyncLeafEvaluator, EvalOutput, MctsConfig, MctsSession, run_mcts_with_session_async,
+    };
+    use lablife_rules::engine::{apply_action, get_legal_actions};
+    use lablife_rules::graph::{StepOutcome, get_all_board_tiles, step_explorer};
+    use lablife_rules::types::{
+        ExplorerState, Facing, GameAction, GoalSwapMode, TurnOrderChoice, TurnOrderMode,
+        VoidBehavior,
+    };
+    use std::cell::RefCell;
+
+    fn block_on_ready<F: core::future::Future>(f: F) -> F::Output {
+        use core::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut pinned = Box::pin(f);
+        match pinned.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("expected immediate future"),
+        }
+    }
+
+    struct SpyEvaluator {
+        seen_states: RefCell<Vec<[f32; STATE_DIM]>>,
+        total_leaves: RefCell<usize>,
+        bias_slot0: bool,
+    }
+
+    impl SpyEvaluator {
+        fn new(bias_slot0: bool) -> Self {
+            Self {
+                seen_states: RefCell::new(Vec::new()),
+                total_leaves: RefCell::new(0),
+                bias_slot0,
+            }
+        }
+
+        fn reset(&self) {
+            self.seen_states.borrow_mut().clear();
+            *self.total_leaves.borrow_mut() = 0;
+        }
+
+        fn saw_state(&self, sf: &[f32; STATE_DIM]) -> bool {
+            self.seen_states
+                .borrow()
+                .iter()
+                .any(|s| s.iter().zip(sf.iter()).all(|(a, b)| a.to_bits() == b.to_bits()))
+        }
+
+        fn total_leaves(&self) -> usize {
+            *self.total_leaves.borrow()
+        }
+    }
+
+    impl AsyncLeafEvaluator for SpyEvaluator {
+        fn eval_batch<'a>(
+            &'a self,
+            states: &'a [[f32; STATE_DIM]],
+            actions: &'a [&'a [[f32; ACTION_DIM]]],
+            player_count: usize,
+        ) -> impl core::future::Future<Output = Vec<EvalOutput>> + 'a {
+            let mut seen = self.seen_states.borrow_mut();
+            let mut total = self.total_leaves.borrow_mut();
+            let eq = 1.0 / (player_count.max(1) as f32);
+            let mut v = [0.0f32; MAX_PLAYERS];
+            for slot in v.iter_mut().take(player_count) {
+                *slot = eq;
+            }
+            let out: Vec<EvalOutput> = states
+                .iter()
+                .zip(actions.iter())
+                .map(|(sf, af)| {
+                    seen.push(*sf);
+                    *total += 1;
+                    let k = af.len();
+                    let mut logits = vec![0.0f32; k];
+                    let mut priors = vec![if k > 0 { 1.0 / (k as f32) } else { 0.0 }; k];
+                    if self.bias_slot0 && k >= 2 {
+                        logits[0] = 6.0;
+                        priors.fill(0.05 / ((k - 1) as f32));
+                        priors[0] = 0.95;
+                    }
+                    (v, logits, priors)
+                })
+                .collect();
+            async move { out }
+        }
+    }
+
+    let cfg = MctsConfig {
+        simulations: 16,
+        determinizations: 1,
+        c_puct: 1.4,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: 0.0,
+        use_gumbel: false,
+        gumbel_top_k: 8,
+        gumbel_noise: false,
+        prune_policy_target: false,
+        record_features: false,
+        fast_argmax_clinch: false,
+    };
+
+    let spy = SpyEvaluator::new(false);
+
+    // Build a clean multi-action PlayCard state with Crossroads3 + OptionalSwap active.
+    let mut rs = RulesetConfig::canonical();
+    rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    rs.void_behavior = VoidBehavior::OptionalSwap;
+    rs.goal_swap_mode = GoalSwapMode::Crossroads3;
+
+    let mut base = create_game("mcts-sess-neg", 2, 14, rs, None).expect("valid game");
+    let mut setup_rng = hash_seed("mcts-sess-neg-setup");
+    while !matches!(base.phase, GamePhase::ChooseTurnOrder)
+        && !matches!(base.phase, GamePhase::GameOver { .. })
+    {
+        let act = choose_ai_action(&base, AiDifficulty::Medium, &mut setup_rng);
+        apply_action_mut(&mut base, act).expect("setup step");
+    }
+    assert!(matches!(base.phase, GamePhase::ChooseTurnOrder));
+    let actor = get_acting_player_index(&base).expect("actor") as usize;
+    let opp = 1 - actor;
+
+    // Advance into a multi-action PlayCard state for direct state-mutation invalidation checks.
+    let play_state = apply_action(
+        &base,
+        GameAction::ChooseTurnOrder {
+            order: TurnOrderChoice::PlayFirst,
+        },
+    )
+    .expect("enter PlayCard");
+    assert!(matches!(play_state.phase, GamePhase::PlayCard { .. }));
+    assert!(get_legal_actions(&play_state, 8).len() >= 2);
+
+    // Helper: prime a fresh session on `play_state`, assert positive cache HIT on identical state,
+    // then run on `mutated` and assert full cache MISS (root re-evaluated!).
+    let assert_mutated_invalidates = |label: &str, mutate: &dyn Fn(&mut lablife_rules::GameState)| {
+        let mut sess_hit = MctsSession::new();
+        let mut rng_prime = 0x1111_2222u32;
+        spy.reset();
+        let _ = block_on_ready(run_mcts_with_session_async(
+            &play_state,
+            &spy,
+            &cfg,
+            &mut rng_prime,
+            Some(&mut sess_hit),
+        ));
+        let base_sf = encode_state(&play_state);
+        assert!(
+            spy.saw_state(&base_sf),
+            "{label}: priming search must evaluate root"
+        );
+
+        // Positive control: unmutated state skips root eval cleanly (cache HIT).
+        spy.reset();
+        let mut rng_hit = 0x3333_4444u32;
+        let _ = block_on_ready(run_mcts_with_session_async(
+            &play_state,
+            &spy,
+            &cfg,
+            &mut rng_hit,
+            Some(&mut sess_hit),
+        ));
+        assert!(
+            !spy.saw_state(&base_sf),
+            "{label}: positive control must reuse cached root without re-evaluating it"
+        );
+
+        // Negative test: fresh primed session queried with mutated state MUST reset subtree & re-eval root!
+        let mut sess_miss = MctsSession::new();
+        let mut rng_p2 = 0x1111_2222u32;
+        let _ = block_on_ready(run_mcts_with_session_async(
+            &play_state,
+            &spy,
+            &cfg,
+            &mut rng_p2,
+            Some(&mut sess_miss),
+        ));
+
+        let mut mutated = play_state.clone();
+        mutate(&mut mutated);
+        assert_eq!(
+            mutated.draw_pile.len(),
+            play_state.draw_pile.len(),
+            "{label}: draw_pile.len() must stay unchanged"
+        );
+        assert_eq!(
+            mutated.discard_pile.len(),
+            play_state.discard_pile.len(),
+            "{label}: discard_pile.len() must stay unchanged"
+        );
+
+        let mut_sf = encode_state(&mutated);
+        spy.reset();
+        let mut rng_miss = 0x5555_6666u32;
+        let _ = block_on_ready(run_mcts_with_session_async(
+            &mutated,
+            &spy,
+            &cfg,
+            &mut rng_miss,
+            Some(&mut sess_miss),
+        ));
+        assert!(
+            spy.saw_state(&mut_sf),
+            "{label}: mutated state MUST invalidate cached subtree and re-evaluate root"
+        );
+        assert!(
+            spy.total_leaves() >= 2,
+            "{label}: invalidated session must run fresh search (saw {} leaves)",
+            spy.total_leaves()
+        );
+    };
+
+    // (b) Opponent goal swap (matching draw_len/discard_len) invalidates cached subtree
+    assert_mutated_invalidates("opponent-goal-swap", &|st| {
+        let old_goal = st.players[opp].goal_card_id.expect("opp goal");
+        let replacement = st.draw_pile[0];
+        assert_ne!(old_goal, replacement);
+        st.players[opp].goal_card_id = Some(replacement);
+        st.draw_pile[0] = old_goal;
+    });
+
+    // (c1) Board mutation (rotating a placed card) with matching draw_len/discard_len
+    assert_mutated_invalidates("board-rotation-mutation", &|st| {
+        let coord = *st.board.keys().next().expect("at least one board card");
+        let placed = st.board.get_mut(&coord).expect("placed card");
+        placed.rotation = (placed.rotation + 1) % 6;
+    });
+
+    // (c2) Shield mutations (`ward_until_turn` & `perimeter_shield_until_turn`) with matching piles
+    assert_mutated_invalidates("ward-shield-mutation", &|st| {
+        st.players[actor].ward_until_turn = st.players[actor].ward_until_turn.wrapping_add(3);
+    });
+    assert_mutated_invalidates("perimeter-shield-mutation", &|st| {
+        st.players[opp].perimeter_shield_until_turn =
+            st.players[opp].perimeter_shield_until_turn.wrapping_add(3);
+    });
+
+    // (d) Turn-telemetry field mismatches (all 7 newly enforced fields in public_and_actor_state_eq)
+    assert_mutated_invalidates("telemetry-armageddons", &|st| {
+        st.telemetry.armageddons += 1;
+    });
+    assert_mutated_invalidates("turn-start-score", &|st| {
+        st.turn_start_score += 1;
+    });
+    assert_mutated_invalidates("turn-raw-score-delta", &|st| {
+        st.turn_raw_score_delta += 1;
+    });
+    assert_mutated_invalidates("turn-scored-positive", &|st| {
+        st.turn_scored_positive = !st.turn_scored_positive;
+    });
+    assert_mutated_invalidates("move-start-had-safe-path", &|st| {
+        st.move_start_had_safe_path = !st.move_start_had_safe_path;
+    });
+    assert_mutated_invalidates("move-start-had-safe-neg-path", &|st| {
+        st.move_start_had_safe_neg_path = !st.move_start_had_safe_neg_path;
+    });
+    assert_mutated_invalidates("actor-last-score-change-turn", &|st| {
+        st.players[actor].last_score_change_turn += 1;
+    });
+    assert_mutated_invalidates("opp-last-score-change-turn", &|st| {
+        st.players[opp].last_score_change_turn += 1;
+    });
+
+    // (a) `pending_auto_steps` divergence across `ChooseVoidGoal` and `SelectSwappedGoal`:
+    // Position `actor`'s explorer so MoveFirst executes 1 forced StepMove straight into Void!
+    let void_ex = get_all_board_tiles(&base.board, &base.cards)
+        .into_iter()
+        .find_map(|pos| {
+            [Facing::Out, Facing::In].into_iter().find_map(|facing| {
+                let ex = ExplorerState { pos, facing };
+                matches!(
+                    step_explorer(&base.board, &base.cards, ex, None),
+                    StepOutcome::Void
+                )
+                .then_some(ex)
+            })
+        })
+        .expect("board tile facing directly into Void");
+
+    let mut s_keep_bias = base.clone();
+    s_keep_bias.players[actor].explorer = Some(void_ex);
+    // Pick a goal card whose board match count >= all crossroads cards so `should_swap_void_goal`
+    // is FALSE and MCTS fast-forwards `MoveFirst -> StepMove -> ChooseVoidGoal(false) -> PlayCard`
+    // (`auto_steps = 2`).
+    let best_cr_matches = s_keep_bias
+        .crossroads_cards
+        .iter()
+        .map(|&cid| count_board_matches_for_card(&s_keep_bias, cid))
+        .max()
+        .unwrap_or(0);
+    if count_board_matches_for_card(
+        &s_keep_bias,
+        s_keep_bias.players[actor].goal_card_id.expect("actor goal"),
+    ) < best_cr_matches
+        && let Some((pos, &better_cid)) = s_keep_bias
+            .draw_pile
+            .iter()
+            .enumerate()
+            .find(|&(_, &cid)| count_board_matches_for_card(&s_keep_bias, cid) >= best_cr_matches)
+    {
+        let prev_goal = s_keep_bias.players[actor].goal_card_id.expect("actor goal");
+        s_keep_bias.players[actor].goal_card_id = Some(better_cid);
+        s_keep_bias.draw_pile[pos] = prev_goal;
+    }
+
+    let bias_spy = SpyEvaluator::new(true);
+    let move_first = GameAction::ChooseTurnOrder {
+        order: TurnOrderChoice::MoveFirst,
+    };
+    let s1_move = apply_action(&s_keep_bias, move_first).expect("MoveFirst");
+    let forced_step = get_legal_actions(&s1_move, 4);
+    assert_eq!(forced_step.len(), 1, "expected 1 forced step into Void");
+    let s2_void = apply_action(&s1_move, forced_step[0]).expect("step into Void");
+    assert!(matches!(s2_void.phase, GamePhase::ChooseVoidGoal { .. }));
+
+    // Subtest (a1): Positive control vs ChooseVoidGoal divergence (`swap_goal: true` when MCTS assumed `false`).
+    let mut sess_a1_hit = MctsSession::new();
+    let mut sess_a1_div = MctsSession::new();
+    let mut rng_a1 = 0x7777_8888u32;
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s_keep_bias,
+        &bias_spy,
+        &cfg,
+        &mut rng_a1,
+        Some(&mut sess_a1_hit),
+    ));
+    let mut rng_a1b = 0x7777_8888u32;
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s_keep_bias,
+        &bias_spy,
+        &cfg,
+        &mut rng_a1b,
+        Some(&mut sess_a1_div),
+    ));
+
+    // Park both sessions across `MoveFirst` (pending_auto_steps = 2) and forced `StepMove` (pending = 1).
+    sess_a1_hit.advance_after_action(&s_keep_bias, move_first, &s1_move);
+    sess_a1_hit.advance_after_action(&s1_move, forced_step[0], &s2_void);
+    sess_a1_div.advance_after_action(&s_keep_bias, move_first, &s1_move);
+    sess_a1_div.advance_after_action(&s1_move, forced_step[0], &s2_void);
+
+    // Agreeing path (`swap_goal: false` -> PlayCard): pending_auto_steps hits 0 with matching PlayCard -> CACHE HIT!
+    let s3_keep = apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: false })
+        .expect("keep goal");
+    assert!(matches!(s3_keep.phase, GamePhase::PlayCard { .. }));
+    sess_a1_hit.advance_after_action(
+        &s2_void,
+        GameAction::ChooseVoidGoal { swap_goal: false },
+        &s3_keep,
+    );
+    bias_spy.reset();
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s3_keep,
+        &bias_spy,
+        &cfg,
+        &mut rng_a1,
+        Some(&mut sess_a1_hit),
+    ));
+    assert!(
+        !bias_spy.saw_state(&encode_state(&s3_keep)),
+        "matching ChooseVoidGoal fast-forward must hit cached PlayCard root"
+    );
+
+    // Diverging path (`swap_goal: true` -> SelectSwappedGoal): phase mismatches PlayCard -> CACHE MISS!
+    let s3_swap = apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: true })
+        .expect("swap goal");
+    assert!(matches!(s3_swap.phase, GamePhase::SelectSwappedGoal { .. }));
+    sess_a1_div.advance_after_action(
+        &s2_void,
+        GameAction::ChooseVoidGoal { swap_goal: true },
+        &s3_swap,
+    );
+    bias_spy.reset();
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s3_swap,
+        &bias_spy,
+        &cfg,
+        &mut rng_a1b,
+        Some(&mut sess_a1_div),
+    ));
+    assert!(
+        bias_spy.saw_state(&encode_state(&s3_swap)),
+        "diverging ChooseVoidGoal -> SelectSwappedGoal must invalidate parked subtree"
+    );
+
+    // Subtest (a2): MCTS assumes `ChooseVoidGoal(true) -> SelectSwappedGoal(best_cid) -> PlayCard`
+    // (`auto_steps = 3`), then live diverges by EITHER choosing `swap_goal: false` (arriving at
+    // PlayCard while `pending_auto_steps == 1 != 0`) OR choosing a non-best card in `SelectSwappedGoal`!
+    let mut s_swap_bias = s_keep_bias.clone();
+    // Ensure actor's goal has STRICTLY fewer board matches than at least one crossroads card.
+    if let Some((zero_pos, &zero_cid)) = s_swap_bias
+        .draw_pile
+        .iter()
+        .enumerate()
+        .find(|&(_, &cid)| count_board_matches_for_card(&s_swap_bias, cid) == 0)
+        && let Some((cr_pos, &match_cid)) = s_swap_bias
+            .draw_pile
+            .iter()
+            .enumerate()
+            .find(|&(_, &cid)| count_board_matches_for_card(&s_swap_bias, cid) > 0 && cid != zero_cid)
+    {
+        let prev_goal = s_swap_bias.players[actor].goal_card_id.expect("actor goal");
+        s_swap_bias.players[actor].goal_card_id = Some(zero_cid);
+        s_swap_bias.draw_pile[zero_pos] = prev_goal;
+        if s_swap_bias
+            .crossroads_cards
+            .iter()
+            .all(|&c| count_board_matches_for_card(&s_swap_bias, c) == 0)
+        {
+            let prev_cr = s_swap_bias.crossroads_cards[0];
+            s_swap_bias.crossroads_cards[0] = match_cid;
+            s_swap_bias.draw_pile[cr_pos] = prev_cr;
+        }
+    }
+    let cr_max = s_swap_bias
+        .crossroads_cards
+        .iter()
+        .map(|&c| count_board_matches_for_card(&s_swap_bias, c))
+        .max()
+        .unwrap_or(0);
+    let cur_m = count_board_matches_for_card(
+        &s_swap_bias,
+        s_swap_bias.players[actor].goal_card_id.expect("actor goal"),
+    );
+    assert!(
+        cr_max > cur_m,
+        "expected crossroads card with strictly more matches ({cr_max} > {cur_m})"
+    );
+
+    let s1_m = apply_action(&s_swap_bias, move_first).expect("MoveFirst swap-bias");
+    let step_m = get_legal_actions(&s1_m, 4)[0];
+    let s2_v = apply_action(&s1_m, step_m).expect("step into Void swap-bias");
+    let s3_early_play = apply_action(&s2_v, GameAction::ChooseVoidGoal { swap_goal: false })
+        .expect("early PlayCard");
+    assert!(matches!(s3_early_play.phase, GamePhase::PlayCard { .. }));
+
+    // Early arrival at PlayCard while `pending_auto_steps == 1` MUST NOT reuse the parked tree!
+    let mut sess_a2_early = MctsSession::new();
+    let mut rng_a2 = 0x9999_AAAAu32;
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s_swap_bias,
+        &bias_spy,
+        &cfg,
+        &mut rng_a2,
+        Some(&mut sess_a2_early),
+    ));
+    sess_a2_early.advance_after_action(&s_swap_bias, move_first, &s1_m);
+    sess_a2_early.advance_after_action(&s1_m, step_m, &s2_v);
+    sess_a2_early.advance_after_action(
+        &s2_v,
+        GameAction::ChooseVoidGoal { swap_goal: false },
+        &s3_early_play,
+    );
+    bias_spy.reset();
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s3_early_play,
+        &bias_spy,
+        &cfg,
+        &mut rng_a2,
+        Some(&mut sess_a2_early),
+    ));
+    assert!(
+        bias_spy.saw_state(&encode_state(&s3_early_play)),
+        "reaching PlayCard with pending_auto_steps > 0 must reset subtree instead of reusing"
+    );
+
+    // Diverging card pick at `SelectSwappedGoal` MUST ALSO reset subtree when landing in PlayCard!
+    let s3_sel = apply_action(&s2_v, GameAction::ChooseVoidGoal { swap_goal: true })
+        .expect("enter SelectSwappedGoal");
+    let sel_acts = get_legal_actions(&s3_sel, 8);
+    assert!(sel_acts.len() >= 2, "Crossroads3 offers >= 2 choices");
+    let s4_play = apply_action(&s3_sel, sel_acts[sel_acts.len() - 1]).expect("select crossroads");
+    let mut sess_a2_sel = MctsSession::new();
+    let mut rng_a2s = 0x9999_AAAAu32;
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s_swap_bias,
+        &bias_spy,
+        &cfg,
+        &mut rng_a2s,
+        Some(&mut sess_a2_sel),
+    ));
+    sess_a2_sel.advance_after_action(&s_swap_bias, move_first, &s1_m);
+    sess_a2_sel.advance_after_action(&s1_m, step_m, &s2_v);
+    sess_a2_sel.advance_after_action(
+        &s2_v,
+        GameAction::ChooseVoidGoal { swap_goal: true },
+        &s3_sel,
+    );
+    sess_a2_sel.advance_after_action(&s3_sel, sel_acts[sel_acts.len() - 1], &s4_play);
+    bias_spy.reset();
+    let _ = block_on_ready(run_mcts_with_session_async(
+        &s4_play,
+        &bias_spy,
+        &cfg,
+        &mut rng_a2s,
+        Some(&mut sess_a2_sel),
+    ));
+    assert!(
+        bias_spy.saw_state(&encode_state(&s4_play)),
+        "SelectSwappedGoal transition altering goal must reset subtree"
+    );
+}

@@ -2,6 +2,7 @@
 
 use crate::error::{PrintError, PrintResult};
 use crate::raster::rasterize_svg_file_to_png_async;
+use crate::tgc_retry::{TGC_DEFAULT_RETRY_BASE_DELAY_MS, send_with_retry};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use std::future::Future;
@@ -112,6 +113,7 @@ pub struct TgcClient {
     client: reqwest::Client,
     base_url: String,
     session_id: String,
+    retry_base_delay: Duration,
 }
 
 impl TgcClient {
@@ -133,7 +135,24 @@ impl TgcClient {
             client,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             session_id: session_id.into(),
+            retry_base_delay: Duration::from_millis(TGC_DEFAULT_RETRY_BASE_DELAY_MS),
         }
+    }
+
+    #[must_use]
+    pub fn with_retry_base_delay_ms(mut self, delay_ms: u64) -> Self {
+        self.retry_base_delay = Duration::from_millis(delay_ms);
+        self
+    }
+
+    async fn send_retryable<F>(&self, build_request: F) -> PrintResult<reqwest::Response>
+    where
+        F: FnMut() -> PrintResult<reqwest::RequestBuilder>,
+    {
+        send_with_retry(self.retry_base_delay, build_request, |e| {
+            self.map_http_err(e)
+        })
+        .await
     }
 
     fn endpoint_with_query(
@@ -204,11 +223,8 @@ impl TgcClient {
                 ],
             )?;
             let res = self
-                .client
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| self.map_http_err(&e))?;
+                .send_retryable(|| Ok(self.client.get(url.clone())))
+                .await?;
             let payload: PagePayload<T> = self.check_json(res).await?;
             let count = payload.items.len();
             all.extend(payload.items);
@@ -223,20 +239,14 @@ impl TgcClient {
     async fn resolve_user_root_folder(&self) -> PrintResult<(String, String)> {
         let sess_url = self.endpoint_with_query(&format!("/session/{}", self.session_id), &[])?;
         let sess_res = self
-            .client
-            .get(sess_url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.get(sess_url.clone())))
+            .await?;
         let sess: TgcSession = self.check_json(sess_res).await?;
 
         let user_url = self.endpoint_with_query(&format!("/user/{}", sess.user_id), &[])?;
         let user_res = self
-            .client
-            .get(user_url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.get(user_url.clone())))
+            .await?;
         let user: TgcUser = self.check_json(user_res).await?;
         Ok((user.id, user.root_folder_id))
     }
@@ -244,11 +254,8 @@ impl TgcClient {
     async fn delete_resource(&self, path: &str) -> PrintResult<()> {
         let url = self.endpoint_with_query(path, &[])?;
         let res = self
-            .client
-            .delete(url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.delete(url.clone())))
+            .await?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
             let detail = res.text().await.unwrap_or_default();
@@ -287,11 +294,8 @@ impl TgcClient {
             ],
         )?;
         let created = self
-            .client
-            .post(url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.post(url.clone())))
+            .await?;
         self.check_json(created).await
     }
 
@@ -310,22 +314,20 @@ impl TgcClient {
         png_bytes: Vec<u8>,
         folder_id: &str,
     ) -> PrintResult<TgcFile> {
-        let file_part = Part::bytes(png_bytes)
-            .file_name(filename.to_owned())
-            .mime_str("image/png")
-            .map_err(|e| PrintError::Raster(e.to_string()))?;
-        let form = Form::new()
-            .text("name", filename.to_owned())
-            .text("folder_id", folder_id.to_owned())
-            .part("file", file_part);
         let url = self.endpoint_with_query("/file", &[])?;
         let res = self
-            .client
-            .post(url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| {
+                let file_part = Part::bytes(png_bytes.clone())
+                    .file_name(filename.to_owned())
+                    .mime_str("image/png")
+                    .map_err(|e| PrintError::Raster(e.to_string()))?;
+                let form = Form::new()
+                    .text("name", filename.to_owned())
+                    .text("folder_id", folder_id.to_owned())
+                    .part("file", file_part);
+                Ok(self.client.post(url.clone()).multipart(form))
+            })
+            .await?;
         self.check_json(res).await
     }
 
@@ -349,11 +351,8 @@ impl TgcClient {
             ],
         )?;
         let res = self
-            .client
-            .post(url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.post(url.clone())))
+            .await?;
         self.check_json(res).await
     }
 
@@ -363,11 +362,8 @@ impl TgcClient {
             &[("back_id", back_id), ("has_proofed_back", "1")],
         )?;
         let res = self
-            .client
-            .put(url)
-            .send()
-            .await
-            .map_err(|e| self.map_http_err(&e))?;
+            .send_retryable(|| Ok(self.client.put(url.clone())))
+            .await?;
         self.check_json(res).await
     }
 }
@@ -441,11 +437,9 @@ where
 }
 
 /// Uploads a rendered build directory (`game/game-NNN.svg` + `maze/maze-NNN.svg`) to TGC using
-/// an async rasterizer, with bounded concurrency across remote cleanup and card pipelines.
-///
-/// Preflight-checks ALL local SVG files and verifies the rasterizer succeeds on card 1 BEFORE
-/// deleting any remote TGC cards or files so broken local inputs never wipe a remote deck.
-pub async fn ship_deck_with_async_rasterizer<F, Fut>(
+/// an injected `TgcClient` and async rasterizer, with bounded concurrency and preflight validation.
+pub async fn ship_deck_with_client<F, Fut>(
+    client: Arc<TgcClient>,
     config: &TgcConfig,
     rasterize: F,
 ) -> PrintResult<usize>
@@ -466,12 +460,6 @@ where
         rasterize(svg_pairs[0].1.clone()),
         rasterize(svg_pairs[0].2.clone()),
     )?;
-
-    let client = Arc::new(TgcClient::new(
-        &config.base_url,
-        &config.session_id,
-        &config.username,
-    ));
 
     // 3. Bounded-parallel cleanup: delete existing cards before deleting folder files.
     let existing_card_ids: Vec<String> = client
@@ -564,6 +552,23 @@ where
         client.update_deck_back(&config.deck_id, &back_id).await?;
     }
     Ok(config.card_count)
+}
+
+/// Uploads a rendered build directory using the default `TgcClient` and an async rasterizer.
+pub async fn ship_deck_with_async_rasterizer<F, Fut>(
+    config: &TgcConfig,
+    rasterize: F,
+) -> PrintResult<usize>
+where
+    F: Fn(PathBuf) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = PrintResult<Vec<u8>>> + Send + 'static,
+{
+    let client = Arc::new(TgcClient::new(
+        &config.base_url,
+        &config.session_id,
+        &config.username,
+    ));
+    ship_deck_with_client(client, config, rasterize).await
 }
 
 /// Uploads a rendered build directory using a synchronous rasterizer offloaded onto

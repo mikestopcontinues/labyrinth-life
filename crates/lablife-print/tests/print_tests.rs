@@ -1086,3 +1086,246 @@ async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() 
     );
     let _ = std::fs::remove_dir_all(&build_dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploads_and_creates() {
+    use lablife_print::{TgcClient, ship_deck_with_client};
+    use std::sync::{Arc, Mutex};
+
+    const CARD_COUNT: usize = 6;
+
+    #[derive(Default)]
+    struct RetryMockState {
+        hits: HashMap<String, usize>,
+        uploaded_files: HashSet<String>,
+        created_cards: HashMap<String, (String, String)>,
+        deck_back_id: Option<String>,
+    }
+
+    let build_dir = std::env::temp_dir().join(format!("lablife-tgc-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    for idx in 1..=CARD_COUNT {
+        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+
+    let state = Arc::new(Mutex::new(RetryMockState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state_srv = Arc::clone(&state);
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let state = Arc::clone(&state_srv);
+            tokio::spawn(async move {
+                let req = read_full_http_request(&mut stream).await;
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+
+                let (status, extra_header, body) = if first_line
+                    .starts_with("GET /api/deck/d1/cards")
+                {
+                    let hit = {
+                        let mut g = state.lock().unwrap();
+                        let c = g.hits.entry("get_cards".to_owned()).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    if hit == 1 {
+                        (
+                            "503 Service Unavailable",
+                            "",
+                            r#"{"error":"transient-list"}"#.to_owned(),
+                        )
+                    } else {
+                        ("200 OK", "", r#"{"result":{"items":[]}}"#.to_owned())
+                    }
+                } else if first_line.starts_with("GET /api/session/") {
+                    (
+                        "200 OK",
+                        "",
+                        r#"{"result":{"id":"sess-retry","user_id":"u-1"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/user/u-1") {
+                    (
+                        "200 OK",
+                        "",
+                        r#"{"result":{"id":"u-1","root_folder_id":"root-f"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/root-f/folders") {
+                    (
+                        "200 OK",
+                        "",
+                        r#"{"result":{"items":[{"id":"f1","name":"labyrinth-life-cards"}]}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/f1/files") {
+                    ("200 OK", "", r#"{"result":{"items":[]}}"#.to_owned())
+                } else if first_line.starts_with("POST /api/file") {
+                    let filename = req
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|s| s.split('"').next())
+                        .unwrap_or("unknown.png")
+                        .to_owned();
+                    let has_png_magic = req.contains("PNG");
+                    let hit = {
+                        let mut g = state.lock().unwrap();
+                        let c = g.hits.entry(format!("upload:{filename}")).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    if filename == "game-002.png" && hit == 1 {
+                        (
+                            "429 Too Many Requests",
+                            "Retry-After: 0\r\n",
+                            r#"{"error":"rate-limited"}"#.to_owned(),
+                        )
+                    } else if filename == "game-002.png" && hit == 2 {
+                        (
+                            "503 Service Unavailable",
+                            "",
+                            r#"{"error":"backend-busy"}"#.to_owned(),
+                        )
+                    } else if filename == "maze-004.png" && hit == 1 {
+                        (
+                            "502 Bad Gateway",
+                            "",
+                            r#"{"error":"bad-gateway"}"#.to_owned(),
+                        )
+                    } else {
+                        assert!(
+                            has_png_magic,
+                            "retried multipart upload for {filename} lost PNG body"
+                        );
+                        let stem = filename.trim_end_matches(".png");
+                        state
+                            .lock()
+                            .unwrap()
+                            .uploaded_files
+                            .insert(filename.clone());
+                        (
+                            "200 OK",
+                            "",
+                            format!(r#"{{"result":{{"id":"file-{stem}","name":"{filename}"}}}}"#),
+                        )
+                    }
+                } else if first_line.starts_with("POST /api/card") {
+                    let name = query_param(&first_line, "name").unwrap();
+                    let face_id = query_param(&first_line, "face_id").unwrap();
+                    let back_id = query_param(&first_line, "back_id").unwrap();
+                    let hit = {
+                        let mut g = state.lock().unwrap();
+                        let c = g.hits.entry(format!("create:{name}")).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    if name == "003" && hit == 1 {
+                        (
+                            "429 Too Many Requests",
+                            "Retry-After: 0\r\n",
+                            r#"{"error":"card-rate-limit"}"#.to_owned(),
+                        )
+                    } else if name == "003" && hit == 2 {
+                        (
+                            "504 Gateway Timeout",
+                            "",
+                            r#"{"error":"card-timeout"}"#.to_owned(),
+                        )
+                    } else {
+                        state
+                            .lock()
+                            .unwrap()
+                            .created_cards
+                            .insert(name.clone(), (face_id, back_id));
+                        (
+                            "200 OK",
+                            "",
+                            format!(r#"{{"result":{{"id":"card-{name}"}}}}"#),
+                        )
+                    }
+                } else if first_line.starts_with("PUT /api/deck/d1") {
+                    let hit = {
+                        let mut g = state.lock().unwrap();
+                        let c = g.hits.entry("put_deck".to_owned()).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    if hit == 1 {
+                        (
+                            "503 Service Unavailable",
+                            "",
+                            r#"{"error":"deck-busy"}"#.to_owned(),
+                        )
+                    } else {
+                        let back_id = query_param(&first_line, "back_id").unwrap();
+                        state.lock().unwrap().deck_back_id = Some(back_id);
+                        (
+                            "200 OK",
+                            "",
+                            r#"{"result":{"id":"d1","name":"Labyrinth Life"}}"#.to_owned(),
+                        )
+                    }
+                } else if first_line.starts_with("DELETE /api/card/bad-400") {
+                    let mut g = state.lock().unwrap();
+                    *g.hits.entry("delete_400".to_owned()).or_insert(0) += 1;
+                    (
+                        "400 Bad Request",
+                        "",
+                        r#"{"error":"bad-request"}"#.to_owned(),
+                    )
+                } else {
+                    ("200 OK", "", r#"{"result":{}}"#.to_owned())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\n{extra_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: "sess-retry".to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: build_dir.clone(),
+        card_count: CARD_COUNT,
+    };
+    let client = Arc::new(
+        TgcClient::new(&cfg.base_url, &cfg.session_id, &cfg.username).with_retry_base_delay_ms(5),
+    );
+    let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
+
+    let shipped = ship_deck_with_client(Arc::clone(&client), &cfg, move |_svg_path| {
+        let png = tiny_png.clone();
+        async move { Ok(png) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(shipped, CARD_COUNT);
+
+    // Non-retryable 400 must NOT retry.
+    let err_400 = client.delete_card("bad-400").await.unwrap_err();
+    assert!(err_400.to_string().contains("400"), "got {err_400}");
+
+    server.abort();
+
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.uploaded_files.len(), CARD_COUNT * 2);
+    assert_eq!(guard.created_cards.len(), CARD_COUNT);
+    assert_eq!(guard.deck_back_id.as_deref(), Some("file-maze-001"));
+    assert_eq!(guard.hits.get("get_cards"), Some(&2));
+    assert_eq!(guard.hits.get("upload:game-002.png"), Some(&3));
+    assert_eq!(guard.hits.get("upload:maze-004.png"), Some(&2));
+    assert_eq!(guard.hits.get("create:003"), Some(&3));
+    assert_eq!(guard.hits.get("put_deck"), Some(&2));
+    assert_eq!(guard.hits.get("delete_400"), Some(&1));
+
+    let _ = std::fs::remove_dir_all(&build_dir);
+}

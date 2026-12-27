@@ -181,6 +181,15 @@ fn beats_all_visited_children(
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClinchOutcome {
+    /// Exact adversarial `[0, 1]` Q-bound clinch (0.00% move flip); stop search immediately
+    /// without running any solo-finalist visits that could lower `lead_s` below eliminated children.
+    Exact(usize),
+    /// Statistical 4*SE clinch on 2-candidate finals; collapses active set to the solo finalist.
+    Se(usize),
+}
+
 /// Checks deterministic early clinching among `2..=4` active Gumbel candidates:
 /// 1) Exact adversarial `[0, 1]` Q-bound clinch (0.00% move flip)
 /// 2) Conservative 4*SE clinch on 2-candidate finals evaluated at both `max_v_now` and `max_v_final`.
@@ -195,7 +204,7 @@ fn try_clinch_active_candidates(
     n: usize,
     rem_rounds_left: f32,
     rem_total_f: f32,
-) -> Option<usize> {
+) -> Option<ClinchOutcome> {
     let mut best_idx = 0usize;
     let mut best_score = f32::NEG_INFINITY;
     let mut min_v = u32::MAX;
@@ -296,7 +305,11 @@ fn try_clinch_active_candidates(
         check_v_fin,
         lead_fin,
     )
-    .then_some(lead_s)
+    .then_some(if exact_clinched {
+        ClinchOutcome::Exact(lead_s)
+    } else {
+        ClinchOutcome::Se(lead_s)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -387,7 +400,7 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
             if can_fast_clinch
                 && (2..=4).contains(&active.len())
                 && round >= 2
-                && let Some(lead_s) = try_clinch_active_candidates(
+                && let Some(clinch) = try_clinch_active_candidates(
                     nodes,
                     root_idx,
                     &active,
@@ -399,10 +412,15 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                     cfg.simulations.saturating_sub(budget_used) as f32,
                 )
             {
-                active.clear();
-                active.push(lead_s);
-                clinched_early = true;
-                break;
+                match clinch {
+                    ClinchOutcome::Exact(_) => return,
+                    ClinchOutcome::Se(lead_s) => {
+                        active.clear();
+                        active.push(lead_s);
+                        clinched_early = true;
+                        break;
+                    }
+                }
             }
 
             need_slots.clear();
