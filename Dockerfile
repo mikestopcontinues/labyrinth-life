@@ -8,6 +8,7 @@ RUN npm install -g --no-audit --no-fund pnpm@11
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.json vite.config.ts ./
 COPY packages/audience/package.json packages/audience/
+COPY packages/contract/package.json packages/contract/
 COPY packages/engine/package.json packages/engine/
 COPY packages/ui/package.json packages/ui/
 COPY apps/playtest/package.json apps/playtest/
@@ -16,14 +17,16 @@ COPY apps/lllab/package.json apps/lllab/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY data/ data/
+COPY packages/contract/ packages/contract/
 COPY packages/engine/ packages/engine/
 COPY packages/ui/ packages/ui/
 COPY apps/playtest/ apps/playtest/
 
 RUN pnpm --filter @lablife/playtest build \
  && pnpm_config_node_linker=hoisted pnpm --filter @lablife/playtest deploy --prod --legacy --ignore-scripts /deploy \
- && rm -rf /deploy/node_modules/@lablife /build/packages/engine/node_modules \
+ && rm -rf /deploy/node_modules/@lablife /build/packages/contract/node_modules /build/packages/engine/node_modules \
  && mkdir -p /deploy/node_modules/@lablife \
+ && ln -s ../../packages/contract /deploy/node_modules/@lablife/contract \
  && ln -s ../../packages/engine /deploy/node_modules/@lablife/engine
 
 
@@ -48,6 +51,7 @@ WORKDIR /app
 
 COPY --from=builder /deploy/node_modules ./node_modules
 COPY --from=builder /build/data ./data
+COPY --from=builder /build/packages/contract ./packages/contract
 COPY --from=builder /build/packages/engine ./packages/engine
 COPY --from=builder /build/apps/playtest/package.json ./apps/playtest/package.json
 COPY --from=builder /build/apps/playtest/dist ./apps/playtest/dist

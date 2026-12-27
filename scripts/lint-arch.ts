@@ -370,6 +370,53 @@ function main() {
     }
   }
 
+  // 6. Dockerfile workspace package manifest parity (prevents `pnpm install --frozen-lockfile` Docker breaks)
+  const dockerfilePath = path.join(repoRoot, 'Dockerfile');
+  if (!fs.existsSync(dockerfilePath)) {
+    violations.push('[dockerfile] Missing root Dockerfile.');
+  } else {
+    const dockerfileText = fs.readFileSync(dockerfilePath, 'utf8');
+    const installIdx = dockerfileText.indexOf('RUN pnpm install --frozen-lockfile');
+    if (installIdx === -1) {
+      violations.push('[dockerfile] Dockerfile is missing `RUN pnpm install --frozen-lockfile`.');
+    } else {
+      const preInstallSection = dockerfileText.slice(0, installIdx);
+      const copiedManifests = new Set<string>();
+      for (const rawLine of preInstallSection.split('\n')) {
+        const match = /^COPY\s+((?:packages|apps)\/[^/\s]+\/package\.json)\s+/.exec(rawLine.trim());
+        if (match?.[1]) {
+          copiedManifests.add(match[1]);
+        }
+      }
+
+      const trackedWorkspaceManifests = execFileSync(
+        'git',
+        ['ls-files', 'packages/*/package.json', 'apps/*/package.json'],
+        { cwd: repoRoot, encoding: 'utf8' },
+      )
+        .split('\n')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const trackedSet = new Set(trackedWorkspaceManifests);
+
+      for (const manifestRel of trackedWorkspaceManifests) {
+        if (!copiedManifests.has(manifestRel)) {
+          const dir = path.posix.dirname(manifestRel);
+          violations.push(
+            `[dockerfile] Workspace package "${manifestRel}" is missing \`COPY ${manifestRel} ${dir}/\` before \`RUN pnpm install --frozen-lockfile\` in Dockerfile.`,
+          );
+        }
+      }
+      for (const copiedRel of copiedManifests) {
+        if (!trackedSet.has(copiedRel)) {
+          violations.push(
+            `[dockerfile] Dockerfile copies retired/untracked manifest "${copiedRel}" before \`RUN pnpm install --frozen-lockfile\`.`,
+          );
+        }
+      }
+    }
+  }
+
   if (violations.length > 0) {
     console.error(`lint:arch failed with ${String(violations.length)} violation(s):`);
     for (const v of violations) {
@@ -379,7 +426,7 @@ function main() {
   }
 
   console.log(
-    `lint:arch OK: checked Rust crate DAG, ${String(sizedFiles.length)} file-size ceilings, naming, paths, and model manifest.`,
+    `lint:arch OK: checked Rust crate DAG, ${String(sizedFiles.length)} file-size ceilings, naming, paths, model manifest, and Dockerfile parity.`,
   );
 }
 
