@@ -168,13 +168,11 @@ export default function ProgressPage() {
       yAxis: [
         {
           type: 'value',
-          name: 'Coverage',
           splitLine: { lineStyle: { color: '#ecefed' } },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#1b5e7a' },
         },
         {
           type: 'value',
-          name: 'Combined',
           scale: true,
           splitLine: { show: false },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
