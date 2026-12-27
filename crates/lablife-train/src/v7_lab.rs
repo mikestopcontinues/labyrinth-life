@@ -1465,36 +1465,7 @@ fn load_existing_cells_from_csv(
 // Layer 3: GPU-Batched Continuous Streaming + Prefix-Preserving CRN ASHA Runner (`v8-asha`)
 // ================================================================================================
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WaveAOverrides {
-    #[serde(default)]
-    pub greed_reinvention: bool,
-    #[serde(default)]
-    pub chapters_mode: lablife_rules::types::ChaptersMode,
-    #[serde(default)]
-    pub side_hustle_mode: lablife_rules::types::SideHustleMode,
-    #[serde(default)]
-    pub last_lap_finale: bool,
-    #[serde(default)]
-    pub mid_stride_play: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum SpecInput {
-    Custom {
-        axes: V7Axes,
-        #[serde(default)]
-        targets_override: Option<std::collections::BTreeMap<String, i16>>,
-        #[serde(default)]
-        wave_a: Option<WaveAOverrides>,
-        #[serde(default)]
-        id_suffix: Option<String>,
-        #[serde(default)]
-        label_suffix: Option<String>,
-    },
-    Axes(V7Axes),
-}
+pub use crate::ablation_spec::{SpecInput, WaveAOverrides};
 
 #[allow(clippy::ref_option)]
 fn is_empty_opt_acc(opt: &Option<ArenaMatchAccumulator>) -> bool {
@@ -1887,11 +1858,7 @@ pub fn run_v8_asha(
         ax.rules_weight = count_rules_weight(&ax);
         let mut sp = make_spec(ax);
         if let Some(wa) = wave_a {
-            sp.ruleset.greed_reinvention = wa.greed_reinvention;
-            sp.ruleset.chapters_mode = wa.chapters_mode;
-            sp.ruleset.side_hustle_mode = wa.side_hustle_mode;
-            sp.ruleset.last_lap_finale = wa.last_lap_finale;
-            sp.ruleset.mid_stride_play = wa.mid_stride_play;
+            wa.apply_to(&mut sp.ruleset);
         }
         if let Some(sfx) = id_suffix
             && !sfx.is_empty()

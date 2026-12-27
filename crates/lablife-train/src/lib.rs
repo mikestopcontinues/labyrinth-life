@@ -1,3 +1,4 @@
+pub mod ablation_spec;
 pub mod audience;
 pub mod bayes_explorer;
 pub mod bayes_sqlite;
