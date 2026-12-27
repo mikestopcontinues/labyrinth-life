@@ -1964,11 +1964,7 @@ mod tests {
                 know_how_override: vec!["remove-only".to_owned()],
                 command: vec!["canon5".to_owned()],
                 deck_exhaustion: vec!["reshuffle-sd".to_owned()],
-                target_ladders: Vec::new(),
-                move_steps: Vec::new(),
-                power_use: Vec::new(),
-                fresh_hex: Vec::new(),
-                goal_swap: Vec::new(),
+                ..Default::default()
             },
             target_ladders: Vec::new(),
             target_range: TargetRangeConfig::default(),

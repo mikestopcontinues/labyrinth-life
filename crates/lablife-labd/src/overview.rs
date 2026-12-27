@@ -19,35 +19,47 @@ const MAX_PENDING_PRIORITY: usize = 24;
 fn default_sweep_config() -> Value {
     json!({
         "schemaVersion": 1,
-        "updatedAt": null,
-        "updatedBy": null,
+        "updatedAt": "2026-12-27T00:00:00Z",
+        "updatedBy": "default",
         "axes": {
-            "board": ["open", "pm18", "pm9"],
-            "turn_order": ["move-first", "play-then-move", "choice"],
-            "hazards": ["physical-only", "mismatch-only", "physical-no-void", "all-three"],
-            "void_rule": ["auto-replace", "optional-swap"],
-            "hazard_move": ["stop", "ricochet", "ricochet-walls-stop-void"],
-            "luck": ["replace-hand", "draw2-keep3", "draw3-keep3", "top-deck-power"],
-            "sanctuary_slot": ["none", "know-how", "deviance"],
-            "sanctuary_mode": ["none", "self-only", "self-and-perim", "self-or-perim"],
-            "command": ["canon3", "canon5", "hijack3"],
-            "know_how_override": ["", "remove-only"],
-            "deck_exhaustion": ["", "reshuffle", "no-reshuffle-sd"],
+            "board": ["open", "pm9"],
+            "turn_order": ["choice"],
+            "hazards": ["physical-only"],
+            "void_rule": ["optional-swap"],
+            "hazard_move": ["stop", "ricochet"],
+            "luck": ["draw2-keep3", "draw3-keep3"],
+            "sanctuary_slot": ["know-how", "luck"],
+            "sanctuary_mode": ["self-or-perim", "self-and-perim"],
+            "command": ["hijack3", "canon3"],
+            "know_how_override": ["remove-only"],
+            "deck_exhaustion": ["reshuffle"],
             "move_steps": ["5"],
-            "power_use": ["mandatory", "optional"],
-            "fresh_hex": ["off", "once-per-turn", "exclude-turn-start"],
-            "goal_swap": ["blind-top", "draw2-pick1", "crossroads3"],
+            "power_use": ["optional"],
+            "fresh_hex": ["once-per-turn", "off"],
+            "goal_swap": ["draw2-pick1", "blind-top"],
+            "market_mode": ["blind-deck", "open-2", "open-3"],
+            "chapters_mode": ["off", "midlife-50", "three-act-33-66"],
+            "side_hustle_mode": ["off", "luck-only", "know-how-only", "greed-only"],
+            "greed_reinvention": ["off", "on"],
+            "last_lap_finale": ["off", "on"],
+            "mid_stride_play": ["off", "on"],
+            "creativity_mode": ["board-only"],
+            "faith_mode": ["own-goal-only"],
+            "two_player_mode": ["standard", "twin-explorers-sum"],
+        },
+        "targetRange": {
+            "min": 10,
+            "max": 30,
+            "coarseStep": 3,
         },
         "constraints": {
             "requireCoherent": true,
-            "maxRulesWeight": null,
         },
         "sampler": {
-            "batchGames": 16,
-            "maxCellN": 64,
-            "ucbBeta": 1.6,
-            "targetTopK": 15,
-            "autoContinue": true,
+            "batchGames": 1900,
+            "maxCellN": 120,
+            "frontierAlpha": 0.55,
+            "openWeight": 0.80,
         },
     })
 }
@@ -83,7 +95,6 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
         return Err(LabdError::BadRequest("sweep config must be a JSON object".to_owned()));
     };
     obj.remove("targetLadders");
-    let mut total_configs = 1usize;
     if let Some(axes) = obj.get_mut("axes").and_then(Value::as_object_mut) {
         axes.remove("target_ladders");
         for (k, def) in [
@@ -91,6 +102,15 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
             ("power_use", "mandatory"),
             ("fresh_hex", "off"),
             ("goal_swap", "blind-top"),
+            ("market_mode", "blind-deck"),
+            ("chapters_mode", "off"),
+            ("side_hustle_mode", "off"),
+            ("greed_reinvention", "off"),
+            ("last_lap_finale", "off"),
+            ("mid_stride_play", "off"),
+            ("creativity_mode", "board-only"),
+            ("faith_mode", "own-goal-only"),
+            ("two_player_mode", "standard"),
         ] {
             let empty = axes
                 .get(k)
@@ -100,15 +120,16 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
                 axes.insert(k.to_owned(), json!([def]));
             }
         }
-        for arr in axes.values().filter_map(Value::as_array) {
-            if !arr.is_empty() {
-                total_configs = total_configs.saturating_mul(arr.len());
-            }
-        }
     }
     obj.insert("schemaVersion".to_owned(), json!(1));
     obj.insert("updatedAt".to_owned(), json!(Timestamp::now().to_string()));
     obj.insert("updatedBy".to_owned(), json!("lllab-sweep-ui"));
+
+    let parsed_cfg: lablife_lab::surrogate::SweepConfig = serde_json::from_value(input.clone())
+        .map_err(|e| LabdError::BadRequest(format!("invalid sweep config schema: {e}")))?;
+    let space = lablife_lab::surrogate::CartesianSpace::from_sweep_config(parsed_cfg)
+        .map_err(LabdError::BadRequest)?;
+    let total_configs = space.total_configs;
 
     let target = safe_resolve(&cfg.data_dir, "sweep-config.json")
         .ok_or_else(|| LabdError::BadRequest("invalid sweep-config.json path".to_owned()))?;
@@ -132,6 +153,8 @@ fn canonicalize_priority_axes(axes: &Value) -> Value {
     let slot = get_s(&m, "sanctuary_slot", "none");
     if slot == "none" {
         m.insert("sanctuary_mode".to_owned(), json!("none"));
+    } else if slot == "luck" {
+        m.insert("luck".to_owned(), json!("sanctuary"));
     }
     if m.get("know_how_override").is_none() {
         m.insert("know_how_override".to_owned(), json!(""));
@@ -139,21 +162,31 @@ fn canonicalize_priority_axes(axes: &Value) -> Value {
     if m.get("deck_exhaustion").is_none() {
         m.insert("deck_exhaustion".to_owned(), json!(""));
     }
-    let ms = get_s(&m, "move_steps", "5");
-    m.insert("move_steps".to_owned(), json!(ms));
-    let pu = get_s(&m, "power_use", "mandatory");
-    m.insert("power_use".to_owned(), json!(pu));
-    let fh = get_s(&m, "fresh_hex", "off");
-    m.insert("fresh_hex".to_owned(), json!(fh));
-    let gs = get_s(&m, "goal_swap", "blind-top");
-    m.insert("goal_swap".to_owned(), json!(gs));
+    for (k, def) in [
+        ("move_steps", "5"),
+        ("power_use", "mandatory"),
+        ("fresh_hex", "off"),
+        ("goal_swap", "blind-top"),
+        ("market_mode", "blind-deck"),
+        ("chapters_mode", "off"),
+        ("side_hustle_mode", "off"),
+        ("greed_reinvention", "off"),
+        ("last_lap_finale", "off"),
+        ("mid_stride_play", "off"),
+        ("creativity_mode", "board-only"),
+        ("faith_mode", "own-goal-only"),
+        ("two_player_mode", "standard"),
+    ] {
+        let v = get_s(&m, k, def);
+        m.insert(k.to_owned(), json!(v));
+    }
     Value::Object(m)
 }
 
 fn semantic_priority_cell_key(axes: &Value, players: i64, target: i64) -> String {
     let g = |k: &str| axes.get(k).and_then(Value::as_str).unwrap_or("");
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|p{players}|t{target}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|p{players}|t{target}",
         g("board"),
         g("turn_order"),
         g("hazards"),
@@ -169,6 +202,15 @@ fn semantic_priority_cell_key(axes: &Value, players: i64, target: i64) -> String
         g("power_use"),
         g("fresh_hex"),
         g("goal_swap"),
+        g("market_mode"),
+        g("chapters_mode"),
+        g("side_hustle_mode"),
+        g("greed_reinvention"),
+        g("last_lap_finale"),
+        g("mid_stride_play"),
+        g("creativity_mode"),
+        g("faith_mode"),
+        g("two_player_mode"),
     )
 }
 
@@ -384,7 +426,7 @@ pub async fn load_overview_data(
     Ok(json!({
         "ruleset": {
             "ready": rules.get("ready").and_then(Value::as_bool).unwrap_or(false),
-            "epoch": rules.get("epoch").cloned().unwrap_or_else(|| json!("v9")),
+            "epoch": rules.get("epoch").cloned().unwrap_or_else(|| json!("mp")),
             "model": rules.get("model").cloned(),
             "generatedAt": rules.get("generatedAt").cloned(),
             "bayesianRun": rules.get("bayesianRun").cloned(),

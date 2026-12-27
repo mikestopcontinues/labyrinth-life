@@ -6,7 +6,7 @@ use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
     evaluate_cqr_ruleset,
 };
-use lablife_lab::surrogate::{FeaturePlanSpec, PLAYERS};
+use lablife_lab::surrogate::{FeaturePlanSpec, MetricId, PRIMARY_PLAYERS};
 use lablife_lab::{OnDemandCellPrediction, OnDemandSurrogateEngine};
 use serde_json::{Map, Value, json};
 
@@ -138,11 +138,12 @@ pub fn synthesize_unmaterialized_config(
     let t_min = fp.target_min.clamp(6, 20);
     let t_max = fp.target_max.clamp(t_min + 4, 48);
 
-    // Evaluate real Ridge target curves across [t_min..=t_max] per player count and find optimal T*.
+    // Evaluate real Ridge target curves across [t_min..=t_max] for active box counts (2P..=5P).
     let mut opt_targets: [i16; 5] = [24, 20, 18, 16, 15];
     let mut at_bounds = [false; 5];
-    let mut per_player_curves: Vec<Vec<OnDemandCellPrediction>> = Vec::with_capacity(5);
-    for (pi, &p) in PLAYERS.iter().enumerate() {
+    let mut per_player_curves: Vec<Vec<OnDemandCellPrediction>> =
+        Vec::with_capacity(PRIMARY_PLAYERS.len());
+    for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
         let mut best_t = opt_targets[pi].clamp(t_min, t_max);
         let mut best_pm = f64::NEG_INFINITY;
         let mut pts = Vec::new();
@@ -158,6 +159,8 @@ pub fn synthesize_unmaterialized_config(
         at_bounds[pi] = best_t == t_min || best_t == t_max;
         per_player_curves.push(pts);
     }
+    opt_targets[4] = opt_targets[3];
+    at_bounds[4] = at_bounds[3];
 
     let eval = engine.evaluate(&axes, opt_targets, cqr_model).ok()?;
     let cqr_bgg = eval.cqr_bgg.unwrap_or(7.25);
@@ -180,14 +183,14 @@ pub fn synthesize_unmaterialized_config(
                 "se": round2(se),
                 "ci90Lo": round2((c.ai.pm - 1.645 * se).max(0.0)),
                 "ci90Hi": round2((c.ai.pm + 1.645 * se).min(100.0)),
-                "turns": round2(c.metrics[4]),
-                "p95": round2(c.metrics[5]),
-                "sdPct": round2(c.metrics[6] * 100.0),
+                "turns": round2(c.metrics[MetricId::Turns.index()]),
+                "p95": round2(c.metrics[MetricId::P95.index()]),
+                "sdPct": round2(c.metrics[MetricId::SdPlusDraw.index()] * 100.0),
                 "skill": round2(c.ai.sk),
                 "pacing": round2(c.ai.pc),
                 "arc": round2(c.ai.ar),
                 "fairness": round2(c.ai.fr),
-                "lossPct": round2(c.metrics[12] * 100.0),
+                "lossPct": round2(c.metrics[MetricId::UnclampLoss.index()] * 100.0),
                 "pOk": if c.ai.ok { 0.85 } else { 0.25 },
                 "bggDelta": 0.0,
                 "jointP": round2(0.55 * c.ai.pm + 0.45 * bgg_norm),
@@ -210,12 +213,12 @@ pub fn synthesize_unmaterialized_config(
                 "pc": round2(c.ai.pc),
                 "ar": round2(c.ai.ar),
                 "fr": round2(c.ai.fr),
-                "tr": round2(c.metrics[4]),
-                "p95": round2(c.metrics[5]),
-                "sd": round2(c.metrics[6] * 100.0),
-                "ls": round2(c.metrics[12] * 100.0),
-                "vl": round3(c.metrics[14]),
-                "de": round3(c.metrics[15]),
+                "tr": round2(c.metrics[MetricId::Turns.index()]),
+                "p95": round2(c.metrics[MetricId::P95.index()]),
+                "sd": round2(c.metrics[MetricId::SdPlusDraw.index()] * 100.0),
+                "ls": round2(c.metrics[MetricId::UnclampLoss.index()] * 100.0),
+                "vl": round3(c.metrics[MetricId::VoidLive.index()]),
+                "de": round3(c.metrics[MetricId::Ded.index()]),
                 "ok": c.ai.ok,
                 "se": round2(se),
                 "ci90": [round2((c.ai.pm - 1.645 * se).max(0.0)), round2((c.ai.pm + 1.645 * se).min(100.0))],
@@ -248,7 +251,7 @@ pub fn synthesize_unmaterialized_config(
     aud_map.insert("teachMin".to_owned(), json!(5.5));
     aud_map.insert("weight".to_owned(), json!(1.9));
     aud_map.insert("playTimeMin".to_owned(), json!(28.0));
-    aud_map.insert("sweetMaxP".to_owned(), json!(6));
+    aud_map.insert("sweetMaxP".to_owned(), json!(5));
     aud_map.insert("bestAt".to_owned(), json!("3–4P"));
     aud_map.insert("paretoAudience".to_owned(), json!(false));
     aud_map.insert("cqrBgg".to_owned(), json!(round3(cqr_bgg)));
@@ -289,14 +292,14 @@ pub fn synthesize_unmaterialized_config(
             "pacing": round2(mean_m(|c| c.ai.pc)),
             "arc": round2(mean_m(|c| c.ai.ar)),
             "fairness": round2(mean_m(|c| c.ai.fr)),
-            "turns": round2(mean_m(|c| c.metrics[4])),
-            "p95": round2(mean_m(|c| c.metrics[5])),
-            "sdPct": round2(mean_m(|c| c.metrics[6] * 100.0)),
-            "lossPct": round2(mean_m(|c| c.metrics[12] * 100.0)),
-            "ded": round3(mean_m(|c| c.metrics[15])),
-            "vl": round3(mean_m(|c| c.metrics[14])),
+            "turns": round2(mean_m(|c| c.metrics[MetricId::Turns.index()])),
+            "p95": round2(mean_m(|c| c.metrics[MetricId::P95.index()])),
+            "sdPct": round2(mean_m(|c| c.metrics[MetricId::SdPlusDraw.index()] * 100.0)),
+            "lossPct": round2(mean_m(|c| c.metrics[MetricId::UnclampLoss.index()] * 100.0)),
+            "ded": round3(mean_m(|c| c.metrics[MetricId::Ded.index()])),
+            "vl": round3(mean_m(|c| c.metrics[MetricId::VoidLive.index()])),
         },
-        "cellCount": 5,
+        "cellCount": 4,
         "cells": [],
         "audience": Value::Object(aud_map),
         "jointScore": round2(j5),

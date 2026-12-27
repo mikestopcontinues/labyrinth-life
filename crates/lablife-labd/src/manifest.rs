@@ -8,7 +8,7 @@ use crate::solo::{SOLO_RULES_REPORT_FILENAME, get_solo_fingerprint, load_solo_ru
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-pub const V9_SQLITE_FILENAME: &str = "v9-sweep.sqlite";
+pub const MP_SQLITE_FILENAME: &str = "mp-sweep.sqlite";
 
 const IGNORED_AUDIENCE_FILES: &[&str] = &[
     "user-role-selections-live.json",
@@ -121,7 +121,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
         .filter(|f| !f.name.ends_with(".metadata.json"))
         .collect();
 
-    let sqlite_stat = safe_resolve(dir, V9_SQLITE_FILENAME).and_then(|p| stat_sqlite_with_wal(&p));
+    let sqlite_stat = safe_resolve(dir, MP_SQLITE_FILENAME).and_then(|p| stat_sqlite_with_wal(&p));
     let manifest_doc = safe_resolve(dir, "manifest.json").and_then(|p| read_json_with_stat(&p));
 
     let root_by_name: BTreeMap<&str, &FileStatEntry> =
@@ -185,13 +185,13 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     }
 
     if let Some((size, _, ref mtime_iso)) = sqlite_stat
-        && !datasets_map.contains_key(V9_SQLITE_FILENAME)
+        && !datasets_map.contains_key(MP_SQLITE_FILENAME)
     {
         datasets_map.insert(
-            V9_SQLITE_FILENAME.to_owned(),
+            MP_SQLITE_FILENAME.to_owned(),
             json!({
-                "id": "v9-sweep-sqlite",
-                "file": V9_SQLITE_FILENAME,
+                "id": "mp-sweep-sqlite",
+                "file": MP_SQLITE_FILENAME,
                 "title": "Live Bayesian SQLite Store (WAL)",
                 "owner": "rules",
                 "kind": "joint-matrix",
@@ -316,7 +316,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
 
     let sqlite_part = sqlite_stat
         .as_ref()
-        .map(|(sz, ms, _)| format!("{V9_SQLITE_FILENAME}:{sz}:{ms}"));
+        .map(|(sz, ms, _)| format!("{MP_SQLITE_FILENAME}:{sz}:{ms}"));
 
     let pick_root = |names: &[&str]| -> Vec<String> {
         root_files

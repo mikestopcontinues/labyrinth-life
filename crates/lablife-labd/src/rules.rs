@@ -3,7 +3,7 @@
 
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::LabdResult;
-use crate::manifest::V9_SQLITE_FILENAME;
+use crate::manifest::MP_SQLITE_FILENAME;
 use crate::rules_keys::{
     compute_pareto_frontier_keys, enumerate_active_one_edit_keys, select_ui_summary_records,
 };
@@ -68,7 +68,7 @@ fn parse_summary_row(row: &sqlx::sqlite::SqliteRow) -> Option<Value> {
         "coherent": coherent != 0,
         "okAll": ok_all != 0,
         "ai": ai,
-        "cellCount": 5,
+        "cellCount": 4,
         "cells": [],
         "audience": Value::Object(aud_obj),
         "jointScore": joint_score,
@@ -197,7 +197,7 @@ pub async fn load_rules_payload(
     cfg: &LabdConfig,
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
-    let Some(db_path) = safe_resolve(&cfg.data_dir, V9_SQLITE_FILENAME) else {
+    let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(empty_rules_payload());
     };
     if stat_sqlite_with_wal(&db_path).is_none() {
@@ -323,11 +323,11 @@ pub async fn load_rules_payload(
 
     Ok(json!({
         "ready": true,
-        "epoch": "v9",
-        "availableEpochs": ["v9"],
+        "epoch": "mp",
+        "availableEpochs": ["mp"],
         "bayesianRun": bayesian_run,
         "model": meta.get("model").cloned(),
-        "sourceFile": V9_SQLITE_FILENAME,
+        "sourceFile": MP_SQLITE_FILENAME,
         "records": ui_records,
         "topPeakKey": default_key,
         "initialDetails": Value::Object(initial_details),
@@ -339,7 +339,7 @@ pub async fn load_rules_payload(
 fn empty_rules_payload() -> Value {
     json!({
         "ready": false,
-        "epoch": "v9",
+        "epoch": "mp",
         "availableEpochs": [],
         "bayesianRun": null,
         "model": null,
@@ -410,7 +410,7 @@ pub async fn load_config_details(
     keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
-    let Some(db_path) = safe_resolve(&cfg.data_dir, V9_SQLITE_FILENAME) else {
+    let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({}));
     };
     if stat_sqlite_with_wal(&db_path).is_none() {
@@ -429,7 +429,7 @@ pub async fn load_tuner_neighborhood(
     focus_keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Value> {
-    let Some(db_path) = safe_resolve(&cfg.data_dir, V9_SQLITE_FILENAME) else {
+    let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({ "records": [], "details": {} }));
     };
     if stat_sqlite_with_wal(&db_path).is_none() {

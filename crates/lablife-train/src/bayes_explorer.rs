@@ -4,7 +4,7 @@
 //! - Reads and hot-reloads `sweep-config.json` (uncapped mixed-radix Cartesian space)
 //! - Runs `BayesWorkerEngine` directly in-process on Metal GPU
 //! - Fits Rayon-parallelized CSR sparse weighted ridge surrogates (22 AI metrics x 5 player counts + 23 audience metrics)
-//! - Publishes atomic `sqlx` SQLite WAL snapshots to `v9-sweep.sqlite` alongside `loops.json` & `sweep-status.json`.
+//! - Publishes atomic `sqlx` SQLite WAL snapshots to `mp-sweep.sqlite` alongside `loops.json` & `sweep-status.json`.
 
 use lablife_audience::{
     AudienceInput, AvatarCohortDeck, BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput,
@@ -20,13 +20,16 @@ use lablife_lab::surrogate::{
     CrnControlVariateStats, EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig,
     HierarchicalRidgeResult, MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
     METRIC_NAMES, MetricId, MetricVec, Mulberry32, NEIGHBOR_CAP_PER_BOARD,
-    NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler, PLAYERS, PROBE_TOTAL_BUDGET,
-    SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis, adjust_cell_with_crn_cv,
-    bivariate_margin_cokriging, build_pooled_design_matrix, cell_to_metrics, cholesky_5x5,
-    cokriging_update_5p, compute_hypervolume, condition_target_curve_1d,
-    effective_deck_exhaustion, effective_fresh_hex, effective_goal_swap, effective_know_how,
-    effective_move_steps, effective_power_use, empirical_bayes_block_se, eval_feature_sparse_avg,
-    eval_feature_sparse_for_cell, eval_feature_sparse_from_base, fit_crn_control_variates,
+    NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler, PLAYERS, PRIMARY_PLAYERS,
+    PROBE_TOTAL_BUDGET, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis,
+    adjust_cell_with_crn_cv, bivariate_margin_cokriging, build_pooled_design_matrix,
+    cell_to_metrics, cholesky_5x5, cokriging_update_5p, compute_hypervolume,
+    condition_target_curve_1d, effective_chapters_mode, effective_creativity_mode,
+    effective_deck_exhaustion, effective_faith_mode, effective_fresh_hex, effective_goal_swap,
+    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
+    effective_market_mode, effective_mid_stride_play, effective_move_steps, effective_power_use,
+    effective_side_hustle_mode, effective_two_player_mode, empirical_bayes_block_se,
+    eval_feature_sparse_avg, eval_feature_sparse_for_cell, eval_feature_sparse_from_base, fit_crn_control_variates,
     fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse, format_decoupled_label,
     pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix, precompute_rule_base,
     predict_ridge_sparse, predict_ridge_target_curve_exact, quad_form_sparse, quantile,
@@ -196,13 +199,28 @@ fn is_pruned_scout_cell(pc: &PosteriorCell) -> bool {
 
 #[inline]
 fn is_pruned_scout_rule(cells: &[PosteriorCell; 5], p_gate_pass: f64) -> bool {
-    cells.iter().any(is_pruned_scout_cell)
-        && cells.iter().all(|pc| pc.curve_ec_n == 0)
+    let active = &cells[..PRIMARY_PLAYERS.len()];
+    active.iter().any(is_pruned_scout_cell)
+        && active.iter().all(|pc| pc.curve_ec_n == 0)
         && p_gate_pass < SYM_SCOUT_GATE_THRESHOLD
 }
 
+fn lookup_manifest_model_sha(ckpt: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string("data/models/manifest.toml").ok()?;
+    let manifest = lablife_core::ModelManifest::from_toml_str(&raw).ok()?;
+    let ckpt_s = ckpt.to_string_lossy();
+    manifest
+        .models
+        .values()
+        .find(|m| ckpt_s.ends_with(&m.path) || m.path.ends_with(ckpt_s.as_ref()))
+        .map(|m| m.sha256.clone())
+}
+
 fn format_loop5_model_name(model_label: &str) -> String {
-    let stem = model_label.strip_suffix(".laz").unwrap_or(model_label);
+    let stem = model_label
+        .strip_suffix(".llnn")
+        .or_else(|| model_label.strip_suffix(".laz"))
+        .unwrap_or(model_label);
     if let Some(pos) = stem.rfind("-v") {
         let ver = &stem[pos + 2..];
         if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) {
@@ -788,24 +806,23 @@ fn prune_fulfilled_priority_requests(
 use lablife_core::fnv1a_32;
 
 fn rule_only_key(ax: &crate::v7_lab::V7Axes) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        ax.board,
-        ax.turn_order,
-        ax.hazards,
-        ax.void_rule,
-        ax.hazard_move,
-        ax.luck,
-        ax.sanctuary_slot,
-        ax.sanctuary_mode,
-        ax.command,
+    let eff_mkt = effective_market_mode(&ax.market_mode);
+    [
+        ax.board.as_str(), &ax.turn_order, &ax.hazards, &ax.void_rule, &ax.hazard_move,
+        &ax.luck, &ax.sanctuary_slot, &ax.sanctuary_mode, &ax.command,
         effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
-        effective_deck_exhaustion(&ax.deck_exhaustion),
-        effective_move_steps(&ax.move_steps),
-        effective_power_use(&ax.power_use),
-        effective_fresh_hex(&ax.fresh_hex),
-        effective_goal_swap(&ax.void_rule, &ax.goal_swap),
-    )
+        effective_deck_exhaustion(&ax.deck_exhaustion), effective_move_steps(&ax.move_steps),
+        effective_power_use(&ax.power_use), effective_fresh_hex(&ax.fresh_hex),
+        effective_goal_swap(&ax.void_rule, &ax.goal_swap), eff_mkt,
+        effective_chapters_mode(&ax.chapters_mode),
+        effective_side_hustle_mode(&ax.side_hustle_mode),
+        effective_greed_reinvention(&ax.greed_reinvention),
+        effective_last_lap_finale(&ax.last_lap_finale),
+        effective_mid_stride_play(&ax.mid_stride_play),
+        effective_creativity_mode(eff_mkt, &ax.creativity_mode),
+        effective_faith_mode(&ax.faith_mode), effective_two_player_mode(&ax.two_player_mode),
+    ]
+    .join("|")
 }
 
 struct CfgStat {
@@ -1180,7 +1197,7 @@ fn eval_bgg_from_anchor_metrics(
     deck: &AvatarCohortDeck,
     cqr_model: Option<&BggCqrModelV3>,
 ) -> Result<f64> {
-    let slices: Vec<PlayerCountTelemetrySlice> = PLAYERS
+    let slices: Vec<PlayerCountTelemetrySlice> = PRIMARY_PLAYERS
         .iter()
         .enumerate()
         .map(|(pi, &p)| to_telemetry_slice(p, &metrics_5[pi]))
@@ -1195,18 +1212,11 @@ fn eval_bgg_from_anchor_metrics(
         deck,
     );
     if let Some(model) = cqr_model {
-        let mut sk_s = 0.0;
-        let mut pc_s = 0.0;
-        let mut ar_s = 0.0;
-        let mut fr_s = 0.0;
-        let mut tr_s = 0.0;
-        let mut p95_m = 0.0f64;
-        let mut sd_s = 0.0;
-        let mut ls_s = 0.0;
-        let mut de_s = 0.0;
-        let mut vl_s = 0.0;
-        let mut sr_s = 0.0;
-        for (pi, &p) in PLAYERS.iter().enumerate() {
+        let n_p = PRIMARY_PLAYERS.len() as f64;
+        let (mut sk_s, mut pc_s, mut ar_s, mut fr_s) = (0.0, 0.0, 0.0, 0.0);
+        let (mut tr_s, mut p95_m, mut sd_s, mut ls_s) = (0.0, 0.0f64, 0.0, 0.0);
+        let (mut de_s, mut vl_s, mut sr_s) = (0.0, 0.0, 0.0);
+        for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             let m = &metrics_5[pi];
             let sc = score_cell_ai(m, p);
             sk_s += sc.sk;
@@ -1222,18 +1232,18 @@ fn eval_bgg_from_anchor_metrics(
             sr_s += m[MetricId::ScoringRate.index()];
         }
         let ai_in = CqrTelemetryInput {
-            skill: sk_s / 5.0,
-            pacing: pc_s / 5.0,
-            arc: ar_s / 5.0,
-            fairness: fr_s / 5.0,
-            turns: tr_s / 5.0,
+            skill: sk_s / n_p,
+            pacing: pc_s / n_p,
+            arc: ar_s / n_p,
+            fairness: fr_s / n_p,
+            turns: tr_s / n_p,
             p95: p95_m,
-            sd_pct: (sd_s / 5.0) * 100.0,
-            loss_pct: (ls_s / 5.0) * 100.0,
-            ded: de_s / 5.0,
-            vl: vl_s / 5.0,
+            sd_pct: (sd_s / n_p) * 100.0,
+            loss_pct: (ls_s / n_p) * 100.0,
+            ded: de_s / n_p,
+            vl: vl_s / n_p,
             avg_n: 36.0,
-            scoring_rate: Some(sr_s / 5.0),
+            scoring_rate: Some(sr_s / n_p),
         };
         let aud_in = CqrAudienceSummaryInput {
             loss_aversion: aud.loss_aversion,
@@ -1755,9 +1765,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             sum += b;
                             cnt += 1;
                         }
-                        // Slight coverage bonus so 5-player-count champions outrank noisy 1-cell scouts
+                        // Slight coverage bonus so 4-player-count champions outrank noisy 1-cell scouts
                         let score = if cnt > 0 {
-                            (sum / (cnt as f64)) - 1.5 * ((5 - cnt) as f64)
+                            (sum / (cnt as f64)) - 1.5 * ((4 - cnt.min(4)) as f64)
                         } else {
                             0.0
                         };
@@ -2119,19 +2129,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 .map(|(ci, c)| {
                     let cells = &post_and_slices[ci].0;
                     let aud = &aud_by_key[&c.key];
-                    let mut sk_s = 0.0;
-                    let mut pc_s = 0.0;
-                    let mut ar_s = 0.0;
-                    let mut fr_s = 0.0;
-                    let mut tr_s = 0.0;
-                    let mut p95_m = 0.0f64;
-                    let mut sd_s = 0.0;
-                    let mut ls_s = 0.0;
-                    let mut de_s = 0.0;
-                    let mut vl_s = 0.0;
-                    let mut sr_s = 0.0;
-                    let mut n_sum = 0usize;
-                    for pc in cells {
+                    let n_p = PRIMARY_PLAYERS.len() as f64;
+                    let (mut sk_s, mut pc_s, mut ar_s, mut fr_s) = (0.0, 0.0, 0.0, 0.0);
+                    let (mut tr_s, mut p95_m, mut sd_s, mut ls_s) = (0.0, 0.0f64, 0.0, 0.0);
+                    let (mut de_s, mut vl_s, mut sr_s, mut n_sum) = (0.0, 0.0, 0.0, 0usize);
+                    for pc in &cells[..PRIMARY_PLAYERS.len()] {
                         sk_s += pc.point_ai.sk;
                         pc_s += pc.point_ai.pc;
                         ar_s += pc.point_ai.ar;
@@ -2145,20 +2147,20 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         sr_s += pc.post_mean[MetricId::ScoringRate.index()];
                         n_sum += pc.n;
                     }
-                    let avg_n = ((n_sum as f64) / 5.0).round();
+                    let avg_n = ((n_sum as f64) / n_p).round();
                     let ai_in = CqrTelemetryInput {
-                        skill: round_n(sk_s / 5.0, 10.0),
-                        pacing: round_n(pc_s / 5.0, 10.0),
-                        arc: round_n(ar_s / 5.0, 10.0),
-                        fairness: round_n(fr_s / 5.0, 10.0),
-                        turns: round_n(tr_s / 5.0, 10.0),
+                        skill: round_n(sk_s / n_p, 10.0),
+                        pacing: round_n(pc_s / n_p, 10.0),
+                        arc: round_n(ar_s / n_p, 10.0),
+                        fairness: round_n(fr_s / n_p, 10.0),
+                        turns: round_n(tr_s / n_p, 10.0),
                         p95: p95_m.round(),
-                        sd_pct: round_n((sd_s / 5.0) * 100.0, 10.0),
-                        loss_pct: round_n((ls_s / 5.0) * 100.0, 10.0),
-                        ded: round_n(de_s / 5.0, 100.0),
-                        vl: round_n(vl_s / 5.0, 100.0),
+                        sd_pct: round_n((sd_s / n_p) * 100.0, 10.0),
+                        loss_pct: round_n((ls_s / n_p) * 100.0, 10.0),
+                        ded: round_n(de_s / n_p, 100.0),
+                        vl: round_n(vl_s / n_p, 100.0),
                         avg_n,
-                        scoring_rate: Some(sr_s / 5.0),
+                        scoring_rate: Some(sr_s / n_p),
                     };
                     let aud_in = CqrAudienceSummaryInput {
                         loss_aversion: round_n(aud.loss_aversion, 1000.0),
@@ -2302,14 +2304,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     let mut sum_ai = 0.0f64;
                     let mut sum_bd = 0.0f64;
                     let mut all_ok = 1u8;
-                    for pc in cells {
+                    for pc in &cells[..PRIMARY_PLAYERS.len()] {
                         sum_ai += f64::from(pc.pm_draws[s]);
                         sum_bd += f64::from(pc.bgg_delta_draws[s]);
                         if pc.ok_draws[s] == 0 {
                             all_ok = 0;
                         }
                     }
-                    let ai5 = sum_ai / 5.0;
+                    let ai5 = sum_ai / (PRIMARY_PLAYERS.len() as f64);
                     let bgg = (base_bgg + sum_bd).clamp(3.0, 9.5);
                     let bgg_norm = ((bgg - 3.0) * 20.0).clamp(0.0, 100.0);
                     ai5d[s] = ai5 as f32;
@@ -2376,7 +2378,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let j_var = j_arr.iter().map(|&x| (x - j_mean).powi(2)).sum::<f64>() / sf_m1;
                 let ai_mean = ai_arr.iter().sum::<f64>() / sf;
                 let ai_var = ai_arr.iter().map(|&x| (x - ai_mean).powi(2)).sum::<f64>() / sf_m1;
-                let prior_ai_mean = cells.iter().map(|c| c.prior_pm).sum::<f64>() / 5.0;
+                let prior_ai_mean = cells[..PRIMARY_PLAYERS.len()]
+                    .iter()
+                    .map(|c| c.prior_pm)
+                    .sum::<f64>()
+                    / (PRIMARY_PLAYERS.len() as f64);
                 let p_gate_pass = joint_draws[ci].3.iter().map(|&x| f64::from(x)).sum::<f64>() / sf;
 
                 let mut min_n = usize::MAX;
@@ -2384,7 +2390,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let mut sum_n = 0usize;
                 let mut next_p = 2usize;
                 let mut best_sc = -1.0f64;
-                for (pi, &p) in PLAYERS.iter().enumerate() {
+                for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
                     let pc = &cells[pi];
                     min_n = min_n.min(pc.n);
                     max_n = max_n.max(pc.n);
@@ -2546,7 +2552,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     + 2.0 * s.p_pareto * s.j_sd
                     + 1.5 * s.p_top_k * s.j_sd);
             let mut has_uncapped_cell = false;
-            for (pi, &p) in PLAYERS.iter().enumerate() {
+            for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
                 let pc = &cells[pi];
                 let cap_p = cap_for_players(max_cell_n, p);
                 if pc.ec_n >= cap_p {
@@ -2825,7 +2831,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let aud = &aud_by_key[&c.key];
                 let is_meas = s.rule_has_wal_games;
                 let all_settled = is_pruned_scout_rule(cells, s.p_gate_pass)
-                    || PLAYERS.iter().enumerate().all(|(pi, &p)| {
+                    || PRIMARY_PLAYERS.iter().enumerate().all(|(pi, &p)| {
                         let pc = &cells[pi];
                         pc.ec_n >= cap_for_players(max_cell_n, p) || is_pruned_scout_cell(pc)
                     });
@@ -2837,24 +2843,16 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     "coverage"
                 };
 
-                let mut cells_json_vec = Vec::with_capacity(5);
-                let mut raw_sum = 0.0;
-                let mut raw246_sum = 0.0;
-                let mut sk_sum = 0.0;
-                let mut pc_sum = 0.0;
-                let mut ar_sum = 0.0;
-                let mut fr_sum = 0.0;
-                let mut tr_sum = 0.0;
-                let mut p95_max = 0.0f64;
-                let mut sd_sum = 0.0;
-                let mut ls_sum = 0.0;
-                let mut ded_sum = 0.0;
-                let mut vl_sum = 0.0;
+                let n_p = PRIMARY_PLAYERS.len() as f64;
+                let mut cells_json_vec = Vec::with_capacity(PRIMARY_PLAYERS.len());
+                let (mut raw_sum, mut raw246_sum, mut sk_sum, mut pc_sum) = (0.0, 0.0, 0.0, 0.0);
+                let (mut ar_sum, mut fr_sum, mut tr_sum, mut p95_max) = (0.0, 0.0, 0.0, 0.0f64);
+                let (mut sd_sum, mut ls_sum, mut ded_sum, mut vl_sum) = (0.0, 0.0, 0.0, 0.0);
                 let mut ok_all = true;
                 let mut n_sum = 0usize;
                 let mut local_meas_cells = 0usize;
 
-                for (pi, &p) in PLAYERS.iter().enumerate() {
+                for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
                     let pc = &cells[pi];
                     let hit = lookup_measured(c, p);
                     if hit.is_some_and(|h| h.row.games_per_match > 0) {
@@ -2922,8 +2920,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     }));
                 }
 
-                let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
-                let avg_n = ((n_sum as f64) / 5.0).round() as i32;
+                let ai246 = f64::midpoint(cells[0].pm_mean, cells[2].pm_mean);
+                let avg_n = ((n_sum as f64) / n_p).round() as i32;
                 let primary_bgg = primary_bgg_by_ci[s.ci];
                 let cqr_opt = cqr_by_ci[s.ci].map(|cq| {
                     cq.with_uncertainty(CqrUncertaintyOptions {
@@ -2938,13 +2936,13 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     |cq| cq.bgg_norm_100,
                 );
                 let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
-                let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
-                let ded = round_n(ded_sum / 5.0, 100.0);
+                let loss_pct = round_n((ls_sum / n_p) * 100.0, 10.0);
+                let ded = round_n(ded_sum / n_p, 100.0);
                 let teach_min = round_n(aud.teach_min, 100.0);
 
                 let ai_json = serde_json::json!({
-                    "raw": round_n(raw_sum / 5.0, 100.0),
-                    "raw246": round_n(raw246_sum / 3.0, 100.0),
+                    "raw": round_n(raw_sum / n_p, 100.0),
+                    "raw246": round_n(raw246_sum / 2.0, 100.0),
                     "eb246": round_n(ai246, 100.0),
                     "eb5": round_n(s.ai_mean, 100.0),
                     "se": round_n(s.ai_se, 100.0),
@@ -2955,16 +2953,16 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     "ci95Hi": round_n(s.ai_ci95[1], 100.0),
                     "pGatePass": round_n(s.p_gate_pass, 1000.0),
                     "avgN": avg_n,
-                    "skill": round_n(sk_sum / 5.0, 10.0),
-                    "pacing": round_n(pc_sum / 5.0, 10.0),
-                    "arc": round_n(ar_sum / 5.0, 10.0),
-                    "fairness": round_n(fr_sum / 5.0, 10.0),
-                    "turns": round_n(tr_sum / 5.0, 10.0),
+                    "skill": round_n(sk_sum / n_p, 10.0),
+                    "pacing": round_n(pc_sum / n_p, 10.0),
+                    "arc": round_n(ar_sum / n_p, 10.0),
+                    "fairness": round_n(fr_sum / n_p, 10.0),
+                    "turns": round_n(tr_sum / n_p, 10.0),
                     "p95": p95_max.round() as i64,
-                    "sdPct": round_n((sd_sum / 5.0) * 100.0, 10.0),
+                    "sdPct": round_n((sd_sum / n_p) * 100.0, 10.0),
                     "lossPct": loss_pct,
                     "ded": ded,
-                    "vl": round_n(vl_sum / 5.0, 100.0),
+                    "vl": round_n(vl_sum / n_p, 100.0),
                 });
 
                 let mut audience_summary_json = serde_json::json!({
@@ -3062,12 +3060,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
                 let tags: Vec<&str> = if is_meas {
                     if c.board == BoardId::Open {
-                        vec!["v9"]
+                        vec!["mp"]
                     } else {
-                        vec!["v9", c.board.as_str()]
+                        vec!["mp", c.board.as_str()]
                     }
                 } else {
-                    vec!["v9-surrogate"]
+                    vec!["mp-surrogate"]
                 };
 
                 let row = SqliteConfigRow {
@@ -3093,7 +3091,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     avg_n,
                     eb246: round_n(ai246, 100.0),
                     eb5: round_n(s.ai_mean, 100.0),
-                    raw_ai: round_n(raw_sum / 5.0, 100.0),
+                    raw_ai: round_n(raw_sum / n_p, 100.0),
                     coalition: round_n(aud.coalition, 10000.0),
                     joint_score: round_n(joint246, 100.0),
                     joint_score_5p: round_n(s.j_mean, 100.0),
@@ -3166,7 +3164,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             "activeGridSize": total_cartesian,
             "measuredConfigs": total_measured_configs,
             "measuredCells": total_measured_cells,
-            "totalCells": total_cartesian * PLAYERS.len(),
+            "totalCells": total_cartesian * PRIMARY_PLAYERS.len(),
             "walCellCount": measured.len(),
             "totalGames": total_games,
             "iteration": iteration,
@@ -3248,9 +3246,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             "completedAt": now_iso,
             "totalConfigs": total_cartesian,
             "cumulativeGames": total_games,
-            "datasetFile": "v9-sweep.sqlite",
+            "datasetFile": "mp-sweep.sqlite",
             "audienceModelCommit": "rust-audience-parity-v1",
-            "epoch": "v9-bayesian",
+            "epoch": "mp-bayesian",
             "mode": "bayesian-streaming",
             "paretoHypervolume": round_n(pareto_hv, 100.0),
             "topEb5": round_n(best.ai_mean, 100.0),
@@ -3263,13 +3261,13 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             "prunedCount": settled_count,
             "acquisitionStrategy": format!("{}-rust-sqlite-cap{}-a{}", if is_lazy_mode { "lazy" } else { "exact" }, max_cell_n, (alpha * 100.0).round() as i64),
             "convergenceHistory": convergence_history,
-            "summary": format!("Pure-Rust streaming Bayesian exploration across {total_cartesian} Sweep Designer configs (cap N<={max_cell_n}). Iter {iteration}: {total_measured_configs}/{total_cartesian} measured ({total_games} games), {} Top Joint5 {:.2} [{:.2}, {:.2}].", headline_board.label(), best.j_mean, best.j_ci90[0], best.j_ci90[1]),
+            "summary": format!("Pure-Rust streaming Bayesian exploration across {total_cartesian} Sweep Designer configs (2P–5P, cap N<={max_cell_n}). Iter {iteration}: {total_measured_configs}/{total_cartesian} measured ({total_games} games), {} Top Joint {:.2} [{:.2}, {:.2}].", headline_board.label(), best.j_mean, best.j_ci90[0], best.j_ci90[1]),
             "keyDiscoveries": best_by_board,
             "nextOpportunities": [
                 if status == "complete" {
                     format!("All {total_cartesian} selected permutations converged to cap N={max_cell_n}.")
                 } else {
-                    format!("Weighted-random sampling ({:.0}% frontier / {:.0}% tempered equalization) streaming into v9-sweep.sqlite.", alpha * 100.0, (1.0 - alpha) * 100.0)
+                    format!("Weighted-random sampling ({:.0}% frontier / {:.0}% tempered equalization) streaming into mp-sweep.sqlite.", alpha * 100.0, (1.0 - alpha) * 100.0)
                 }
             ],
         });
@@ -3285,7 +3283,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let canonical_meta_cfg = space.canonical_sweep_config_for_meta();
         let mut meta_entries: Vec<(&str, String)> = vec![
             ("schemaVersion", "3".to_owned()),
-            ("epoch", "v9-bayesian".to_owned()),
+            ("epoch", "mp-bayesian".to_owned()),
             ("model", cfg.model_label.clone()),
             ("generatedAt", now_iso.clone()),
             ("configUpdatedAt", sweep_cfg.updated_at.clone()),
@@ -3307,6 +3305,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         ];
         if let Some(model) = cqr_model {
             meta_entries.push(("cqrModelFingerprint", model.fingerprint()));
+            meta_entries.push(("cqrFeatureSpecHash", model.feature_spec_hash.clone()));
         }
 
         // Build `target_curves` SQLite rows for Top-250 configs per active board + Top-400 multi-target configs
@@ -3345,14 +3344,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             materialized_curves.extend(materialize_and_reconcile(&missing_curve_cis));
         }
         let mut sqlite_target_curves: Vec<SqliteTargetCurveRow> =
-            Vec::with_capacity(curve_cis.len() * 5 * ((t_max - t_min + 1) as usize));
+            Vec::with_capacity(curve_cis.len() * PRIMARY_PLAYERS.len() * ((t_max - t_min + 1) as usize));
         for ci in curve_cis {
             let c = &pool[ci];
             let topt = &target_opts[ci];
             let Some(curves) = materialized_curves.get(&ci) else {
                 continue;
             };
-            for (pi, &p) in PLAYERS.iter().enumerate() {
+            for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
                 let opt_t = topt.optimal[p];
                 for pt in &curves[pi] {
                     sqlite_target_curves.push(SqliteTargetCurveRow {
@@ -3384,7 +3383,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let turns_fits = &hier_results[MetricId::Turns.index()].per_p_fits;
         let turns_beta_by_p: [Vec<f64>; 5] =
             std::array::from_fn(|pi| turns_fits[pi].beta.clone());
-        let turns_n_obs = turns_fits.iter().map(|f| f.n_obs).min().unwrap_or(0);
+        let turns_n_obs = turns_fits[..PRIMARY_PLAYERS.len()]
+            .iter()
+            .map(|f| f.n_obs)
+            .min()
+            .unwrap_or(0);
 
         let plan_out = SnapshotPlan {
             is_lazy_mode,
@@ -3469,10 +3472,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
     if cfg.dry_run {
         let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
+        let ckpt_sha = lookup_manifest_model_sha(&cfg.checkpoint);
         let run_meta = lablife_lab::RunMetadata::capture(
             "lablife-az bayes-explore --dry-run",
             &serde_json::to_string(&sweep_cfg).unwrap_or_default(),
-            None,
+            ckpt_sha,
             None,
         );
         sqlite_writer.record_run_metadata(&run_meta).await?;
@@ -3543,10 +3547,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         return;
                     }
                 };
+                let ckpt_sha = lookup_manifest_model_sha(&cfg_bg.checkpoint);
                 let run_meta = lablife_lab::RunMetadata::capture(
                     "lablife-az bayes-explore",
                     &cfg_bg.model_label,
-                    None,
+                    ckpt_sha,
                     None,
                 );
                 if let Err(e) = sqlite_writer.record_run_metadata(&run_meta).await {
@@ -4339,7 +4344,7 @@ fn build_batch_from_plan(
         // by Phase-1 Sym cost ONCE so `2P` is never mathematically locked out of the 64-way tournament!
         let sym_cost: [f64; 7] = [0.0, 0.0, 0.85, 0.95, 1.00, 1.10, 1.25];
         let sample_p = |r: &mut Mulberry32| -> usize {
-            PLAYERS[(r.next_f64() * 5.0).floor().clamp(0.0, 4.0) as usize]
+            PRIMARY_PLAYERS[(r.next_f64() * 4.0).floor().clamp(0.0, 3.0) as usize]
         };
 
         for &bd in &space.boards {
@@ -4374,7 +4379,7 @@ fn build_batch_from_plan(
                 .iter()
                 .map(|c| c.w_equal)
                 .sum();
-            let w_u = 5.0 * (plan.u_eff_by_board[&bd] as f64) * plan.avg_unmeas_equal_w[&bd];
+            let w_u = 4.0 * (plan.u_eff_by_board[&bd] as f64) * plan.avg_unmeas_equal_w[&bd];
             let p_unmeas = if w_u + w_m > 0.0 {
                 w_u / (w_u + w_m)
             } else {
@@ -4699,11 +4704,7 @@ mod tests {
                 know_how_override: vec!["remove-only".to_owned()],
                 command: vec!["canon5".to_owned()],
                 deck_exhaustion: vec!["reshuffle".to_owned()],
-                target_ladders: Vec::new(),
-                move_steps: vec!["5".to_owned()],
-                power_use: vec!["mandatory".to_owned()],
-                fresh_hex: vec!["off".to_owned()],
-                goal_swap: vec!["blind-top".to_owned()],
+                ..Default::default()
             },
             target_ladders: Vec::new(),
             target_range: TargetRangeConfig {
@@ -4989,11 +4990,7 @@ mod tests {
                 know_how_override: vec!["remove-only".to_owned()],
                 command: vec!["canon5".to_owned()],
                 deck_exhaustion: vec!["reshuffle".to_owned()],
-                target_ladders: Vec::new(),
-                move_steps: vec!["5".to_owned()],
-                power_use: vec!["mandatory".to_owned()],
-                fresh_hex: vec!["off".to_owned()],
-                goal_swap: vec!["blind-top".to_owned()],
+                ..Default::default()
             },
             target_ladders: Vec::new(),
             target_range: TargetRangeConfig {

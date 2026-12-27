@@ -27,8 +27,9 @@ export const SWEEP_LUCK_VALUES = [
   'draw2-keep3',
   'replace-hand',
   'top-deck-power',
+  'sanctuary',
 ] as const;
-export const SWEEP_SANCTUARY_SLOT_VALUES = ['none', 'know-how', 'deviance'] as const;
+export const SWEEP_SANCTUARY_SLOT_VALUES = ['none', 'know-how', 'luck', 'deviance'] as const;
 export const SWEEP_SANCTUARY_MODE_VALUES = [
   'perim-only',
   'perim-inhab',
@@ -39,6 +40,29 @@ export const SWEEP_SANCTUARY_MODE_VALUES = [
 export const SWEEP_KNOW_HOW_VALUES = ['remove-only', 'remove-and-draw'] as const;
 export const SWEEP_COMMAND_VALUES = ['canon5', 'pos5', 'canon3', 'pos3', 'hijack3'] as const;
 export const SWEEP_DECK_EXHAUSTION_VALUES = ['reshuffle', 'no-reshuffle-sd'] as const;
+export const SWEEP_MARKET_MODE_VALUES = ['blind-deck', 'open-2', 'open-3'] as const;
+export const SWEEP_CHAPTERS_MODE_VALUES = [
+  'off',
+  'midlife-50',
+  'late-twist-66',
+  'three-act-33-66',
+] as const;
+export const SWEEP_SIDE_HUSTLE_MODE_VALUES = [
+  'off',
+  'luck-only',
+  'know-how-only',
+  'greed-only',
+] as const;
+export const SWEEP_GREED_REINVENTION_VALUES = ['off', 'on'] as const;
+export const SWEEP_LAST_LAP_FINALE_VALUES = ['off', 'on'] as const;
+export const SWEEP_MID_STRIDE_PLAY_VALUES = ['off', 'on'] as const;
+export const SWEEP_CREATIVITY_MODE_VALUES = ['board-only', 'board-or-market'] as const;
+export const SWEEP_FAITH_MODE_VALUES = ['own-goal-only', 'table-goal-fallback'] as const;
+export const SWEEP_TWO_PLAYER_MODE_VALUES = [
+  'standard',
+  'twin-explorers-min',
+  'twin-explorers-sum',
+] as const;
 
 export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set(['canonical', 'mismatch-only']);
 
@@ -110,6 +134,15 @@ export const SweepAxesSchema = v.object({
   power_use: v.optional(v.array(v.picklist(SWEEP_POWER_USE_VALUES))),
   fresh_hex: v.optional(v.array(v.picklist(SWEEP_FRESH_HEX_VALUES))),
   goal_swap: v.optional(v.array(v.picklist(SWEEP_GOAL_SWAP_VALUES))),
+  market_mode: v.optional(v.array(v.picklist(SWEEP_MARKET_MODE_VALUES))),
+  chapters_mode: v.optional(v.array(v.picklist(SWEEP_CHAPTERS_MODE_VALUES))),
+  side_hustle_mode: v.optional(v.array(v.picklist(SWEEP_SIDE_HUSTLE_MODE_VALUES))),
+  greed_reinvention: v.optional(v.array(v.picklist(SWEEP_GREED_REINVENTION_VALUES))),
+  last_lap_finale: v.optional(v.array(v.picklist(SWEEP_LAST_LAP_FINALE_VALUES))),
+  mid_stride_play: v.optional(v.array(v.picklist(SWEEP_MID_STRIDE_PLAY_VALUES))),
+  creativity_mode: v.optional(v.array(v.picklist(SWEEP_CREATIVITY_MODE_VALUES))),
+  faith_mode: v.optional(v.array(v.picklist(SWEEP_FAITH_MODE_VALUES))),
+  two_player_mode: v.optional(v.array(v.picklist(SWEEP_TWO_PLAYER_MODE_VALUES))),
 });
 
 export type SweepAxes = v.InferOutput<typeof SweepAxesSchema>;
@@ -136,6 +169,68 @@ export function resolveSweepGoalSwap(
   axes: Pick<SweepAxes, 'goal_swap'>,
 ): readonly (typeof SWEEP_GOAL_SWAP_VALUES)[number][] {
   return axes.goal_swap && axes.goal_swap.length > 0 ? axes.goal_swap : ['blind-top'];
+}
+
+export function resolveSweepMarketMode(
+  axes: Pick<SweepAxes, 'market_mode'>,
+): readonly (typeof SWEEP_MARKET_MODE_VALUES)[number][] {
+  return axes.market_mode && axes.market_mode.length > 0 ? axes.market_mode : ['blind-deck'];
+}
+
+export function resolveSweepChaptersMode(
+  axes: Pick<SweepAxes, 'chapters_mode'>,
+): readonly (typeof SWEEP_CHAPTERS_MODE_VALUES)[number][] {
+  return axes.chapters_mode && axes.chapters_mode.length > 0 ? axes.chapters_mode : ['off'];
+}
+
+export function resolveSweepSideHustleMode(
+  axes: Pick<SweepAxes, 'side_hustle_mode'>,
+): readonly (typeof SWEEP_SIDE_HUSTLE_MODE_VALUES)[number][] {
+  return axes.side_hustle_mode && axes.side_hustle_mode.length > 0
+    ? axes.side_hustle_mode
+    : ['off'];
+}
+
+export function resolveSweepGreedReinvention(
+  axes: Pick<SweepAxes, 'greed_reinvention'>,
+): readonly (typeof SWEEP_GREED_REINVENTION_VALUES)[number][] {
+  return axes.greed_reinvention && axes.greed_reinvention.length > 0
+    ? axes.greed_reinvention
+    : ['off'];
+}
+
+export function resolveSweepLastLapFinale(
+  axes: Pick<SweepAxes, 'last_lap_finale'>,
+): readonly (typeof SWEEP_LAST_LAP_FINALE_VALUES)[number][] {
+  return axes.last_lap_finale && axes.last_lap_finale.length > 0 ? axes.last_lap_finale : ['off'];
+}
+
+export function resolveSweepMidStridePlay(
+  axes: Pick<SweepAxes, 'mid_stride_play'>,
+): readonly (typeof SWEEP_MID_STRIDE_PLAY_VALUES)[number][] {
+  return axes.mid_stride_play && axes.mid_stride_play.length > 0 ? axes.mid_stride_play : ['off'];
+}
+
+export function resolveSweepCreativityMode(
+  axes: Pick<SweepAxes, 'creativity_mode'>,
+): readonly (typeof SWEEP_CREATIVITY_MODE_VALUES)[number][] {
+  return axes.creativity_mode && axes.creativity_mode.length > 0
+    ? axes.creativity_mode
+    : ['board-only'];
+}
+
+export function resolveSweepFaithMode(
+  axes: Pick<SweepAxes, 'faith_mode'>,
+): readonly (typeof SWEEP_FAITH_MODE_VALUES)[number][] {
+  return axes.faith_mode && axes.faith_mode.length > 0 ? axes.faith_mode : ['own-goal-only'];
+}
+
+export function resolveSweepTwoPlayerMode(
+  axes: Pick<SweepAxes, 'two_player_mode'>,
+): readonly (typeof SWEEP_TWO_PLAYER_MODE_VALUES)[number][] {
+  return axes.two_player_mode && axes.two_player_mode.length > 0
+    ? axes.two_player_mode
+    : ['standard'];
 }
 
 export const SweepSamplerSchema = v.object({
@@ -364,6 +459,29 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ],
   },
   {
+    key: 'mid_stride_play',
+    group: 'turn',
+    label: 'Mid-Stride Play',
+    description: '',
+    coreValues: ['off', 'on'],
+    options: [
+      { value: 'off', label: 'Full phase', hint: 'finish move before playing card' },
+      { value: 'on', label: 'Mid-Stride Play', hint: 'play card & power mid-move' },
+    ],
+  },
+  {
+    key: 'two_player_mode',
+    group: 'turn',
+    label: '2P Mode',
+    description: '',
+    coreValues: ['standard', 'twin-explorers-sum'],
+    options: [
+      { value: 'standard', label: 'Standard 2P', hint: '1 pawn per player' },
+      { value: 'twin-explorers-min', label: 'Twin Explorers (Min)', hint: '2 pawns · min score' },
+      { value: 'twin-explorers-sum', label: 'Twin Explorers (Sum)', hint: '2 pawns · sum score' },
+    ],
+  },
+  {
     key: 'hazards',
     group: 'hazards',
     label: 'Hazard Penalties',
@@ -428,8 +546,20 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       {
         value: 'crossroads3',
         label: formatAxisValue('goal_swap', 'crossroads3'),
-        hint: 'choose 1 of 3 goals',
+        hint: 'choose 1 of 3 goals (blind deck only)',
       },
+    ],
+  },
+  {
+    key: 'market_mode',
+    group: 'void',
+    label: 'Open Market',
+    description: '',
+    coreValues: ['blind-deck', 'open-2', 'open-3'],
+    options: [
+      { value: 'blind-deck', label: 'Blind deck', hint: 'draw top card blindly' },
+      { value: 'open-2', label: 'Open Market (2)', hint: '2 face-up draft cards' },
+      { value: 'open-3', label: 'Open Market (3)', hint: '3 face-up draft cards' },
     ],
   },
   {
@@ -509,7 +639,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     group: 'powers',
     label: 'Sanctuary',
     description: '',
-    coreValues: ['none', 'know-how', 'deviance'],
+    coreValues: ['none', 'know-how', 'luck', 'deviance'],
     options: [
       {
         value: 'none',
@@ -521,6 +651,12 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         label: 'Replaces Know-How',
         hint: 'swap out Know-How',
         swatch: POWER_HUES['know-how'],
+      },
+      {
+        value: 'luck',
+        label: 'Replaces Luck',
+        hint: 'swap out Luck (clears TrimHand)',
+        swatch: POWER_HUES.luck,
       },
       {
         value: 'deviance',
@@ -582,6 +718,87 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ],
   },
   {
+    key: 'side_hustle_mode',
+    group: 'powers',
+    label: 'Side Hustle',
+    description: '',
+    coreValues: ['off', 'luck-only', 'know-how-only', 'greed-only'],
+    options: [
+      { value: 'off', label: 'Off', hint: 'no power bonus point' },
+      { value: 'luck-only', label: 'Luck (+1)', hint: '+1 pt on Luck', swatch: POWER_HUES.luck },
+      {
+        value: 'know-how-only',
+        label: 'Know-How (+1)',
+        hint: '+1 pt on Know-How',
+        swatch: POWER_HUES['know-how'],
+      },
+      {
+        value: 'greed-only',
+        label: 'Greed (+1)',
+        hint: '+1 pt on Greed',
+        swatch: POWER_HUES.greed,
+      },
+    ],
+  },
+  {
+    key: 'greed_reinvention',
+    group: 'powers',
+    label: 'Greed Reinvention',
+    description: '',
+    coreValues: ['off', 'on'],
+    options: [
+      { value: 'off', label: 'Standard Greed', hint: 'draw only', swatch: POWER_HUES.greed },
+      {
+        value: 'on',
+        label: 'Greed Reinvention',
+        hint: 'draw + optional goal swap',
+        swatch: POWER_HUES.greed,
+      },
+    ],
+  },
+  {
+    key: 'creativity_mode',
+    group: 'powers',
+    label: 'Creativity Source',
+    description: '',
+    coreValues: ['board-only'],
+    options: [
+      {
+        value: 'board-only',
+        label: 'Board only',
+        hint: 'reposition board tiles',
+        swatch: POWER_HUES.creativity,
+      },
+      {
+        value: 'board-or-market',
+        label: 'Board or Market',
+        hint: 'requires Open Market',
+        swatch: POWER_HUES.creativity,
+      },
+    ],
+  },
+  {
+    key: 'faith_mode',
+    group: 'powers',
+    label: 'Faith Fallback',
+    description: '',
+    coreValues: ['own-goal-only'],
+    options: [
+      {
+        value: 'own-goal-only',
+        label: 'Own goal only',
+        hint: 'standard Faith',
+        swatch: POWER_HUES.faith,
+      },
+      {
+        value: 'table-goal-fallback',
+        label: 'Table fallback',
+        hint: 'fallback to public goal if none on board',
+        swatch: POWER_HUES.faith,
+      },
+    ],
+  },
+  {
     key: 'deck_exhaustion',
     group: 'endgame',
     label: 'Empty Deck',
@@ -598,6 +815,34 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         label: formatAxisValue('deck_exhaustion', 'no-reshuffle-sd'),
         hint: 'empty deck triggers endgame',
       },
+    ],
+  },
+  {
+    key: 'chapters_mode',
+    group: 'endgame',
+    label: 'Chapters of Life',
+    description: '',
+    coreValues: ['off', 'midlife-50', 'three-act-33-66'],
+    options: [
+      { value: 'off', label: 'Off', hint: 'single goal all game' },
+      { value: 'midlife-50', label: 'Midlife (50%)', hint: '1 goal twist at 50% of target' },
+      { value: 'late-twist-66', label: 'Late twist (66%)', hint: '1 goal twist at 66% of target' },
+      {
+        value: 'three-act-33-66',
+        label: 'Three Acts (33%/66%)',
+        hint: '2 goal twists at 33% and 66%',
+      },
+    ],
+  },
+  {
+    key: 'last_lap_finale',
+    group: 'endgame',
+    label: 'Last Lap Finale',
+    description: '',
+    coreValues: ['off', 'on'],
+    options: [
+      { value: 'off', label: 'Sudden win', hint: 'game ends immediately at target' },
+      { value: 'on', label: 'Last Lap Finale', hint: 'finish equal turns in final round' },
     ],
   },
 ];
@@ -625,15 +870,28 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const errors: string[] = [];
 
   const usesSanctuaryMode =
-    axes.sanctuary_slot.includes('know-how') || axes.sanctuary_slot.includes('deviance');
+    axes.sanctuary_slot.includes('know-how') ||
+    axes.sanctuary_slot.includes('luck') ||
+    axes.sanctuary_slot.includes('deviance');
   const usesKnowHow =
-    axes.sanctuary_slot.includes('none') || axes.sanctuary_slot.includes('deviance');
+    axes.sanctuary_slot.includes('none') ||
+    axes.sanctuary_slot.includes('luck') ||
+    axes.sanctuary_slot.includes('deviance');
   const usesGoalSwap = axes.void_rule.includes('optional-swap');
 
   const moveSteps = axes.move_steps ?? ['5'];
   const powerUse = axes.power_use ?? ['mandatory'];
   const freshHex = axes.fresh_hex ?? ['off'];
   const goalSwap = axes.goal_swap ?? ['blind-top'];
+  const marketMode = resolveSweepMarketMode(axes);
+  const chaptersMode = resolveSweepChaptersMode(axes);
+  const sideHustleMode = resolveSweepSideHustleMode(axes);
+  const greedReinvention = resolveSweepGreedReinvention(axes);
+  const lastLapFinale = resolveSweepLastLapFinale(axes);
+  const midStridePlay = resolveSweepMidStridePlay(axes);
+  const creativityMode = resolveSweepCreativityMode(axes);
+  const faithMode = resolveSweepFaithMode(axes);
+  const twoPlayerMode = resolveSweepTwoPlayerMode(axes);
 
   if (axes.board.length === 0) errors.push('Select at least 1 board.');
   if (axes.turn_order.length === 0) errors.push('Select at least 1 turn structure.');
@@ -646,7 +904,11 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   }
   if (freshHex.length === 0) errors.push('Select at least 1 Fresh-hex scoring mode.');
   if (axes.hazard_move.length === 0) errors.push('Select at least 1 hazard movement rule.');
-  if (axes.luck.length === 0) errors.push('Select at least 1 Luck rework.');
+  const nonSancLucks = axes.luck.filter((l) => l !== 'sanctuary');
+  const needsNonSancLuck = axes.sanctuary_slot.some((s) => s !== 'luck');
+  if (needsNonSancLuck && nonSancLucks.length === 0) {
+    errors.push('Select at least 1 non-Sanctuary Luck rework.');
+  }
   if (axes.sanctuary_slot.length === 0) errors.push('Select at least 1 Sanctuary slot.');
   if (usesSanctuaryMode && axes.sanctuary_mode.length === 0) {
     errors.push('Select at least 1 Sanctuary scope when Sanctuary replaces a power.');
@@ -680,16 +942,32 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     errors.push('Minimum point target must be less than or equal to maximum point target.');
   }
 
+  // Exact mirror of Rust `CartesianSpace::sk_combos` (coupled Luck × Sanctuary factor):
+  // - `luck` slot pairs exclusively with `luck=sanctuary` (count = sm × kh)
+  // - non-`luck` slots pair exclusively with `nonSancLucks`
+  let luckSanctuaryCombos = 0;
   let sanctuaryComboCount = 0;
   if (axes.sanctuary_slot.includes('none')) {
-    sanctuaryComboCount += Math.max(1, axes.know_how_override.length);
+    const kh = Math.max(1, axes.know_how_override.length);
+    sanctuaryComboCount += kh;
+    luckSanctuaryCombos += nonSancLucks.length * kh;
   }
   if (axes.sanctuary_slot.includes('know-how')) {
-    sanctuaryComboCount += Math.max(1, axes.sanctuary_mode.length);
+    const sm = Math.max(1, axes.sanctuary_mode.length);
+    sanctuaryComboCount += sm;
+    luckSanctuaryCombos += nonSancLucks.length * sm;
+  }
+  if (axes.sanctuary_slot.includes('luck')) {
+    const smkh =
+      Math.max(1, axes.sanctuary_mode.length) * Math.max(1, axes.know_how_override.length);
+    sanctuaryComboCount += smkh;
+    luckSanctuaryCombos += smkh;
   }
   if (axes.sanctuary_slot.includes('deviance')) {
-    sanctuaryComboCount +=
+    const smkh =
       Math.max(1, axes.sanctuary_mode.length) * Math.max(1, axes.know_how_override.length);
+    sanctuaryComboCount += smkh;
+    luckSanctuaryCombos += nonSancLucks.length * smkh;
   }
 
   let hazardVoidPairs = 0;
@@ -697,16 +975,26 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const effectiveGoalSwaps = goalSwap.length > 0 ? goalSwap : ['blind-top'];
   for (const h of axes.hazards) {
     for (const vr of axes.void_rule) {
+      const gsList = vr === 'optional-swap' ? effectiveGoalSwaps : ['blind-top'];
       if (constraints.requireCoherent && vr === 'optional-swap' && ZERO_PT_VOID_HAZARDS.has(h)) {
-        excludedIncoherentPairs += effectiveGoalSwaps.length;
+        excludedIncoherentPairs += gsList.length;
         continue;
       }
-      hazardVoidPairs += vr === 'optional-swap' ? effectiveGoalSwaps.length : 1;
+      for (const gs of gsList) {
+        for (const mkt of marketMode) {
+          if (mkt !== 'blind-deck' && gs === 'crossroads3') {
+            excludedIncoherentPairs += 1;
+            continue;
+          }
+          const crCount = mkt === 'blind-deck' ? 1 : creativityMode.length;
+          hazardVoidPairs += crCount;
+        }
+      }
     }
   }
   if (axes.hazards.length > 0 && axes.void_rule.length > 0 && hazardVoidPairs === 0) {
     errors.push(
-      'All selected Hazard × Void combinations are incoherent (0-pt Void + optional swap). Enable Auto-replace goal or pick a Void-penalty hazard.',
+      'All selected Hazard × Void × Market combinations are incoherent. Enable Auto-replace, Draw-2-pick-1, or Blind Deck.',
     );
   }
 
@@ -715,15 +1003,21 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     axes.turn_order.length *
     hazardVoidPairs *
     axes.hazard_move.length *
-    axes.luck.length *
-    sanctuaryComboCount *
+    luckSanctuaryCombos *
     axes.command.length *
     axes.deck_exhaustion.length *
     moveSteps.length *
     powerUse.length *
-    freshHex.length;
+    freshHex.length *
+    chaptersMode.length *
+    sideHustleMode.length *
+    greedReinvention.length *
+    lastLapFinale.length *
+    midStridePlay.length *
+    faithMode.length *
+    twoPlayerMode.length;
 
-  const totalCells = totalConfigs * 5;
+  const totalCells = totalConfigs * 4;
 
   let guardrail: GuardrailLevel = 'ok';
   if (totalConfigs > LAZY_SURROGATE_THRESHOLD) {
@@ -931,6 +1225,15 @@ export function sweepConfigDraftEqual(a: SweepConfig, b: SweepConfig): boolean {
         power_use: [...resolveSweepPowerUse(c.axes)].toSorted(),
         fresh_hex: [...resolveSweepFreshHex(c.axes)].toSorted(),
         goal_swap: [...resolveSweepGoalSwap(c.axes)].toSorted(),
+        market_mode: [...resolveSweepMarketMode(c.axes)].toSorted(),
+        chapters_mode: [...resolveSweepChaptersMode(c.axes)].toSorted(),
+        side_hustle_mode: [...resolveSweepSideHustleMode(c.axes)].toSorted(),
+        greed_reinvention: [...resolveSweepGreedReinvention(c.axes)].toSorted(),
+        last_lap_finale: [...resolveSweepLastLapFinale(c.axes)].toSorted(),
+        mid_stride_play: [...resolveSweepMidStridePlay(c.axes)].toSorted(),
+        creativity_mode: [...resolveSweepCreativityMode(c.axes)].toSorted(),
+        faith_mode: [...resolveSweepFaithMode(c.axes)].toSorted(),
+        two_player_mode: [...resolveSweepTwoPlayerMode(c.axes)].toSorted(),
       },
       targetRange: resolveTargetRange(c),
       constraints: c.constraints,

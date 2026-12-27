@@ -10,10 +10,19 @@ import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
   computeSweepStats,
+  resolveSweepChaptersMode,
+  resolveSweepCreativityMode,
+  resolveSweepFaithMode,
   resolveSweepFreshHex,
   resolveSweepGoalSwap,
+  resolveSweepGreedReinvention,
+  resolveSweepLastLapFinale,
+  resolveSweepMarketMode,
+  resolveSweepMidStridePlay,
   resolveSweepMoveSteps,
   resolveSweepPowerUse,
+  resolveSweepSideHustleMode,
+  resolveSweepTwoPlayerMode,
   resolveTargetRange,
   SWEEP_AXIS_META,
   sweepConfigDraftEqual,
@@ -44,18 +53,43 @@ const AXIS_GROUPS: readonly {
 }[] = [
   { key: 'turn', num: '#02', title: 'Board & Turn' },
   { key: 'hazards', num: '#03', title: 'Hazards' },
-  { key: 'void', num: '#04', title: 'Void' },
+  { key: 'void', num: '#04', title: 'Void & Market' },
   { key: 'powers', num: '#05', title: 'Powers' },
 ];
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
 
 function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): readonly string[] {
-  if (axis === 'move_steps') return resolveSweepMoveSteps(axes);
-  if (axis === 'power_use') return resolveSweepPowerUse(axes);
-  if (axis === 'fresh_hex') return resolveSweepFreshHex(axes);
-  if (axis === 'goal_swap') return resolveSweepGoalSwap(axes);
-  return axes[axis];
+  switch (axis) {
+    case 'move_steps':
+      return resolveSweepMoveSteps(axes);
+    case 'power_use':
+      return resolveSweepPowerUse(axes);
+    case 'fresh_hex':
+      return resolveSweepFreshHex(axes);
+    case 'goal_swap':
+      return resolveSweepGoalSwap(axes);
+    case 'market_mode':
+      return resolveSweepMarketMode(axes);
+    case 'chapters_mode':
+      return resolveSweepChaptersMode(axes);
+    case 'side_hustle_mode':
+      return resolveSweepSideHustleMode(axes);
+    case 'greed_reinvention':
+      return resolveSweepGreedReinvention(axes);
+    case 'last_lap_finale':
+      return resolveSweepLastLapFinale(axes);
+    case 'mid_stride_play':
+      return resolveSweepMidStridePlay(axes);
+    case 'creativity_mode':
+      return resolveSweepCreativityMode(axes);
+    case 'faith_mode':
+      return resolveSweepFaithMode(axes);
+    case 'two_player_mode':
+      return resolveSweepTwoPlayerMode(axes);
+    default:
+      return axes[axis];
+  }
 }
 
 export default function ProgressPage() {
@@ -597,7 +631,9 @@ export default function ProgressPage() {
         </div>
 
         <div class={styles.pacingGrid}>
-          {renderAxisCard(SWEEP_AXIS_META.find((m) => m.key === 'deck_exhaustion')!)}
+          <For each={SWEEP_AXIS_META.filter((m) => m.group === 'endgame')}>
+            {(meta) => renderAxisCard(meta)}
+          </For>
 
           <Plate class={styles.axisCard}>
             <header class={styles.axisHead}>

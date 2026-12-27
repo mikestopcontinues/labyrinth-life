@@ -1,23 +1,32 @@
 import {
   BoardAxisSchema,
+  ChaptersModeAxisSchema,
   CommandAxisSchema,
+  CreativityModeAxisSchema,
   DeckExhaustionAxisSchema,
+  FaithModeAxisSchema,
   FreshHexAxisSchema,
   GoalSwapAxisSchema,
+  GreedReinventionAxisSchema,
   HazardMoveAxisSchema,
   HazardsAxisSchema,
   KnowHowOverrideAxisSchema,
+  LastLapFinaleAxisSchema,
   LuckAxisSchema,
+  MarketModeAxisSchema,
+  MidStridePlayAxisSchema,
   MoveStepsAxisSchema,
   PowerUseAxisSchema,
   SanctuaryModeAxisSchema,
   SanctuarySlotAxisSchema,
+  SideHustleModeAxisSchema,
   TurnOrderAxisSchema,
+  TwoPlayerModeAxisSchema,
   VoidRuleAxisSchema,
 } from './axisSchemas';
 import * as v from 'valibot';
 
-export const DatasetEpochSchema = v.picklist(['v9', 'v7']);
+export const DatasetEpochSchema = v.picklist(['mp', 'v7']);
 export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
 
 export const AxesSchema = v.object({
@@ -38,6 +47,15 @@ export const AxesSchema = v.object({
   power_use: v.optional(PowerUseAxisSchema),
   fresh_hex: v.optional(FreshHexAxisSchema),
   goal_swap: v.optional(GoalSwapAxisSchema),
+  market_mode: v.optional(v.union([MarketModeAxisSchema, v.literal('')])),
+  chapters_mode: v.optional(v.union([ChaptersModeAxisSchema, v.literal('')])),
+  side_hustle_mode: v.optional(v.union([SideHustleModeAxisSchema, v.literal('')])),
+  greed_reinvention: v.optional(v.union([GreedReinventionAxisSchema, v.literal('')])),
+  last_lap_finale: v.optional(v.union([LastLapFinaleAxisSchema, v.literal('')])),
+  mid_stride_play: v.optional(v.union([MidStridePlayAxisSchema, v.literal('')])),
+  creativity_mode: v.optional(v.union([CreativityModeAxisSchema, v.literal('')])),
+  faith_mode: v.optional(v.union([FaithModeAxisSchema, v.literal('')])),
+  two_player_mode: v.optional(v.union([TwoPlayerModeAxisSchema, v.literal('')])),
 });
 
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;

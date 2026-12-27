@@ -26,7 +26,7 @@ const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore
 const RulesSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
-  epoch: v.optional(v.picklist(['v9', 'v7'])),
+  epoch: v.optional(v.picklist(['mp', 'v7'])),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
   turn: v.optional(v.picklist(['all', 'choice', 'play-then-move', 'move-first'])),
@@ -81,7 +81,7 @@ function parseSoloDbSearch(search: string): SoloDatasetKey | null {
 
 function parseEpochSearch(search: string): DatasetEpoch | null {
   const raw = new URLSearchParams(search).get('epoch');
-  return raw === 'v9' || raw === 'v7' ? raw : null;
+  return raw === 'mp' || raw === 'v7' ? raw : null;
 }
 
 function parseIconPowerSearch(search: string): string | null {

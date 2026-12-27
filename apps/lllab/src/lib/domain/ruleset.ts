@@ -44,16 +44,25 @@ export type EditableAxisKey =
   | 'move_steps'
   | 'power_use'
   | 'fresh_hex'
+  | 'mid_stride_play'
+  | 'two_player_mode'
   | 'hazards'
   | 'hazard_move'
   | 'void_rule'
   | 'goal_swap'
+  | 'market_mode'
   | 'luck'
   | 'command'
   | 'sanctuary_slot'
   | 'sanctuary_mode'
   | 'know_how_override'
+  | 'side_hustle_mode'
+  | 'greed_reinvention'
+  | 'creativity_mode'
+  | 'faith_mode'
   | 'deck_exhaustion'
+  | 'chapters_mode'
+  | 'last_lap_finale'
   | 'target_offset';
 
 export const RULE_CATEGORIES: readonly {
@@ -61,15 +70,33 @@ export const RULE_CATEGORIES: readonly {
   readonly label: string;
   readonly axes: readonly EditableAxisKey[];
 }[] = [
-  { key: 'turn', label: 'Board & Turn', axes: ['board', 'turn_order', 'power_use', 'fresh_hex'] },
+  {
+    key: 'turn',
+    label: 'Board & Turn',
+    axes: ['board', 'turn_order', 'power_use', 'fresh_hex', 'mid_stride_play', 'two_player_mode'],
+  },
   { key: 'hazards', label: 'Hazards', axes: ['hazards', 'hazard_move'] },
-  { key: 'void', label: 'Void', axes: ['void_rule', 'goal_swap'] },
+  { key: 'void', label: 'Void & Market', axes: ['void_rule', 'goal_swap', 'market_mode'] },
   {
     key: 'powers',
     label: 'Powers',
-    axes: ['luck', 'command', 'sanctuary_slot', 'sanctuary_mode', 'know_how_override'],
+    axes: [
+      'luck',
+      'command',
+      'sanctuary_slot',
+      'sanctuary_mode',
+      'know_how_override',
+      'side_hustle_mode',
+      'greed_reinvention',
+      'creativity_mode',
+      'faith_mode',
+    ],
   },
-  { key: 'endgame', label: 'Endgame', axes: ['deck_exhaustion', 'target_offset'] },
+  {
+    key: 'endgame',
+    label: 'Endgame',
+    axes: ['deck_exhaustion', 'chapters_mode', 'last_lap_finale', 'target_offset'],
+  },
 ];
 
 export const EDITABLE_AXES: readonly AxisDescriptor[] = [
@@ -101,6 +128,20 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     group: 'turn',
     description:
       'Whether each hex can score repeatedly, once per turn, or excluding your turn-start tile.',
+  },
+  {
+    key: 'mid_stride_play',
+    label: 'Mid-stride play',
+    shortLabel: 'Mid-stride',
+    group: 'turn',
+    description: 'Allow playing your card & power mid-move, then resuming remaining steps.',
+  },
+  {
+    key: 'two_player_mode',
+    label: '2P mode',
+    shortLabel: '2P mode',
+    group: 'turn',
+    description: 'Standard 1 pawn/player vs. Twin Explorers (2 pawns each, Min or Sum score).',
   },
   {
     key: 'move_steps',
@@ -139,11 +180,18 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
       'Under optional goal swap: blind top card, draw 2 pick 1, or Crossroads (pick 1 of 3).',
   },
   {
+    key: 'market_mode',
+    label: 'Open market',
+    shortLabel: 'Market',
+    group: 'void',
+    description: 'Blind deck draw vs. 2- or 3-card face-up drafting market.',
+  },
+  {
     key: 'luck',
     label: 'Luck',
     shortLabel: 'Luck',
     group: 'powers',
-    description: 'Card draw & 3-card trim rule for the Luck power.',
+    description: 'Card draw & 3-card trim rule (or Sanctuary when Luck holds Sanctuary).',
     powerSwatch: () => POWER_HUES.luck ?? null,
   },
   {
@@ -178,6 +226,37 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     powerSwatch: () => POWER_HUES['know-how'] ?? null,
   },
   {
+    key: 'side_hustle_mode',
+    label: 'Side hustle',
+    shortLabel: 'Side hustle',
+    group: 'powers',
+    description: 'Single-power +1 bonus scoring when activating that designated power.',
+  },
+  {
+    key: 'greed_reinvention',
+    label: 'Greed reinvention',
+    shortLabel: 'Greed+',
+    group: 'powers',
+    description: 'Allow Greed to optionally swap your Goal card in addition to drawing.',
+    powerSwatch: () => POWER_HUES.greed ?? null,
+  },
+  {
+    key: 'creativity_mode',
+    label: 'Creativity source',
+    shortLabel: 'Creativity',
+    group: 'powers',
+    description: 'Move tiles from board only vs. board or Open Market.',
+    powerSwatch: () => POWER_HUES.creativity ?? null,
+  },
+  {
+    key: 'faith_mode',
+    label: 'Faith fallback',
+    shortLabel: 'Faith',
+    group: 'powers',
+    description: 'Own goal tiles only vs. table-goal fallback when none on board.',
+    powerSwatch: () => POWER_HUES.faith ?? null,
+  },
+  {
     key: 'deck_exhaustion',
     label: 'Empty deck',
     shortLabel: 'Empty deck',
@@ -185,11 +264,25 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     description: 'Reshuffle discard pile vs. Sudden Death once the 120-card deck runs dry.',
   },
   {
+    key: 'chapters_mode',
+    label: 'Chapters of life',
+    shortLabel: 'Chapters',
+    group: 'endgame',
+    description: 'Proportional one-way goal-change checkpoints (50%, 66%, or 33%/66% of target).',
+  },
+  {
+    key: 'last_lap_finale',
+    label: 'Last lap finale',
+    shortLabel: 'Last lap',
+    group: 'endgame',
+    description: 'Equal-turns final round once any player reaches the point target.',
+  },
+  {
     key: 'target_offset',
     label: 'Point targets',
     shortLabel: 'Targets',
     group: 'endgame',
-    description: 'Point target curve by player count (2P–6P).',
+    description: 'Point target curve by player count (2P–5P).',
   },
 ];
 
@@ -269,10 +362,12 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'draw2-keep3': 'Draw 2, keep 3',
     'draw3-keep3': 'Draw 3, keep 3',
     'top-deck-power': 'Top-deck power',
+    sanctuary: 'Sanctuary',
   },
   sanctuary_slot: {
     none: 'No Sanctuary',
     'know-how': 'Know-How',
+    luck: 'Luck',
     deviance: 'Deviance',
   },
   sanctuary_mode: SANCTUARY_MODE_DISPLAY,
@@ -291,6 +386,48 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   deck_exhaustion: {
     reshuffle: 'Reshuffle',
     'no-reshuffle-sd': 'Sudden Death',
+  },
+  market_mode: {
+    'blind-deck': 'Blind deck',
+    'open-2': 'Open Market (2)',
+    'open-3': 'Open Market (3)',
+  },
+  chapters_mode: {
+    off: 'No chapters',
+    'midlife-50': 'Midlife (50%)',
+    'late-twist-66': 'Late twist (66%)',
+    'three-act-33-66': 'Three Acts (33%/66%)',
+  },
+  side_hustle_mode: {
+    off: 'Off',
+    'luck-only': 'Luck (+1)',
+    'know-how-only': 'Know-How (+1)',
+    'greed-only': 'Greed (+1)',
+  },
+  greed_reinvention: {
+    off: 'Standard Greed',
+    on: 'Greed Reinvention',
+  },
+  last_lap_finale: {
+    off: 'Sudden win',
+    on: 'Last Lap Finale',
+  },
+  mid_stride_play: {
+    off: 'Full phase',
+    on: 'Mid-Stride Play',
+  },
+  creativity_mode: {
+    'board-only': 'Board only',
+    'board-or-market': 'Board or Market',
+  },
+  faith_mode: {
+    'own-goal-only': 'Own goal only',
+    'table-goal-fallback': 'Table fallback',
+  },
+  two_player_mode: {
+    standard: 'Standard 2P',
+    'twin-explorers-min': 'Twin Explorers (Min)',
+    'twin-explorers-sum': 'Twin Explorers (Sum)',
   },
 };
 
@@ -316,6 +453,15 @@ export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> =
   command: Object.keys(VALUE_LABELS.command!),
   know_how_override: Object.keys(VALUE_LABELS.know_how_override!),
   deck_exhaustion: Object.keys(VALUE_LABELS.deck_exhaustion!),
+  market_mode: Object.keys(VALUE_LABELS.market_mode!),
+  chapters_mode: Object.keys(VALUE_LABELS.chapters_mode!),
+  side_hustle_mode: Object.keys(VALUE_LABELS.side_hustle_mode!),
+  greed_reinvention: Object.keys(VALUE_LABELS.greed_reinvention!),
+  last_lap_finale: Object.keys(VALUE_LABELS.last_lap_finale!),
+  mid_stride_play: Object.keys(VALUE_LABELS.mid_stride_play!),
+  creativity_mode: Object.keys(VALUE_LABELS.creativity_mode!),
+  faith_mode: Object.keys(VALUE_LABELS.faith_mode!),
+  two_player_mode: Object.keys(VALUE_LABELS.two_player_mode!),
   target_offset: ['0'],
 };
 
@@ -364,6 +510,24 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?
       return axes.know_how_override || 'default';
     case 'deck_exhaustion':
       return axes.deck_exhaustion ?? 'reshuffle';
+    case 'market_mode':
+      return axes.market_mode || 'blind-deck';
+    case 'chapters_mode':
+      return axes.chapters_mode || 'off';
+    case 'side_hustle_mode':
+      return axes.side_hustle_mode || 'off';
+    case 'greed_reinvention':
+      return axes.greed_reinvention || 'off';
+    case 'last_lap_finale':
+      return axes.last_lap_finale || 'off';
+    case 'mid_stride_play':
+      return axes.mid_stride_play || 'off';
+    case 'creativity_mode':
+      return axes.creativity_mode || 'board-only';
+    case 'faith_mode':
+      return axes.faith_mode || 'own-goal-only';
+    case 'two_player_mode':
+      return axes.two_player_mode || 'standard';
     case 'target_offset': {
       const ladder = extractTargetLadderFromKey(recordKey);
       if (ladder) return ladder;
@@ -460,6 +624,12 @@ export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
   if (axes.fresh_hex && axes.fresh_hex !== 'off') {
     turn.push({ text: formatAxisValue('fresh_hex', axes.fresh_hex) });
   }
+  if (axes.mid_stride_play === 'on') {
+    turn.push({ text: formatAxisValue('mid_stride_play', 'on') });
+  }
+  if (axes.two_player_mode && axes.two_player_mode !== 'standard') {
+    turn.push({ text: formatAxisValue('two_player_mode', axes.two_player_mode) });
+  }
 
   const hazardsVoid: RulesetDisplayToken[] = [
     { text: formatCompactAxisValue('hazards', axes.hazards) },
@@ -470,6 +640,9 @@ export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
     hazardsVoid.push({
       text: formatAxisValue('goal_swap', axes.goal_swap ?? 'blind-top'),
     });
+  }
+  if (axes.market_mode && axes.market_mode !== 'blind-deck') {
+    hazardsVoid.push({ text: formatAxisValue('market_mode', axes.market_mode) });
   }
 
   const powersEndgame: RulesetDisplayToken[] = [
@@ -496,9 +669,36 @@ export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
       swatch: POWER_HUES['know-how'],
     });
   }
+  if (axes.side_hustle_mode && axes.side_hustle_mode !== 'off') {
+    powersEndgame.push({ text: formatAxisValue('side_hustle_mode', axes.side_hustle_mode) });
+  }
+  if (axes.greed_reinvention === 'on') {
+    powersEndgame.push({
+      text: formatAxisValue('greed_reinvention', 'on'),
+      swatch: POWER_HUES.greed,
+    });
+  }
+  if (axes.creativity_mode === 'board-or-market') {
+    powersEndgame.push({
+      text: formatAxisValue('creativity_mode', 'board-or-market'),
+      swatch: POWER_HUES.creativity,
+    });
+  }
+  if (axes.faith_mode === 'table-goal-fallback') {
+    powersEndgame.push({
+      text: formatAxisValue('faith_mode', 'table-goal-fallback'),
+      swatch: POWER_HUES.faith,
+    });
+  }
   powersEndgame.push({
     text: formatAxisValue('deck_exhaustion', axes.deck_exhaustion || 'reshuffle'),
   });
+  if (axes.chapters_mode && axes.chapters_mode !== 'off') {
+    powersEndgame.push({ text: formatAxisValue('chapters_mode', axes.chapters_mode) });
+  }
+  if (axes.last_lap_finale === 'on') {
+    powersEndgame.push({ text: formatAxisValue('last_lap_finale', 'on') });
+  }
 
   return { turn, hazardsVoid, powersEndgame };
 }

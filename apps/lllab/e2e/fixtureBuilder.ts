@@ -69,25 +69,18 @@ interface FixtureConfigSpec {
   readonly fairness?: number;
 }
 
+const WAVE_TAIL = 'blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|opt';
+
 export const FIXTURE_KEYS = {
-  globalBest:
-    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
-  bestAi:
-    'pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|opt',
-  bestBgg:
-    'pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|mandatory|off|draw2-pick1|opt',
-  neighborMoveFirst:
-    'open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
-  neighborPowerMandatory:
-    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|opt',
-  neighborStopHit:
-    'open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
-  pm9Secondary:
-    'pm9|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|opt',
-  highSampleOpen:
-    'open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
-  unmeasuredV10:
-    'pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3||reshuffle|5|optional|exclude-turn-start|crossroads3|opt',
+  globalBest: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
+  bestAi: `pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|${WAVE_TAIL}`,
+  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|mandatory|off|draw2-pick1|${WAVE_TAIL}`,
+  neighborMoveFirst: `open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
+  neighborPowerMandatory: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|${WAVE_TAIL}`,
+  neighborStopHit: `open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
+  pm9Secondary: `pm9|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|${WAVE_TAIL}`,
+  highSampleOpen: `open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
+  unmeasuredV10: `pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3||reshuffle|5|optional|exclude-turn-start|crossroads3|${WAVE_TAIL}`,
 } as const;
 
 const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
@@ -818,7 +811,7 @@ export function buildE2eFixture(dataDir = E2E_DATA_DIR): string {
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true });
 
-  buildFixtureSqlite(path.join(dataDir, 'v9-sweep.sqlite'));
+  buildFixtureSqlite(path.join(dataDir, 'mp-sweep.sqlite'));
 
   writeFileSync(
     path.join(dataDir, 'sweep-config.json'),

@@ -114,6 +114,12 @@ export function buildPlaytestHref(
   } else if (axes.sanctuary_slot === 'know-how') {
     rules.push('devianceMode:canonical', 'knowHowMode:sanctuary');
     rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
+  } else if (axes.sanctuary_slot === 'luck') {
+    rules.push('devianceMode:canonical', 'luckMode:sanctuary');
+    rules.push(
+      `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,
+    );
+    rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
   } else {
     rules.push('devianceMode:canonical');
     rules.push(
@@ -128,6 +134,34 @@ export function buildPlaytestHref(
     rules.push('deckExhaustionMode:no-reshuffle-sudden-death');
   } else if (axes.deck_exhaustion === 'reshuffle') {
     rules.push('deckExhaustionMode:reshuffle-then-sudden-death');
+  }
+
+  if (axes.market_mode && axes.market_mode !== 'blind-deck') {
+    rules.push(`marketMode:${axes.market_mode}`);
+  }
+  if (axes.chapters_mode && axes.chapters_mode !== 'off') {
+    rules.push(`chaptersMode:${axes.chapters_mode}`);
+  }
+  if (axes.side_hustle_mode && axes.side_hustle_mode !== 'off') {
+    rules.push(`sideHustleMode:${axes.side_hustle_mode}`);
+  }
+  if (axes.greed_reinvention === 'on') {
+    rules.push('greedReinvention:true');
+  }
+  if (axes.last_lap_finale === 'on') {
+    rules.push('lastLapFinale:true');
+  }
+  if (axes.mid_stride_play === 'on') {
+    rules.push('midStridePlay:true');
+  }
+  if (axes.creativity_mode === 'board-or-market') {
+    rules.push('creativityMode:board-or-market');
+  }
+  if (axes.faith_mode === 'table-goal-fallback') {
+    rules.push('faithMode:table-goal-fallback');
+  }
+  if (axes.two_player_mode && axes.two_player_mode !== 'standard') {
+    rules.push(`twoPlayerMode:${axes.two_player_mode}`);
   }
 
   const params = new URLSearchParams();

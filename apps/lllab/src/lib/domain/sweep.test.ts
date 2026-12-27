@@ -25,7 +25,7 @@ describe('sweep domain math & schemas', () => {
     expect(stats.hazardVoidPairs).toBe(2);
     expect(stats.excludedIncoherentPairs).toBe(0);
     expect(stats.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1 * 1);
-    expect(stats.totalCells).toBe(stats.totalConfigs * 5);
+    expect(stats.totalCells).toBe(stats.totalConfigs * 4);
     expect(stats.guardrail).toBe('ok');
     expect(stats.validationErrors).toEqual([]);
   });
@@ -229,5 +229,45 @@ describe('sweep domain math & schemas', () => {
       'Know-How · Self & Ring',
       'Reshuffle',
     ]);
+  });
+
+  it('enforces Wave-B coherence (Luck=Sanctuary, OpenMarket x Crossroads3, Creativity x OpenMarket)', () => {
+    const waveB = v.parse(SweepConfigSchema, {
+      ...DEFAULT_SWEEP_CONFIG,
+      axes: {
+        board: ['open', 'pm9'],
+        turn_order: ['choice'],
+        hazards: ['physical-only'],
+        void_rule: ['optional-swap'],
+        hazard_move: ['stop', 'ricochet'],
+        luck: ['draw2-keep3', 'sanctuary'],
+        sanctuary_slot: ['know-how', 'luck'],
+        sanctuary_mode: ['self-or-perim'],
+        know_how_override: ['remove-only'],
+        command: ['hijack3'],
+        deck_exhaustion: ['reshuffle'],
+        move_steps: ['5'],
+        power_use: ['optional'],
+        fresh_hex: ['once-per-turn'],
+        goal_swap: ['draw2-pick1', 'crossroads3'],
+        market_mode: ['blind-deck', 'open-3'],
+        chapters_mode: ['off', 'three-act-33-66'],
+        side_hustle_mode: ['off', 'luck-only'],
+        greed_reinvention: ['off', 'on'],
+        last_lap_finale: ['off', 'on'],
+        mid_stride_play: ['off', 'on'],
+        creativity_mode: ['board-only', 'board-or-market'],
+        faith_mode: ['own-goal-only'],
+        two_player_mode: ['standard', 'twin-explorers-sum'],
+      },
+    });
+    const stats = computeSweepStats(waveB);
+    expect(stats.validationErrors).toEqual([]);
+    // Hazard/Market pairs: blind-deck x {draw2-pick1, crossroads3} x 1 + open-3 x {draw2-pick1} x 2 = 4
+    expect(stats.hazardVoidPairs).toBe(4);
+    expect(stats.excludedIncoherentPairs).toBe(1);
+    // 2 boards x 1 turn x 4 hv x 2 hm x 2 luckSanc x 1 cmd x 1 deck x 1 ms x 1 pu x 1 fh x 2^6 = 2048
+    expect(stats.totalConfigs).toBe(2048);
+    expect(stats.totalCells).toBe(2048 * 4);
   });
 });

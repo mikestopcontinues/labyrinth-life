@@ -62,7 +62,7 @@ describe('useConfigDetails', () => {
       const l = useConfigDetails(
         () => ({ 'cfg-pre': preloaded }),
         wanted,
-        () => 'v9',
+        () => 'mp',
         () => 'v1',
       );
       return { lookup: l, setWanted: setW, dispose: d };
@@ -76,7 +76,7 @@ describe('useConfigDetails', () => {
       setWanted(['cfg-lazy']);
       flush();
       expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(1);
-      expect(fetchConfigDetailsMock).toHaveBeenCalledWith(['cfg-lazy'], 'v9');
+      expect(fetchConfigDetailsMock).toHaveBeenCalledWith(['cfg-lazy'], 'mp');
 
       await flushMicrotasks();
       flush();
@@ -102,7 +102,7 @@ describe('useConfigDetails', () => {
       const l = useConfigDetails(
         () => ({}),
         () => ['cfg-a'],
-        () => 'v9',
+        () => 'mp',
         version,
       );
       return { lookup: l, setVersion: setVer, dispose: d };

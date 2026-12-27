@@ -257,9 +257,9 @@ export default function RulesPage() {
 
   function isResolvableKey(k: string): boolean {
     if (!k) return false;
-    const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
+    const isSqliteMp = data().sourceFile === 'mp-sweep.sqlite';
     const segs = k.split('|').length;
-    return index().byKey.has(k) || (isSqliteV9 && (segs === 12 || segs === 16));
+    return index().byKey.has(k) || (isSqliteMp && segs === 25);
   }
 
   function onPopState() {
@@ -392,7 +392,7 @@ export default function RulesPage() {
       bk: baselineKey(),
     }),
     ({ ready, sourceFile, epoch, ak, bk }) => {
-      if (typeof window === 'undefined' || !ready || sourceFile !== 'v9-sweep.sqlite') return;
+      if (typeof window === 'undefined' || !ready || sourceFile !== 'mp-sweep.sqlite') return;
       const focus = [ak, bk].filter((k): k is string => Boolean(k && k.length > 0));
       if (focus.length === 0) return;
       const seq = ++neighborhoodSeq;
@@ -416,7 +416,7 @@ export default function RulesPage() {
   const detailFor = useConfigDetails(
     combinedInitialDetails,
     () =>
-      data().sourceFile === 'v9-sweep.sqlite' ? [] : [selectedRecord()?.key, baselineRecord()?.key],
+      data().sourceFile === 'mp-sweep.sqlite' ? [] : [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
     () => data().generatedAt,
   );
