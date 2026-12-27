@@ -8,16 +8,18 @@ import { DEFAULT_SWEEP_CONFIG } from '../src/lib/domain/sweep';
 const e2eDir = path.dirname(fileURLToPath(import.meta.url));
 export const E2E_APP_DIR = path.resolve(e2eDir, '..');
 export const E2E_DATA_DIR = path.join(E2E_APP_DIR, '.e2e-data');
+const REPO_AUDIENCE_DIR = path.resolve(E2E_APP_DIR, '../../data/audience');
 
-const REAL_AUDIENCE_DIR = path.join(
-  os.homedir(),
-  '.gemini',
-  'antigravity',
-  'brain',
-  '6d3e3685-3aa0-4c5d-b96a-86835ff47971',
-  'lllab-data',
-  'audience',
-);
+function resolveFixtureAudienceSourceDir(): string {
+  const configuredRoot =
+    process.env.LABLIFE_DATA_DIR?.trim() ||
+    process.env.LLLAB_DATA_DIR?.trim() ||
+    path.join(os.homedir(), '.local', 'share', 'lablife');
+  const candidate = path.join(path.resolve(configuredRoot), 'audience');
+  return existsSync(candidate) ? candidate : REPO_AUDIENCE_DIR;
+}
+
+const REAL_AUDIENCE_DIR = resolveFixtureAudienceSourceDir();
 
 const MUTABLE_USER_FILES = new Set([
   'human-role-ratings.json',

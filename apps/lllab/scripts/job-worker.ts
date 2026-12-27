@@ -32,22 +32,15 @@ import {
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const lllabRoot = path.resolve(scriptDir, '..');
-const defaultDataDir = path.join(
-  os.homedir(),
-  '.gemini',
-  'antigravity',
-  'brain',
-  '6d3e3685-3aa0-4c5d-b96a-86835ff47971',
-  'lllab-data',
-);
-const defaultAudienceWorktree = path.resolve(lllabRoot, '../../../labyrinth-life-audience');
+const repoRoot = path.resolve(lllabRoot, '../..');
+const defaultDataDir = path.join(os.homedir(), '.local', 'share', 'lablife');
 
-const dataDir = process.env.LLLAB_DATA_DIR?.trim()
-  ? path.resolve(process.env.LLLAB_DATA_DIR.trim())
-  : defaultDataDir;
-const audienceWorktree = process.env.LLLAB_AUDIENCE_WORKTREE?.trim()
-  ? path.resolve(process.env.LLLAB_AUDIENCE_WORKTREE.trim())
-  : defaultAudienceWorktree;
+const dataDir = process.env.LABLIFE_DATA_DIR?.trim()
+  ? path.resolve(process.env.LABLIFE_DATA_DIR.trim())
+  : process.env.LLLAB_DATA_DIR?.trim()
+    ? path.resolve(process.env.LLLAB_DATA_DIR.trim())
+    : defaultDataDir;
+const juryCliDir = path.join(repoRoot, 'packages', 'jury', 'src', 'cli');
 
 const POLL_MS = 750;
 const HEARTBEAT_MS = 3_000;
@@ -128,10 +121,10 @@ function writeJsonAtomicSync(targetPath: string, value: unknown): void {
   renameSync(tmpPath, targetPath);
 }
 
-function resolveAudienceTsxBin(): string {
+function resolveWorkspaceTsxBin(): string {
   const candidates = [
-    path.join(audienceWorktree, 'node_modules', '.bin', 'tsx'),
-    path.join(lllabRoot, '../../node_modules/.bin/tsx'),
+    path.join(repoRoot, 'node_modules', '.bin', 'tsx'),
+    path.join(lllabRoot, 'node_modules', '.bin', 'tsx'),
   ];
   for (const c of candidates) {
     if (existsSync(c)) return c;
@@ -145,8 +138,8 @@ function runEvaluateCustomRoleJob(
   onChild: (child: ChildProcess | null) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const tsxBin = resolveAudienceTsxBin();
-    const evalScript = path.join(audienceWorktree, 'src', 'commands', 'evaluateCustomRole.sh.ts');
+    const tsxBin = resolveWorkspaceTsxBin();
+    const evalScript = path.join(juryCliDir, 'evaluateCustomRole.ts');
     const startedMs = Date.now();
 
     store.updateJobProgress(job.id, {
@@ -160,7 +153,12 @@ function runEvaluateCustomRoleJob(
       tsxBin,
       [evalScript, '--card', job.payload.cardId, '--text', job.payload.customText],
       {
-        cwd: audienceWorktree,
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          LABLIFE_DATA_DIR: dataDir,
+          LLLAB_DATA_DIR: dataDir,
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -279,13 +277,8 @@ function runGenerateRoleIdeasJob(
   onChild: (child: ChildProcess | null) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const tsxBin = resolveAudienceTsxBin();
-    const genScript = path.join(
-      audienceWorktree,
-      'src',
-      'commands',
-      'generateQueuedRoleIdeas.sh.ts',
-    );
+    const tsxBin = resolveWorkspaceTsxBin();
+    const genScript = path.join(juryCliDir, 'generateQueuedRoleIdeas.ts');
     const artifactsDir = getJobArtifactsDir(dataDir);
     const requestPath = path.join(artifactsDir, `${job.id}-request.json`);
     const statusPath = path.join(artifactsDir, `${job.id}-status.json`);
@@ -306,7 +299,12 @@ function runGenerateRoleIdeasJob(
     });
 
     const child = spawn(tsxBin, [genScript, '--request', requestPath, '--status', statusPath], {
-      cwd: audienceWorktree,
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        LABLIFE_DATA_DIR: dataDir,
+        LLLAB_DATA_DIR: dataDir,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     onChild(child);
@@ -464,7 +462,7 @@ async function main(): Promise<void> {
   });
   log(
     'INFO',
-    `LLLab job worker started (db=${dbPath}, audienceWorktree=${audienceWorktree}, recoveredOrphans=${recovered}).`,
+    `LLLab job worker started (db=${dbPath}, juryCliDir=${juryCliDir}, recoveredOrphans=${recovered}).`,
   );
 
   const heartbeatTimer = setInterval(touchHeartbeat, HEARTBEAT_MS);

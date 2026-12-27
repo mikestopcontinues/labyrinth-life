@@ -10,7 +10,7 @@ import type {
   RoleJob,
   RoleJobsSnapshot,
 } from '~/lib/domain/jobs';
-import { getAudienceWorktreeDir, getDataDir } from './dataRoot';
+import { getDataDir } from './dataRoot';
 import { getJobArtifactsDir, getJobsDbPath, openJobStore } from './jobStore';
 
 const thisDir = path.dirname(fileURLToPath(import.meta.url));
@@ -36,11 +36,10 @@ function resolveWorkerScript(): { workerScript: string; lllabRoot: string; repoR
   };
 }
 
-function resolveTsxBin(repoRoot: string, lllabRoot: string, audienceWorktree: string): string {
+function resolveTsxBin(repoRoot: string, lllabRoot: string): string {
   const candidates = [
     path.join(repoRoot, 'node_modules', '.bin', 'tsx'),
     path.join(lllabRoot, 'node_modules', '.bin', 'tsx'),
-    path.join(audienceWorktree, 'node_modules', '.bin', 'tsx'),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
@@ -50,7 +49,6 @@ function resolveTsxBin(repoRoot: string, lllabRoot: string, audienceWorktree: st
 
 export function ensureJobWorkerRunning(): boolean {
   const dataDir = getDataDir();
-  const audienceWorktree = getAudienceWorktreeDir();
   const dbPath = getJobsDbPath(dataDir);
   const store = openJobStore(dbPath);
   try {
@@ -69,15 +67,15 @@ export function ensureJobWorkerRunning(): boolean {
   mkdirSync(path.dirname(logPath), { recursive: true });
   const logFd = openSync(logPath, 'a');
   try {
-    const tsxBin = resolveTsxBin(repoRoot, lllabRoot, audienceWorktree);
+    const tsxBin = resolveTsxBin(repoRoot, lllabRoot);
     const child = spawn(tsxBin, [workerScript], {
       cwd: lllabRoot,
       detached: true,
       stdio: ['ignore', logFd, logFd],
       env: {
         ...process.env,
+        LABLIFE_DATA_DIR: dataDir,
         LLLAB_DATA_DIR: dataDir,
-        LLLAB_AUDIENCE_WORKTREE: audienceWorktree,
         LLLAB_WORKER_STDIO_IS_LOGFILE: '1',
       },
     });

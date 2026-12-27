@@ -1,0 +1,53 @@
+# Canonical Model & Runtime Artifact Manifest
+#
+# Single source of truth for active models, test fixtures, and checksums.
+# Phase 2 will migrate neural weights from LAZ4/SLZ2 into the unified self-describing
+# LLNN envelope and move binary blobs out of Git into content-addressed Cloudflare R2.
+
+schema_version = 1
+
+[models."mp.alphazero.active"]
+pillar = "player"
+family = "mp-alphazero"
+format = "LAZ4"
+status = "active"
+path = "apps/playtest/public/models/alphazero-generalist-v11.laz"
+sha256 = "886962fc5fb6bea045d55399ed4d348aab7adba968d051648ab01f8eea0422be"
+notes = "Calibrated SWA FiLM 6x512 Gumbel-16 generalist shipped in Playtest."
+
+[models."mp.alphazero.fixture_v10"]
+pillar = "player"
+family = "mp-alphazero"
+format = "LAZ4"
+status = "fixture"
+path = "apps/playtest/public/models/alphazero-generalist-v10.laz"
+sha256 = "db3b8dac17e3688208832b8334a9f2047e78a490950494a593e2ec8d2ba85125"
+notes = "Pinned temporarily for legacy Rust/TS test fixtures; replace with synthetic fixture in Phase 2."
+
+[models."mp.alphazero.fixture_v9"]
+pillar = "player"
+family = "mp-alphazero"
+format = "LAZ4"
+status = "fixture"
+path = "apps/playtest/public/models/alphazero-generalist-v9.laz"
+sha256 = "2a4f715c17bba9aa9534ccd3be2c3a767c057ce2abe019d5804dc2f2f065fcef"
+notes = "Pinned temporarily for legacy Rust/TS test fixtures; replace with synthetic fixture in Phase 2."
+
+[models."solo.alphazero.active"]
+pillar = "player"
+family = "solo-alphazero"
+format = "SLZ2"
+status = "active"
+path = "checkpoints/solo-v7b/best.slz"
+sha256 = "b321b616be63e518daaacb01be9366dc4486232e0acaf6ec0d86376d7e2b40b2"
+notes = "3x256 SoloNet Wave-5.5/v7b checkpoint (local artifact, not tracked in Git)."
+
+[models."audience.cqr.mp"]
+pillar = "evaluator"
+family = "bgg-cqr-v3"
+format = "cqr-v3-json"
+status = "active"
+path = "data/audience/bgg-cqr-runtime-model.json"
+sha256 = "cd944a50a280553075bf39adfeb2af9e2bc9b51d0fb4e6f279672c1678064309"
+feature_spec_hash = "9f1a4da6b18e7f5c"
+notes = "216-feature monotone Flat-Preorder GBDT + Ridge + 5-knot conformal residual quantile scorer."

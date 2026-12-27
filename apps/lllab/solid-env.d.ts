@@ -19,8 +19,8 @@ declare module 'virtual:solid-env/server' {
     ? O
     : string;
   const env: {
+    readonly "LABLIFE_DATA_DIR": __Out<__Schema["server"]["LABLIFE_DATA_DIR"]>;
     readonly "LLLAB_DATA_DIR": __Out<__Schema["server"]["LLLAB_DATA_DIR"]>;
-    readonly "LLLAB_AUDIENCE_WORKTREE": __Out<__Schema["server"]["LLLAB_AUDIENCE_WORKTREE"]>;
     readonly "LLLAB_AUDIENCE_DATA_DIR": __Out<__Schema["server"]["LLLAB_AUDIENCE_DATA_DIR"]>;
     readonly "LLLAB_SOLO_DATA_DIR": __Out<__Schema["server"]["LLLAB_SOLO_DATA_DIR"]>;
     readonly "LLLAB_SOLO_BGG_STUDY_FILE": __Out<__Schema["server"]["LLLAB_SOLO_BGG_STUDY_FILE"]>;

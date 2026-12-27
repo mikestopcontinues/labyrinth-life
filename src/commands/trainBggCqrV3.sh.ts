@@ -1,5 +1,6 @@
 #!/usr/bin/env -S npx tsx
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
@@ -31,11 +32,14 @@ import {
 } from '@labyrinth-life/audience/train';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
-const AUDIENCE_WORKTREE =
-  process.env.LLLAB_AUDIENCE_WORKTREE ?? '/Users/mike/Code/labyrinth-life-audience';
-const LLLAB_DATA_DIR =
-  process.env.LLLAB_DATA_DIR ??
-  '/Users/mike/.gemini/antigravity/brain/6d3e3685-3aa0-4c5d-b96a-86835ff47971/lllab-data';
+const LABLIFE_DATA_DIR = path.resolve(
+  process.env.LABLIFE_DATA_DIR?.trim() ||
+    process.env.LLLAB_DATA_DIR?.trim() ||
+    path.join(os.homedir(), '.local', 'share', 'lablife'),
+);
+const BGG_CACHE_DIR = process.env.LABLIFE_BGG_CACHE_DIR?.trim()
+  ? path.resolve(process.env.LABLIFE_BGG_CACHE_DIR.trim())
+  : path.join(LABLIFE_DATA_DIR, 'bgg-cache');
 
 function* streamJsonlFiles(filePaths: readonly string[]): Generator<RawBggReviewRow> {
   const buf = Buffer.allocUnsafe(1024 * 1024);
@@ -140,11 +144,11 @@ function main(): void {
   const generatedAt = new Date().toISOString();
   const writeLiveDrop = process.argv.includes('--write-live-drop');
 
-  const csvPath = path.join(AUDIENCE_WORKTREE, '.cache/bgg/games_detailed_info2025.csv');
-  const suppPath = path.join(AUDIENCE_WORKTREE, 'data/audience/bgg-2025-supplement.json');
-  const top50ReviewsPath = path.join(AUDIENCE_WORKTREE, '.cache/bgg/top50_reviews.jsonl');
-  const envReviewsPath = path.join(AUDIENCE_WORKTREE, '.cache/bgg/envelope_1078_reviews.jsonl');
-  const sqlitePath = path.join(LLLAB_DATA_DIR, 'v9-sweep.sqlite');
+  const csvPath = path.join(BGG_CACHE_DIR, 'games_detailed_info2025.csv');
+  const suppPath = path.join(LABLIFE_DATA_DIR, 'audience/bgg-2025-supplement.json');
+  const top50ReviewsPath = path.join(BGG_CACHE_DIR, 'top50_reviews.jsonl');
+  const envReviewsPath = path.join(BGG_CACHE_DIR, 'envelope_1078_reviews.jsonl');
+  const sqlitePath = path.join(LABLIFE_DATA_DIR, 'v9-sweep.sqlite');
 
   for (const requiredFile of [csvPath, suppPath, top50ReviewsPath, envReviewsPath]) {
     if (!fs.existsSync(requiredFile)) {
@@ -661,15 +665,19 @@ function main(): void {
   writeJsonAtomic(repoGoldenPath, goldenPayload, false);
   writeJsonAtomic(repoStudyPath, studyPayload, false);
 
-  if (writeLiveDrop && fs.existsSync(LLLAB_DATA_DIR)) {
-    writeJsonAtomic(path.join(LLLAB_DATA_DIR, 'audience/bgg-cqr-runtime-model.json'), model, true);
+  if (writeLiveDrop && fs.existsSync(LABLIFE_DATA_DIR)) {
     writeJsonAtomic(
-      path.join(LLLAB_DATA_DIR, 'audience/bgg-cqr-golden-parity.json'),
+      path.join(LABLIFE_DATA_DIR, 'audience/bgg-cqr-runtime-model.json'),
+      model,
+      true,
+    );
+    writeJsonAtomic(
+      path.join(LABLIFE_DATA_DIR, 'audience/bgg-cqr-golden-parity.json'),
       goldenPayload,
       false,
     );
     writeJsonAtomic(
-      path.join(LLLAB_DATA_DIR, 'audience/bgg-confidence-calibration-study.json'),
+      path.join(LABLIFE_DATA_DIR, 'audience/bgg-confidence-calibration-study.json'),
       studyPayload,
       false,
     );

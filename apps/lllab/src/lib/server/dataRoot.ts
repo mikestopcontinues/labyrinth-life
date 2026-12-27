@@ -4,23 +4,21 @@ import path from 'node:path';
 import { env } from 'virtual:solid-env/server';
 
 export function getDataDir(): string {
-  return env.LLLAB_DATA_DIR;
-}
-
-export function getAudienceWorktreeDir(): string {
-  return env.LLLAB_AUDIENCE_WORKTREE;
+  return env.LABLIFE_DATA_DIR || env.LLLAB_DATA_DIR;
 }
 
 export function getAudienceDataDir(): string {
-  return env.LLLAB_AUDIENCE_DATA_DIR;
+  return env.LLLAB_AUDIENCE_DATA_DIR || path.join(getDataDir(), 'audience');
 }
 
 export function getSoloDataDir(): string {
-  return env.LLLAB_SOLO_DATA_DIR;
+  return env.LLLAB_SOLO_DATA_DIR || getDataDir();
 }
 
 export function getSoloBggStudyFile(): string {
-  return env.LLLAB_SOLO_BGG_STUDY_FILE;
+  return (
+    env.LLLAB_SOLO_BGG_STUDY_FILE || path.join(getDataDir(), 'solo', 'solo_phase15_bgg_study.json')
+  );
 }
 
 /** Rejects path traversal attempts and ensures resolved file stays inside rootDir. */
