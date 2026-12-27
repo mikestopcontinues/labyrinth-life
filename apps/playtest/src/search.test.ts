@@ -242,10 +242,38 @@ describe('playtest URL search schemas & helpers', () => {
     expect(dualSanctuary.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(dualSanctuary).length).toBeGreaterThan(0);
 
+    const luckSanctuary = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, { seed: 'bad-url-luck', rules: 'luckMode:sanctuary' }),
+    );
+    expect(luckSanctuary.coherenceValidation.ok).toBe(false);
+    expect(collectResolvedViolations(luckSanctuary)[0]?.key).toBe('sanctuaryMode');
+
     const badCreativity = resolveRulesetFromSearch(
       v.parse(playSearchSchema, { seed: 'bad-url-2', rules: 'creativityMode:board-or-market' }),
     );
     expect(badCreativity.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(badCreativity)[0]?.key).toBe('creativityMode');
+
+    const marketCrossroads = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'bad-url-3',
+        rules: 'marketMode:open2,goalSwapMode:crossroads3',
+      }),
+    );
+    expect(marketCrossroads.coherenceValidation.ok).toBe(false);
+    expect(collectResolvedViolations(marketCrossroads)[0]?.key).toBe('marketMode');
+
+    const invalidOnly = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'bad-url-4',
+        rules: 'malformed-token,unknownKey:abc,optionalPower:maybe',
+      }),
+    );
+    expect(invalidOnly.ruleset).toEqual(DEFAULT_RULESET);
+    expect(invalidOnly.invalidTokens).toEqual([
+      'malformed-token',
+      'unknownKey:abc',
+      'optionalPower:maybe',
+    ]);
   });
 });

@@ -262,4 +262,48 @@ describe('playtest Hono deck API', () => {
     });
     expect(badNested.status).toBe(400);
   });
+
+  test('POST /api/replays is idempotent and preserves original createdAt on duplicate payloads', async () => {
+    const repo = createSqlitePlaytestDeckRepository(':memory:');
+    const app = createDeckApiApp(repo);
+
+    const payload = JSON.stringify({
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+      seed: 'idempotent-replay-seed',
+      playerCount: 2,
+      targetPoints: 20,
+      ruleset: { id: 'v8-kit1-double-crown' },
+      actions: [{ type: 'step-move' }],
+    });
+
+    const firstPost = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    expect(firstPost.status).toBe(201);
+    const firstMeta = (await firstPost.json()) as { id: string; actionCount: number };
+
+    const firstGet = await app.request(`/api/replays/${firstMeta.id}`);
+    expect(firstGet.status).toBe(200);
+    const firstRecord = (await firstGet.json()) as { id: string; createdAt: string };
+    expect(firstRecord.createdAt).toBeTruthy();
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const secondPost = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    expect(secondPost.status).toBe(201);
+    const secondMeta = (await secondPost.json()) as { id: string; actionCount: number };
+    expect(secondMeta.id).toBe(firstMeta.id);
+
+    const secondGet = await app.request(`/api/replays/${secondMeta.id}`);
+    expect(secondGet.status).toBe(200);
+    const secondRecord = (await secondGet.json()) as { id: string; createdAt: string };
+    expect(secondRecord.id).toBe(firstRecord.id);
+    expect(secondRecord.createdAt).toBe(firstRecord.createdAt);
+  });
 });

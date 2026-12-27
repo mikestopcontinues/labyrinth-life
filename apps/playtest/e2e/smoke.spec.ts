@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import * as v from 'valibot';
 
 test('splash screen -> play tabletop flow, on-board staging, card inspect, and history replay', async ({
   page,
@@ -348,7 +350,7 @@ test('recovers safely from incoherent shared URLs on canonical fallback and clea
   expect(pageErrors).toEqual([]);
 });
 
-test('shows unclipped viewport-centered alert with Retry and Close when HowToPlayModal chunk fails on / and /play', async ({
+test('shows unclipped viewport-centered alert with Retry and Close when HowToPlayModal chunk fails on / and /play, and recovers cleanly on Retry', async ({
   page,
 }) => {
   const pageErrors: string[] = [];
@@ -357,33 +359,52 @@ test('shows unclipped viewport-centered alert with Retry and Close when HowToPla
   });
 
   // Match both built JS chunks (HowToPlayModal-*.js) and Vite dev TSX module requests
-  await page.route(/HowToPlayModal.*\.(?:[jt]sx?)(?:\?.*)?$/, (route) => route.abort());
+  const howToPlayPattern = /HowToPlayModal.*\.(?:[jt]sx?)(?:\?.*)?$/;
+  await page.route(howToPlayPattern, (route) => route.abort());
 
-  // 1. Splash screen (/)
-  await page.goto('/');
-  await page.getByRole('button', { name: 'How to Play' }).click();
-  const splashAlert = page.getByRole('alert');
-  await expect(splashAlert).toBeVisible();
-  await expect(splashAlert).toBeInViewport();
-  await expect(splashAlert).toContainText('Could not load the How to Play guide.');
-  await expect(splashAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
-  await expect(splashAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
-  await splashAlert.getByRole('button', { name: 'Close' }).click();
-  await expect(splashAlert).toBeHidden();
+  try {
+    // 1. Splash screen (/)
+    await page.goto('/');
+    await page.getByRole('button', { name: 'How to Play' }).click();
+    const splashAlert = page.getByRole('alert');
+    await expect(splashAlert).toBeVisible();
+    await expect(splashAlert).toBeInViewport();
+    await expect(splashAlert).toContainText('Could not load the How to Play guide.');
+    await expect(splashAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
+    await expect(splashAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
+    await splashAlert.getByRole('button', { name: 'Close' }).click();
+    await expect(splashAlert).toBeHidden();
 
-  // 2. Tabletop (/play) with overflow: hidden + full-bleed .boardCanvas
-  await page.goto('/play?seed=how-to-play-fail&players=2&ai=easy');
-  await expect(page.getByText('Choose your Goal')).toBeVisible();
-  await page.getByRole('button', { name: 'Game menu' }).click();
-  await page.getByRole('menuitem', { name: 'How to Play' }).click();
-  const playAlert = page.getByRole('alert');
-  await expect(playAlert).toBeVisible();
-  await expect(playAlert).toBeInViewport();
-  await expect(playAlert).toContainText('Could not load the How to Play guide.');
-  await expect(playAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
-  await expect(playAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
-  await playAlert.getByRole('button', { name: 'Close' }).click();
-  await expect(playAlert).toBeHidden();
+    // 2. Tabletop (/play) with overflow: hidden + full-bleed .boardCanvas
+    await page.goto('/play?seed=how-to-play-fail&players=2&ai=easy');
+    await expect(page.getByText('Choose your Goal')).toBeVisible();
+    await page.getByRole('button', { name: 'Game menu' }).click();
+    await page.getByRole('menuitem', { name: 'How to Play' }).click();
+    const playAlert = page.getByRole('alert');
+    await expect(playAlert).toBeVisible();
+    await expect(playAlert).toBeInViewport();
+    await expect(playAlert).toContainText('Could not load the How to Play guide.');
+    await expect(playAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
+    await expect(playAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
+    await playAlert.getByRole('button', { name: 'Close' }).click();
+    await expect(playAlert).toBeHidden();
+
+    // 3. Re-open, unroute chunk abort, click Retry, and verify the actual How to Play dialog opens cleanly
+    await page.getByRole('button', { name: 'Game menu' }).click();
+    await page.getByRole('menuitem', { name: 'How to Play' }).click();
+    await expect(playAlert).toBeVisible();
+    await page.unroute(howToPlayPattern);
+    await playAlert.getByRole('button', { name: 'Retry' }).click();
+    await expect(playAlert).toBeHidden();
+
+    const howToPlayDialog = page.getByRole('dialog', { name: 'How to Play' });
+    await expect(howToPlayDialog).toBeVisible();
+    await expect(howToPlayDialog.getByRole('heading', { name: 'How to Play' })).toBeVisible();
+    await howToPlayDialog.getByRole('button', { name: 'Got it' }).click();
+    await expect(howToPlayDialog).toBeHidden();
+  } finally {
+    await page.unroute(howToPlayPattern);
+  }
 
   expect(pageErrors).toEqual([]);
 });
@@ -475,6 +496,114 @@ test('supports Undo and History drawer Branch From Here with paused AI speed per
   await expect(page).toHaveURL(/speed=paused/);
   await expect(page.getByText(/is paused/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Step', exact: true })).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('saves completed match replay via POST /api/replays (201) and falls back to offline JSON download on 500', async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  let allowSimulatedServerError = false;
+
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    if (allowSimulatedServerError && msg.text().includes('500')) return;
+    consoleErrors.push(msg.text());
+  });
+
+  const seed = 'save-replay-e2e';
+  await page.goto(`/play?seed=${seed}&players=2&seats=easy,easy&speed=fast&target=3`);
+
+  const saveReplayBtn = page.getByRole('button', { name: 'Save Replay' });
+  await expect(saveReplayBtn).toBeVisible({ timeout: 30_000 });
+
+  // 1. Intercept POST /api/replays with HTTP 500 -> triggers offline JSON download fallback
+  await page.route('**/api/replays', (route) => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'simulated replay backend outage' }),
+      });
+    }
+    return route.continue();
+  });
+
+  try {
+    allowSimulatedServerError = true;
+    const downloadPromise = page.waitForEvent('download');
+    const failedPostPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/replays') &&
+        res.request().method() === 'POST' &&
+        res.status() === 500,
+    );
+    await saveReplayBtn.click();
+    await failedPostPromise;
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe(`lablife-replay-${seed}.json`);
+
+    const downloadedPath = await download.path();
+    expect(downloadedPath).toBeTruthy();
+    const downloadedJson = v.parse(
+      v.object({
+        seed: v.string(),
+        playerCount: v.number(),
+        targetPoints: v.number(),
+        actions: v.array(v.unknown()),
+      }),
+      JSON.parse(readFileSync(downloadedPath, 'utf8')),
+    );
+    expect(downloadedJson.seed).toBe(seed);
+    expect(downloadedJson.playerCount).toBe(2);
+    expect(downloadedJson.targetPoints).toBe(3);
+    expect(downloadedJson.actions.length).toBeGreaterThan(0);
+
+    // Button remains unsaved so the user can still retry server persistence
+    await expect(saveReplayBtn).toBeVisible();
+  } finally {
+    allowSimulatedServerError = false;
+    await page.unroute('**/api/replays');
+  }
+
+  // 2. Live POST /api/replays succeeds (201) and updates button with canonical replay ID
+  const successPostPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/replays') && res.request().method() === 'POST',
+  );
+  await saveReplayBtn.click();
+  const successPostRes = await successPostPromise;
+  expect(successPostRes.status()).toBe(201);
+  const savedMeta = v.parse(
+    v.object({ id: v.string(), actionCount: v.number() }),
+    await successPostRes.json(),
+  );
+  expect(savedMeta.id).toMatch(/^rpl-[0-9a-f]{16}$/);
+  expect(savedMeta.actionCount).toBeGreaterThan(0);
+
+  await expect(page.getByRole('button', { name: `Saved (${savedMeta.id})` })).toBeVisible();
+
+  // 3. Stored replay is immediately retrievable via GET /api/replays/:id
+  const persistedRes = await page.request.get(`/api/replays/${savedMeta.id}`);
+  expect(persistedRes.status()).toBe(200);
+  const persisted = v.parse(
+    v.object({
+      id: v.string(),
+      replay: v.object({
+        seed: v.string(),
+        actions: v.array(v.unknown()),
+      }),
+    }),
+    await persistedRes.json(),
+  );
+  expect(persisted.id).toBe(savedMeta.id);
+  expect(persisted.replay.seed).toBe(seed);
+  expect(persisted.replay.actions).toHaveLength(savedMeta.actionCount);
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

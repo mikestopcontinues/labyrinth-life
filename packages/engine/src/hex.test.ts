@@ -75,18 +75,18 @@ describe('hex coordinate, edge, and pixel math', () => {
       }
     }
 
-    // Explicitly exercise all three cube-rounding correction branches (qDiff, rDiff, and sDiff largest)
+    // Explicitly exercise all three cube-rounding correction branches (qDiff, rDiff, and sDiff strictly largest,
+    // each with round(qf) + round(rf) + round(sf) !== 0 so the branch determines the returned hex)
     const testPoints: readonly (readonly [number, number, HexCoord])[] = [
-      // qDiff largest: qf ~ 0.6, rf ~ -0.1, sf ~ -0.5 -> rounds to (1, 0, -1), qDiff > rDiff & sDiff
-      [radius * 1.5 * 0.62, radius * Math.sqrt(3) * (-0.1 + 0.31), { q: 1, r: 0 }],
-      // rDiff largest: qf ~ -0.1, rf ~ 0.62, sf ~ -0.52 -> rounds to (0, 1, -1)
-      [radius * 1.5 * -0.1, radius * Math.sqrt(3) * (0.62 - 0.05), { q: 0, r: 1 }],
-      // sDiff largest: qf ~ -0.49, rf ~ -0.49, sf ~ 0.98
-      [radius * 1.5 * -0.49, radius * Math.sqrt(3) * (-0.49 - 0.245), { q: 0, r: -1 }],
+      // qDiff largest (0.48 > 0.30 > 0.22): (qf, rf, sf) = (0.48, 0.30, -0.78) -> rounds (0, 0, -1), q = -r - s = 1
+      [radius * 1.5 * 0.48, radius * Math.sqrt(3) * (0.3 + 0.48 / 2), { q: 1, r: 0 }],
+      // rDiff largest (0.48 > 0.30 > 0.22): (qf, rf, sf) = (0.30, 0.48, -0.78) -> rounds (0, 0, -1), r = -q - s = 1
+      [radius * 1.5 * 0.3, radius * Math.sqrt(3) * (0.48 + 0.3 / 2), { q: 0, r: 1 }],
+      // sDiff largest (0.48 > 0.30 > 0.22): (qf, rf, sf) = (0.30, -0.78, 0.48) -> rounds (0, -1, 0), s = -q - r = 1
+      [radius * 1.5 * 0.3, radius * Math.sqrt(3) * (-0.78 + 0.3 / 2), { q: 0, r: -1 }],
     ];
     for (const [px, py, expected] of testPoints) {
-      const got = pixelToHex(px, py, radius);
-      expect(hexDistance(got, expected)).toBeLessThanOrEqual(1);
+      expect(pixelToHex(px, py, radius)).toEqual(expected);
     }
   });
 });
