@@ -50,7 +50,8 @@ pub use role_eval::{
     UpsertOptionMetadata, WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
     compute_peer_set_harmony_pts, compute_syntactic_compression_gate_z,
     compute_unified_set_fit_score_100, evaluate_single_role_with_providers,
-    interleave_seeds_across_writers, upsert_evaluated_option, write_json_atomically,
+    interleave_seeds_across_writers, upsert_evaluated_option, upsert_evaluated_option_in_place,
+    write_json_atomically,
 };
 pub use role_prompts::{
     FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_ROLE_BIBLE, assert_zero_rule_blurbs,
@@ -60,4 +61,5 @@ pub use workflow::{
     AudienceArtifactPaths, CriticPanelConfig, EvalRoleWorkflowInput, EvalRoleWorkflowOutput,
     GenRolesWorkflowInput, GenRolesWorkflowOutput, load_queued_gen_request,
     resolve_default_data_dir, run_eval_role_workflow, run_gen_roles_workflow,
+    run_gen_roles_workflow_with_panel,
 };

@@ -623,3 +623,476 @@ fn map_model_composite100_matches_lllab_human_role_rater_formula() {
         );
     }
 }
+
+fn make_audit_row(idx: usize, powers: [Power; 2]) -> All120AuditRow {
+    All120AuditRow {
+        id: format!("base-{idx:03}"),
+        deck_rank: idx as u32,
+        powers,
+        flat_name: format!("a trapped {} clerk", powers[0].id()),
+        print_name: format!("a trapped {}\nclerk", powers[0].id()),
+        tier: "keep".to_owned(),
+        min_clearance_mm: 2.4,
+        iterate_votes_out_of4: 0,
+        deck_composite100: 72.0,
+        mean_punch10: 8.0,
+        mean_appeal10: 7.9,
+        raw10: RawModelScores10 {
+            grok: 8.0,
+            fable: 8.0,
+            astra: 8.0,
+            carbon: 8.0,
+            decision2: 7.0,
+        },
+        notes: CriticNotes {
+            grok: "ok".to_owned(),
+            fable: "ok".to_owned(),
+            astra: "ok".to_owned(),
+            carbon: "ok".to_owned(),
+        },
+        extra: BTreeMap::new(),
+    }
+}
+
+struct DelayedFnProvider<F> {
+    name: String,
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    peak_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    handler: F,
+}
+
+impl<F> lablife_jury::JudgeProvider for DelayedFnProvider<F>
+where
+    F: Fn(&lablife_jury::JudgeRequest) -> (std::time::Duration, serde_json::Value) + Send + Sync,
+{
+    fn provider_name(&self) -> &str {
+        &self.name
+    }
+
+    fn judge_json<'a>(
+        &'a self,
+        req: &'a lablife_jury::JudgeRequest,
+    ) -> lablife_jury::provider::BoxFuture<'a, lablife_jury::JuryResult<serde_json::Value>> {
+        use std::sync::atomic::Ordering;
+        Box::pin(async move {
+            let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_in_flight.fetch_max(cur, Ordering::SeqCst);
+            let (delay, payload) = (self.handler)(req);
+            tokio::time::sleep(delay).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(payload)
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
+    use lablife_jury::{
+        AudienceArtifactPaths, CriticPanelConfig, GenRolesWorkflowInput, QueuedGenRequest,
+        QueuedGenStatus, run_gen_roles_workflow_with_panel, upsert_evaluated_option_in_place,
+        write_json_atomically,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jury-conc-seeds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let audit = All120Audit {
+        ranked120: vec![
+            make_audit_row(1, [Power::Logic, Power::Philosophy]),
+            make_audit_row(2, [Power::ALL[2], Power::ALL[3]]),
+        ],
+        pooled_model_calibration_stats: None,
+        extra: BTreeMap::new(),
+    };
+    let initial_wr = WritersRoomPayload {
+        study_id: "conc-test".to_owned(),
+        cards: Vec::new(),
+        prior_clinic_cards: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+
+    let wr_path = tmp.join("wr.json");
+    let audit_path = tmp.join("audit.json");
+    let status_path = tmp.join("status.json");
+    write_json_atomically(&wr_path, &initial_wr).unwrap();
+    write_json_atomically(&audit_path, &audit).unwrap();
+
+    // Skew delays inversely by seed index (`inspector 1` slowest at 72ms, `inspector 4` fastest at 54ms)
+    // so concurrent tasks genuinely finish OUT OF ORDER, proving deterministic seed-order upsert!
+    let make_critic =
+        |name: &str, wit_base: f64, in_f: Arc<AtomicUsize>, peak: Arc<AtomicUsize>| {
+            let p: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(DelayedFnProvider {
+                name: name.to_owned(),
+                in_flight: in_f,
+                peak_in_flight: peak,
+                handler: move |req: &lablife_jury::JudgeRequest| {
+                    let (delay_ms, bonus) = if req.user_prompt.contains("inspector 1") {
+                        (72u64, 0.4)
+                    } else if req.user_prompt.contains("inspector 2") {
+                        (66, 0.3)
+                    } else if req.user_prompt.contains("inspector 3") {
+                        (60, 0.2)
+                    } else {
+                        (54, 0.1)
+                    };
+                    (
+                        Duration::from_millis(delay_ms),
+                        json!({
+                            "note": format!("note-{delay_ms}"),
+                            "labyrinthWit10": wit_base + bonus,
+                            "deckFitAndAppeal10": 8.1,
+                            "inhabitableAgency10": 8.7,
+                            "ontology": "human_vocational_aspirational",
+                            "worldLayer": "life_navigation_metaphor",
+                            "register": "deadpan_meta_restraint",
+                            "humanDomain": "commerce_hustle",
+                            "comedicDevice": "self_detonating_oxymoron"
+                        }),
+                    )
+                },
+            });
+            p
+        };
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let panel = Arc::new(CriticPanelConfig {
+        grok: (
+            make_critic(
+                "d-grok",
+                8.0,
+                Arc::clone(&in_flight),
+                Arc::clone(&peak_in_flight),
+            ),
+            "grok-4.7".to_owned(),
+        ),
+        fable: (
+            make_critic(
+                "d-fable",
+                8.3,
+                Arc::clone(&in_flight),
+                Arc::clone(&peak_in_flight),
+            ),
+            "claude-sonnet-4-5".to_owned(),
+        ),
+        astra: (
+            make_critic(
+                "d-astra",
+                8.2,
+                Arc::clone(&in_flight),
+                Arc::clone(&peak_in_flight),
+            ),
+            "gemini-2.5-pro".to_owned(),
+        ),
+        carbon: (
+            make_critic(
+                "d-carbon",
+                8.1,
+                Arc::clone(&in_flight),
+                Arc::clone(&peak_in_flight),
+            ),
+            "gemini-2.5-flash".to_owned(),
+        ),
+    });
+
+    let input = GenRolesWorkflowInput {
+        request: QueuedGenRequest {
+            job_id: "conc-seed-job".to_owned(),
+            card_ids: vec!["base-001".to_owned(), "base-002".to_owned()],
+            ideas_per_card: Some(4),
+            active_flat_names_by_card: BTreeMap::new(),
+        },
+        per_card_default: 4,
+        status_path: Some(status_path.clone()),
+        paths: AudienceArtifactPaths {
+            primary_wr: wr_path.clone(),
+            mirror_wr: wr_path.clone(),
+            audit_file: audit_path,
+        },
+        dry_run: false,
+        mock_panel: true,
+    };
+
+    let started = Instant::now();
+    let out = run_gen_roles_workflow_with_panel(&input, Arc::clone(&panel))
+        .await
+        .unwrap();
+    let elapsed_ms = started.elapsed().as_millis();
+
+    assert!(out.ok);
+    assert_eq!(out.cards_updated, 2);
+    assert_eq!(out.ideas_added_total, 8);
+    assert_eq!(out.added_by_card.get("base-001"), Some(&4));
+    assert_eq!(out.added_by_card.get("base-002"), Some(&4));
+
+    // Sequential baseline for 8 seeds: 2 * (72 + 66 + 60 + 54) = 504 ms (floor 8 * 54 = 432 ms).
+    let sequential_min_ms = 8u128 * 54;
+    let sequential_actual_ms = 2u128 * (72 + 66 + 60 + 54);
+    let speedup_vs_min = (sequential_min_ms as f64) / (elapsed_ms.max(1) as f64);
+    let speedup_vs_actual = (sequential_actual_ms as f64) / (elapsed_ms.max(1) as f64);
+    eprintln!(
+        "[bench:lablife-jury] 8-seed scoring: {elapsed_ms} ms (serial actual: {sequential_actual_ms} ms -> {speedup_vs_actual:.2}x; serial 8x54ms floor: {sequential_min_ms} ms -> {speedup_vs_min:.2}x; peak provider in-flight: {})",
+        peak_in_flight.load(Ordering::SeqCst)
+    );
+    assert!(
+        speedup_vs_min > 2.5,
+        "expected >2.5x speedup over 8x54ms serial floor ({sequential_min_ms} ms), got {elapsed_ms} ms ({speedup_vs_min:.2}x)"
+    );
+    assert!(
+        peak_in_flight.load(Ordering::SeqCst) >= 16,
+        "expected >=4 concurrent seeds * 4 critics = 16 in-flight provider calls, got {}",
+        peak_in_flight.load(Ordering::SeqCst)
+    );
+
+    // Verify exact deterministic option_number ordering matches serial interleaved order,
+    // NOT out-of-order completion order!
+    let saved_wr: WritersRoomPayload =
+        serde_json::from_str(&std::fs::read_to_string(&wr_path).unwrap()).unwrap();
+    assert_eq!(saved_wr.prior_clinic_cards.len(), 2);
+    assert_eq!(saved_wr.prior_clinic_cards[0].id, "base-001");
+    assert_eq!(saved_wr.prior_clinic_cards[1].id, "base-002");
+
+    // In interleaved order for mock seeds (k=0 fable, k=1 astra, k=2 fable, k=3 astra):
+    //   astra-6.3 queue: [base-001 k=1 (insp 2), base-001 k=3 (insp 4), base-002 k=1, base-002 k=3]
+    //   fable-5.2 queue: [base-001 k=0 (insp 1), base-001 k=2 (insp 3), base-002 k=0, base-002 k=2]
+    // Interleaved order on base-001 is: insp 2 (#2), insp 1 (#3), insp 4 (#4), insp 3 (#5)!
+    let card1 = &saved_wr.prior_clinic_cards[0];
+    let num_by_name: HashMap<&str, u32> = card1
+        .options
+        .iter()
+        .map(|o| (o.flat_name.as_str(), o.option_number))
+        .collect();
+    assert_eq!(num_by_name.get("a quiet logic inspector 2"), Some(&2));
+    assert_eq!(num_by_name.get("a quiet logic inspector 1"), Some(&3));
+    assert_eq!(num_by_name.get("a quiet logic inspector 4"), Some(&4));
+    assert_eq!(num_by_name.get("a quiet logic inspector 3"), Some(&5));
+
+    // Verify upsert_evaluated_option_in_place matches pure upsert_evaluated_option identically.
+    let fmt = resolve_custom_role_formatting("a meticulous paradox clerk").unwrap();
+    let single_panel = panel
+        .evaluate_single_role([Power::Logic, Power::Philosophy], &fmt.flat_name)
+        .await
+        .unwrap();
+    let meta = UpsertOptionMetadata {
+        mechanism: "compact_badge",
+        author_model: "fable-5.2",
+        is_user_custom: false,
+    };
+    let (cloned_wr, opt_cloned, card_cloned) = upsert_evaluated_option(
+        &saved_wr,
+        &audit,
+        "base-001",
+        &fmt,
+        &single_panel,
+        None,
+        meta,
+    )
+    .unwrap();
+    let mut in_place_wr = saved_wr.clone();
+    let (opt_in_place, card_in_place) = upsert_evaluated_option_in_place(
+        &mut in_place_wr,
+        &audit,
+        "base-001",
+        &fmt,
+        &single_panel,
+        None,
+        meta,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&opt_cloned).unwrap(),
+        serde_json::to_value(&opt_in_place).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&card_cloned).unwrap(),
+        serde_json::to_value(&card_in_place).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&cloned_wr).unwrap(),
+        serde_json::to_value(&in_place_wr).unwrap()
+    );
+
+    let final_status: QueuedGenStatus =
+        serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
+    assert_eq!(final_status.state, "succeeded");
+    assert_eq!(final_status.ideas_added_total, Some(8));
+    assert_eq!(final_status.cards_updated, Some(2));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge() {
+    use lablife_jury::{
+        AudienceArtifactPaths, CriticPanelConfig, GenRolesWorkflowInput, QueuedGenRequest,
+        run_gen_roles_workflow_with_panel, write_json_atomically,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    const CARD_COUNT: usize = 16; // 4 writer pod chunks (5 + 5 + 5 + 1)
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jury-conc-pods-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let rows: Vec<All120AuditRow> = (1..=CARD_COUNT)
+        .map(|i| {
+            let p0 = Power::ALL[(i - 1) % Power::ALL.len()];
+            let p1 = Power::ALL[i % Power::ALL.len()];
+            make_audit_row(i, [p0, p1])
+        })
+        .collect();
+    let card_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let audit = All120Audit {
+        ranked120: rows,
+        pooled_model_calibration_stats: None,
+        extra: BTreeMap::new(),
+    };
+    let wr = WritersRoomPayload {
+        study_id: "conc-pods".to_owned(),
+        cards: Vec::new(),
+        prior_clinic_cards: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+
+    let wr_path = tmp.join("wr.json");
+    let audit_path = tmp.join("audit.json");
+    write_json_atomically(&wr_path, &wr).unwrap();
+    write_json_atomically(&audit_path, &audit).unwrap();
+
+    let pod_in_flight = Arc::new(AtomicUsize::new(0));
+    let pod_peak = Arc::new(AtomicUsize::new(0));
+    let pod_in_f = Arc::clone(&pod_in_flight);
+    let pod_pk = Arc::clone(&pod_peak);
+
+    // Fable handles both brainstorming pods (no json_schema) and critic scoring (json_schema = Some).
+    // Reverse chunk delays (pod 1 = 90ms, pod 2 = 80ms, pod 3 = 70ms, pod 4 = 60ms) ensure chunks
+    // complete in strict reverse order, verifying deterministic chunk-index merging!
+    let fable: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(DelayedFnProvider {
+        name: "pod-and-critic-fable".to_owned(),
+        in_flight: pod_in_f,
+        peak_in_flight: pod_pk,
+        handler: move |req: &lablife_jury::JudgeRequest| {
+            if req.json_schema.is_none() {
+                let (delay_ms, start, end) = if req.user_prompt.contains("queued-pod-1-of-4") {
+                    (90u64, 1usize, 5usize)
+                } else if req.user_prompt.contains("queued-pod-2-of-4") {
+                    (80, 6, 10)
+                } else if req.user_prompt.contains("queued-pod-3-of-4") {
+                    (70, 11, 15)
+                } else {
+                    (60, 16, 16)
+                };
+                let pitches: Vec<serde_json::Value> = (start..=end)
+                    .map(|idx| {
+                        json!({
+                            "cardId": format!("base-{idx:03}"),
+                            "slotTag": "COMPACT_BADGE",
+                            "rawLine": format!("a poised guild auditor {idx}")
+                        })
+                    })
+                    .collect();
+                (
+                    Duration::from_millis(delay_ms),
+                    json!({ "pitches": pitches }),
+                )
+            } else {
+                (
+                    Duration::from_millis(50),
+                    json!({
+                        "note": "pod critic note",
+                        "labyrinthWit10": 8.3,
+                        "deckFitAndAppeal10": 8.1,
+                        "inhabitableAgency10": 8.7,
+                        "ontology": "human_vocational_aspirational",
+                        "worldLayer": "life_navigation_metaphor",
+                        "register": "deadpan_meta_restraint",
+                        "humanDomain": "commerce_hustle",
+                        "comedicDevice": "self_detonating_oxymoron"
+                    }),
+                )
+            }
+        },
+    });
+
+    let critic_stub = |name: &str| -> Arc<dyn lablife_jury::JudgeProvider> {
+        Arc::new(MockJudgeProvider::new(
+            name,
+            json!({
+                "note": "fast critic",
+                "labyrinthWit10": 8.1,
+                "deckFitAndAppeal10": 8.0,
+                "inhabitableAgency10": 8.5,
+                "ontology": "human_vocational_aspirational",
+                "worldLayer": "life_navigation_metaphor",
+                "register": "deadpan_meta_restraint",
+                "humanDomain": "commerce_hustle",
+                "comedicDevice": "self_detonating_oxymoron"
+            }),
+        ))
+    };
+
+    let panel = Arc::new(CriticPanelConfig {
+        grok: (critic_stub("grok"), "grok-4.7".to_owned()),
+        fable: (fable, "claude-sonnet-4-5".to_owned()),
+        astra: (critic_stub("astra"), "gemini-2.5-pro".to_owned()),
+        carbon: (critic_stub("carbon"), "gemini-2.5-flash".to_owned()),
+    });
+
+    let input = GenRolesWorkflowInput {
+        request: QueuedGenRequest {
+            job_id: "conc-pods-job".to_owned(),
+            card_ids: card_ids.clone(),
+            ideas_per_card: Some(1),
+            active_flat_names_by_card: BTreeMap::new(),
+        },
+        per_card_default: 1,
+        status_path: None,
+        paths: AudienceArtifactPaths {
+            primary_wr: wr_path.clone(),
+            mirror_wr: wr_path.clone(),
+            audit_file: audit_path,
+        },
+        dry_run: false,
+        mock_panel: false,
+    };
+
+    let started = Instant::now();
+    let out = run_gen_roles_workflow_with_panel(&input, panel)
+        .await
+        .unwrap();
+    let elapsed_ms = started.elapsed().as_millis();
+
+    assert_eq!(out.cards_updated, CARD_COUNT);
+    assert_eq!(out.ideas_added_total, CARD_COUNT);
+
+    // Serial baseline: pods (90 + 80 + 70 + 60 = 300 ms) + 16 seeds * 50 ms (800 ms) = 1,100 ms.
+    let serial_ms = 300u128 + (CARD_COUNT as u128) * 50;
+    let speedup = (serial_ms as f64) / (elapsed_ms.max(1) as f64);
+    eprintln!(
+        "[bench:lablife-jury] 4-pod brainstorm + 16-seed scoring: {elapsed_ms} ms (serial: {serial_ms} ms, speedup: {speedup:.2}x, peak in-flight: {})",
+        pod_peak.load(Ordering::SeqCst)
+    );
+    assert!(
+        speedup > 2.5,
+        "expected >2.5x speedup over serial ({serial_ms} ms), got {elapsed_ms} ms ({speedup:.2}x)"
+    );
+
+    // Deterministic chunk-index merge preserves exact base-001..base-016 card insertion order!
+    let saved_wr: WritersRoomPayload =
+        serde_json::from_str(&std::fs::read_to_string(&wr_path).unwrap()).unwrap();
+    let got_ids: Vec<String> = saved_wr
+        .prior_clinic_cards
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(got_ids, card_ids);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

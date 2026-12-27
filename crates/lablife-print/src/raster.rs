@@ -1,8 +1,11 @@
 //! Pure-Rust PNG encoder (`png` crate) and SVG-to-PNG print rasterizer.
 
 use crate::error::{PrintError, PrintResult};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into a compressed PNG byte vector.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> PrintResult<Vec<u8>> {
@@ -30,6 +33,18 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> PrintResult<Vec<
             .map_err(|e| PrintError::Raster(format!("PNG write error: {e}")))?;
     }
     Ok(out)
+}
+
+fn fallback_temp_png_path(svg_path: &Path) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stem = svg_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("card");
+    std::env::temp_dir().join(format!(
+        "lablife-raster-{}-{seq}-{stem}.png",
+        std::process::id(),
+    ))
 }
 
 /// Rasterizes an SVG file to a `width x height` PNG byte buffer via `rsvg-convert` or `resvg`
@@ -60,28 +75,51 @@ pub fn rasterize_svg_file_to_png(svg_path: &Path, width: u32, height: u32) -> Pr
         return Ok(output.stdout);
     }
 
-    // Fallback to `resvg` CLI when installed
-    let tmp_png = std::env::temp_dir().join(format!(
-        "lablife-raster-{}-{}.png",
-        std::process::id(),
-        svg_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("card")
-    ));
-    if let Ok(status) = Command::new("resvg")
+    // Fallback to `resvg` CLI when installed (collision-safe temp path cleaned up on all paths)
+    let tmp_png = fallback_temp_png_path(svg_path);
+    let resvg_bytes = Command::new("resvg")
         .args(["-w", &width.to_string(), "-h", &height.to_string()])
         .arg(svg_path)
         .arg(&tmp_png)
         .status()
-        && status.success()
-        && let Ok(bytes) = std::fs::read(&tmp_png)
-    {
-        let _ = std::fs::remove_file(&tmp_png);
+        .ok()
+        .filter(std::process::ExitStatus::success)
+        .and_then(|_| std::fs::read(&tmp_png).ok());
+    let _ = std::fs::remove_file(&tmp_png);
+    if let Some(bytes) = resvg_bytes {
         return Ok(bytes);
     }
 
     Err(PrintError::Raster(
         "SVG-to-PNG rasterizer (`rsvg-convert` or `resvg`) not found on PATH; install `librsvg` or `resvg` to ship print PNGs".to_owned(),
     ))
+}
+
+/// Async wrapper over [`rasterize_svg_file_to_png`] offloading blocking subprocess I/O onto
+/// Tokio's blocking thread pool via `tokio::task::spawn_blocking`.
+pub async fn rasterize_svg_file_to_png_async(
+    svg_path: PathBuf,
+    width: u32,
+    height: u32,
+) -> PrintResult<Vec<u8>> {
+    tokio::task::spawn_blocking(move || rasterize_svg_file_to_png(&svg_path, width, height))
+        .await
+        .map_err(|e| PrintError::Raster(format!("rasterizer task failed: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_temp_png_paths_are_unique_for_identical_stems() {
+        let p = Path::new("/tmp/game-001.svg");
+        let a = fallback_temp_png_path(p);
+        let b = fallback_temp_png_path(p);
+        assert_ne!(a, b);
+        let pid = std::process::id().to_string();
+        assert!(a.to_string_lossy().contains(&pid));
+        assert!(b.to_string_lossy().contains(&pid));
+        assert!(a.to_string_lossy().contains("game-001"));
+    }
 }
