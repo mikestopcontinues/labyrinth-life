@@ -13,9 +13,10 @@ use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo_ai::{
-    compute_solo_score, measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net,
-    play_solo_game, play_solo_game_with_net, summarize_results, SoloAgentConfig, SoloAgentTier,
-    SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
+    compute_solo_score, measure_identity_policy_jsd, measure_identity_policy_jsd_with_net,
+    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net, play_solo_game,
+    play_solo_game_with_net, summarize_results, SoloAblationSignal, SoloAgentConfig,
+    SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -70,7 +71,7 @@ enum Command {
         #[arg(long, default_value = "phase1")]
         run_prefix: String,
     },
-    /// Run Phase-1.5 calibrated sweep + unconfounded 120-card paired CRN ablations.
+    /// Run Phase-1.5 or Wave-2 calibrated sweep + unconfounded 120-card paired CRN ablations.
     Phase15Sweep {
         #[arg(long, default_value = "lllab-data/solo-phase15.sqlite")]
         db: PathBuf,
@@ -84,6 +85,9 @@ enum Command {
         include_oracle384: bool,
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
+        /// Matrix selector: `phase15`, `wave2` (30-cell), `wave25` (16-cell), `wave3` (28-cell), `wave35` (20-cell), or `wave4` (24-cell breakthrough).
+        #[arg(long, default_value = "phase15")]
+        matrix: String,
     },
     /// Evaluate an exported `SLZ1` neural checkpoint (`pol` + `az`) + 120-card CRN ablations into SQLite.
     EvalNn {
@@ -99,12 +103,15 @@ enum Command {
         az_sims: usize,
         #[arg(long, default_value = "phase2")]
         run_prefix: String,
+        /// Matrix selector: `wave5-final` (default, 16 solo-v7 Wave-5/5.5 crowned finalists/ladders), `wave35-final`, `wave2-final`, `wave5`, `wave55`, or `phase15`.
+        #[arg(long, default_value = "wave5-final")]
+        matrix: String,
     },
     /// Generate a stratified Round-00 widened `Ismcts128` + off-policy negative warm-start `.slrb` shard on CPU.
     Warmstart {
-        #[arg(long, default_value = "checkpoints/solo-v4/replay-r00.slrb")]
+        #[arg(long, default_value = "checkpoints/solo-v7/replay-r00.slrb")]
         out: PathBuf,
-        #[arg(long, default_value_t = 3000)]
+        #[arg(long, default_value_t = 3200)]
         games: usize,
         #[arg(long, default_value_t = 10)]
         threads: usize,
@@ -136,27 +143,29 @@ enum Command {
     /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
     #[cfg(feature = "metal-train")]
     Train {
-        #[arg(long, default_value = "checkpoints/solo-v4")]
+        #[arg(long, default_value = "checkpoints/solo-v7")]
         checkpoint_dir: PathBuf,
-        #[arg(long, default_value_t = 8)]
+        #[arg(long, default_value_t = 20)]
         rounds: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
         #[arg(long, default_value_t = false)]
         round0_only: bool,
-        #[arg(long, default_value_t = 240)]
+        #[arg(long, default_value_t = 320)]
         games_per_round: usize,
         #[arg(long, default_value_t = 32)]
         fast_sims: usize,
         #[arg(long, default_value_t = 128)]
         full_sims: usize,
-        #[arg(long, default_value_t = 48)]
+        #[arg(long, default_value_t = 96)]
         eval_sims: usize,
-        #[arg(long, default_value_t = 1.2e-4)]
+        #[arg(long, default_value_t = 180)]
+        train_steps: usize,
+        #[arg(long, default_value_t = 1.5e-4)]
         lr: f64,
-        #[arg(long, default_value_t = 3000)]
+        #[arg(long, default_value_t = 3200)]
         warmstart_games: usize,
-        #[arg(long, default_value_t = 600)]
+        #[arg(long, default_value_t = 1600)]
         warmstart_steps: usize,
         #[arg(long)]
         init_slz: Option<PathBuf>,
@@ -189,9 +198,10 @@ fn eval_tier_parallel(
                     SoloAgentTier::Greedy => 2,
                     SoloAgentTier::Ismcts32 => 3,
                     SoloAgentTier::Ismcts128 => 4,
-                    SoloAgentTier::Oracle384 => 5,
+                    SoloAgentTier::Oracle128 => 5,
                     SoloAgentTier::NeuralPolicy => 6,
                     SoloAgentTier::AlphaZero => 7,
+                    SoloAgentTier::AlphaZeroOracle => 8,
                 });
             play_solo_game(&seed, cfg.clone(), cards.clone(), agent, act_seed)
         })
@@ -252,8 +262,82 @@ async fn main() -> Result<()> {
             include_exp128,
             include_oracle384,
             run_prefix,
+            matrix,
         } => {
-            let (cfgs, ablations) = matrix::build_phase15_matrix();
+            let (cfgs, ablations, notes) = match matrix.as_str() {
+                "wave2" => {
+                    let (c, a) = matrix::build_wave2_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-2 Top-4 orthogonal CRN screen + Persona identity JSD + 120-card CRN ablations",
+                    )
+                }
+                "wave25" => {
+                    let (c, a) = matrix::build_wave25_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-2.5 Top-4 calibration micro-screen (16 finalist/ladder cells + 120-card CRN ablations)",
+                    )
+                }
+                "wave3" => {
+                    let (c, a) = matrix::build_wave3_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-3 4-avenue CRN screen (28 cells: On-Maze Rival/Spotlight, Open-Goal Shadow/Cozy, Patron Sightlines, Harmonic Orbit v2 + 28 #dead-cc ablations)",
+                    )
+                }
+                "wave35" => {
+                    let (c, a) = matrix::build_wave35_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-3.5 calibration & zero-BFS CRN screen (20 cells: Zero-BFS Auditor's Spotlight, Unified Zero-Burn Shadow Hunt, Anti-Stall Grand Tour, Pure-Geometry Harmonic Orbit + 20 #dead-cc ablations)",
+                    )
+                }
+                "wave4" => {
+                    let (c, a) = matrix::build_wave4_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-4 breakthrough & exception-pruning CRN screen (24 cells across 4 champions + 2 Wildcards + 24 #dead-cc + 5 signature ablations)",
+                    )
+                }
+                "wave45" => {
+                    let (c, a) = matrix::build_wave45_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-4.5 stacking champions CRN screen (20 cells stacking Panorama+Diva, S3+S2/ClockworkPursue, R3 Moat-Pause, O3 TwinSightline+5/3 + 20 #dead-cc + 4 signature ablations)",
+                    )
+                }
+                "wave5" => {
+                    let (c, a) = matrix::build_wave5_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-5 8.00+ Unified BGG CRN screen (21 cells: Progressive Panorama+Diva, S3+S2/S5 Bank-Time Stalker Stun, R4 Burn-2 Moat-Pause, O3 5/3 Zero-Death + O5 Bank-Time Muse + 21 #dead-cc + 5 signature ablations)",
+                    )
+                }
+                "wave55" => {
+                    let (c, a) = matrix::build_wave55_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-5.5 Targeted Centering CRN screen (7 cells + 13 ablations: Twin Sightline O5 Muse + Zero-Death Burn-2 d29/d30/d31 & Shadow Hunt S5 1-Visit t11/t12 + Cozy R1 t9-l4)",
+                    )
+                }
+                _ => {
+                    let (c, a) = matrix::build_phase15_matrix();
+                    (
+                        c,
+                        a,
+                        "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations",
+                    )
+                }
+            };
             run_sweep(
                 db,
                 threads,
@@ -263,7 +347,7 @@ async fn main() -> Result<()> {
                 run_prefix,
                 cfgs,
                 ablations,
-                "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations (N=64)",
+                notes,
             )
             .await?;
         }
@@ -274,8 +358,9 @@ async fn main() -> Result<()> {
             games_per_tier,
             az_sims,
             run_prefix,
+            matrix,
         } => {
-            run_eval_nn(model, db, threads, games_per_tier, az_sims, run_prefix).await?;
+            run_eval_nn(model, db, threads, games_per_tier, az_sims, run_prefix, matrix).await?;
         }
         Command::Warmstart {
             out,
@@ -285,6 +370,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             if let Some(parent) = out.parent() {
@@ -315,6 +401,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             run_diagnose(&model, shard_dir.as_deref(), max_round, games, az_sims)?;
@@ -351,6 +438,7 @@ async fn main() -> Result<()> {
             fast_sims,
             full_sims,
             eval_sims,
+            train_steps,
             lr,
             warmstart_games,
             warmstart_steps,
@@ -359,6 +447,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             let mut cfg = trainer::SoloTrainConfig {
@@ -369,6 +458,7 @@ async fn main() -> Result<()> {
                 fast_sims,
                 full_sims,
                 eval_sims,
+                train_steps_per_round: train_steps,
                 learning_rate: lr,
                 warmstart_games,
                 warmstart_steps,
@@ -418,6 +508,7 @@ async fn run_sweep(
 ) -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
+        .stack_size(8 * 1024 * 1024)
         .build_global()
         .context("configure rayon thread pool")?;
 
@@ -465,8 +556,8 @@ async fn run_sweep(
 
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p15")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p15")?;
-        let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
-        let exp = if include_exp128 {
+        let mut clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
+        let mut exp = if include_exp128 {
             Some(eval_tier_parallel(
                 cfg,
                 &cards,
@@ -481,10 +572,34 @@ async fn run_sweep(
             Some(eval_tier_parallel(
                 cfg,
                 &cards,
-                SoloAgentTier::Oracle384,
+                SoloAgentTier::Oracle128,
                 (games_per_tier / 2).max(16),
                 "p15",
             )?)
+        } else {
+            None
+        };
+
+        // Measure causal Persona sensitivity (`identity_policy_jsd`) on ALL Persona configs
+        // (`Usurper`, `Stalker`, `Patron Taste`, `Orbit Mentor`)!
+        let has_persona = cfg.archetype.has_persona();
+        let id_jsd = if has_persona {
+            let v = measure_identity_policy_jsd(
+                cfg,
+                &cards,
+                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128),
+                24,
+                "w2-id",
+            )
+            .map_err(|e| anyhow::anyhow!("identity JSD error on {}: {e}", cfg.label))?;
+            if let Some(ref mut e) = exp {
+                e.mode_metrics
+                    .insert("identity_policy_jsd".into(), f64::from(v));
+            } else {
+                clb.mode_metrics
+                    .insert("identity_policy_jsd".into(), f64::from(v));
+            }
+            Some(v)
         } else {
             None
         };
@@ -500,11 +615,18 @@ async fn run_sweep(
         }
 
         let best = exp.as_ref().unwrap_or(&clb);
-        let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), orc.as_ref(), None);
+        let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), orc.as_ref(), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
+        let vlap = best
+            .mode_metrics
+            .get("victory_lap_frac")
+            .copied()
+            .unwrap_or(0.0)
+            * 100.0;
+        let id_str = id_jsd.map_or_else(String::new, |v| format!(" idJSD={v:.3}"));
         println!(
-            "[{:>2}/{}] {:<40} | W(r/g/c/e/o)={:>2.0}/{:>2.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% rot={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            "[{:>2}/{}] {:<36} | W(r/g/c/e/o)={:>2.0}/{:>2.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% vlap={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1}{} | {:.1}s",
             idx + 1,
             matrix.len(),
             cfg.label,
@@ -514,10 +636,11 @@ async fn run_sweep(
             exp.as_ref().map_or(-1.0, |e| e.win_rate * 100.0),
             orc.as_ref().map_or(-1.0, |o| o.win_rate * 100.0),
             best.stall_rotary_rate * 100.0,
-            best.pure_rotary_rate * 100.0,
+            vlap,
             best.charm_cmd_pick_rate * 100.0,
             best.avg_turns,
             score.total,
+            id_str,
             ct0.elapsed().as_secs_f32()
         );
 
@@ -535,7 +658,7 @@ async fn run_sweep(
     }
 
     // ---- Run paired 120-card CRN ablations & update `solo_ablations` + `MN` in `solo_scores` ----
-    let mut best_jsd_by_label: HashMap<String, f32> = HashMap::new();
+    let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
     for (ai, abl) in ablations.iter().enumerate() {
         let ct0 = Instant::now();
         store::upsert_config(&pool, &abl.ablated).await?;
@@ -555,7 +678,7 @@ async fn run_sweep(
                 &bundle.cfg,
                 &abl.ablated,
                 &cards,
-                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128),
                 24,
                 "p15-jsd",
             )
@@ -574,8 +697,15 @@ async fn run_sweep(
             )
             .await?;
 
-            let entry = best_jsd_by_label.entry(abl.base_label.clone()).or_insert(0.0);
-            *entry = entry.max(jsd);
+            signals_by_label
+                .entry(abl.base_label.clone())
+                .or_default()
+                .push(SoloAblationSignal {
+                    kind: abl.kind.clone(),
+                    win_delta,
+                    prog_delta,
+                    play_card_jsd: jsd,
+                });
 
             println!(
                 "  [ABL {:>2}/{}] {:<44} | dW={:>+5.1}pp | dP={:>+5.2} | JSD={:.3} | {:.1}s",
@@ -590,18 +720,47 @@ async fn run_sweep(
         }
     }
 
-    // Recompute `solo_scores` with measured `MN` (`ablate_jsd`) for every ablated config!
-    for (lbl, jsd) in best_jsd_by_label {
-        if let Some(b) = base_evals.get(&lbl) {
-            let score = compute_solo_score(
-                &b.rnd,
-                &b.grd,
-                &b.clb,
-                b.exp.as_ref(),
-                b.orc.as_ref(),
-                Some(jsd),
-            );
+    // Recompute `solo_scores` with measured mean `MN` across ALL ablations and print ranked leaderboard!
+    let mut ranked = Vec::new();
+    for (lbl, b) in &base_evals {
+        let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
+        let score = compute_solo_score(
+            &b.rnd,
+            &b.grd,
+            &b.clb,
+            b.exp.as_ref(),
+            b.orc.as_ref(),
+            sigs,
+        );
+        if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
+        }
+        ranked.push((lbl.clone(), score, b));
+    }
+    ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
+    if !ranked.is_empty() {
+        println!("\n=== Final Audited SoloScore v2 Leaderboard ===");
+        for (lbl, sc, b) in &ranked {
+            let best = b.exp.as_ref().unwrap_or(&b.clb);
+            let gap = (best.win_rate - b.clb.win_rate) * 100.0;
+            let orc_w = b.orc.as_ref().map_or(0.0, |o| o.win_rate * 100.0);
+            println!(
+                "  {:<36} | Solo={:>5.1} (SK={:>4.0} DR={:>4.0} TN={:>4.0} AE={:>4.0} SF={:>4.0} MN={:>4.0}) | Clb={:>4.1}%->Exp={:>4.1}% ({:>+5.1}pp) Orc={:>4.1}% | T={:>4.1} CC={:>2.0}%",
+                lbl,
+                sc.total,
+                sc.sk,
+                sc.dr,
+                sc.tn,
+                sc.ae,
+                sc.sf,
+                sc.mn,
+                b.clb.win_rate * 100.0,
+                best.win_rate * 100.0,
+                gap,
+                orc_w,
+                best.avg_turns,
+                best.charm_cmd_pick_rate * 100.0,
+            );
         }
     }
 
@@ -621,9 +780,11 @@ async fn run_eval_nn(
     games_per_tier: u32,
     az_sims: usize,
     run_prefix: String,
+    matrix_name: String,
 ) -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
+        .stack_size(8 * 1024 * 1024)
         .build_global()
         .context("configure rayon thread pool")?;
 
@@ -634,16 +795,36 @@ async fn run_eval_nn(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
 
-    let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
-    // Filter out Ouroboros from Phase-2 neural eval matrix (keep all 6 viable Wave-1 archetypes).
-    let cfgs: Vec<SoloConfig> = all_cfgs
-        .into_iter()
-        .filter(|c| c.archetype.key() != "ouroboros-hex")
-        .collect();
-    let abls: Vec<matrix::AblationPair> = all_abls
-        .into_iter()
-        .filter(|a| !a.base_label.starts_with("ouroboros/"))
-        .collect();
+    let (cfgs, abls) = if matrix_name == "phase15" {
+        let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
+        let cfgs: Vec<SoloConfig> = all_cfgs
+            .into_iter()
+            .filter(|c| c.archetype.key() != "ouroboros-hex")
+            .collect();
+        let abls: Vec<matrix::AblationPair> = all_abls
+            .into_iter()
+            .filter(|a| !a.base_label.starts_with("ouroboros/"))
+            .collect();
+        (cfgs, abls)
+    } else if matrix_name == "wave3" {
+        matrix::build_wave3_matrix()
+    } else if matrix_name == "wave35" {
+        matrix::build_wave35_matrix()
+    } else if matrix_name == "wave4" {
+        matrix::build_wave4_matrix()
+    } else if matrix_name == "wave45" {
+        matrix::build_wave45_matrix()
+    } else if matrix_name == "wave5" {
+        matrix::build_wave5_matrix()
+    } else if matrix_name == "wave55" {
+        matrix::build_wave55_matrix()
+    } else if matrix_name == "wave35-final" {
+        matrix::build_wave35_final_matrix()
+    } else if matrix_name == "wave2-final" {
+        matrix::build_wave2_final_matrix()
+    } else {
+        matrix::build_wave5_final_matrix()
+    };
 
     let now = Timestamp::now().to_string();
     let run_id = format!("{run_prefix}-{}", Timestamp::now().as_second());
@@ -659,7 +840,7 @@ async fn run_eval_nn(
         &pool,
         &run_id,
         &now,
-        "master",
+        "feat/labyrinth-solo",
         &host,
         i64::from(games_per_tier),
         &notes,
@@ -674,21 +855,30 @@ async fn run_eval_nn(
         abls.len()
     );
 
-    let eval_net_tier = |cfg: &SoloConfig, tier: SoloAgentTier, search_cfg: SoloGumbelConfig| -> Result<SoloEvalSummary> {
-        let results: Result<Vec<_>, String> = (0..games_per_tier)
-            .into_par_iter()
-            .map(|i| {
-                let seed = format!("p2:{i}");
-                let act_seed = 0x717C_C1B7_2722_0A95u64
-                    .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                    .wrapping_add(u64::from(search_cfg.sims as u32));
-                play_solo_game_with_net(&seed, cfg.clone(), cards.clone(), &net, search_cfg, act_seed)
-            })
-            .collect();
-        let results = results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
-        Ok(summarize_results(cfg, tier, &results))
-    };
+    let eval_net_tier =
+        |cfg: &SoloConfig, tier: SoloAgentTier, search_cfg: SoloGumbelConfig, n_games: u32| -> Result<SoloEvalSummary> {
+            let results: Result<Vec<_>, String> = (0..n_games)
+                .into_par_iter()
+                .map(|i| {
+                    let seed = format!("p2:{i}");
+                    let act_seed = 0x717C_C1B7_2722_0A95u64
+                        .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .wrapping_add(u64::from(search_cfg.sims as u32));
+                    play_solo_game_with_net(
+                        &seed,
+                        cfg.clone(),
+                        cards.clone(),
+                        &net,
+                        search_cfg,
+                        act_seed,
+                    )
+                })
+                .collect();
+            let results = results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
+            Ok(summarize_results(cfg, tier, &results))
+        };
 
+    let orc_games = (games_per_tier / 2).max(24).min(games_per_tier);
     let mut base_evals: HashMap<String, BaseEvalBundle> = HashMap::new();
     for (idx, cfg) in cfgs.iter().enumerate() {
         let ct0 = Instant::now();
@@ -696,30 +886,70 @@ async fn run_eval_nn(
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p2")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p2")?;
         let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p2")?;
-        let pol = eval_net_tier(cfg, SoloAgentTier::NeuralPolicy, SoloGumbelConfig::policy_only())?;
-        let az = eval_net_tier(cfg, SoloAgentTier::AlphaZero, SoloGumbelConfig::eval_az(az_sims))?;
+        let pol = eval_net_tier(
+            cfg,
+            SoloAgentTier::NeuralPolicy,
+            SoloGumbelConfig::policy_only(),
+            games_per_tier,
+        )?;
+        let mut az = eval_net_tier(
+            cfg,
+            SoloAgentTier::AlphaZero,
+            SoloGumbelConfig::eval_az(az_sims),
+            games_per_tier,
+        )?;
+        // Matched-budget perfect-information Oracle (`az_sims`, oracle=true) for true SF agency!
+        let az_orc = eval_net_tier(
+            cfg,
+            SoloAgentTier::AlphaZeroOracle,
+            SoloGumbelConfig::eval_az_oracle(az_sims),
+            orc_games,
+        )?;
+
+        // Measure neural Persona causal responsiveness (`identity_policy_jsd`) on ALL Persona configs!
+        let has_persona = cfg.archetype.has_persona();
+        let id_jsd = if has_persona {
+            let v = measure_identity_policy_jsd_with_net(
+                cfg,
+                &cards,
+                &net,
+                SoloGumbelConfig::eval_az(32),
+                24,
+                "p2-id",
+            )
+            .map_err(|e| anyhow::anyhow!("nn identity JSD error on {}: {e}", cfg.label))?;
+            az.mode_metrics
+                .insert("identity_policy_jsd".into(), f64::from(v));
+            Some(v)
+        } else {
+            None
+        };
 
         store::insert_eval(&pool, &run_id, &rnd).await?;
         store::insert_eval(&pool, &run_id, &grd).await?;
         store::insert_eval(&pool, &run_id, &clb).await?;
         store::insert_eval(&pool, &run_id, &pol).await?;
         store::insert_eval(&pool, &run_id, &az).await?;
+        store::insert_eval(&pool, &run_id, &az_orc).await?;
 
-        let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), None, None);
+        let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), Some(&az_orc), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
+        let id_str = id_jsd.map_or_else(String::new, |v| format!(" idJSD={v:.3}"));
         println!(
-            "[{:>2}/{}] {:<40} | W(c32/pol/az)={:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            "[{:>2}/{}] {:<40} | W(c32/pol/az/orc)={:>3.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1}{} | {:.1}s",
             idx + 1,
             cfgs.len(),
             cfg.label,
             clb.win_rate * 100.0,
             pol.win_rate * 100.0,
             az.win_rate * 100.0,
+            az_orc.win_rate * 100.0,
             az.stall_rotary_rate * 100.0,
             az.charm_cmd_pick_rate * 100.0,
             az.avg_turns,
             score.total,
+            id_str,
             ct0.elapsed().as_secs_f32()
         );
 
@@ -731,12 +961,12 @@ async fn run_eval_nn(
                 grd,
                 clb,
                 exp: Some(az),
-                orc: None,
+                orc: Some(az_orc),
             },
         );
     }
 
-    let mut best_jsd_by_label: HashMap<String, f32> = HashMap::new();
+    let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
     for (ai, abl) in abls.iter().enumerate() {
         let ct0 = Instant::now();
         store::upsert_config(&pool, &abl.ablated).await?;
@@ -744,6 +974,7 @@ async fn run_eval_nn(
             &abl.ablated,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(az_sims),
+            games_per_tier,
         )?;
         store::insert_eval(&pool, &run_id, &abl_eval).await?;
 
@@ -776,8 +1007,15 @@ async fn run_eval_nn(
             )
             .await?;
 
-            let entry = best_jsd_by_label.entry(abl.base_label.clone()).or_insert(0.0);
-            *entry = entry.max(jsd);
+            signals_by_label
+                .entry(abl.base_label.clone())
+                .or_default()
+                .push(SoloAblationSignal {
+                    kind: abl.kind.clone(),
+                    win_delta,
+                    prog_delta,
+                    play_card_jsd: jsd,
+                });
 
             println!(
                 "  [NN-ABL {:>2}/{}] {:<44} | dW={:>+5.1}pp | dP={:>+5.2} | JSD={:.3} | {:.1}s",
@@ -792,10 +1030,46 @@ async fn run_eval_nn(
         }
     }
 
-    for (lbl, jsd) in best_jsd_by_label {
-        if let Some(b) = base_evals.get(&lbl) {
-            let score = compute_solo_score(&b.rnd, &b.grd, &b.clb, b.exp.as_ref(), None, Some(jsd));
+    let mut ranked = Vec::new();
+    for (lbl, b) in &base_evals {
+        let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
+        let score = compute_solo_score(
+            &b.rnd,
+            &b.grd,
+            &b.clb,
+            b.exp.as_ref(),
+            b.orc.as_ref(),
+            sigs,
+        );
+        if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
+        }
+        ranked.push((lbl.clone(), score, b));
+    }
+    ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
+    if !ranked.is_empty() {
+        println!("\n=== Final Neural SoloScore v2 Leaderboard ===");
+        for (lbl, sc, b) in &ranked {
+            let best = b.exp.as_ref().unwrap_or(&b.clb);
+            let gap = (best.win_rate - b.clb.win_rate) * 100.0;
+            let orc_w = b.orc.as_ref().map_or(0.0, |o| o.win_rate * 100.0);
+            println!(
+                "  {:<40} | Solo={:>5.1} (SK={:>4.0} DR={:>4.0} TN={:>4.0} AE={:>4.0} SF={:>4.0} MN={:>4.0}) | Clb={:>4.1}%->AZ={:>4.1}% ({:>+5.1}pp) Orc={:>4.1}% | T={:>4.1} CC={:>2.0}%",
+                lbl,
+                sc.total,
+                sc.sk,
+                sc.dr,
+                sc.tn,
+                sc.ae,
+                sc.sf,
+                sc.mn,
+                b.clb.win_rate * 100.0,
+                best.win_rate * 100.0,
+                gap,
+                orc_w,
+                best.avg_turns,
+                best.charm_cmd_pick_rate * 100.0,
+            );
         }
     }
 
@@ -818,7 +1092,7 @@ fn run_diagnose(
     let bytes = std::fs::read(model_path)?;
     let net = SoloFastNet::from_bytes(&bytes).map_err(|e| anyhow::anyhow!(e))?;
     if let Some(sdir) = shard_dir {
-        let samples = selfplay::load_solo_replay_shards(sdir, max_round, 50_000)?;
+        let samples = selfplay::load_solo_replay_shards(sdir, max_round, 500_000)?;
         let mut small_n = 0u32;
         let mut small_top1 = 0u32;
         let mut small_ce = 0.0f64;
@@ -833,13 +1107,16 @@ fn run_diagnose(
 
         let step = (samples.len() / 2000).max(1);
         let mut probed = 0u32;
+        let mut arch_sm = [(0u32, 0u32, 0.0f64); 4];
+        let mut arch_lg = [(0u32, 0u32, 0u32, 0.0f64); 4];
+        let mut arch_val = [(0u32, 0.0f64, 0.0f64, 0.0f64); 4];
+        let mut phase_stats: std::collections::BTreeMap<(u8, u8), (u32, u32, u32, f64)> =
+            std::collections::BTreeMap::new();
         for s in samples.iter().step_by(step) {
             let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
             let k = s.action_feats.len();
-            if k == 0 {
-                continue;
-            }
-            if s.policy_weight > 0.5 {
+            let ai = usize::from(s.archetype_idx).min(3);
+            if s.policy_weight > 0.5 && k > 0 {
                 let target_arg = s
                     .policy_target
                     .iter()
@@ -854,27 +1131,51 @@ fn run_diagnose(
                     .zip(&ev.priors)
                     .map(|(&t, &p)| -f64::from(t) * f64::from(p.max(1e-8)).ln())
                     .sum();
+                let act_tag = (0..32u8)
+                    .find(|&idx| s.action_feats[0][usize::from(idx)] > 0.5)
+                    .unwrap_or(99);
+                let pe = phase_stats.entry((s.archetype_idx, act_tag)).or_insert((0, 0, 0, 0.0));
+                pe.0 += 1;
+                if pred_order[0] == target_arg {
+                    pe.1 += 1;
+                }
+                if pred_order.iter().take(3).any(|&i| i == target_arg) {
+                    pe.2 += 1;
+                }
+                pe.3 += ce;
                 if k <= 8 {
                     small_n += 1;
+                    arch_sm[ai].0 += 1;
                     if pred_order[0] == target_arg {
                         small_top1 += 1;
+                        arch_sm[ai].1 += 1;
                     }
                     small_ce += ce;
+                    arch_sm[ai].2 += ce;
                 } else {
                     large_n += 1;
+                    arch_lg[ai].0 += 1;
                     if pred_order[0] == target_arg {
                         large_top1 += 1;
+                        arch_lg[ai].1 += 1;
                     }
                     if pred_order.iter().take(3).any(|&i| i == target_arg) {
                         large_top3 += 1;
+                        arch_lg[ai].2 += 1;
                     }
                     large_ce += ce;
+                    arch_lg[ai].3 += ce;
                 }
             }
             z_mse += f64::from((ev.val_z - s.z_target).powi(2));
-            brier += f64::from((ev.val_pwin - s.win_target).powi(2));
+            let br_i = f64::from((ev.val_pwin - s.win_target).powi(2));
+            brier += br_i;
             mean_pwin += f64::from(ev.val_pwin);
             mean_win += f64::from(s.win_target);
+            arch_val[ai].0 += 1;
+            arch_val[ai].1 += br_i;
+            arch_val[ai].2 += f64::from(ev.val_pwin);
+            arch_val[ai].3 += f64::from(s.win_target);
             probed += 1;
         }
         let pd = f64::from(probed.max(1));
@@ -899,6 +1200,33 @@ fn run_diagnose(
             mean_pwin / pd,
             mean_win / pd
         );
+        for ai in 0..4usize {
+            let (sn, st1, sce) = arch_sm[ai];
+            let (ln, lt1, lt3, lce) = arch_lg[ai];
+            let (vn, vbr, vpw, vtw) = arch_val[ai];
+            println!(
+                "  [arch={:<13}] Sm(n={sn:>3}): top1={:>5.1}% ce={:.2} | Lg(n={ln:>3}): top1={:>5.1}% top3={:>5.1}% ce={:.2} | Br={:.4} p={:.2}/w={:.2}",
+                selfplay::SOLO_V7_ARCHETYPE_NAMES[ai],
+                100.0 * f64::from(st1) / f64::from(sn.max(1)),
+                sce / f64::from(sn.max(1)),
+                100.0 * f64::from(lt1) / f64::from(ln.max(1)),
+                100.0 * f64::from(lt3) / f64::from(ln.max(1)),
+                lce / f64::from(ln.max(1)),
+                vbr / f64::from(vn.max(1)),
+                vpw / f64::from(vn.max(1)),
+                vtw / f64::from(vn.max(1)),
+            );
+        }
+        for (&(ai, tag), &(cnt, t1, t3, ce)) in &phase_stats {
+            if ai == 2 && cnt >= 5 {
+                println!(
+                    "    [patron tag={tag:>2}] n={cnt:>3} top1={:>5.1}% top3={:>5.1}% ce={:.3}",
+                    100.0 * f64::from(t1) / f64::from(cnt),
+                    100.0 * f64::from(t3) / f64::from(cnt),
+                    ce / f64::from(cnt),
+                );
+            }
+        }
     } else {
         println!(
             "=== Diagnose {} (games={games}, az_sims={az_sims}) ===",
@@ -924,7 +1252,7 @@ fn run_diagnose(
     } else {
         "Pol   ".to_string()
     };
-    for (ai, cfg) in selfplay::wave1_eval_configs() {
+    for (ai, cfg) in selfplay::solo_v7_eval_configs() {
         let res: Result<Vec<_>, String> = (0..games)
             .into_par_iter()
             .map(|i| {
@@ -943,7 +1271,7 @@ fn run_diagnose(
         mean_w += f64::from(sum.win_rate);
         println!(
             "  {tag} {:<14} | W={:>4.0}% prog={:.2} T={:>4.1} stall={:>3.0}% rot={:>3.0}% CC={:>3.0}% defeats={:?}",
-            selfplay::WAVE1_ARCHETYPE_NAMES[ai as usize],
+            selfplay::SOLO_V7_ARCHETYPE_NAMES[ai as usize],
             sum.win_rate * 100.0,
             sum.avg_progress_norm,
             sum.avg_turns,
@@ -954,8 +1282,8 @@ fn run_diagnose(
         );
     }
     println!(
-        "  >>> Mean {tag} win across 6 Wave-1 finalists: {:.1}%",
-        100.0 * mean_w / selfplay::WAVE1_ARCHETYPE_COUNT as f64
+        "  >>> Mean {tag} win across 4 solo-v6 finalists: {:.1}%",
+        100.0 * mean_w / selfplay::SOLO_V7_ARCHETYPE_COUNT as f64
     );
     Ok(())
 }

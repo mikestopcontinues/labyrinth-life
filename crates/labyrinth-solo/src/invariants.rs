@@ -49,10 +49,10 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
     for &id in &state.crossroads_cards {
         record(id, "crossroads", &mut violations);
     }
-    for &id in &state.stripped_reserve {
+    for &id in state.stripped_reserve.iter() {
         record(id, "stripped_reserve", &mut violations);
     }
-    for &id in &state.unseen_reserve {
+    for &id in state.unseen_reserve.iter() {
         record(id, "unseen_reserve", &mut violations);
     }
 
@@ -71,6 +71,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if let Some(g) = oy.goal_b {
                 record(g, "other_you.goal_b", &mut violations);
             }
+            if let Some(mp) = oy.mentor_persona {
+                record(mp, "other_you.mentor_persona", &mut violations);
+            }
             for &id in &oy.banked_a {
                 record(id, "other_you.banked_a", &mut violations);
             }
@@ -82,8 +85,18 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             }
         }
         ArchetypeState::ShadowHunt(sh) => {
-            if let Some(g) = sh.goal {
-                record(g, "shadow_hunt.goal", &mut violations);
+            if sh.goals.len() != sh.goal_hits.len() {
+                violations.push(format!(
+                    "shadow_hunt goals len {} != goal_hits len {}",
+                    sh.goals.len(),
+                    sh.goal_hits.len()
+                ));
+            }
+            for g in sh.goals.iter().flatten() {
+                record(*g, "shadow_hunt.goals", &mut violations);
+            }
+            if let Some(sp) = sh.stalker_persona {
+                record(sp, "shadow_hunt.stalker_persona", &mut violations);
             }
             for &id in &sh.banked_goals {
                 record(id, "shadow_hunt.banked_goals", &mut violations);
@@ -96,6 +109,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                     && m >= 6
                 {
                     violations.push(format!("hunter {i} invalid mislead_edge {m}"));
+                }
+                if h.gaze_edge >= 6 {
+                    violations.push(format!("hunter {i} invalid gaze_edge {}", h.gaze_edge));
                 }
             }
             if sh.points < 0 {
@@ -121,16 +137,64 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if da.role_offset >= 3 {
                 violations.push(format!("devils_arithmetic invalid role_offset {}", da.role_offset));
             }
+            if let Some(ms) = da.muted_slot
+                && ms >= 3
+            {
+                violations.push(format!("devils_arithmetic invalid muted_slot {ms}"));
+            }
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: crate::config::ArithmeticContractLaw::FinePrint,
+                    sub_mode: crate::config::ArithmeticSubMode::ExactTribute,
+                    ..
+                }
+            );
+            for i in 0..3 {
+                let c_mask = state.card(da.contracts[i]).power_mask();
+                if let Some(lp) = da.locked_power[i]
+                    && (c_mask & lp.bit()) == 0
+                {
+                    violations.push(format!(
+                        "devils_arithmetic slot {i} locked_power {lp:?} not printed on contract {}",
+                        da.contracts[i]
+                    ));
+                }
+                if let Some(tp) = da.turn_locked_power[i]
+                    && (c_mask & tp.bit()) == 0
+                {
+                    violations.push(format!(
+                        "devils_arithmetic slot {i} turn_locked_power {tp:?} not printed on contract {}",
+                        da.contracts[i]
+                    ));
+                }
+                if is_fine_print && da.tribute_counts[i] == 1 && da.locked_power[i].is_none() {
+                    violations.push(format!(
+                        "devils_arithmetic FinePrint slot {i} at 1 tribute missing locked_power"
+                    ));
+                }
+            }
         }
         ArchetypeState::NoHonor(nh) => {
             if let Some(g) = nh.goal {
                 record(g, "no_honor.goal", &mut violations);
+            }
+            for v in nh.vault_slots.iter().flatten() {
+                record(*v, "no_honor.vault_slots", &mut violations);
             }
             for &id in &nh.haul {
                 record(id, "no_honor.haul", &mut violations);
             }
             for &id in &nh.bank {
                 record(id, "no_honor.bank", &mut violations);
+            }
+            if let Some(w) = nh.watchman {
+                if !is_valid_tile_pos(&state.board, &state.cards, w.pos) {
+                    violations.push(format!("no_honor watchman on invalid pos {:?}", w.pos));
+                }
+                if nh.watchman_edge >= 6 {
+                    violations.push(format!("no_honor invalid watchman_edge {}", nh.watchman_edge));
+                }
             }
             if !state.board.contains_key(&HexCoord::ORIGIN) {
                 violations.push("no_honor origin (0,0) must remain pinned on board".into());
@@ -145,6 +209,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                     violations.push("usurpers_wake slot vec len mismatch".into());
                 }
             }
+            if let Some(up) = uw.usurper_persona {
+                record(up, "usurpers_wake.usurper_persona", &mut violations);
+            }
             for &id in &uw.player_claimed {
                 record(id, "usurpers_wake.player_claimed", &mut violations);
             }
@@ -153,6 +220,34 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             }
             if (uw.rival_slot as usize) >= uw.slots.len() {
                 violations.push(format!("usurpers_wake rival_slot {} out of bounds", uw.rival_slot));
+            }
+            if let Some(rp) = uw.rival_pawn {
+                if !is_valid_tile_pos(&state.board, &state.cards, rp.pos) {
+                    violations.push(format!("usurpers_wake rival_pawn on invalid pos {:?}", rp.pos));
+                }
+                if uw.rival_edge >= 6 {
+                    violations.push(format!("usurpers_wake invalid rival_edge {}", uw.rival_edge));
+                }
+            }
+        }
+        ArchetypeState::PatronTour(pt) => {
+            for c in pt.commissions.iter().flatten() {
+                record(*c, "patron_tour.commissions", &mut violations);
+            }
+            for &id in &pt.banked_commissions {
+                record(id, "patron_tour.banked_commissions", &mut violations);
+            }
+            if let Some(tp) = pt.taste_persona {
+                record(tp, "patron_tour.taste_persona", &mut violations);
+            }
+            if !is_valid_tile_pos(&state.board, &state.cards, pt.patron.pos) {
+                violations.push(format!("patron_tour patron on invalid pos {:?}", pt.patron.pos));
+            }
+            if pt.patron_edge >= 6 {
+                violations.push(format!("patron_tour invalid patron_edge {}", pt.patron_edge));
+            }
+            if pt.points < 0 {
+                violations.push(format!("patron_tour negative points {}", pt.points));
             }
         }
         ArchetypeState::Ferryman(f) => {
