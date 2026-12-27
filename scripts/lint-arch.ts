@@ -305,12 +305,17 @@ function main() {
     }
   }
 
-  // 2. Shrink-only 650-LOC file-size ratchet across crates/ and packages/
+  // 2. Shrink-only 650-LOC file-size ratchet across crates/, worker/, packages/, and apps/
   const sizedFiles = [
     ...walkFiles(path.join(repoRoot, 'crates'), (rel) => {
-      if (!rel.endsWith('.rs')) return false;
-      if (rel.includes('/tests/') || rel.endsWith('/proptest_invariants.rs')) return false;
-      return true;
+      if (rel.endsWith('.rs')) {
+        if (rel.includes('/tests/') || rel.endsWith('/proptest_invariants.rs')) return false;
+        return true;
+      }
+      if (rel.startsWith('crates/lablife-worker/worker/') && rel.endsWith('.ts')) {
+        return !rel.endsWith('.d.ts') && !rel.endsWith('.test.ts');
+      }
+      return false;
     }),
     ...walkFiles(path.join(repoRoot, 'packages'), (rel) => {
       if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
@@ -318,6 +323,19 @@ function main() {
         return false;
       }
       if (rel.endsWith('.mock.ts')) return false;
+      return true;
+    }),
+    ...walkFiles(path.join(repoRoot, 'apps'), (rel) => {
+      if (!rel.includes('/src/')) return false;
+      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
+      if (
+        rel.endsWith('.d.ts') ||
+        rel.endsWith('.test.ts') ||
+        rel.endsWith('.test.tsx') ||
+        rel.endsWith('.mock.ts')
+      ) {
+        return false;
+      }
       return true;
     }),
   ];
