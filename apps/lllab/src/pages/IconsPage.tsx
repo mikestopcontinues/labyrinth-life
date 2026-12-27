@@ -12,11 +12,10 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
-import { CANONICAL_POWER_META, HUE_PAIRED_ORDER } from '@lablife/ui';
+import { CANONICAL_POWER_META, CornerPentagon, HUE_PAIRED_ORDER } from '@lablife/ui';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
-import { CornerPentagon } from '~/lib/components/CornerPentagon';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
 import { paths } from '~/router';
@@ -366,7 +365,6 @@ export default function IconsPage() {
                     <CornerPentagon
                       power={power}
                       iconPath={iconOverrides()[power]}
-                      microRoundScale={1}
                       selected={isActive()}
                     />
                   </button>
@@ -402,7 +400,6 @@ export default function IconsPage() {
                       <CornerPentagon
                         power={cand.power}
                         iconPath={dPath()}
-                        microRoundScale={1}
                         compact
                         selected={isSel()}
                       />

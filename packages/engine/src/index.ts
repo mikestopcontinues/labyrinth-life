@@ -1,4 +1,11 @@
-export { hasAlphaZeroWeights, initEngine, loadAlphaZeroWeights } from '#wasm-runtime';
+export {
+  hasAlphaZeroWeights,
+  hasModelSlot,
+  initEngine,
+  lastWeightLoadError,
+  loadAlphaZeroWeights,
+  loadModelSlot,
+} from '#wasm-runtime';
 export * from './result';
 export * from './types';
 export * from './theme';

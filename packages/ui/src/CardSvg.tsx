@@ -1,14 +1,13 @@
-import { createMemo, For, Show } from 'solid-js';
 import {
-  CARD_INNER_R,
-  CARD_OUTER_R,
-  CARD_PATH_COLOR,
-  computeCardNLayoutMetrics,
-  getCachedCardCorridors,
+  CANONICAL_CORRIDOR_COLOR,
+  CANONICAL_INK_COLOR,
+  CANONICAL_POWER_META,
+  corridorsForKey,
+  getStaticCardCorridorPaths,
   STANDARD_CARD_LAYOUT,
   type TileType,
-} from './cardGeometry';
-import { CANONICAL_POWER_META, corridorsForKey } from './cardTheme';
+} from '@lablife/contract';
+import { createMemo, createUniqueId, For, Show } from 'solid-js';
 import styles from './CardSvg.module.css';
 
 export type CardHighlight = 'selected' | 'target' | 'goal-match' | 'accent';
@@ -16,11 +15,10 @@ export type CardHighlight = 'selected' | 'target' | 'goal-match' | 'accent';
 export type CardSvgGroupProps = {
   readonly roleText: string;
   readonly powers: readonly [string, string] | readonly string[];
-  readonly clipId: string;
+  readonly clipId?: string;
   readonly corridors?: readonly TileType[];
   readonly rotation?: 0 | 1 | 2 | 3 | 4 | 5;
   readonly roleSpin?: 0 | 1;
-  readonly microRoundScale?: number;
   readonly iconOverrides?: Readonly<Record<string, string>>;
   readonly titleOverrides?: Readonly<Record<string, string>>;
   readonly blurbOverrides?: Readonly<Record<string, string>>;
@@ -57,28 +55,19 @@ const highlightRingClass = (highlight: CardHighlight | null | undefined): string
 
 /**
  * Canonical `Card_N` SVG `<g>` renderer shared across Labyrinth Life apps:
- * exact `84,084 / 90,090` print proportions, micro-rounded corridors + role hexagon + power
- * pentagons with concave `90°` rim-shoulder gussets, non-shrinking True Center role typography,
- * and the locked `r = 0.022` 16-icon set.
+ * precomputed Rust-generated `84,084 / 90,090` print proportions, micro-rounded corridors,
+ * role hexagon, power pentagons with concave `90°` rim-shoulder gussets, True Center role
+ * typography, and the locked `r = 0.022` 16-icon set.
  */
 export function CardSvgGroup(props: CardSvgGroupProps) {
-  const layout = createMemo(() => {
-    const scale = props.microRoundScale ?? 1;
-    if (scale === 1) return STANDARD_CARD_LAYOUT;
-    return computeCardNLayoutMetrics({
-      outerRadius: CARD_OUTER_R,
-      innerRadius: CARD_INNER_R,
-      microRoundScale: scale,
-    });
-  });
+  const autoId = createUniqueId();
+  const layout = STANDARD_CARD_LAYOUT;
 
   const rotDeg = () => (props.rotation ?? 0) * 60;
   const tiles = createMemo(
     () => props.corridors ?? corridorsForKey(`${props.roleText}:${props.powers.join(',')}`),
   );
-  const tileData = createMemo(() =>
-    getCachedCardCorridors(tiles(), layout().innerRadius, layout().microRoundScale),
-  );
+  const corridorPaths = createMemo(() => getStaticCardCorridorPaths(tiles()));
   const roleLines = createMemo(() =>
     props.roleText
       .split('\n')
@@ -92,9 +81,9 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
     return (props.roleSpin ?? 0) === 0 ? ([p0, p1] as const) : ([p1, p0] as const);
   });
 
-  const safeId = createMemo(() => props.clipId.replace(/[^a-zA-Z0-9_-]/g, '-'));
+  const safeId = createMemo(() => (props.clipId ?? autoId).replace(/[^a-zA-Z0-9_-]/g, '-'));
   const showIcons = () => props.showIcons ?? true;
-  const corridorFill = () => props.corridorFill ?? CARD_PATH_COLOR;
+  const corridorFill = () => props.corridorFill ?? CANONICAL_CORRIDOR_COLOR;
 
   const groupClass = () =>
     [
@@ -120,45 +109,30 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
     >
       <defs>
         <clipPath id={`ll-in-${safeId()}`}>
-          <path d={layout().innerMaskPath} />
+          <path d={layout.innerMaskPath} />
         </clipPath>
         <clipPath id={`ll-trim-${safeId()}`}>
-          <path d={layout().trimOuterPath} />
+          <path d={layout.trimOuterPath} />
         </clipPath>
       </defs>
 
       <g transform={rotDeg() !== 0 ? `rotate(${rotDeg()})` : undefined}>
         <g clip-path={`url(#ll-trim-${safeId()})`}>
           {/* Outer black border shell + white face */}
-          <path d={layout().trimOuterPath} fill="#0e0e11" />
-          <path d={layout().innerMaskPath} fill="#ffffff" />
+          <path d={layout.trimOuterPath} fill={CANONICAL_INK_COLOR} />
+          <path d={layout.innerMaskPath} fill="#ffffff" />
 
           {/* Clipped interior */}
           <g clip-path={`url(#ll-in-${safeId()})`}>
-            {/* Gray stepping-stone corridor polygons */}
-            <For each={tileData().paths}>{(d) => <path d={d} fill={corridorFill()} />}</For>
-
-            {/* White tile-to-tile gutters (sharp microRoundScale <= 0 mode only) */}
-            <For each={tileData().allWhiteLines}>
-              {([a, b]) => (
-                <line
-                  x1={a[0]}
-                  y1={a[1]}
-                  x2={b[0]}
-                  y2={b[1]}
-                  stroke="#ffffff"
-                  stroke-width={layout().dividerStrokeWidth}
-                  stroke-linecap="round"
-                />
-              )}
-            </For>
+            {/* Precomputed micro-rounded stepping-stone corridor polygons */}
+            <For each={corridorPaths()}>{(d) => <path d={d} fill={corridorFill()} />}</For>
 
             {/* Center role hexagon */}
             <path
-              d={layout().roleHexPath}
+              d={layout.roleHexPath}
               fill="#ffffff"
-              stroke="#0e0e11"
-              stroke-width={layout().roleHexBorderWidth}
+              stroke={CANONICAL_INK_COLOR}
+              stroke-width={layout.roleHexBorderWidth}
               stroke-linejoin="round"
             />
             <For each={roleLines()}>
@@ -166,13 +140,13 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
                 <text
                   x="0"
                   y={
-                    (idx() - (roleLines().length - 1) / 2) * layout().roleLineHeight +
-                    layout().roleBaselineShift
+                    (idx() - (roleLines().length - 1) / 2) * layout.roleLineHeight +
+                    layout.roleBaselineShift
                   }
-                  fill="#0e0e11"
+                  fill={CANONICAL_INK_COLOR}
                   text-anchor="middle"
                   font-family={FONT}
-                  font-size={String(layout().roleFontSize)}
+                  font-size={String(layout.roleFontSize)}
                 >
                   {line}
                 </text>
@@ -180,7 +154,7 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
             </For>
 
             {/* 6 outer power corner pentagons with concave rim-shoulder gussets + icons */}
-            <For each={layout().cornerVertices}>
+            <For each={layout.cornerVertices}>
               {(pt, idx) => {
                 const powerName = () => orderedPowers()[idx() % 2] ?? 'lust';
                 const meta = () => CANONICAL_POWER_META[powerName()];
@@ -197,33 +171,33 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
                 return (
                   <g transform={`translate(${pt[0]} ${pt[1]}) rotate(${150 + idx() * 60})`}>
                     <path
-                      d={layout().powerPentagonPath}
+                      d={layout.powerPentagonPath}
                       fill={meta()?.hex ?? '#dddddd'}
-                      stroke="#0e0e11"
-                      stroke-width={layout().roleHexBorderWidth}
+                      stroke={CANONICAL_INK_COLOR}
+                      stroke-width={layout.roleHexBorderWidth}
                       stroke-linejoin="round"
                     />
-                    <For each={layout().powerShoulderGussetPaths}>
-                      {(gd) => <path d={gd} fill="#0e0e11" />}
+                    <For each={layout.powerShoulderGussetPaths}>
+                      {(gd) => <path d={gd} fill={CANONICAL_INK_COLOR} />}
                     </For>
                     <text
                       x="0"
-                      y={layout().powerTitleBaselineY}
-                      fill="#0e0e11"
+                      y={layout.powerTitleBaselineY}
+                      fill={CANONICAL_INK_COLOR}
                       text-anchor="middle"
                       font-family={FONT}
-                      font-size={String(layout().powerTitleFontSize)}
+                      font-size={String(layout.powerTitleFontSize)}
                       font-weight="600"
                     >
                       {title()}
                     </text>
                     <text
                       x="0"
-                      y={layout().powerBlurbBaselineY}
-                      fill="#0e0e11"
+                      y={layout.powerBlurbBaselineY}
+                      fill={CANONICAL_INK_COLOR}
                       text-anchor="middle"
                       font-family={FONT}
-                      font-size={String(layout().powerBlurbFontSize)}
+                      font-size={String(layout.powerBlurbFontSize)}
                     >
                       {blurb()}
                     </text>
@@ -231,9 +205,9 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
                       {(d) => (
                         <path
                           d={d()}
-                          fill="#0e0e11"
+                          fill={CANONICAL_INK_COLOR}
                           fill-rule="evenodd"
-                          transform={`translate(0 ${layout().powerGlyphCy}) scale(${layout().powerGlyphScale})`}
+                          transform={`translate(0 ${layout.powerGlyphCy}) scale(${layout.powerGlyphScale})`}
                         />
                       )}
                     </Show>
@@ -245,10 +219,10 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
 
           {/* Crisp front border ring */}
           <path
-            d={layout().frontBorderPath}
+            d={layout.frontBorderPath}
             fill="none"
-            stroke="#0e0e11"
-            stroke-width={layout().frontStrokeWidth}
+            stroke={CANONICAL_INK_COLOR}
+            stroke-width={layout.frontStrokeWidth}
             stroke-linejoin="round"
           />
         </g>
@@ -257,7 +231,7 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
       {/* Optional highlight ring */}
       <Show when={props.highlight}>
         <path
-          d={layout().trimOuterPath}
+          d={layout.trimOuterPath}
           fill="none"
           class={`${styles.cardHighlightRing} ${highlightRingClass(props.highlight)}`}
           pointer-events="none"
@@ -308,7 +282,6 @@ export function CardSvg(props: CardSvgProps) {
         corridors={props.corridors}
         rotation={props.rotation}
         roleSpin={props.roleSpin}
-        microRoundScale={props.microRoundScale}
         iconOverrides={props.iconOverrides}
         titleOverrides={props.titleOverrides}
         blurbOverrides={props.blurbOverrides}

@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@kobalte/core": "^2.1.1",
+    "@lablife/contract": "workspace:*",
     "@lablife/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",
     "@solidjs/router": "2.0.1",

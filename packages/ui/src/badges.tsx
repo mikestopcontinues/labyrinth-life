@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META, CANONICAL_SEAT_COLORS } from './cardTheme';
+import { CANONICAL_POWER_META, CANONICAL_SEAT_COLORS } from '@lablife/contract';
 import styles from './badges.module.css';
 
 export type PowerPillProps = {

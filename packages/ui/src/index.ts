@@ -1,36 +1,20 @@
-export { PowerPill, SeatDot, type PowerPillProps, type SeatDotProps } from './badges';
 export {
-  buildCardCorridorSvgData,
-  buildInsetRoundedPolygonSvgPath,
-  buildPowerShoulderGussetPaths,
-  buildRoundedHexSvgPath,
-  buildStandalonePowerPentagonSvgPath,
-  CARD_BORDER_RATIO,
-  CARD_CORRIDOR_STROKE_RATIO,
-  CARD_DEFAULT_INNER_RADIUS,
-  CARD_DEFAULT_OUTER_RADIUS,
-  CARD_HEX_BORDER_RATIO,
-  CARD_HEX_SIZE_RATIO,
-  CARD_INNER_CORNER_RATIO,
+  CANONICAL_CORRIDOR_COLOR,
+  CANONICAL_INK_COLOR,
+  CANONICAL_POWER_META,
+  CANONICAL_SEAT_COLORS,
   CARD_INNER_R,
-  CARD_N_CORRIDOR_COLOR,
   CARD_OUTER_R,
-  CARD_PATH_BUFFER,
-  CARD_PATH_COLOR,
-  computeCardNLayoutMetrics,
-  getCachedCardCorridors,
-  getCardHexPoints,
-  INNER_HEX_PATH,
-  INV_SQRT3,
+  corridorsForKey,
+  EIGHT_SHOWCASE_PAIRS,
+  getStaticCardCorridorPaths,
+  HUE_PAIRED_ORDER,
   OUTER_HEX_PATH,
-  SQRT3,
   STANDARD_CARD_LAYOUT,
-  type CardCorridorSvgData,
-  type CardNLayoutMetrics,
-  type CardNLayoutOptions,
-  type CardPoint,
+  type PowerThemeMeta,
   type TileType,
-} from './cardGeometry';
+} from '@lablife/contract';
+export { PowerPill, SeatDot, type PowerPillProps, type SeatDotProps } from './badges';
 export {
   CardSvg,
   CardSvgGroup,
@@ -38,11 +22,5 @@ export {
   type CardSvgGroupProps,
   type CardSvgProps,
 } from './CardSvg';
-export {
-  CANONICAL_POWER_META,
-  CANONICAL_SEAT_COLORS,
-  corridorsForKey,
-  EIGHT_SHOWCASE_PAIRS,
-  HUE_PAIRED_ORDER,
-  type PowerCardMeta,
-} from './cardTheme';
+export { CornerPentagon, type CornerPentagonProps } from './CornerPentagon';
+export { Dialog, DialogCloseButton, DialogTitle, type DialogProps } from './Dialog';

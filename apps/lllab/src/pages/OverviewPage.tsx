@@ -1,11 +1,5 @@
 import { ArrowRight } from '@lucide/solid';
-import {
-  CANONICAL_POWER_META,
-  CARD_N_CORRIDOR_COLOR,
-  CardSvg,
-  EIGHT_SHOWCASE_PAIRS,
-  HUE_PAIRED_ORDER,
-} from '@lablife/ui';
+import { CANONICAL_POWER_META, CardSvg, EIGHT_SHOWCASE_PAIRS, HUE_PAIRED_ORDER } from '@lablife/ui';
 import { createDeferred, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
@@ -570,8 +564,6 @@ export default function OverviewPage() {
                             roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
                             powers={pair}
                             clipId={`ov-card-${idx()}`}
-                            microRoundScale={1}
-                            corridorFill={CARD_N_CORRIDOR_COLOR}
                             iconOverrides={io().customOverrides}
                           />
                         </div>

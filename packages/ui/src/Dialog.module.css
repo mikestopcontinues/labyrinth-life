@@ -1,0 +1,24 @@
+@layer components {
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgb(23 23 27 / 48%);
+    backdrop-filter: blur(3px);
+  }
+
+  .positioner {
+    position: fixed;
+    inset: 0;
+    z-index: 41;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    pointer-events: none;
+  }
+
+  .content {
+    pointer-events: auto;
+    outline: none;
+  }
+}

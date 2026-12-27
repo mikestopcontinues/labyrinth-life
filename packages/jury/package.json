@@ -16,8 +16,8 @@
     "gen:roles": "tsx src/cli/generateQueuedRoleIdeas.ts"
   },
   "dependencies": {
+    "@lablife/contract": "workspace:*",
     "@lablife/engine": "workspace:*",
-    "@lablife/ui": "workspace:*",
     "sharp": "0.34.2",
     "valibot": "1.6.0"
   },

@@ -22,6 +22,7 @@
     "simulate": "tsx src/cli.ts"
   },
   "dependencies": {
+    "@lablife/contract": "workspace:*",
     "chroma-js": "3.1.2",
     "valibot": "1.6.0"
   },

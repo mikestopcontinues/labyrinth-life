@@ -62,6 +62,6 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
-    exclude: ['@lablife/engine', '@lablife/ui'],
+    exclude: ['@lablife/contract', '@lablife/engine', '@lablife/ui'],
   },
 });

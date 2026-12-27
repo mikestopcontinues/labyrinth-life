@@ -3,6 +3,7 @@ import wasmUrl from '../dist-wasm/lablife_wasm_bg.wasm?url';
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;
+let weightLoadError: string | null = null;
 
 export const ensureWasmReady = (): typeof wasm => {
   if (!initialized) {
@@ -29,19 +30,34 @@ export const initEngine = async (options?: {
   if (options?.alphazeroWeightsUrl && !wasm.wasm_has_alphazero_weights()) {
     try {
       const res = await fetch(options.alphazeroWeightsUrl);
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        wasm.wasm_load_alphazero_weights(new Uint8Array(buf));
+      if (!res.ok) {
+        weightLoadError = `Failed to load AlphaZero weights (${String(res.status)} ${res.statusText}) from ${options.alphazeroWeightsUrl}`;
+        console.warn('[lablife/engine]', weightLoadError);
+        return;
       }
-    } catch {
-      // Non-fatal: AlphaZero gracefully falls back to Stage-1 Hard if weights are unavailable
+      const buf = await res.arrayBuffer();
+      wasm.wasm_load_alphazero_weights(new Uint8Array(buf));
+      weightLoadError = null;
+    } catch (err: unknown) {
+      weightLoadError = err instanceof Error ? err.message : String(err);
+      console.warn('[lablife/engine] Failed to load AlphaZero weights:', weightLoadError);
     }
   }
 };
 
 export const loadAlphaZeroWeights = (bytes: Uint8Array): void => {
   ensureWasmReady().wasm_load_alphazero_weights(bytes);
+  weightLoadError = null;
 };
 
 export const hasAlphaZeroWeights = (): boolean =>
   initialized ? wasm.wasm_has_alphazero_weights() : false;
+
+export const loadModelSlot = (slot: string, bytes: Uint8Array): void => {
+  ensureWasmReady().wasm_load_model_slot(slot, bytes);
+};
+
+export const hasModelSlot = (slot: string): boolean =>
+  initialized ? wasm.wasm_has_model_slot(slot) : false;
+
+export const lastWeightLoadError = (): string | null => weightLoadError;

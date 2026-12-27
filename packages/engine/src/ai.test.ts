@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
-import { hasAlphaZeroWeights, initEngine } from '#wasm-runtime';
+import {
+  hasAlphaZeroWeights,
+  hasModelSlot,
+  initEngine,
+  lastWeightLoadError,
+  loadModelSlot,
+} from '#wasm-runtime';
 import { RULESET_PRESETS } from './ruleset';
 import { runSimulation } from './simulate';
 
@@ -72,6 +78,11 @@ describe('AI difficulty levels and headless simulation', () => {
     expect(fs.existsSync(modelPath)).toBe(true);
     await initEngine({ alphazeroWeightsPath: modelPath });
     expect(hasAlphaZeroWeights()).toBe(true);
+    expect(lastWeightLoadError()).toBeNull();
+    expect(hasModelSlot('default')).toBe(true);
+    expect(hasModelSlot('nonexistent-slot')).toBe(false);
+    loadModelSlot('preview', new Uint8Array(fs.readFileSync(modelPath)));
+    expect(hasModelSlot('preview')).toBe(true);
 
     const kit1 = RULESET_PRESETS.find((p) => p.id === 'v8-kit1-double-crown');
     expect(kit1).toBeDefined();

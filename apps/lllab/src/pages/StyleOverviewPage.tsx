@@ -1,8 +1,8 @@
 import { ArrowRight } from '@lucide/solid';
 import {
   CANONICAL_POWER_META,
-  CARD_N_CORRIDOR_COLOR,
   CardSvg,
+  CornerPentagon,
   EIGHT_SHOWCASE_PAIRS,
   HUE_PAIRED_ORDER,
 } from '@lablife/ui';
@@ -10,7 +10,6 @@ import { createDeferred, createEffect, createMemo, createSignal, For, onSettled 
 import * as v from 'valibot';
 import { readStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
-import { CornerPentagon } from '~/lib/components/CornerPentagon';
 import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
 import { parseRecordArray } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
@@ -129,11 +128,7 @@ export default function StyleOverviewPage() {
                 class={styles.powerCell}
                 aria-label={`Configure ${CANONICAL_POWER_META[power]?.displayName ?? power} icon`}
               >
-                <CornerPentagon
-                  power={power}
-                  iconPath={iconOverrides()[power]}
-                  microRoundScale={1}
-                />
+                <CornerPentagon power={power} iconPath={iconOverrides()[power]} />
               </a>
             )}
           </For>
@@ -150,9 +145,7 @@ export default function StyleOverviewPage() {
                   roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
                   powers={pair}
                   clipId={`style-ov-spread-${idx()}`}
-                  microRoundScale={1}
                   iconOverrides={iconOverrides()}
-                  corridorFill={CARD_N_CORRIDOR_COLOR}
                 />
               </div>
             )}

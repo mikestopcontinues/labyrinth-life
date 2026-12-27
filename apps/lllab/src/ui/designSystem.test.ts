@@ -28,7 +28,12 @@ function walkFiles(dir: string, ext: string, excludeDir?: string): string[] {
 
 describe('LLLab Design System integrity', () => {
   it('defines every CSS custom property referenced across apps/lllab/src', () => {
-    const sharedTokens = readFileSync(path.join(repoRoot, 'packages/ui/src/tokens.css'), 'utf8');
+    const uiTokensEntry = readFileSync(path.join(repoRoot, 'packages/ui/src/tokens.css'), 'utf8');
+    expect(uiTokensEntry).toContain("@import '@lablife/contract/tokens.css';");
+    const sharedTokens = readFileSync(
+      path.join(repoRoot, 'packages/contract/src/generated/tokens.css'),
+      'utf8',
+    );
     const lllabTokens = readFileSync(path.join(uiDir, 'tokens.css'), 'utf8');
 
     const definedTokens = new Set<string>([

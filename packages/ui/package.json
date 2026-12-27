@@ -12,14 +12,14 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
-    "./card-geometry": {
-      "types": "./src/cardGeometry.ts",
-      "default": "./src/cardGeometry.ts"
-    },
     "./tokens.css": "./src/tokens.css"
   },
   "scripts": {
     "type": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kobalte/core": "^2.1.1",
+    "@lablife/contract": "workspace:*"
   },
   "devDependencies": {
     "@solidjs/web": "2.0.6",

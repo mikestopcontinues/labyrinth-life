@@ -33,7 +33,7 @@ import {
   type DeckHealthAudit,
   type DeckHealthBreakdown,
 } from '~/lib/components/DeckHealthView';
-import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@lablife/ui';
+import { CardSvg } from '@lablife/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import {
   Badge,
@@ -1985,8 +1985,6 @@ export default function RolesPage() {
                                     roleText={liveText()}
                                     powers={r().powers}
                                     clipId={`role-${roleId}`}
-                                    microRoundScale={1}
-                                    corridorFill={CARD_N_CORRIDOR_COLOR}
                                   />
                                 </div>
                                 <div class={`${styles.svgMeta} mono`}>

@@ -1,5 +1,5 @@
 import type { CardDef, RulesetConfig } from '@lablife/engine';
-import { CardSvg, PowerPill } from '@lablife/ui';
+import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
 import { Show } from 'solid-js';
 import { getActivePowerCopy, getPowerPillLabel } from '../rulesetCardCopy';
 import styles from './InspectCardModal.module.css';
@@ -19,52 +19,49 @@ export function InspectCardModal(props: InspectCardModalProps) {
   const power1Copy = () => getActivePowerCopy(props.card.powers[1], props.ruleset);
 
   return (
-    <div
-      class={ui.modalBackdrop}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Inspect ${props.card.roleName.replace(/\s+/g, ' ').trim()}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
       }}
+      ariaLabel={`Inspect ${props.card.roleName.replace(/\s+/g, ' ').trim()}`}
+      contentClass={styles.inspectCardModal}
     >
-      <div class={styles.inspectCardModal}>
-        <Show when={props.subtitle}>
-          {(sub) => <div class={styles.inspectSubtitle}>{sub()}</div>}
-        </Show>
+      <Show when={props.subtitle}>
+        {(sub) => <div class={styles.inspectSubtitle}>{sub()}</div>}
+      </Show>
 
-        <CardSvg
-          roleText={props.card.roleName}
-          powers={props.card.powers}
-          corridors={props.card.tiles}
-          roleSpin={props.card.roleSpin}
-          clipId={`inspect-${props.card.id}`}
-          titleOverrides={props.titleOverrides}
-          blurbOverrides={props.blurbOverrides}
-          class={styles.inspectSvg}
-        />
+      <CardSvg
+        roleText={props.card.roleName}
+        powers={props.card.powers}
+        corridors={props.card.tiles}
+        roleSpin={props.card.roleSpin}
+        clipId={`inspect-${props.card.id}`}
+        titleOverrides={props.titleOverrides}
+        blurbOverrides={props.blurbOverrides}
+        class={styles.inspectSvg}
+      />
 
-        <div class={styles.inspectPowerList}>
-          <div class={styles.inspectPowerRow}>
-            <PowerPill
-              power={props.card.powers[0]}
-              label={getPowerPillLabel(props.card.powers[0], props.ruleset)}
-            />
-            <span>{power0Copy().description}</span>
-          </div>
-          <div class={styles.inspectPowerRow}>
-            <PowerPill
-              power={props.card.powers[1]}
-              label={getPowerPillLabel(props.card.powers[1], props.ruleset)}
-            />
-            <span>{power1Copy().description}</span>
-          </div>
+      <div class={styles.inspectPowerList}>
+        <div class={styles.inspectPowerRow}>
+          <PowerPill
+            power={props.card.powers[0]}
+            label={getPowerPillLabel(props.card.powers[0], props.ruleset)}
+          />
+          <span>{power0Copy().description}</span>
         </div>
-
-        <button type="button" class={ui.btnSecondary} onClick={props.onClose}>
-          Close
-        </button>
+        <div class={styles.inspectPowerRow}>
+          <PowerPill
+            power={props.card.powers[1]}
+            label={getPowerPillLabel(props.card.powers[1], props.ruleset)}
+          />
+          <span>{power1Copy().description}</span>
+        </div>
       </div>
-    </div>
+
+      <button type="button" class={ui.btnSecondary} onClick={props.onClose}>
+        Close
+      </button>
+    </Dialog>
   );
 }

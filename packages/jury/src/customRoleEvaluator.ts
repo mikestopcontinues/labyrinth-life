@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import * as v from 'valibot';
+import { PRINT_CARD_LAYOUT } from '@lablife/contract';
 import { POWER_NAMES, type PowerName } from '@lablife/engine';
-import { computeCardNLayoutMetrics } from '@lablife/ui/card-geometry';
 import {
   CANONICAL_HAPAX_PROPER_NOUN_STEMS,
   classifyRoleSyntacticFrame,
@@ -579,11 +579,7 @@ const VIEW_HALF = 40_000;
 const MM_PER_PX = ((2 * VIEW_HALF) / RASTER_SIZE) * MM_PER_PRINT_UNIT;
 
 export async function buildRoleHexDistanceFieldPx(): Promise<Float32Array> {
-  const metrics = computeCardNLayoutMetrics({
-    outerRadius: 90_090,
-    innerRadius: 84_084,
-    microRoundScale: 1,
-  });
+  const metrics = PRINT_CARD_LAYOUT;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${String(RASTER_SIZE)}" height="${String(RASTER_SIZE)}" viewBox="${String(-VIEW_HALF)} ${String(-VIEW_HALF)} ${String(2 * VIEW_HALF)} ${String(2 * VIEW_HALF)}">
     <rect x="${String(-VIEW_HALF)}" y="${String(-VIEW_HALF)}" width="${String(2 * VIEW_HALF)}" height="${String(2 * VIEW_HALF)}" fill="#000000"/>
     <path d="${metrics.roleHexPath}" fill="#ffffff" stroke="#000000" stroke-width="${String(metrics.roleHexBorderWidth)}" stroke-linejoin="round"/>
@@ -642,11 +638,7 @@ export async function measureMultilineRoleClearanceMm(
   printText: string,
   distFieldPx: Float32Array,
 ): Promise<number> {
-  const metrics = computeCardNLayoutMetrics({
-    outerRadius: 90_090,
-    innerRadius: 84_084,
-    microRoundScale: 1,
-  });
+  const metrics = PRINT_CARD_LAYOUT;
   const lines = printText
     .split('\n')
     .map((s) => s.trim())

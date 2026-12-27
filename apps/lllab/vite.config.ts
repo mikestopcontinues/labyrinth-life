@@ -34,10 +34,10 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
-    exclude: ['@lablife/ui', '@lablife/audience'],
+    exclude: ['@lablife/contract', '@lablife/ui', '@lablife/audience'],
   },
   ssr: {
-    noExternal: ['@lablife/ui', '@lablife/audience'],
+    noExternal: ['@lablife/contract', '@lablife/ui', '@lablife/audience'],
   },
   server: {
     port: 4174,
