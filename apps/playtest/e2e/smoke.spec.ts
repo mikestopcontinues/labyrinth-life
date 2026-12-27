@@ -189,7 +189,7 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
     svgTexts.includes('other picks forks');
   expect(hasKit1Override).toBe(true);
 
-  // 3. AlphaZero v10 Club (48 Gumbel sims) executes in Web Worker without blocking UI
+  // 3. AlphaZero Club (48 Gumbel sims) executes in Web Worker without blocking UI
   await page.goto(
     '/play?seed=smoke-az-club&kit=v8-kit3-max-bgg-open&players=2&ai=az-club&speed=fast',
   );
@@ -199,13 +199,6 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   });
   await handButtons.first().click();
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 30_000 });
-
-  // 4. Balance Lab (/lab) runs a 4-game Web Worker batch cleanly
-  await page.goto('/lab?games=4&players=2&ai=medium');
-  await expect(page.getByRole('heading', { name: 'Headless Balance Lab' })).toBeVisible();
-  await page.getByRole('button', { name: 'Run Batch' }).click();
-  await expect(page.getByText(/4\/4 \(\d+ms\)/)).toBeVisible({ timeout: 25_000 });
-  await expect(page.getByRole('columnheader', { name: 'Win % (B)' })).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

@@ -11,6 +11,7 @@ members = [
     "crates/lablife-jury",
     "crates/lablife-print",
     "crates/lablife-labd",
+    "crates/lablife-worker",
     "crates/lablife-train",
     "crates/lablife-wasm",
     "crates/lablife-solo",

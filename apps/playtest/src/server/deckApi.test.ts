@@ -54,6 +54,28 @@ describe('playtest Hono deck API', () => {
     };
     expect(populatedList.decks).toHaveLength(1);
     expect(populatedList.decks[0]?.seed).toBe('hono-smoke-seed');
+
+    const replayPost = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: 1,
+        seed: 'hono-smoke-seed',
+        playerCount: 3,
+        targetPoints: 20,
+        ruleset: { id: 'v8-kit1-double-crown' },
+        actions: [{ type: 'step-move' }],
+      }),
+    });
+    expect(replayPost.status).toBe(201);
+    const replayMeta = (await replayPost.json()) as { id: string; actionCount: number };
+    expect(replayMeta.id.startsWith('rpl-')).toBe(true);
+    expect(replayMeta.actionCount).toBe(1);
+
+    const replayGet = await app.request(`/api/replays/${replayMeta.id}`);
+    expect(replayGet.status).toBe(200);
+    const replayRecord = (await replayGet.json()) as { id: string; replay: { seed: string } };
+    expect(replayRecord.replay.seed).toBe('hono-smoke-seed');
   });
 
   test('rejects blank seeds with HTTP 400', async () => {

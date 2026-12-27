@@ -4,7 +4,6 @@ packages:
 
 allowBuilds:
   esbuild: true
-  sharp: set this to true or false
   sqlite3: false
 
 minimumReleaseAgeExclude:

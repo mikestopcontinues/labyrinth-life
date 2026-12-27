@@ -1,9 +1,19 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
+
+const replayBodySchema = v.object({
+  rulesetSchemaVersion: v.literal(1),
+  seed: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  playerCount: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
+  targetPoints: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(200)),
+  ruleset: v.record(v.string(), v.unknown()),
+  actions: v.array(v.unknown()),
+});
 
 const seedParamSchema = v.pipe(
   v.string(),
@@ -45,6 +55,45 @@ export const createDeckApiApp = (
     }
     const deck = await repo.getOrCreateDeck(parsed.output);
     return c.json(deck);
+  });
+
+  app.post('/api/replays', async (c) => {
+    const raw: unknown = await c.req.json();
+    const parsed = v.safeParse(replayBodySchema, raw);
+    if (!parsed.success) {
+      return c.json({ error: parsed.issues[0]?.message ?? 'Invalid replay payload.' }, 400);
+    }
+    const data = parsed.output;
+    const digest = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
+    const id = `rpl-${digest}`;
+    await repo.saveReplay({
+      id,
+      seed: data.seed,
+      rulesetSchemaVersion: data.rulesetSchemaVersion,
+      playerCount: data.playerCount,
+      actionCount: data.actions.length,
+      replay: data as unknown as Record<string, unknown>,
+    });
+    return c.json(
+      {
+        id,
+        rulesetSchemaVersion: data.rulesetSchemaVersion,
+        actionCount: data.actions.length,
+      },
+      201,
+    );
+  });
+
+  app.get('/api/replays/:id', async (c) => {
+    const id = c.req.param('id').trim();
+    if (!id || id.includes('/') || id.includes('..')) {
+      return c.json({ error: 'Invalid replay id.' }, 400);
+    }
+    const record = await repo.getReplay(id);
+    if (!record) {
+      return c.json({ error: `Replay '${id}' not found.` }, 404);
+    }
+    return c.json(record);
   });
 
   if (options.staticDir) {

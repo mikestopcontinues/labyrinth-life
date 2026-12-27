@@ -132,17 +132,6 @@ export const playSearchSchema = v.object({
 export type PlaySearchInput = v.InferInput<typeof playSearchSchema>;
 export type PlaySearch = v.InferOutput<typeof playSearchSchema>;
 
-export const labSearchSchema = v.object({
-  games: optionalIntInRange(2, 100),
-  players: optionalIntInRange(2, 6),
-  ai: v.fallback(v.optional(aiTierSchema), undefined),
-  a: optionalTrimmedString(64),
-  b: optionalTrimmedString(64),
-});
-
-export type LabSearchInput = v.InferInput<typeof labSearchSchema>;
-export type LabSearch = v.InferOutput<typeof labSearchSchema>;
-
 export const DEFAULT_RULESET: RulesetConfig = CANONICAL_ONLINE_RULESET;
 
 export const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {

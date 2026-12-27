@@ -13,14 +13,7 @@ import {
 } from '@lablife/engine';
 import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
 import { useNavigate } from '@solidjs/router';
-import {
-  ArrowRight,
-  BookOpen,
-  FlaskConical,
-  Play,
-  RotateCcw,
-  SlidersHorizontal,
-} from '@lucide/solid';
+import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucide/solid';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { HowToPlayModal } from '../components/HowToPlayModal';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
@@ -299,10 +292,6 @@ export function SplashPage() {
           <BookOpen size={15} />
           <span>How to Play</span>
         </button>
-        <a href={paths.lab()} class={styles.quietBtn}>
-          <FlaskConical size={15} />
-          <span>Balance Lab</span>
-        </a>
       </nav>
 
       {/* Primary Start Panel */}

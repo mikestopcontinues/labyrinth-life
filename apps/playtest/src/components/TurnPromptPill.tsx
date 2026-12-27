@@ -36,6 +36,8 @@ export type TurnPromptPillProps = {
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onDispatch: (action: GameAction) => void;
   readonly onPlayAgain: () => void;
+  readonly savedReplayId?: string | null;
+  readonly onSaveReplay?: () => void;
   readonly onStepAi: () => void;
   readonly onCancelAndPauseAi: () => void;
   readonly onExitReplay: () => void;
@@ -201,6 +203,13 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
               {(over) => (
                 <div class={`${styles.pill} ${styles.isVictory}`}>
                   <strong>{over().reason}</strong>
+                  <Show when={props.onSaveReplay}>
+                    {(save) => (
+                      <button type="button" class={ui.btnSecondary} onClick={save()}>
+                        {props.savedReplayId ? `Saved (${props.savedReplayId})` : 'Save Replay'}
+                      </button>
+                    )}
+                  </Show>
                   <button type="button" class={ui.btnPrimary} onClick={props.onPlayAgain}>
                     Play Again
                   </button>

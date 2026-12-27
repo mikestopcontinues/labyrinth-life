@@ -1,14 +1,5 @@
 import { DropdownMenu } from '@kobalte/core/dropdown-menu';
-import {
-  BookOpen,
-  FlaskConical,
-  History,
-  Home,
-  Menu,
-  SlidersHorizontal,
-  Sparkles,
-  Undo2,
-} from '@lucide/solid';
+import { BookOpen, History, Home, Menu, SlidersHorizontal, Sparkles, Undo2 } from '@lucide/solid';
 import { Show } from 'solid-js';
 import type { AiSpeed } from '../search';
 import styles from './TableMenuBar.module.css';
@@ -20,7 +11,6 @@ export type TableMenuBarProps = {
   readonly aiSpeed: AiSpeed;
   readonly highlightGoalMatches: boolean;
   readonly settingsHref: string;
-  readonly labHref: string;
   readonly homeHref: string;
   readonly activeRulesSummary: string;
   readonly onUndo: () => void;
@@ -114,11 +104,6 @@ export function TableMenuBar(props: TableMenuBarProps) {
             <a href={props.settingsHref} class={styles.menuItem}>
               <SlidersHorizontal size={14} />
               <span>Rules &amp; New Game</span>
-            </a>
-
-            <a href={props.labHref} class={styles.menuItem}>
-              <FlaskConical size={14} />
-              <span>Balance Lab</span>
             </a>
 
             <DropdownMenu.Separator class={styles.separator} />

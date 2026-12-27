@@ -19,9 +19,24 @@ export type StoredDeckListItem = {
   readonly createdAt: string;
 };
 
+export type StoredReplayRecord = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly replay: Record<string, unknown>;
+};
+
 export type PlaytestDeckRepository = {
   readonly listDecks: () => Promise<readonly StoredDeckListItem[]>;
   readonly getOrCreateDeck: (seed: string) => Promise<GeneratedDeck>;
+  readonly saveReplay: (input: {
+    readonly id: string;
+    readonly seed: string;
+    readonly rulesetSchemaVersion: number;
+    readonly playerCount: number;
+    readonly actionCount: number;
+    readonly replay: Record<string, unknown>;
+  }) => Promise<StoredReplayRecord>;
+  readonly getReplay: (id: string) => Promise<StoredReplayRecord | null>;
 };
 
 const tileTypeSchema = v.picklist(TILE_TYPES);
@@ -137,6 +152,17 @@ export const createSqlitePlaytestDeckRepository = (
       await activeClient.execute(
         `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
       );
+      await activeClient.execute(
+        `CREATE TABLE IF NOT EXISTS game_replay (
+          id text PRIMARY KEY NOT NULL,
+          seed text NOT NULL,
+          ruleset_schema_version integer NOT NULL,
+          player_count integer NOT NULL,
+          action_count integer NOT NULL,
+          replay_json text NOT NULL,
+          created_at text NOT NULL
+        )`,
+      );
     })();
     await readyPromise;
     return activeClient;
@@ -204,6 +230,41 @@ export const createSqlitePlaytestDeckRepository = (
       });
 
       return created;
+    },
+
+    async saveReplay(input): Promise<StoredReplayRecord> {
+      const db = await ensureDb();
+      const createdAt = new Date().toISOString();
+      await db.execute({
+        sql: `INSERT OR REPLACE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          input.id,
+          input.seed,
+          input.rulesetSchemaVersion,
+          input.playerCount,
+          input.actionCount,
+          JSON.stringify(input.replay),
+          createdAt,
+        ],
+      });
+      return { id: input.id, createdAt, replay: input.replay };
+    },
+
+    async getReplay(id: string): Promise<StoredReplayRecord | null> {
+      const db = await ensureDb();
+      const res = await db.execute({
+        sql: `SELECT id, replay_json, created_at FROM game_replay WHERE id = ? LIMIT 1`,
+        args: [id],
+      });
+      const row = res.rows[0];
+      if (!row || typeof row.id !== 'string' || typeof row.replay_json !== 'string') {
+        return null;
+      }
+      return {
+        id: row.id,
+        createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+        replay: JSON.parse(row.replay_json) as Record<string, unknown>,
+      };
     },
   };
 };

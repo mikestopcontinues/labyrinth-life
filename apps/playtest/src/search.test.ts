@@ -12,7 +12,6 @@ import {
   DEFAULT_RULESET,
   getPlayConfigKey,
   inferUniformAiTier,
-  labSearchSchema,
   parseAiDifficulty,
   parseAiSpeed,
   parsePlayerControl,
@@ -160,23 +159,6 @@ describe('playtest URL search schemas & helpers', () => {
       targetPoints: 20,
     });
     expect(key1).not.toBe(key2);
-  });
-
-  test('parses /lab search params cleanly', () => {
-    const parsed = v.parse(labSearchSchema, {
-      games: '12',
-      players: '2',
-      ai: 'az-novice',
-      a: 'v8-kit1-double-crown',
-      b: 'v8-kit2-simpler-ring',
-    });
-    expect(parsed).toEqual({
-      games: 12,
-      players: 2,
-      ai: 'az-novice',
-      a: 'v8-kit1-double-crown',
-      b: 'v8-kit2-simpler-ring',
-    });
   });
 
   test('normalizes edge indices, AI/speed/control parsers, and pass-and-play serialization', () => {

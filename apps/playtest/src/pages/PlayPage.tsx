@@ -14,7 +14,6 @@ import {
   getStealthShortcuts,
   ONLINE_RULESET_POLICY,
   POWER_NAMES,
-  RULESET_PRESETS,
   stepExplorer,
   TILE_TYPES,
   tilePosEqual,
@@ -62,7 +61,6 @@ import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import {
   buildPlayersFromSearch,
   getPlayConfigKey,
-  inferUniformAiTier,
   resolveRulesetFromSearch,
   serializePlaySearch,
   toEdgeIdx,
@@ -182,6 +180,8 @@ export function PlayPage() {
   );
 
   const [history, setHistory] = createSignal<GameState[]>([]);
+  const [recordedActions, setRecordedActions] = createSignal<GameAction[]>([]);
+  const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
   const [replayIndex, setReplayIndex] = createSignal<number | null>(null);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>(initialConfig.speed);
@@ -265,18 +265,6 @@ export function PlayPage() {
     ),
   );
 
-  const labHref = createMemo(() => {
-    const activeKit = ruleset().id;
-    const altKit = RULESET_PRESETS.find((r) => r.id !== activeKit)?.id ?? RULESET_PRESETS[0]!.id;
-    return paths.lab({
-      games: 20,
-      players: playerConfigs().length,
-      ai: inferUniformAiTier(playerConfigs()) ?? 'az-casual',
-      a: activeKit,
-      b: altKit,
-    });
-  });
-
   const activeRulesSummary = createMemo(() => {
     const rs = ruleset();
     const diffsFromCanonical = diffRulesetFromBase(rs, CANONICAL_ONLINE_RULESET);
@@ -352,6 +340,8 @@ export function PlayPage() {
     setPolicyViolations(cfg.policyViolations);
     aiTurnSeq = 0;
     setHistory([]);
+    setRecordedActions([]);
+    setSavedReplayId(null);
     setState(
       createGame({
         seed: cfg.seed,
@@ -507,6 +497,8 @@ export function PlayPage() {
     }
     setReplayIndex(null);
     setHistory((h) => [...h.slice(-(MAX_HISTORY_STEPS - 1)), curr]);
+    setRecordedActions((acts) => [...acts, action]);
+    setSavedReplayId(null);
     setState(res.value);
     clearDrafts();
     return res.value;
@@ -526,9 +518,48 @@ export function PlayPage() {
     }
     setReplayIndex(null);
     setHistory((h) => [...h, ...snapshots].slice(-MAX_HISTORY_STEPS));
+    setRecordedActions((acts) => [...acts, ...actions]);
+    setSavedReplayId(null);
     setState(curr);
     clearDrafts();
     return curr;
+  };
+
+  const handleSaveReplay = async () => {
+    const curr = state();
+    const payload = {
+      rulesetSchemaVersion: 1,
+      seed: seed(),
+      playerCount: curr.players.length,
+      targetPoints: curr.targetPoints,
+      ruleset: curr.ruleset,
+      actions: recordedActions(),
+    };
+    try {
+      const res = await fetch('/api/replays', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { id?: string };
+        if (body.id) {
+          setSavedReplayId(body.id);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to direct JSON download when running offline
+    }
+    const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lablife-replay-${seed()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleUndo = () => {
@@ -1593,7 +1624,6 @@ export function PlayPage() {
         aiSpeed={aiSpeed()}
         highlightGoalMatches={highlightGoalMatches()}
         settingsHref={settingsHref()}
-        labHref={labHref()}
         homeHref={paths()}
         activeRulesSummary={activeRulesSummary()}
         onUndo={handleUndo}
@@ -1631,6 +1661,10 @@ export function PlayPage() {
           dispatch(act);
         }}
         onPlayAgain={handlePlayAgain}
+        savedReplayId={savedReplayId()}
+        onSaveReplay={() => {
+          void handleSaveReplay();
+        }}
         onStepAi={() => {
           void stepAiOnce();
         }}
