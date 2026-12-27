@@ -1518,10 +1518,10 @@ export function PlayPage() {
     if (!isHumanTurn()) return;
 
     if (e.code === 'Space' && s.phase.kind === 'move') {
-      const acts = legalActions();
-      if (acts.length === 1) {
+      const stepMoves = legalActions().filter((a) => a.type === 'step-move');
+      if (stepMoves.length === 1) {
         e.preventDefault();
-        dispatch(acts[0]!);
+        dispatch(stepMoves[0]!);
       }
       return;
     }

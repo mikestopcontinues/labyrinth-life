@@ -203,3 +203,64 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play without softlocks', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  await page.goto(
+    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&rules=turnOrderMode:move-then-play,optionalPower:true,marketMode:open3,midStridePlay:true,greedReinvention:true,creativityMode:board-or-market',
+  );
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
+    has: page.locator('svg'),
+  });
+  await handButtons.first().click();
+
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
+  await page.locator('g[role="button"][aria-label^="Place card at"]').first().click();
+  const onBoardToolbar = page.getByRole('toolbar', { name: 'Staged action controls' });
+  await onBoardToolbar.getByRole('button', { name: 'Place Card' }).click();
+
+  await expect(page.getByText('Place your explorer')).toBeVisible({ timeout: 20_000 });
+  await page.locator('g[role="button"][aria-label^="Tile "]').first().click();
+  await onBoardToolbar.getByRole('button', { name: 'Place Explorer' }).click();
+
+  // Turn 1 begins in Move phase -> Mid-Stride button is visible!
+  const midStrideBtn = page.getByRole('button', { name: 'Play Card Mid-Stride' });
+  await expect(midStrideBtn).toBeVisible({ timeout: 20_000 });
+  await midStrideBtn.click();
+
+  // Place a card mid-stride -> decline optional power -> Open Market draft picker opens!
+  await expect(page.getByText('Play a card')).toBeVisible();
+  await page.locator('g[role="button"][aria-label^="Place card at"]').first().click();
+  await onBoardToolbar.getByRole('button', { name: 'Play Card' }).click();
+
+  await expect(page.getByRole('button', { name: 'Skip' })).toBeVisible();
+  await page.getByRole('button', { name: 'Skip' }).click();
+
+  // Open Market draft dialog renders 3 face-up market cards + Draw Blind button
+  const marketDialog = page.getByRole('dialog', { name: 'Draft from Open Market' });
+  await expect(marketDialog).toBeVisible({ timeout: 15_000 });
+  await expect(marketDialog.getByRole('button', { name: 'Draw Blind from Deck' })).toBeVisible();
+  await marketDialog.locator('button[aria-label^="Draft "]').first().click();
+
+  // Drafting resolves cleanly and resumes the remaining Move steps (zero softlock!)
+  await expect(marketDialog).toBeHidden();
+  await expect(page.getByText(/Move \d+ steps?|Pick fork|Void ahead|Dead-end ahead/)).toBeVisible({
+    timeout: 15_000,
+  });
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

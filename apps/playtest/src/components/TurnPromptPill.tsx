@@ -68,6 +68,11 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
     return phase.kind === 'select-swapped-goal' ? phase : null;
   });
 
+  const draftMarketPhase = createMemo(() => {
+    const phase = props.state.phase;
+    return phase.kind === 'draft-market' ? phase : null;
+  });
+
   const playCardPhase = createMemo(() => {
     const phase = props.state.phase;
     return phase.kind === 'play-card' ? phase : null;
@@ -96,6 +101,47 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
         a.type === 'select-swapped-goal',
     ),
   );
+
+  const draftMarketCardActions = createMemo(() =>
+    props.legalActions.filter(
+      (a): a is Extract<GameAction, { type: 'draft-market-card' }> & { readonly cardId: number } =>
+        a.type === 'draft-market-card' && a.cardId !== null,
+    ),
+  );
+
+  const draftMarketBlindAction = createMemo(
+    () =>
+      props.legalActions.find(
+        (a): a is Extract<GameAction, { type: 'draft-market-card' }> =>
+          a.type === 'draft-market-card' && a.cardId === null,
+      ) ?? null,
+  );
+
+  const canPauseMoveToPlay = createMemo(() =>
+    props.legalActions.some((a) => a.type === 'pause-move-to-play'),
+  );
+
+  const greedReinventAction = createMemo(() => {
+    const acts = props.legalActions.filter(
+      (a): a is Extract<GameAction, { type: 'greed-reinvent-goal' }> =>
+        a.type === 'greed-reinvent-goal',
+    );
+    if (acts.length === 0) return null;
+    if (props.selectedHandCardId !== null) {
+      return acts.find((a) => a.cardId === props.selectedHandCardId) ?? acts[0]!;
+    }
+    return acts[0]!;
+  });
+
+  const creativityMarketActions = createMemo(() => {
+    const acts = props.legalActions.filter(
+      (a): a is Extract<GameAction, { type: 'power-creativity-market' }> =>
+        a.type === 'power-creativity-market',
+    );
+    if (props.selectedHandCardId === null) return acts;
+    const filtered = acts.filter((a) => a.handCardId === props.selectedHandCardId);
+    return filtered.length > 0 ? filtered : acts;
+  });
 
   const curiosityActions = createMemo(() =>
     props.legalActions.filter(
@@ -195,6 +241,99 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
         </div>
       </Show>
 
+      {/* Open Market replacement card picker (Wave-B Open2 / Open3) */}
+      <Show when={props.isHumanTurn && draftMarketPhase()}>
+        <div class={styles.cardChoicePanel} role="dialog" aria-label="Draft from Open Market">
+          <div class={styles.cardChoiceHeader}>
+            <strong>Open Market — Draft a card</strong>
+            <span>Pick a face-up market card or draw blind from the deck.</span>
+          </div>
+          <div class={styles.cardChoiceGrid}>
+            <For each={draftMarketCardActions()}>
+              {(act) => {
+                const card = () => props.state.cardsById[act.cardId]!;
+                return (
+                  <button
+                    type="button"
+                    class={styles.cardChoiceBtn}
+                    aria-label={`Draft ${card().roleName.replace(/\s+/g, ' ').trim()} from market`}
+                    onClick={() => props.onDispatch(act)}
+                  >
+                    <CardSvg
+                      roleText={card().roleName}
+                      powers={card().powers}
+                      corridors={card().tiles}
+                      roleSpin={card().roleSpin}
+                      clipId={`draft-market-${act.cardId}`}
+                      titleOverrides={props.titleOverrides}
+                      blurbOverrides={props.blurbOverrides}
+                      class={styles.cardChoiceSvg}
+                    />
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+          <Show when={draftMarketBlindAction()}>
+            {(blindAct) => (
+              <button
+                type="button"
+                class={styles.pillBtn}
+                onClick={() => props.onDispatch(blindAct())}
+              >
+                Draw Blind from Deck
+              </button>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      {/* Creativity Board-or-Market picker when Open Market swap is legal */}
+      <Show
+        when={
+          props.isHumanTurn &&
+          resolvePowerPhase()?.pending.power === 'creativity' &&
+          creativityMarketActions().length > 0
+        }
+      >
+        <div
+          class={styles.cardChoicePanel}
+          role="dialog"
+          aria-label="Swap hand card with Open Market"
+        >
+          <div class={styles.cardChoiceHeader}>
+            <strong>Creativity — Swap with Open Market (or click a board card)</strong>
+            <span>Exchange your selected hand card directly with a face-up market card.</span>
+          </div>
+          <div class={styles.cardChoiceGrid}>
+            <For each={creativityMarketActions()}>
+              {(act) => {
+                const card = () => props.state.cardsById[act.marketCardId]!;
+                return (
+                  <button
+                    type="button"
+                    class={styles.cardChoiceBtn}
+                    aria-label={`Swap with market card ${card().roleName.replace(/\s+/g, ' ').trim()}`}
+                    onClick={() => props.onDispatch(act)}
+                  >
+                    <CardSvg
+                      roleText={card().roleName}
+                      powers={card().powers}
+                      corridors={card().tiles}
+                      roleSpin={card().roleSpin}
+                      clipId={`creativity-market-${act.marketCardId}`}
+                      titleOverrides={props.titleOverrides}
+                      blurbOverrides={props.blurbOverrides}
+                      class={styles.cardChoiceSvg}
+                    />
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </div>
+      </Show>
+
       <Show
         when={props.replayIndex !== null}
         fallback={
@@ -246,7 +385,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
               </div>
             </Show>
 
-            <Show when={props.isHumanTurn && !selectSwappedGoalPhase()}>
+            <Show when={props.isHumanTurn && !selectSwappedGoalPhase() && !draftMarketPhase()}>
               <div class={styles.pill}>
                 <SeatDot color={props.actingPlayer?.color} />
 
@@ -296,10 +435,29 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
 
                 <Show when={playCardPhase()}>
                   {(pc) => (
-                    <span>
-                      <strong>{pc().isGreedBonus ? 'Greed bonus play' : 'Play a card'}</strong> —
-                      pick from hand and tap a <code>+</code> hex.
-                    </span>
+                    <div class={styles.btnRow}>
+                      <span>
+                        <strong>{pc().isGreedBonus ? 'Greed bonus play' : 'Play a card'}</strong> —
+                        pick from hand and tap a <code>+</code> hex
+                        {greedReinventAction() ? ' or reinvent your Goal.' : '.'}
+                      </span>
+                      <Show when={greedReinventAction()}>
+                        {(reinv) => {
+                          const card = () => props.state.cardsById[reinv().cardId];
+                          return (
+                            <button
+                              type="button"
+                              class={styles.pillBtn}
+                              onClick={() => props.onDispatch(reinv())}
+                            >
+                              Swap{' '}
+                              {card()?.roleName.replace(/\s+/g, ' ').trim() ?? `#${reinv().cardId}`}{' '}
+                              into Goal
+                            </button>
+                          );
+                        }}
+                      </Show>
+                    </div>
                   )}
                 </Show>
 
@@ -327,6 +485,15 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                                 ? 'Reverse (Space)'
                                 : 'Step Forward (Space)'}
                           </button>
+                          <Show when={canPauseMoveToPlay()}>
+                            <button
+                              type="button"
+                              class={styles.pillBtn}
+                              onClick={() => props.onDispatch({ type: 'pause-move-to-play' })}
+                            >
+                              Play Card Mid-Stride
+                            </button>
+                          </Show>
                         </div>
                       }
                     >
@@ -343,6 +510,15 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                             </button>
                           )}
                         </For>
+                        <Show when={canPauseMoveToPlay()}>
+                          <button
+                            type="button"
+                            class={styles.pillBtn}
+                            onClick={() => props.onDispatch({ type: 'pause-move-to-play' })}
+                          >
+                            Play Card Mid-Stride
+                          </button>
+                        </Show>
                       </div>
                     </Show>
                   )}
@@ -661,7 +837,9 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                           <span>
                             {props.selectedBoardKey1
                               ? 'Rotate on the card and confirm exchange.'
-                              : 'Pick a hand card, then click an uninhabited maze card.'}
+                              : creativityMarketActions().length > 0
+                                ? 'Pick a hand card, then swap with a market card or an uninhabited maze card.'
+                                : 'Pick a hand card, then click an uninhabited maze card.'}
                           </span>
                         </Show>
                       </Show>
