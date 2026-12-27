@@ -415,7 +415,7 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
     writer.close(true).await;
 
     // 1. Verify our Rust self-describing OnDemandSurrogateEngine matches direct Ridge fits
-    //    within < 1e-5 across all 5 player counts and scores CQR v3 cleanly.
+    //    within < 1e-5 across all 5 player counts, propagates real pm_se, and uses aud:lossAversion.
     let engine = OnDemandSurrogateEngine::load_from_sqlite(&db_path)
         .await
         .expect("load on-demand engine");
@@ -427,6 +427,7 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
         .evaluate(&ax, [24, 20, 18, 16, 15], Some(&cqr_model))
         .expect("evaluate on-demand");
     assert_eq!(eval.cells.len(), 4);
+    assert!((eval.loss_aversion - 0.12).abs() < 1e-9);
     assert!(eval.cqr_bgg.is_some_and(|v| v > 5.0 && v < 9.0));
     assert!(eval.joint_score_5p.is_some());
 
@@ -448,7 +449,59 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
             cell.metrics[4],
             exp_turns
         );
+        assert!(cell.pm_se.is_finite() && cell.pm_se >= 0.0);
+        assert!(cell.pm_ci90[0] <= cell.ai.pm + 1e-9 && cell.pm_ci90[1] >= cell.ai.pm - 1e-9);
     }
+
+    // Verify loaded `aud:lossAversion` model overrides fallback 0.12 and feeds into CQR evaluation,
+    // and verify larger metric variance produces strictly larger propagated `pm_se`.
+    let mut high_loss_beta = vec![0.0f64; dim];
+    high_loss_beta[0] = 0.65;
+    let mut high_var_models = Vec::new();
+    for &p in &PLAYERS {
+        for mi in 0..NUM_METRICS {
+            let mut beta = vec![0.0f64; dim];
+            beta[0] = METRIC_DEFAULTS[mi];
+            let mut big_cov = vec![0.0f64; dim * dim];
+            big_cov[0] = 0.04;
+            high_var_models.push(lablife_lab::store::LoadedSurrogateModel {
+                players: p as i32,
+                metric: METRIC_NAMES[mi].to_owned(),
+                grand_mean: beta[0],
+                fit: RidgeFit {
+                    beta,
+                    cov_beta: big_cov,
+                    dim,
+                    n_obs: 16,
+                    tau2: 0.04,
+                },
+            });
+        }
+    }
+    high_var_models.push(lablife_lab::store::LoadedSurrogateModel {
+        players: 0,
+        metric: "aud:lossAversion".to_owned(),
+        grand_mean: 0.65,
+        fit: RidgeFit {
+            beta: high_loss_beta,
+            cov_beta: vec![0.0f64; dim * dim],
+            dim,
+            n_obs: 64,
+            tau2: 1e-6,
+        },
+    });
+    let engine_hv = OnDemandSurrogateEngine::try_from_parts(fp.clone(), high_var_models)
+        .expect("high-var engine");
+    let eval_hv = engine_hv
+        .evaluate(&ax, [24, 20, 18, 16, 15], Some(&cqr_model))
+        .expect("evaluate high-var");
+    assert!((eval_hv.loss_aversion - 0.65).abs() < 1e-6);
+    assert!(
+        eval_hv.cells[0].pm_se > eval.cells[0].pm_se + 0.25,
+        "propagated pm_se must grow with metric uncertainty: high={} vs low={}",
+        eval_hv.cells[0].pm_se,
+        eval.cells[0].pm_se
+    );
 
     // 2. Fail-loud check on invalid axes when CQR model is present
     let mut bad_ax = ax.clone();

@@ -132,7 +132,7 @@ pub struct BayesExploreCliConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ConvergencePoint {
+pub(crate) struct ConvergencePoint {
     iteration: u64,
     cumulative_games: u64,
     measured_configs: usize,
@@ -142,6 +142,10 @@ struct ConvergencePoint {
     top_joint5_ci90: [f64; 2],
     frontier_width_mean: f64,
     timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_note: Option<String>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -3161,24 +3165,20 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             "updatedAt": now_iso,
         });
 
+        let existing_pos = convergence_history.iter().position(|pt| pt.iteration == iteration);
+        let (event_note, extra) = existing_pos.map_or_else(
+            || (None, BTreeMap::new()),
+            |pos| (convergence_history[pos].event_note.clone(), convergence_history[pos].extra.clone()),
+        );
         let conv_pt = ConvergencePoint {
-            iteration,
-            cumulative_games: total_games,
-            measured_configs: total_measured_configs,
-            pareto_hypervolume: round_n(pareto_hv, 100.0),
-            top_eb5: round_n(best.ai_mean, 100.0),
+            iteration, cumulative_games: total_games, measured_configs: total_measured_configs,
+            pareto_hypervolume: round_n(pareto_hv, 100.0), top_eb5: round_n(best.ai_mean, 100.0),
             top_joint5: round_n(best.j_mean, 100.0),
-            top_joint5_ci90: [
-                round_n(best.j_ci90[0], 100.0),
-                round_n(best.j_ci90[1], 100.0),
-            ],
-            frontier_width_mean: round_n(frontier_width_mean, 100.0),
-            timestamp: now_iso.clone(),
+            top_joint5_ci90: [round_n(best.j_ci90[0], 100.0), round_n(best.j_ci90[1], 100.0)],
+            frontier_width_mean: round_n(frontier_width_mean, 100.0), timestamp: now_iso.clone(),
+            event_note, extra,
         };
-        if let Some(pos) = convergence_history
-            .iter()
-            .position(|pt| pt.iteration == iteration)
-        {
+        if let Some(pos) = existing_pos {
             convergence_history[pos] = conv_pt;
         } else {
             convergence_history.push(conv_pt);

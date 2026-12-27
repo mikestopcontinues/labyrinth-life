@@ -6,64 +6,13 @@ use super::keys::{
     effective_mid_stride_play, effective_power_use, effective_side_hustle_mode,
     effective_two_player_mode, is_zero_void_hazard,
 };
+pub(super) use super::space_validate::dedup_strings;
+use super::space_validate::{pick_coprime_stride, validate_optional_axis, validate_sampler_config};
 use super::types::{
     BoardId, FeaturePlanDomains, FeaturePlanSpec, HazardVoidPair, SkCombo, SweepConfig,
     TargetRangeConfig,
 };
 use std::collections::{HashMap, HashSet};
-
-fn gcd(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
-}
-
-fn pick_coprime_stride(n: usize) -> usize {
-    if n <= 2 {
-        return 1;
-    }
-    let mut s = ((n as f64 * 0.618_033_988_75) as usize).max(1) | 1;
-    while s < n && gcd(s, n) != 1 {
-        s += 2;
-    }
-    if s < n { s } else { 1 }
-}
-
-pub(super) fn dedup_strings(xs: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(xs.len());
-    for s in xs {
-        if seen.insert(s.clone()) {
-            out.push(s.clone());
-        }
-    }
-    out
-}
-
-fn validate_optional_axis(
-    raw: &[String],
-    default_val: &str,
-    axis_name: &str,
-    allowed: &[&str],
-    normalize: fn(&str) -> &'static str,
-) -> Result<Vec<String>, String> {
-    if raw.is_empty() {
-        return Ok(vec![default_val.to_owned()]);
-    }
-    for s in raw {
-        if !allowed.contains(&s.as_str()) {
-            return Err(format!("unknown {axis_name}: {s}"));
-        }
-    }
-    Ok(dedup_strings(
-        &raw.iter()
-            .map(|s| normalize(s).to_owned())
-            .collect::<Vec<_>>(),
-    ))
-}
 
 #[derive(Debug, Clone)]
 pub struct CartesianSpace {
@@ -292,6 +241,8 @@ impl CartesianSpace {
             &["", "standard", "twin-explorers-min", "twin-explorers-sum"],
             effective_two_player_mode,
         )?;
+
+        validate_sampler_config(&sweep_cfg.sampler)?;
 
         let target_range = sweep_cfg.target_range;
         if target_range.min < 3

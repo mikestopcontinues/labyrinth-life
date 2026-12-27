@@ -125,18 +125,19 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
     obj.insert("updatedAt".to_owned(), json!(Timestamp::now().to_string()));
     obj.insert("updatedBy".to_owned(), json!("lllab-sweep-ui"));
 
-    let parsed_cfg: lablife_lab::surrogate::SweepConfig = serde_json::from_value(input.clone())
+    let parsed_cfg: lablife_lab::surrogate::SweepConfig = serde_json::from_value(input)
         .map_err(|e| LabdError::BadRequest(format!("invalid sweep config schema: {e}")))?;
-    let space = lablife_lab::surrogate::CartesianSpace::from_sweep_config(parsed_cfg)
+    let space = lablife_lab::surrogate::CartesianSpace::from_sweep_config(parsed_cfg.clone())
         .map_err(LabdError::BadRequest)?;
     let total_configs = space.total_configs;
 
     let target = safe_resolve(&cfg.data_dir, "sweep-config.json")
         .ok_or_else(|| LabdError::BadRequest("invalid sweep-config.json path".to_owned()))?;
-    write_json_atomic(&target, &input)?;
+    write_json_atomic(&target, &parsed_cfg)?;
+    let canonical = serde_json::to_value(&parsed_cfg)?;
     Ok(json!({
         "ok": true,
-        "config": input,
+        "config": canonical,
         "totalConfigs": total_configs,
     }))
 }

@@ -5,7 +5,9 @@
 pub mod audience_api;
 pub mod config;
 pub mod error;
+pub mod icon_api;
 pub mod jobs;
+mod jobs_exec;
 pub mod manifest;
 pub mod overview;
 pub mod router;
@@ -13,6 +15,8 @@ pub mod rules;
 pub mod rules_keys;
 pub mod rules_synth;
 pub mod solo;
+pub mod solo_overlay;
+mod solo_overlay_types;
 
 pub use config::LabdConfig;
 pub use error::{LabdError, LabdResult};

@@ -120,7 +120,7 @@ pub fn render_game_card_svg(card: &DeckCard) -> String {
         let cy = (i as f64 - (n_lines - 1.0) * 0.5) * m.role_line_height + m.role_baseline_shift;
         let _ = writeln!(
             out,
-            r#"      <text x="0" y="{cy:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" dominant-baseline="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
+            r#"      <text x="0" y="{cy:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
             m.role_font_size,
             escape_xml(line)
         );
@@ -159,14 +159,14 @@ pub fn render_game_card_svg(card: &DeckCard) -> String {
         }
         let _ = writeln!(
             out,
-            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" dominant-baseline="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
+            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
             m.power_title_baseline_y,
             m.power_title_font_size,
             escape_xml(&meta.display_name.to_ascii_uppercase())
         );
         let _ = writeln!(
             out,
-            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" dominant-baseline="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
+            r#"        <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
             m.power_blurb_baseline_y,
             m.power_blurb_font_size,
             escape_xml(&meta.blurb.to_ascii_lowercase())
@@ -224,14 +224,14 @@ pub fn render_style_guide_svg() -> String {
         );
         let _ = writeln!(
             out,
-            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" dominant-baseline="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
+            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}" font-weight="600">{}</text>"#,
             m.power_title_baseline_y,
             m.power_title_font_size,
             escape_xml(&meta.display_name.to_ascii_uppercase())
         );
         let _ = writeln!(
             out,
-            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" dominant-baseline="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
+            r#"    <text x="0" y="{:.2}" fill="{CANONICAL_INK_HEX}" text-anchor="middle" font-family="Avenir, Century Gothic, sans-serif" font-size="{:.2}">{}</text>"#,
             m.power_blurb_baseline_y,
             m.power_blurb_font_size,
             escape_xml(&meta.blurb.to_ascii_lowercase())

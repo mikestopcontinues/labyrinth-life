@@ -380,7 +380,7 @@ pub fn evaluate_single_permutation(
     let social_46p = round4(
         (0.52 * rating_of("C2_spatial_mischief_racers")
             + 0.48 * rating_of("C3_theme_seeking_card_comboists"))
-            * (0.7 + 0.3 * ((poll_approval(4) + poll_approval(5) + 0.5 * poll_approval(6)) / 2.5)),
+            * (0.7 + 0.3 * f64::midpoint(poll_approval(4), poll_approval(5))),
     );
     let coalition = round4(
         0.35 * core.expected_bgg_rating

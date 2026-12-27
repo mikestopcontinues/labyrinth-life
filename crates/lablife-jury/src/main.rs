@@ -6,11 +6,11 @@ use jiff::Timestamp;
 use lablife_jury::{
     All120Audit, AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider,
     HumanRoleRatingsStore, JudgeProvider, JudgeRequest, MockJudgeProvider, QueuedCardPromptSpec,
-    QueuedGenRequest, QueuedGenStatus, RawWriterSeed, WritersRoomPayload,
+    QueuedGenRequest, QueuedGenStatus, RawWriterSeed, UpsertOptionMetadata, WritersRoomPayload,
     build_queued_writer_pod_prompt, compute_human_ppi_calibration_summary,
     evaluate_canonical_icon_system, evaluate_single_role_with_providers,
-    interleave_seeds_across_writers, resolve_custom_role_formatting,
-    upsert_evaluated_custom_option, write_json_atomically,
+    interleave_seeds_across_writers, resolve_custom_role_formatting, upsert_evaluated_option,
+    write_json_atomically,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -212,13 +212,14 @@ async fn run_eval_role(
     )
     .await?;
 
-    let (updated_payload, saved_option, updated_card) = upsert_evaluated_custom_option(
+    let (updated_payload, saved_option, updated_card) = upsert_evaluated_option(
         &wr_payload,
         &all120_audit,
         &card,
         &formatted,
         &panel,
         all120_audit.pooled_model_calibration_stats,
+        UpsertOptionMetadata::user_custom(),
     )?;
 
     if !dry_run {
@@ -247,6 +248,17 @@ async fn run_eval_role(
 fn write_status_if_set(status_path: Option<&Path>, status: &QueuedGenStatus) {
     if let Some(p) = status_path {
         let _ = write_json_atomically(p, status);
+    }
+}
+
+const WRITER_POD_CHUNK_SIZE: usize = 5;
+
+fn normalize_slot_mechanism(slot_tag: &str) -> String {
+    let norm = slot_tag.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        "compact_badge".to_owned()
+    } else {
+        norm
     }
 }
 
@@ -311,8 +323,54 @@ async fn run_gen_roles(
         }
     };
 
-    write_status_if_set(
+    let res = run_gen_roles_inner(
+        &req,
+        target_per_card,
         status_path.as_deref(),
+        wr_path,
+        also_write_path,
+        audit_path,
+        dry_run,
+        mock_panel,
+        started,
+        &make_status,
+    )
+    .await;
+
+    if let Err(ref err) = res {
+        let mut failed = make_status(
+            "failed",
+            "error",
+            format!("Queued brainstorm failed: {err}"),
+            0,
+            1,
+        );
+        failed.finished_at = Some(Timestamp::now().to_string());
+        failed.elapsed_ms = Some(started.elapsed().as_millis() as u64);
+        failed.error = Some(err.to_string());
+        write_status_if_set(status_path.as_deref(), &failed);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_gen_roles_inner<F>(
+    req: &QueuedGenRequest,
+    target_per_card: usize,
+    status_path: Option<&Path>,
+    wr_path: Option<PathBuf>,
+    also_write_path: Option<PathBuf>,
+    audit_path: Option<PathBuf>,
+    dry_run: bool,
+    mock_panel: bool,
+    started: Instant,
+    make_status: &F,
+) -> Result<()>
+where
+    F: Fn(&str, &str, String, usize, usize) -> QueuedGenStatus,
+{
+    write_status_if_set(
+        status_path,
         &make_status(
             "running",
             "starting",
@@ -357,7 +415,6 @@ async fn run_gen_roles(
         .iter()
         .map(|r| r.flat_name.clone())
         .collect();
-    let writer_prompt = build_queued_writer_pod_prompt(&pod_specs, &active_flats, "queued-pod")?;
 
     let mut seeds = Vec::new();
     if mock_panel {
@@ -376,31 +433,54 @@ async fn run_gen_roles(
             }
         }
     } else {
-        let writer_req = JudgeRequest {
-            model: "claude-sonnet-4-5".to_owned(),
-            system_prompt: "You are a Labyrinth Life role writer returning strict JSON.".to_owned(),
-            user_prompt: writer_prompt,
-            json_schema: None,
-            max_tokens: 2048,
-            timeout_secs: 120,
-        };
-        let pitched = providers.fable.judge_json(&writer_req).await?;
-        if let Some(arr) = pitched.get("pitches").and_then(Value::as_array) {
-            for item in arr {
-                if let (Some(cid), Some(line)) = (
-                    item.get("cardId").and_then(Value::as_str),
-                    item.get("rawLine").and_then(Value::as_str),
-                ) {
-                    seeds.push(RawWriterSeed {
-                        card_id: cid.to_owned(),
-                        writer: "fable-5.2".to_owned(),
-                        slot_tag: item
-                            .get("slotTag")
-                            .and_then(Value::as_str)
-                            .unwrap_or("COMPACT_BADGE")
-                            .to_owned(),
-                        raw_line: line.to_owned(),
-                    });
+        let total_chunks = pod_specs.len().div_ceil(WRITER_POD_CHUNK_SIZE).max(1);
+        for (chunk_idx, chunk) in pod_specs.chunks(WRITER_POD_CHUNK_SIZE).enumerate() {
+            let pod_label = format!("queued-pod-{}-of-{total_chunks}", chunk_idx + 1);
+            let writer_prompt =
+                build_queued_writer_pod_prompt(chunk, &active_flats, &pod_label, target_per_card)?;
+            let scaled_tokens = ((chunk.len() * target_per_card * 140) as u32).clamp(2048, 8192);
+            write_status_if_set(
+                status_path,
+                &make_status(
+                    "running",
+                    "brainstorming",
+                    format!(
+                        "Brainstorming pod {} / {} ({} card(s))…",
+                        chunk_idx + 1,
+                        total_chunks,
+                        chunk.len()
+                    ),
+                    chunk_idx,
+                    total_chunks,
+                ),
+            );
+            let writer_req = JudgeRequest {
+                model: "claude-sonnet-4-5".to_owned(),
+                system_prompt: "You are a Labyrinth Life role writer returning strict JSON."
+                    .to_owned(),
+                user_prompt: writer_prompt,
+                json_schema: None,
+                max_tokens: scaled_tokens,
+                timeout_secs: 120,
+            };
+            let pitched = providers.fable.judge_json(&writer_req).await?;
+            if let Some(arr) = pitched.get("pitches").and_then(Value::as_array) {
+                for item in arr {
+                    if let (Some(cid), Some(line)) = (
+                        item.get("cardId").and_then(Value::as_str),
+                        item.get("rawLine").and_then(Value::as_str),
+                    ) {
+                        seeds.push(RawWriterSeed {
+                            card_id: cid.to_owned(),
+                            writer: "fable-5.2".to_owned(),
+                            slot_tag: item
+                                .get("slotTag")
+                                .and_then(Value::as_str)
+                                .unwrap_or("COMPACT_BADGE")
+                                .to_owned(),
+                            raw_line: line.to_owned(),
+                        });
+                    }
                 }
             }
         }
@@ -423,7 +503,7 @@ async fn run_gen_roles(
             continue;
         };
         write_status_if_set(
-            status_path.as_deref(),
+            status_path,
             &make_status(
                 "running",
                 "scoring",
@@ -441,13 +521,20 @@ async fn run_gen_roles(
             (providers.carbon.as_ref(), "gemini-2.5-flash"),
         )
         .await?;
-        let (next_wr, _, _) = upsert_evaluated_custom_option(
+        let mech = normalize_slot_mechanism(&seed.slot_tag);
+        let meta = UpsertOptionMetadata {
+            mechanism: &mech,
+            author_model: &seed.writer,
+            is_user_custom: false,
+        };
+        let (next_wr, _, _) = upsert_evaluated_option(
             &wr_payload,
             &all120_audit,
             &seed.card_id,
             &formatted,
             &panel,
             all120_audit.pooled_model_calibration_stats,
+            meta,
         )?;
         wr_payload = next_wr;
         *added_by_card.entry(seed.card_id.clone()).or_insert(0) += 1;
@@ -478,7 +565,7 @@ async fn run_gen_roles(
     done.ideas_added_total = Some(total_added);
     done.added_by_card = Some(added_by_card.clone());
     done.elapsed_ms = Some(elapsed_ms);
-    write_status_if_set(status_path.as_deref(), &done);
+    write_status_if_set(status_path, &done);
 
     println!(
         "{}",

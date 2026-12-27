@@ -1,10 +1,10 @@
+use crate::eval_dispatch::ArenaModelEvaluator;
 use crate::model::FastNet;
 use crate::selfplay::build_subset_deck;
 use lablife_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
 use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
 use lablife_ai::mcts::{
-    run_mcts_with_session, run_mcts_with_session_async, AlphaZeroTier, AsyncLeafEvaluator,
-    MctsConfig, MctsSession,
+    run_mcts_with_session, run_mcts_with_session_async, AlphaZeroTier, MctsConfig, MctsSession,
 };
 use lablife_core::hash_seed;
 use lablife_rules::engine::{
@@ -571,7 +571,7 @@ impl ArenaMatchAccumulator {
 
 /// Async single-game runner driving cooperative GPU fibers (identical CRN seeding, rotation,
 /// telemetry, and scoring logic to `run_arena_match`!).
-pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
+pub async fn play_single_arena_game_async<E: ArenaModelEvaluator>(
     label: &str,
     agents: &[AsyncSeatAgent],
     eval: &E,
@@ -584,7 +584,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
+pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
     label: &str,
     agents: &[AsyncSeatAgent],
     eval: &E,
@@ -644,14 +644,12 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
             AsyncSeatAgent::AlphaZero(cfg) | AsyncSeatAgent::AlphaZeroModel(cfg, _) => {
-                let sr = run_mcts_with_session_async(
-                    &state,
-                    eval,
-                    &cfg,
-                    &mut rng,
-                    Some(&mut sessions[actor]),
-                )
-                .await;
+                let sr = if let AsyncSeatAgent::AlphaZeroModel(_, model_id) = agents[orig_agent_idx] {
+                    let m_eval = eval.for_model(model_id);
+                    run_mcts_with_session_async(&state, &m_eval, &cfg, &mut rng, Some(&mut sessions[actor])).await
+                } else {
+                    run_mcts_with_session_async(&state, eval, &cfg, &mut rng, Some(&mut sessions[actor])).await
+                };
                 if collect_full_telemetry {
                     if sr.visit_policy.len() >= 2 {
                         let h: f32 = sr

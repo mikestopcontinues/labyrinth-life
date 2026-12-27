@@ -19,6 +19,30 @@ pub fn ensure_pq_tls_provider() {
     });
 }
 
+/// Truncates a string to at most `max_chars` Unicode scalar values without panicking on
+/// multi-byte UTF-8 boundaries.
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+/// Builds the Google Gemini `generateContent` JSON request body using `responseJsonSchema`
+/// (which supports standard JSON Schema fields like `additionalProperties: false`).
+#[must_use]
+pub fn build_gemini_request_body(req: &JudgeRequest) -> Value {
+    let mut gen_cfg = json!({
+        "responseMimeType": "application/json",
+        "maxOutputTokens": req.max_tokens,
+    });
+    if let Some(schema) = &req.json_schema {
+        gen_cfg["responseJsonSchema"] = schema.clone();
+    }
+    json!({
+        "systemInstruction": { "parts": [{ "text": req.system_prompt }] },
+        "contents": [{ "role": "user", "parts": [{ "text": req.user_prompt }] }],
+        "generationConfig": gen_cfg,
+    })
+}
+
 /// Structured JSON evaluation request dispatched to any `JudgeProvider`.
 #[derive(Debug, Clone)]
 pub struct JudgeRequest {
@@ -100,7 +124,7 @@ impl JudgeProvider for AnthropicJudgeProvider {
             if !status.is_success() {
                 return Err(JuryError::ProviderFailed {
                     provider: format!("anthropic:{}", req.model),
-                    detail: format!("HTTP {status}: {}", &raw[..raw.len().min(300)]),
+                    detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
                 });
             }
             let envelope: Value = serde_json::from_str(&raw)?;
@@ -158,18 +182,7 @@ impl JudgeProvider for GeminiJudgeProvider {
     fn judge_json<'a>(&'a self, req: &'a JudgeRequest) -> BoxFuture<'a, JuryResult<Value>> {
         Box::pin(async move {
             let url = format!("{}/{}:generateContent", self.base_url, req.model);
-            let mut gen_cfg = json!({
-                "responseMimeType": "application/json",
-                "maxOutputTokens": req.max_tokens,
-            });
-            if let Some(schema) = &req.json_schema {
-                gen_cfg["responseSchema"] = schema.clone();
-            }
-            let body = json!({
-                "systemInstruction": { "parts": [{ "text": req.system_prompt }] },
-                "contents": [{ "role": "user", "parts": [{ "text": req.user_prompt }] }],
-                "generationConfig": gen_cfg,
-            });
+            let body = build_gemini_request_body(req);
             let res = self
                 .client
                 .post(&url)
@@ -183,7 +196,7 @@ impl JudgeProvider for GeminiJudgeProvider {
             if !status.is_success() {
                 return Err(JuryError::ProviderFailed {
                     provider: format!("gemini:{}", req.model),
-                    detail: format!("HTTP {status}: {}", &raw[..raw.len().min(300)]),
+                    detail: format!("HTTP {status}: {}", truncate_chars(&raw, 300)),
                 });
             }
             let envelope: Value = serde_json::from_str(&raw)?;
@@ -230,11 +243,17 @@ impl JudgeProvider for CliJudgeProvider {
 
     fn judge_json<'a>(&'a self, req: &'a JudgeRequest) -> BoxFuture<'a, JuryResult<Value>> {
         Box::pin(async move {
+            let prompt = if req.system_prompt.trim().is_empty() {
+                req.user_prompt.clone()
+            } else {
+                format!("{}\n\n{}", req.system_prompt.trim(), req.user_prompt)
+            };
             let mut cmd = Command::new(&self.binary);
             cmd.current_dir(std::env::temp_dir())
+                .kill_on_drop(true)
                 .args(&self.extra_args)
                 .arg("-p")
-                .arg(&req.user_prompt)
+                .arg(&prompt)
                 .arg("-m")
                 .arg(&req.model)
                 .arg("--output-format")
@@ -259,7 +278,11 @@ impl JudgeProvider for CliJudgeProvider {
                 let err = String::from_utf8_lossy(&output.stderr);
                 return Err(JuryError::ProviderFailed {
                     provider: self.name.clone(),
-                    detail: format!("exit {:?}: {}", output.status.code(), &err[..err.len().min(300)]),
+                    detail: format!(
+                        "exit {:?}: {}",
+                        output.status.code(),
+                        truncate_chars(&err, 300)
+                    ),
                 });
             }
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -312,13 +335,17 @@ pub fn parse_json_object_from_text(raw: &str) -> JuryResult<Value> {
     }
     Err(JuryError::ProviderFailed {
         provider: "json-parser".to_owned(),
-        detail: format!("could not locate JSON object in output: {}", &trimmed[..trimmed.len().min(180)]),
+        detail: format!(
+            "could not locate JSON object in output: {}",
+            truncate_chars(trimmed, 180)
+        ),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::role_prompts::single_critic_json_schema;
 
     #[test]
     #[allow(clippy::unwrap_used)]
@@ -329,5 +356,38 @@ mod tests {
             provider.kx_groups[0].name(),
             rustls::NamedGroup::X25519MLKEM768
         );
+    }
+
+    #[test]
+    fn gemini_request_uses_response_json_schema_not_response_schema() {
+        let schema = single_critic_json_schema();
+        let req = JudgeRequest {
+            model: "gemini-2.5-pro".to_owned(),
+            system_prompt: "system prompt".to_owned(),
+            user_prompt: "user prompt".to_owned(),
+            json_schema: Some(schema.clone()),
+            max_tokens: 768,
+            timeout_secs: 90,
+        };
+        let body = build_gemini_request_body(&req);
+        let gen_cfg = &body["generationConfig"];
+        assert_eq!(gen_cfg["responseJsonSchema"], schema);
+        assert!(gen_cfg.get("responseSchema").is_none());
+        assert_eq!(
+            gen_cfg["responseJsonSchema"]["additionalProperties"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn utf8_truncation_never_panics_on_multibyte_boundaries() {
+        // Each '—' is 3 bytes and '🔥' is 4 bytes; byte offsets 180 and 300 land mid-codepoint.
+        let multibyte = format!("{}{}", "a".repeat(179), "—🔥".repeat(100));
+        let t180 = truncate_chars(&multibyte, 180);
+        assert_eq!(t180.chars().count(), 180);
+        let t300 = truncate_chars(&multibyte, 300);
+        assert_eq!(t300.chars().count(), 300);
+        let err = parse_json_object_from_text(&multibyte).expect_err("invalid multibyte json");
+        assert!(err.to_string().contains("could not locate JSON object"));
     }
 }

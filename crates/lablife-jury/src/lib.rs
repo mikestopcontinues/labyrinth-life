@@ -18,7 +18,8 @@ pub use calibration::{
     normalize_rater_slug, remove_human_role_rating, upsert_human_role_rating,
 };
 pub use clearance::{
-    FormattedCustomRoleText, measure_multiline_role_clearance_mm, resolve_custom_role_formatting,
+    FormattedCustomRoleText, measure_multiline_role_clearance_mm,
+    pointy_top_hex_half_width_at_y, resolve_custom_role_formatting,
 };
 pub use error::{JuryError, JuryResult};
 pub use icons::{
@@ -38,17 +39,17 @@ pub use linguistics::{
 };
 pub use provider::{
     AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider, JudgeProvider, JudgeRequest,
-    MockJudgeProvider, parse_json_object_from_text,
+    MockJudgeProvider, build_gemini_request_body, parse_json_object_from_text,
 };
 pub use role_eval::{
     AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,
     DEFAULT_POOLED_582_STATS, Decision2SingleEvaluation, EvaluatedWritersRoomOption,
     FiveModelPanelResult, ModelStatPair, PooledModelStats, QueuedGenRequest, QueuedGenStatus,
     RawModelScores10, RawWriterSeed, SetFitScoreInput, SingleCriticEvaluation,
-    WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
+    UpsertOptionMetadata, WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
     compute_peer_set_harmony_pts, compute_syntactic_compression_gate_z,
     compute_unified_set_fit_score_100, evaluate_single_role_with_providers,
-    interleave_seeds_across_writers, upsert_evaluated_custom_option, write_json_atomically,
+    interleave_seeds_across_writers, upsert_evaluated_option, write_json_atomically,
 };
 pub use role_prompts::{
     FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_ROLE_BIBLE, assert_zero_rule_blurbs,

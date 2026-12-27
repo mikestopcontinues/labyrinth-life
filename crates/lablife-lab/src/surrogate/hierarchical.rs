@@ -266,11 +266,16 @@ pub fn fit_hierarchical_ridge_from_design(
                 let ia = usize::from(csr.idx_buf[a]);
                 let wva = w * csr.val_buf[a];
                 xtwy[ia] += wva * y;
-                let row_base = ia * d_pool;
-                xtwx[row_base + ia] += wva * csr.val_buf[a];
+                xtwx[ia * d_pool + ia] += wva * csr.val_buf[a];
                 for b in (a + 1)..end {
                     let ib = usize::from(csr.idx_buf[b]);
-                    xtwx[row_base + ib] += wva * csr.val_buf[b];
+                    let w_prod = wva * csr.val_buf[b];
+                    if ia == ib {
+                        xtwx[ia * d_pool + ia] += 2.0 * w_prod;
+                    } else {
+                        let (lo, hi) = if ia < ib { (ia, ib) } else { (ib, ia) };
+                        xtwx[lo * d_pool + hi] += w_prod;
+                    }
                 }
             }
         }
@@ -309,41 +314,41 @@ pub fn fit_hierarchical_ridge_from_design(
             *slot = s;
         }
 
-        if n >= 12 {
-            let mut loo_var_sum = 0.0;
-            let mut se2_sum = 0.0;
-            for k in 0..n {
-                let ri = valid_idx[k];
-                let start = csr.offsets[ri];
-                let end = csr.offsets[ri + 1];
-                let mut pred = 0.0;
-                let mut qf = 0.0;
-                for a in start..end {
-                    let ia = usize::from(csr.idx_buf[a]);
-                    let va = csr.val_buf[a];
-                    pred += va * beta[ia];
-                    let base = ia * d_pool;
-                    qf += va * va * cov_beta[base + ia];
-                    for b in (a + 1)..end {
-                        qf += 2.0
-                            * va
-                            * csr.val_buf[b]
-                            * cov_beta[base + usize::from(csr.idx_buf[b])];
-                    }
+        // Populate `loo_resids` for all `n >= 8` so `Sigma_tau` is never corrupted by all-zero
+        // residuals when `8 <= n < 12`, while keeping `tau2` EB updates gated to `n >= 12`.
+        let mut loo_var_sum = 0.0;
+        let mut se2_sum = 0.0;
+        for k in 0..n {
+            let ri = valid_idx[k];
+            let start = csr.offsets[ri];
+            let end = csr.offsets[ri + 1];
+            let mut pred = 0.0;
+            let mut qf = 0.0;
+            for a in start..end {
+                let ia = usize::from(csr.idx_buf[a]);
+                let va = csr.val_buf[a];
+                pred += va * beta[ia];
+                let base = ia * d_pool;
+                qf += va * va * cov_beta[base + ia];
+                for b in (a + 1)..end {
+                    qf += 2.0
+                        * va
+                        * csr.val_buf[b]
+                        * cov_beta[base + usize::from(csr.idx_buf[b])];
                 }
-                let r = valid_y[k] - pred;
-                let se = valid_se[k];
-                let w = 1.0 / (se * se + tau2);
-                let hii = (w * qf.max(0.0)).min(0.85);
-                let inv_1mh = 1.0 / (1.0 - hii).max(0.15);
-                loo_resids[k] = r * inv_1mh.sqrt();
-                loo_var_sum += (r * r) * inv_1mh;
-                se2_sum += se * se;
             }
-            if pass == 0 {
-                let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
-                tau2 = raw_var.clamp((base_tau2 * 0.05).max(1e-6), base_tau2 * 4.0);
-            }
+            let r = valid_y[k] - pred;
+            let se = valid_se[k];
+            let w = 1.0 / (se * se + tau2);
+            let hii = (w * qf.max(0.0)).min(0.85);
+            let inv_1mh = 1.0 / (1.0 - hii).max(0.15);
+            loo_resids[k] = r * inv_1mh.sqrt();
+            loo_var_sum += (r * r) * inv_1mh;
+            se2_sum += se * se;
+        }
+        if pass == 0 && n >= 12 {
+            let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
+            tau2 = raw_var.clamp((base_tau2 * 0.05).max(1e-6), base_tau2 * 4.0);
         }
     }
 

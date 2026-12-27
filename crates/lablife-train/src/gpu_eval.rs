@@ -398,11 +398,10 @@ impl GpuEvalServer {
         assert!(!fast_nets.is_empty(), "GpuEvalServer requires at least one model");
         assert!(fast_nets.len() <= 16, "GpuEvalServer supports up to 16 concurrent models");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            if let Some(native) = Self::try_spawn_native_metal_fp16_multi(fast_nets) {
-                return native;
-            }
+        if let Some(native) = Self::try_spawn_native_metal_fp16_multi(fast_nets) {
+            return native;
         }
+        assert_eq!(fast_nets.len(), 1, "multi-model GpuEvalServer ({} models) requires native Metal FP16 backend", fast_nets.len());
         Self::spawn_with_dtype(fast_nets[0], &LabyrinthNetConfig::new(), FloatDType::F32)
     }
 

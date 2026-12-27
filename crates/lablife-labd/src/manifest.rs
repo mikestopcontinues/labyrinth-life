@@ -108,10 +108,22 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
         .into_iter()
         .filter(|f| !f.name.ends_with(".metadata.json"))
         .collect();
-    let audience_files: Vec<FileStatEntry> = list_json_files(&dir.join("audience"))
+    let drop_aud_dir = dir.join("audience");
+    let mut audience_files: Vec<(&'static str, FileStatEntry)> = list_json_files(&drop_aud_dir)
         .into_iter()
         .filter(|f| !ignored.contains(f.name.as_str()) && !f.name.ends_with(".metadata.json"))
+        .map(|f| ("a/", f))
         .collect();
+    if cfg.audience_dir != drop_aud_dir {
+        audience_files.extend(
+            list_json_files(&cfg.audience_dir)
+                .into_iter()
+                .filter(|f| {
+                    !ignored.contains(f.name.as_str()) && !f.name.ends_with(".metadata.json")
+                })
+                .map(|f| ("ad/", f)),
+        );
+    }
     let page_files: Vec<FileStatEntry> = list_json_files(&dir.join("pages"))
         .into_iter()
         .filter(|f| !f.name.ends_with(".metadata.json"))
@@ -275,7 +287,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     let has_cal = has_cqr_model
         || audience_files
             .iter()
-            .any(|f| FRONTIER_AUDIENCE_FILES.contains(&f.name.as_str()));
+            .any(|(_, f)| FRONTIER_AUDIENCE_FILES.contains(&f.name.as_str()));
     if has_cal && !pages_map.contains_key("audience-calibration") {
         insert_page(
             &mut pages_order,
@@ -328,8 +340,8 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     let pick_aud = |names: &[&str]| -> Vec<String> {
         audience_files
             .iter()
-            .filter(|f| names.contains(&f.name.as_str()))
-            .map(|f| stat_part("a/", f))
+            .filter(|(_, f)| names.contains(&f.name.as_str()))
+            .map(|(prefix, f)| stat_part(prefix, f))
             .collect()
     };
 
@@ -377,7 +389,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     if let Some(ref sp) = sqlite_part {
         all_fp.push(sp.clone());
     }
-    all_fp.extend(audience_files.iter().map(|f| stat_part("a/", f)));
+    all_fp.extend(audience_files.iter().map(|(prefix, f)| stat_part(prefix, f)));
     all_fp.extend(ablation_files.iter().map(|f| stat_part("ab/", f)));
     all_fp.extend(page_files.iter().map(|f| stat_part("p/", f)));
 
@@ -386,7 +398,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     if let Some((_, _, ref iso)) = sqlite_stat {
         mtimes.push(iso.clone());
     }
-    mtimes.extend(audience_files.iter().map(|f| f.mtime_iso.clone()));
+    mtimes.extend(audience_files.iter().map(|(_, f)| f.mtime_iso.clone()));
     mtimes.extend(ablation_files.iter().map(|f| f.mtime_iso.clone()));
     mtimes.extend(page_files.iter().map(|f| f.mtime_iso.clone()));
     mtimes.sort();

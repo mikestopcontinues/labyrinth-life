@@ -1,34 +1,36 @@
 //! Axum HTTP router mounting all `/api/*` `LLLab` endpoints + optional SPA static assets.
 
 use crate::audience_api::{
-    delete_human_role_rating, load_human_role_rater_bundle, load_icon_candidates_for_power,
-    load_icon_studio_data, load_role_studio_data, load_rules_calibration_data,
-    save_human_role_rating, save_role_browser_state,
+    delete_human_role_rating, load_human_role_rater_bundle, load_role_studio_data,
+    load_rules_calibration_data, save_human_role_rating, save_role_browser_state,
 };
-use crate::config::LabdConfig;
+use crate::config::{FileLockMap, LabdConfig};
 use crate::error::{LabdError, LabdResult};
+use crate::icon_api::{load_icon_candidates_for_power, load_icon_studio_data};
 use crate::jobs::RoleJobManager;
 use crate::manifest::{load_dynamic_page, load_manifest};
 use crate::overview::{
-    enqueue_priority_batch, load_ablations_data, load_loops_data, load_overview_data,
-    load_priority_requests, load_sweep_data, save_sweep_config,
+    PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_ablations_data, load_loops_data,
+    load_overview_data, load_priority_requests, load_sweep_data, save_sweep_config,
 };
 use crate::rules::{load_config_details, load_rules_payload, load_tuner_neighborhood};
 use crate::solo::{load_solo_dataset, load_solo_rules_report};
 use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderValue, Method, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 pub struct LabdState {
     pub cfg: LabdConfig,
     pub cqr_model: Option<BggCqrModelV3>,
     pub jobs: Arc<RoleJobManager>,
+    pub file_locks: FileLockMap,
 }
 
 impl LabdState {
@@ -40,6 +42,7 @@ impl LabdState {
             cfg,
             cqr_model,
             jobs,
+            file_locks: FileLockMap::new(),
         }))
     }
 }
@@ -47,6 +50,7 @@ impl LabdState {
 fn load_cqr_model(cfg: &LabdConfig) -> Option<BggCqrModelV3> {
     let candidates = [
         cfg.data_dir.join("audience/bgg-cqr-runtime-model.json"),
+        cfg.audience_dir.join("bgg-cqr-runtime-model.json"),
         cfg.repo_audience_dir().join("bgg-cqr-runtime-model.json"),
     ];
     for p in candidates {
@@ -145,6 +149,8 @@ async fn post_priority(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.data_dir.join(PRIORITY_REQUESTS_FILENAME);
+    let _guard = st.file_locks.lock(&lock_path).await;
     let batch = enqueue_priority_batch(&st.cfg, &[input])?;
     let req = batch
         .get("requests")
@@ -168,6 +174,8 @@ async fn post_priority_batch(
     State(st): State<Arc<LabdState>>,
     Json(inputs): Json<Vec<Value>>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.data_dir.join(PRIORITY_REQUESTS_FILENAME);
+    let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(enqueue_priority_batch(&st.cfg, &inputs)?))
 }
 
@@ -187,6 +195,8 @@ async fn post_sweep(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.data_dir.join("sweep-config.json");
+    let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(save_sweep_config(&st.cfg, input)?))
 }
 
@@ -198,6 +208,11 @@ async fn post_roles_browser_state(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st
+        .cfg
+        .data_dir
+        .join("audience/user-role-selections-live.json");
+    let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(save_role_browser_state(&st.cfg, &input)?))
 }
 
@@ -209,6 +224,8 @@ async fn post_roles_rater(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.ratings_store_path();
+    let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(save_human_role_rating(&st.cfg, &input)?))
 }
 
@@ -216,6 +233,8 @@ async fn delete_roles_rater(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.ratings_store_path();
+    let _guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(delete_human_role_rating(&st.cfg, &input)?))
 }
 
@@ -319,9 +338,26 @@ pub fn build_router(state: Arc<LabdState>) -> Router {
         .route("/solo/rules-report", get(get_solo_rules_report))
         .fallback(api_not_found);
 
+    let allowed_origins = [
+        HeaderValue::from_static("http://localhost:4174"),
+        HeaderValue::from_static("http://127.0.0.1:4174"),
+        HeaderValue::from_static("http://localhost:4173"),
+        HeaderValue::from_static("http://127.0.0.1:4173"),
+    ];
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(allowed_origins))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::AUTHORIZATION]);
+
     let mut router = Router::new()
         .nest("/api", api)
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state);
 
     if let Some(dir) = static_dir {

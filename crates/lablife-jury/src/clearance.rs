@@ -36,20 +36,48 @@ fn line_width_print_units(line: &str, font_size: f64) -> f64 {
     line.chars().map(char_width_em).sum::<f64>() * font_size
 }
 
-/// Exact horizontal half-width inside a flat-topped regular hexagon of circumradius `R`
-/// at vertical offset `y` (shrunk inward by `half_stroke` for the border line).
-fn flat_top_hex_half_width_at_y(y: f64, hex_circumradius: f64, half_stroke: f64) -> f64 {
-    let apothem = hex_circumradius * (3.0f64.sqrt() * 0.5) - half_stroke;
-    let abs_y = y.abs();
-    if abs_y >= apothem {
+const SQRT3: f64 = 1.732_050_807_568_877_2;
+const HALF_SQRT3: f64 = SQRT3 * 0.5;
+
+/// Exact horizontal half-width inside a pointy-top regular hexagon of circumradius `R`
+/// at vertical offset `y` (matching `lablife_core::card_geometry` where `role_hex_path` is
+/// built with `pointy_top = true`, shrunk inward by `half_stroke` along all 6 edge normals).
+///
+/// - `a' = R * sqrt(3)/2 - half_stroke` (inner apothem to vertical walls `x = ±a'`)
+/// - `R' = a' / (sqrt(3)/2)` (inner circumradius to top/bottom apices `y = ±R'`)
+/// - For `|y| <= R'/2`: vertical wall at `x = ±a'`
+/// - For `R'/2 < |y| <= R'`: slanted edges `x = ±(R' - |y|) * sqrt(3)`
+#[must_use]
+pub fn pointy_top_hex_half_width_at_y(y: f64, hex_circumradius: f64, half_stroke: f64) -> f64 {
+    let a_prime = hex_circumradius * HALF_SQRT3 - half_stroke;
+    if a_prime <= 0.0 {
         return 0.0;
     }
-    let effective_r = apothem / (3.0f64.sqrt() * 0.5);
-    effective_r - abs_y / 3.0f64.sqrt()
+    let r_prime = a_prime / HALF_SQRT3;
+    let abs_y = y.abs();
+    if abs_y <= r_prime * 0.5 {
+        a_prime
+    } else if abs_y < r_prime {
+        (r_prime - abs_y) * SQRT3
+    } else {
+        0.0
+    }
+}
+
+/// Exact minimum signed perpendicular distance from symmetric point `(±half_w, y)` to all 6
+/// inner edges of the pointy-top regular hexagon (`a' = R * sqrt(3)/2 - half_stroke`).
+///
+/// The 6 outward unit edge normals are `(±1, 0)` and `(±1/2, ±sqrt(3)/2)`.
+fn pointy_top_signed_normal_margin(half_w: f64, y: f64, a_prime: f64) -> f64 {
+    let abs_x = half_w.abs();
+    let abs_y = y.abs();
+    let vertical_margin = a_prime - abs_x;
+    let slanted_margin = a_prime - (0.5 * abs_x + HALF_SQRT3 * abs_y);
+    vertical_margin.min(slanted_margin)
 }
 
 /// Measures the exact minimum margin in millimeters between a multi-line role title and the
-/// inner boundary of the `Card_N` Role Hexagon at canonical print scale (`90,090 / 84,084`).
+/// inner boundary of the pointy-top `Card_N` Role Hexagon at canonical print scale (`90,090 / 84,084`).
 #[must_use]
 pub fn measure_multiline_role_clearance_mm(print_text: &str) -> f64 {
     let geom = build_static_card_geometry();
@@ -65,7 +93,7 @@ pub fn measure_multiline_role_clearance_mm(print_text: &str) -> f64 {
 
     let hex_r = metrics.role_hex_radius;
     let half_stroke = metrics.role_hex_border_width * 0.5;
-    let apothem = hex_r * (3.0f64.sqrt() * 0.5) - half_stroke;
+    let a_prime = hex_r * HALF_SQRT3 - half_stroke;
     let cap_height = metrics.role_font_size * 0.72;
     let descender = metrics.role_font_size * 0.22;
 
@@ -78,13 +106,9 @@ pub fn measure_multiline_role_clearance_mm(print_text: &str) -> f64 {
         let bot_y = baseline_y + descender;
         let half_w = line_width_print_units(line, metrics.role_font_size) * 0.5;
 
-        min_clearance_units = min_clearance_units.min(apothem - top_y.abs());
-        min_clearance_units = min_clearance_units.min(apothem - bot_y.abs());
-
         for corner_y in [top_y, bot_y] {
-            let allowed_half_w = flat_top_hex_half_width_at_y(corner_y, hex_r, half_stroke);
-            let normal_margin = (allowed_half_w - half_w) * (3.0f64.sqrt() * 0.5);
-            min_clearance_units = min_clearance_units.min(normal_margin);
+            let margin = pointy_top_signed_normal_margin(half_w, corner_y, a_prime);
+            min_clearance_units = min_clearance_units.min(margin);
         }
     }
 

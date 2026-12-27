@@ -98,30 +98,39 @@ async fn read_meta_map(pool: &SqlitePool) -> LabdResult<HashMap<String, String>>
     Ok(map)
 }
 
+#[must_use]
+pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
+    meta: &HashMap<String, String, S>,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> bool {
+    let Some(m) = cqr_model else { return false };
+    if let Some(fp) = meta.get("cqrModelFingerprint") {
+        return fp == &m.fingerprint();
+    }
+    false
+}
+
 async fn query_target_curves(
     pool: &SqlitePool,
     keys: &[String],
-) -> HashMap<String, Vec<Value>> {
+) -> LabdResult<HashMap<String, Vec<Value>>> {
     let mut by_key: HashMap<String, Vec<Value>> = HashMap::new();
     if keys.is_empty() {
-        return by_key;
+        return Ok(by_key);
     }
     let has_table = sqlx::query(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'target_curves'",
     )
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    .await?
     .is_some();
     if !has_table {
-        return by_key;
+        return Ok(by_key);
     }
 
     let col_rows = sqlx::query("PRAGMA table_info(target_curves)")
         .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        .await?;
     let cols: HashSet<String> = col_rows
         .iter()
         .filter_map(|r| r.try_get::<String, _>("name").ok())
@@ -147,31 +156,27 @@ async fn query_target_curves(
     for k in keys {
         q = q.bind(k);
     }
-    let Ok(rows) = q.fetch_all(pool).await else {
-        return by_key;
-    };
+    let rows = q.fetch_all(pool).await?;
     for r in rows {
-        let Ok(cfg_key) = r.try_get::<String, _>("config_key") else {
-            continue;
-        };
+        let cfg_key: String = r.try_get("config_key")?;
         let mut obj = json!({
-            "players": r.try_get::<i64, _>("players").unwrap_or(2),
-            "target": r.try_get::<i64, _>("target").unwrap_or(18),
-            "n": r.try_get::<i64, _>("n").unwrap_or(0),
-            "isOpt": r.try_get::<i64, _>("is_opt").unwrap_or(0) != 0,
-            "pm": r.try_get::<f64, _>("pm").unwrap_or(0.0),
-            "se": r.try_get::<f64, _>("se").unwrap_or(0.0),
-            "ci90Lo": r.try_get::<f64, _>("ci90_lo").unwrap_or(0.0),
-            "ci90Hi": r.try_get::<f64, _>("ci90_hi").unwrap_or(0.0),
-            "turns": r.try_get::<f64, _>("turns").unwrap_or(0.0),
-            "sdPct": r.try_get::<f64, _>("sd_pct").unwrap_or(0.0),
-            "skill": r.try_get::<f64, _>("skill").unwrap_or(0.0),
-            "pacing": r.try_get::<f64, _>("pacing").unwrap_or(0.0),
-            "arc": r.try_get::<f64, _>("arc").unwrap_or(0.0),
-            "fairness": r.try_get::<f64, _>("fairness").unwrap_or(0.0),
-            "lossPct": r.try_get::<f64, _>("loss_pct").unwrap_or(0.0),
-            "pOk": r.try_get::<f64, _>("p_ok").unwrap_or(0.0),
-            "jointP": r.try_get::<f64, _>("joint_p").unwrap_or(0.0),
+            "players": r.try_get::<i64, _>("players")?,
+            "target": r.try_get::<i64, _>("target")?,
+            "n": r.try_get::<i64, _>("n")?,
+            "isOpt": r.try_get::<i64, _>("is_opt")? != 0,
+            "pm": r.try_get::<f64, _>("pm")?,
+            "se": r.try_get::<f64, _>("se")?,
+            "ci90Lo": r.try_get::<f64, _>("ci90_lo")?,
+            "ci90Hi": r.try_get::<f64, _>("ci90_hi")?,
+            "turns": r.try_get::<f64, _>("turns")?,
+            "sdPct": r.try_get::<f64, _>("sd_pct")?,
+            "skill": r.try_get::<f64, _>("skill")?,
+            "pacing": r.try_get::<f64, _>("pacing")?,
+            "arc": r.try_get::<f64, _>("arc")?,
+            "fairness": r.try_get::<f64, _>("fairness")?,
+            "lossPct": r.try_get::<f64, _>("loss_pct")?,
+            "pOk": r.try_get::<f64, _>("p_ok")?,
+            "jointP": r.try_get::<f64, _>("joint_p")?,
         });
         if let Some(m) = obj.as_object_mut() {
             if let Ok(Some(p95)) = r.try_get::<Option<f64>, _>("p95") {
@@ -183,7 +188,7 @@ async fn query_target_curves(
         }
         by_key.entry(cfg_key).or_default().push(obj);
     }
-    by_key
+    Ok(by_key)
 }
 
 fn parse_detail_json(key: &str, raw: &str) -> Option<Value> {
@@ -205,11 +210,7 @@ pub async fn load_rules_payload(
     }
     let pool = open_read_only_pool(&db_path).await?;
     let meta = read_meta_map(&pool).await?;
-    let trust_cqr = cqr_model.is_some_and(|m| {
-        meta.get("cqrFeatureSpecHash")
-            .or_else(|| meta.get("cqrModelFingerprint"))
-            .is_some_and(|fp| fp == &m.feature_spec_hash)
-    });
+    let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
     let pareto_rows = sqlx::query(
         "SELECT key, id, label, coherent, ok_all, joint_pareto_std, joint_score, joint_score_5p, \
@@ -376,7 +377,7 @@ async fn load_config_details_inner(
         q = q.bind(k);
     }
     let rows = q.fetch_all(pool).await?;
-    let curves_map = query_target_curves(pool, &unique).await;
+    let curves_map = query_target_curves(pool, &unique).await?;
 
     for r in rows {
         let key: String = r.try_get("key")?;
@@ -392,12 +393,22 @@ async fn load_config_details_inner(
     }
 
     let missing: Vec<&String> = unique.iter().filter(|k| !out.contains_key(*k)).collect();
-    if !missing.is_empty()
-        && let Ok(engine) = OnDemandSurrogateEngine::load_from_sqlite(db_path).await
-    {
-        for k in missing {
-            if let Some((_, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
-                out.insert(k.clone(), det);
+    if !missing.is_empty() {
+        match OnDemandSurrogateEngine::load_from_sqlite(db_path).await {
+            Ok(engine) => {
+                for k in missing {
+                    if let Some((_, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
+                        out.insert(k.clone(), det);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %db_path.display(),
+                    missing_count = missing.len(),
+                    error = %err,
+                    "on-demand surrogate load failed while resolving config details"
+                );
             }
         }
     }
@@ -450,11 +461,7 @@ pub async fn load_tuner_neighborhood(
     let active_sweep = meta
         .get("activeSweepConfigJson")
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let trust_cqr = cqr_model.is_some_and(|m| {
-        meta.get("cqrFeatureSpecHash")
-            .or_else(|| meta.get("cqrModelFingerprint"))
-            .is_some_and(|fp| fp == &m.feature_spec_hash)
-    });
+    let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
     let mut wanted_set = HashSet::new();
     let mut wanted = Vec::new();
@@ -481,7 +488,7 @@ pub async fn load_tuner_neighborhood(
         q = q.bind(k);
     }
     let rows = q.fetch_all(&pool).await?;
-    let curves_map = query_target_curves(&pool, &clean_focus).await;
+    let curves_map = query_target_curves(&pool, &clean_focus).await?;
 
     let mut records = Vec::new();
     let mut details = Map::new();
@@ -510,16 +517,26 @@ pub async fn load_tuner_neighborhood(
 
     let missing: Vec<&String> = wanted.iter().filter(|k| !found.contains(*k)).collect();
     let mut synthesized_keys = Vec::new();
-    if !missing.is_empty()
-        && let Ok(engine) = OnDemandSurrogateEngine::load_from_sqlite(&db_path).await
-    {
-        for k in missing {
-            if let Some((rec, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
-                synthesized_keys.push(k.clone());
-                records.push(rec);
-                if focus_set.contains(k.as_str()) {
-                    details.insert(k.clone(), det);
+    if !missing.is_empty() {
+        match OnDemandSurrogateEngine::load_from_sqlite(&db_path).await {
+            Ok(engine) => {
+                for k in missing {
+                    if let Some((rec, det)) = synthesize_unmaterialized_config(k, &engine, cqr_model) {
+                        synthesized_keys.push(k.clone());
+                        records.push(rec);
+                        if focus_set.contains(k.as_str()) {
+                            details.insert(k.clone(), det);
+                        }
+                    }
                 }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %db_path.display(),
+                    missing_count = missing.len(),
+                    error = %err,
+                    "on-demand surrogate load failed while synthesizing tuner neighbors"
+                );
             }
         }
     }
