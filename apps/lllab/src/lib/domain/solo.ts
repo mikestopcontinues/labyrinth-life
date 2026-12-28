@@ -1,3 +1,4 @@
+import { ownLookup } from './narrow';
 import {
   isSoloOracleTier,
   SOLO_ARCHETYPE_LABELS,
@@ -12,7 +13,7 @@ export * from './soloSchemas';
 
 export function humanSoloArchetype(slug: string): string {
   return (
-    SOLO_ARCHETYPE_LABELS[slug] ??
+    ownLookup(SOLO_ARCHETYPE_LABELS, slug) ??
     slug
       .split('-')
       .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
@@ -21,7 +22,7 @@ export function humanSoloArchetype(slug: string): string {
 }
 
 export function humanSoloTier(tier: string): string {
-  return SOLO_TIER_LABELS[tier]?.short ?? tier;
+  return ownLookup(SOLO_TIER_LABELS, tier)?.short ?? tier;
 }
 
 const SOLO_TIER_RANK: Readonly<Record<string, number>> = {
@@ -41,8 +42,8 @@ export function sortSoloTiers<T extends { readonly agentTier: string }>(
 ): readonly T[] {
   return tiers.toSorted(
     (a, b) =>
-      (SOLO_TIER_RANK[a.agentTier] ?? 99) - (SOLO_TIER_RANK[b.agentTier] ?? 99) ||
-      a.agentTier.localeCompare(b.agentTier),
+      (ownLookup(SOLO_TIER_RANK, a.agentTier) ?? 99) -
+        (ownLookup(SOLO_TIER_RANK, b.agentTier) ?? 99) || a.agentTier.localeCompare(b.agentTier),
   );
 }
 
@@ -218,10 +219,10 @@ export function extractCommonSoloChips(rawConfig: unknown): readonly string[] {
   const chips: string[] = [];
 
   if (typeof common.board === 'string') {
-    chips.push(BOARD_LABELS[common.board] ?? common.board);
+    chips.push(ownLookup(BOARD_LABELS, common.board) ?? common.board);
   }
   if (typeof common.turn_order === 'string') {
-    chips.push(TURN_ORDER_LABELS[common.turn_order] ?? common.turn_order);
+    chips.push(ownLookup(TURN_ORDER_LABELS, common.turn_order) ?? common.turn_order);
   }
   if (isPlainRecord(common.clock)) {
     const deckClock = common.clock['deck-as-clock'];
@@ -233,16 +234,16 @@ export function extractCommonSoloChips(rawConfig: unknown): readonly string[] {
     }
   }
   if (typeof common.defense_slot === 'string') {
-    chips.push(DEFENSE_LABELS[common.defense_slot] ?? common.defense_slot);
+    chips.push(ownLookup(DEFENSE_LABELS, common.defense_slot) ?? common.defense_slot);
   }
   if (typeof common.erosion === 'string' && common.erosion !== 'none') {
-    chips.push(EROSION_LABELS[common.erosion] ?? common.erosion);
+    chips.push(ownLookup(EROSION_LABELS, common.erosion) ?? common.erosion);
   }
   if (typeof common.charm_command === 'string') {
-    chips.push(CHARM_CMD_LABELS[common.charm_command] ?? common.charm_command);
+    chips.push(ownLookup(CHARM_CMD_LABELS, common.charm_command) ?? common.charm_command);
   }
   if (typeof common.luck_mode === 'string') {
-    chips.push(LUCK_LABELS[common.luck_mode] ?? common.luck_mode);
+    chips.push(ownLookup(LUCK_LABELS, common.luck_mode) ?? common.luck_mode);
   }
   if (common.restless_labyrinth === true) {
     chips.push('Restless Labyrinth');
@@ -275,7 +276,7 @@ const MODE_METRIC_LABELS: Readonly<Record<string, string>> = {
 
 export function humanModeMetricKey(key: string): string {
   return (
-    MODE_METRIC_LABELS[key] ??
+    ownLookup(MODE_METRIC_LABELS, key) ??
     key
       .split('_')
       .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
@@ -332,7 +333,7 @@ export function computeSoloParetoFrontier(
   audienceStudyLabel?: string | null,
 ): SoloParetoFrontierResult {
   const bggValues = archetypeConfigs
-    .map((c) => audienceByVariant[c.label]?.unifiedSoloBgg ?? null)
+    .map((c) => ownLookup(audienceByVariant, c.label)?.unifiedSoloBgg ?? null)
     .filter((val): val is number => val !== null);
   const distinctBgg = new Set(bggValues.map((val) => val.toFixed(3)));
   const useBgg = bggValues.length >= 2 && distinctBgg.size >= 2;
@@ -348,7 +349,7 @@ export function computeSoloParetoFrontier(
   }[] = [];
 
   for (const cfg of archetypeConfigs) {
-    const aud = audienceByVariant[cfg.label];
+    const aud = ownLookup(audienceByVariant, cfg.label);
     const pTier = getPrimaryEvalTier(cfg.tiers);
     const y = useBgg
       ? (aud?.unifiedSoloBgg ?? null)
@@ -396,7 +397,7 @@ export function computeSoloParetoFrontier(
 
 export function humanAblationKind(kind: string): string {
   return (
-    ABLATION_LABELS[kind] ??
+    ownLookup(ABLATION_LABELS, kind) ??
     kind
       .split('-')
       .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))

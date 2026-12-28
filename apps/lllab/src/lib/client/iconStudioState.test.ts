@@ -13,6 +13,7 @@ import { CANONICAL_POWER_META } from '@lablife/contract';
 import {
   buildProductionDefaultIconIds,
   resolveIconSvgPath,
+  resolvePresetIconsBySetId,
   useIconCandidateStore,
   type IconCandidate,
 } from './iconStudioState';
@@ -52,6 +53,29 @@ describe('iconStudioState', () => {
       logic: 'logic__work_1',
       deviance: 'deviance__carbon_baseline__00',
     });
+  });
+
+  it('resolves deep-linked preset iconsByPower for canonical, Mike working, and ranked sets', () => {
+    const rankedSets = [
+      {
+        setId: 'set_alpha',
+        name: 'Alpha',
+        strategyTag: 'Balanced',
+        description: 'Alpha set',
+        rank: 1,
+        iconsByPower: { lust: 'lust__a', logic: 'logic__a' },
+      },
+    ];
+    expect(resolvePresetIconsBySetId('LOCKED_CANONICAL', rankedSets, {})).toEqual({});
+    expect(resolvePresetIconsBySetId('MIKE_WORKING', rankedSets, {})).toBeNull();
+    expect(resolvePresetIconsBySetId('MIKE_WORKING', rankedSets, { lust: 'lust__m' })).toEqual({
+      lust: 'lust__m',
+    });
+    expect(resolvePresetIconsBySetId('set_alpha', rankedSets, {})).toEqual({
+      lust: 'lust__a',
+      logic: 'logic__a',
+    });
+    expect(resolvePresetIconsBySetId('unknown_set', rankedSets, {})).toBeNull();
   });
 
   it('resolves SVG paths preferring balancedSvgPathD, then svgPathD, then canonical meta', () => {

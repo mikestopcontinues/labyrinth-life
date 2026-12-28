@@ -3,6 +3,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { EChart } from '~/lib/components/EChart';
 import { formatSignedDelta, type CqrCounterfactual } from '~/lib/domain/ablations';
+import { escapeHtml } from '~/lib/domain/html';
 import { Badge, DataTable, Plate, PlateFooter, PlateHeader, TableScroll } from '~/ui';
 import styles from '../AblationsPage.module.css';
 
@@ -51,7 +52,7 @@ export function CqrCounterfactualView(props: CqrCounterfactualViewProps) {
               : -1;
           const sc = idx >= 0 ? scenarios[idx] : null;
           if (!sc) return '';
-          return `<strong>${sc.name}</strong><br/>CQR BGG: <strong>${sc.cqrBgg.toFixed(3)}</strong> (${formatSignedDelta(sc.deltaBgg, 3)})<br/>80% CI: [${sc.cqr80[0].toFixed(3)}, ${sc.cqr80[1].toFixed(3)}]<br/>P ≥ 7.50: ${sc.probBgg750Pct.toFixed(1)}% · P ≥ 7.85: ${sc.probBgg785Pct.toFixed(1)}%`;
+          return `<strong>${escapeHtml(sc.name)}</strong><br/>CQR BGG: <strong>${sc.cqrBgg.toFixed(3)}</strong> (${escapeHtml(formatSignedDelta(sc.deltaBgg, 3))})<br/>80% CI: [${sc.cqr80[0].toFixed(3)}, ${sc.cqr80[1].toFixed(3)}]<br/>P ≥ 7.50: ${sc.probBgg750Pct.toFixed(1)}% · P ≥ 7.85: ${sc.probBgg785Pct.toFixed(1)}%`;
         },
       },
       xAxis: {

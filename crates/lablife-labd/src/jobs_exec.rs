@@ -161,30 +161,42 @@ pub(crate) fn job_row_to_json(r: &sqlx::sqlite::SqliteRow) -> Option<Value> {
     }))
 }
 
+fn resolve_jury_command_with_env(
+    cfg: &LabdConfig,
+    env_bin: Option<&str>,
+    sub_args: &[String],
+) -> Result<(PathBuf, Vec<String>), String> {
+    if let Some(bin) = env_bin.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(bin);
+        if p.is_file() {
+            return Ok((p, sub_args.to_vec()));
+        }
+        return Err(format!(
+            "LABLIFE_JURY_BIN points to missing binary `{}`; build it with `cargo build --release --bin lablife-jury`",
+            p.display()
+        ));
+    }
+    let release_bin = cfg.repo_root.join("target/release/lablife-jury");
+    if release_bin.is_file() {
+        return Ok((release_bin, sub_args.to_vec()));
+    }
+    let debug_bin = cfg.repo_root.join("target/debug/lablife-jury");
+    if debug_bin.is_file() {
+        return Ok((debug_bin, sub_args.to_vec()));
+    }
+    Err(format!(
+        "prebuilt `lablife-jury` binary not found at `{}` or `{}` (and `LABLIFE_JURY_BIN` is unset); build it first with `cargo build --release --bin lablife-jury`",
+        release_bin.display(),
+        debug_bin.display(),
+    ))
+}
+
 pub(crate) fn resolve_jury_command(
     cfg: &LabdConfig,
     sub_args: &[String],
-) -> (PathBuf, Vec<String>) {
-    if let Ok(bin) = std::env::var("LABLIFE_JURY_BIN")
-        && !bin.trim().is_empty()
-    {
-        return (PathBuf::from(bin.trim()), sub_args.to_vec());
-    }
-    for rel in ["target/release/lablife-jury", "target/debug/lablife-jury"] {
-        let p = cfg.repo_root.join(rel);
-        if p.exists() {
-            return (p, sub_args.to_vec());
-        }
-    }
-    let mut args = vec![
-        "run".to_owned(),
-        "--release".to_owned(),
-        "--bin".to_owned(),
-        "lablife-jury".to_owned(),
-        "--".to_owned(),
-    ];
-    args.extend_from_slice(sub_args);
-    (PathBuf::from("cargo"), args)
+) -> Result<(PathBuf, Vec<String>), String> {
+    let env_bin = std::env::var("LABLIFE_JURY_BIN").ok();
+    resolve_jury_command_with_env(cfg, env_bin.as_deref(), sub_args)
 }
 
 pub(crate) fn prepare_jury_args(
@@ -250,7 +262,10 @@ pub(crate) async fn run_jury_subprocess(
         TimedOut,
     }
 
-    let (bin, args) = resolve_jury_command(cfg, &prepared.sub_args);
+    let (bin, args) = match resolve_jury_command(cfg, &prepared.sub_args) {
+        Ok(cmd) => cmd,
+        Err(detail) => return JuryExecOutcome::Failed { detail },
+    };
     let mut child = match Command::new(&bin)
         .args(&args)
         .current_dir(&cfg.repo_root)
@@ -471,5 +486,41 @@ mod tests {
                 .as_deref(),
             Some("{\"ok\":true}")
         );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn resolve_jury_command_fails_fast_without_cargo_fallback_when_prebuilt_binary_missing() {
+        let tmp = std::env::temp_dir().join(format!("lablife-jury-res-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = LabdConfig {
+            data_dir: tmp.clone(),
+            audience_dir: tmp.join("audience"),
+            solo_dir: tmp.clone(),
+            repo_root: tmp.clone(),
+            static_dir: None,
+        };
+        let args = vec!["eval-role".to_owned()];
+
+        let err = resolve_jury_command_with_env(&cfg, None, &args).unwrap_err();
+        assert!(
+            err.contains("cargo build --release --bin lablife-jury"),
+            "missing actionable build hint: {err}"
+        );
+
+        let missing_env =
+            resolve_jury_command_with_env(&cfg, Some("/nonexistent/lablife-jury"), &args)
+                .unwrap_err();
+        assert!(missing_env.contains("LABLIFE_JURY_BIN"));
+
+        let dbg_bin = tmp.join("target/debug/lablife-jury");
+        std::fs::create_dir_all(dbg_bin.parent().unwrap()).unwrap();
+        std::fs::write(&dbg_bin, b"stub").unwrap();
+        let (resolved, resolved_args) = resolve_jury_command_with_env(&cfg, None, &args).unwrap();
+        assert_eq!(resolved, dbg_bin);
+        assert_eq!(resolved_args, args);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

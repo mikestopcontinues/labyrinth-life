@@ -255,4 +255,76 @@ describe('createLiveSyncController', () => {
       }),
     ).toThrow('useLiveSync must be called inside LiveSyncContext provider');
   });
+
+  it('aborts superseded polls and ignores out-of-order stale manifest responses via checkSeq', async () => {
+    stubBrowser('/rules');
+    const signals: Array<AbortSignal | undefined> = [];
+    let resolveSlow!: (res: unknown) => void;
+    let resolveFast!: (res: unknown) => void;
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: { signal?: AbortSignal }) => {
+        signals.push(init?.signal);
+        return new Promise((resolve) => {
+          resolveSlow = resolve;
+        });
+      })
+      .mockImplementationOnce((_url: string, init?: { signal?: AbortSignal }) => {
+        signals.push(init?.signal);
+        return new Promise((resolve) => {
+          resolveFast = resolve;
+        });
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { ctrl, dispose } = createRoot((d) => ({
+      ctrl: createLiveSyncController(),
+      dispose: d,
+    }));
+    try {
+      ctrl.seed('fp-1', '2026-12-23T01:00:00Z', BASE_SCREENS);
+      flush();
+
+      const pSlow = ctrl.check(false);
+      const pFast = ctrl.check(false);
+
+      // Superseding poll aborted the older poll's AbortController immediately
+      expect(signals[0]?.aborted).toBe(true);
+      expect(signals[1]?.aborted).toBe(false);
+
+      // Newer poll resolves first with fp-new
+      resolveFast({
+        ok: true,
+        json: async () => ({
+          fingerprint: 'fp-new',
+          updatedAt: '2026-12-28T02:00:00Z',
+          screens: { ...BASE_SCREENS, rules: 'ru-new' },
+        }),
+      });
+      await pFast;
+      flush();
+      expect(ctrl.fingerprint).toBe('fp-new');
+      expect(ctrl.updatedAt).toBe('2026-12-28T02:00:00Z');
+      expect(ctrl.status).toBe('updated');
+
+      // Even if a slow fetch ignores AbortSignal and resolves later with stale fp-old, checkSeq drops it!
+      resolveSlow({
+        ok: true,
+        json: async () => ({
+          fingerprint: 'fp-old',
+          updatedAt: '2026-12-20T00:00:00Z',
+          screens: { ...BASE_SCREENS, rules: 'ru-old' },
+        }),
+      });
+      await pSlow;
+      flush();
+      expect(ctrl.fingerprint).toBe('fp-new');
+      expect(ctrl.updatedAt).toBe('2026-12-28T02:00:00Z');
+      expect(revalidateMock).toHaveBeenCalledTimes(1);
+      ctrl.stop();
+    } finally {
+      dispose();
+    }
+  });
 });

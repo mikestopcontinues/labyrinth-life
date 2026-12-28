@@ -53,6 +53,24 @@ export function buildProductionDefaultIconIds(
   };
 }
 
+/**
+ * Resolves the `iconsByPower` selection map for a deep-linked preset set ID
+ * (`LOCKED_CANONICAL`, `MIKE_WORKING`, or a ranked permutation set ID).
+ * Returns `null` when the requested preset is not yet loaded or does not exist.
+ */
+export function resolvePresetIconsBySetId(
+  setId: string,
+  rankedSets: readonly RankedIconSet[],
+  mikeWorking: Readonly<Record<string, string>>,
+): Record<string, string> | null {
+  if (setId === 'LOCKED_CANONICAL') return {};
+  if (setId === 'MIKE_WORKING') {
+    return Object.keys(mikeWorking).length > 0 ? { ...mikeWorking } : null;
+  }
+  const matched = rankedSets.find((rs) => rs.setId === setId);
+  return matched ? { ...matched.iconsByPower } : null;
+}
+
 export function resolveIconSvgPath(
   power: string,
   selectedByPower: Readonly<Record<string, string>>,

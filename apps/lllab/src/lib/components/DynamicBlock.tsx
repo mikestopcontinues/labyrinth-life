@@ -1,6 +1,7 @@
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import type { EChartsCoreOption } from 'echarts/core';
+import { escapeHtml } from '~/lib/domain/html';
 import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
 import { EChart } from './EChart';
 import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
@@ -64,9 +65,9 @@ export function DynamicBlock(props: DynamicBlockProps) {
         textStyle: { color: '#1a1e1d', fontFamily: 'ui-monospace, monospace', fontSize: 11 },
         formatter: (p: unknown) => {
           if (p === null || typeof p !== 'object') return '';
-          const name = 'name' in p && typeof p.name === 'string' ? p.name : '';
+          const name = 'name' in p && typeof p.name === 'string' ? escapeHtml(p.name) : '';
           const vals = 'value' in p && Array.isArray(p.value) ? p.value : [];
-          return `${name}<br/>x: ${String(vals[0] ?? '')} · y: ${String(vals[1] ?? '')}`;
+          return `${name}<br/>x: ${escapeHtml(String(vals[0] ?? ''))} · y: ${escapeHtml(String(vals[1] ?? ''))}`;
         },
       },
       xAxis: {

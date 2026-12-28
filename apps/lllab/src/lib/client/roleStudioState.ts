@@ -7,7 +7,7 @@ import type {
   DeckHealthAudit,
   DeckHealthBreakdown,
 } from '~/lib/components/DeckHealthView';
-import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
+import { nullRecord, ownLookup, parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
 import {
   computeLiveDimensionDistributions,
   formatCardCount,
@@ -218,14 +218,16 @@ export function formatSlug(slug?: string): string {
 }
 
 export function ontologyBadgeTone(ontology: string | undefined): BadgeTone {
-  const tone = ONTOLOGY_BADGE[ontology ?? '']?.tone;
+  const tone = ontology ? ownLookup(ONTOLOGY_BADGE, ontology)?.tone : undefined;
   if (tone === 'select') return 'accent';
   if (tone === 'caution') return 'caution';
   return 'neutral';
 }
 
 export function ontologyBadgeLabel(ontology: string | undefined): string {
-  return ONTOLOGY_BADGE[ontology ?? '']?.label ?? formatSlug(ontology);
+  return (
+    (ontology ? ownLookup(ONTOLOGY_BADGE, ontology)?.label : undefined) ?? formatSlug(ontology)
+  );
 }
 
 export function resolveActiveRoleOption(
@@ -237,13 +239,13 @@ export function resolveActiveRoleOption(
   if (!entry) return null;
   const allOpts = [...entry.options, ...(entry.priorOptions ?? [])];
   if (allOpts.length === 0) return null;
-  const flat = chosenFlatName[roleId];
+  const flat = ownLookup(chosenFlatName, roleId);
   if (flat) {
     const target = normalizeFlatName(flat);
     const byName = allOpts.find((o) => normalizeFlatName(o.flatName) === target);
     if (byName) return byName;
   }
-  const optNum = chosenOption[roleId];
+  const optNum = ownLookup(chosenOption, roleId);
   if (optNum !== undefined) {
     const byNum = allOpts.find((o) => o.optionNumber === optNum);
     if (byNum) return byNum;
@@ -261,8 +263,9 @@ export function resolveActiveRoleText(
   activeOpt: WritersRoomOption | null,
   customPrint: Readonly<Record<string, string>>,
 ): string {
-  if (Object.hasOwn(customPrint, role.id) && customPrint[role.id] !== undefined) {
-    return customPrint[role.id]!;
+  const custom = ownLookup(customPrint, role.id);
+  if (custom !== undefined) {
+    return custom;
   }
   if (activeOpt && !activeOpt.isOriginal) return activeOpt.printName;
   return role.printName;
@@ -420,7 +423,7 @@ export function useRoleStudioWorkingSet(
     customText: string,
     savedOpt: { readonly optionNumber: number; readonly flatName: string },
   ) {
-    const currentDraft = customPrint()[cardId];
+    const currentDraft = ownLookup(customPrint(), cardId);
     const draftMatchesJob =
       currentDraft === undefined ||
       currentDraft.trim().toLowerCase() === customText.trim().toLowerCase();
@@ -534,19 +537,19 @@ export function buildRoleDimensionDropdownOptions(
     };
   for (const dim of ROLE_DIMENSIONS) {
     const countsMap = distCounts[dim] ?? {};
-    const priorRaw = priors[dim] ?? {};
-    const priorNorm: Record<string, number> = {};
+    const priorRaw = ownLookup(priors, dim) ?? {};
+    const priorNorm = nullRecord<number>();
     for (const [k, val] of Object.entries(priorRaw)) {
       const key = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
-      priorNorm[key] = (priorNorm[key] ?? 0) + val;
+      priorNorm[key] = (ownLookup(priorNorm, key) ?? 0) + val;
     }
     const keys = new Set([...Object.keys(countsMap), ...Object.keys(priorNorm)]);
     out[dim] = [...keys]
       .map((val) => ({
         value: val,
         label: humanCategory(val),
-        rawCount: countsMap[val] ?? 0,
-        target: priorNorm[val] ?? 0,
+        rawCount: ownLookup(countsMap, val) ?? 0,
+        target: ownLookup(priorNorm, val) ?? 0,
       }))
       .toSorted(
         (a, b) => b.target - a.target || b.rawCount - a.rawCount || a.label.localeCompare(b.label),

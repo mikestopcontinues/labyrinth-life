@@ -326,4 +326,49 @@ describe('soloCharts', () => {
     const oracleOnlyOpt = buildSoloSkillLadderChartOption(oracleOnly, null, oracleTier);
     expect((oracleOnlyOpt['xAxis'] as { data: string[] }).data).toEqual(['AZ-Orc']);
   });
+
+  it('escapes HTML payloads in Pareto and convergence tooltip formatters', () => {
+    const xss = '<img src=x onerror=alert(1)>';
+    const paretoOpt = buildSoloParetoChartOption(
+      {
+        yMode: 'bgg',
+        yLabel: `Label ${xss}`,
+        points: [
+          {
+            configId: 'xss-1',
+            label: `uw/${xss}`,
+            shortLabel: xss,
+            x: 80,
+            y: 7.5,
+            isControl: false,
+            isPareto: true,
+            isFinalist: false,
+          },
+        ],
+        frontierLine: [],
+      },
+      'xss-1',
+    );
+    const paretoTooltip = paretoOpt['tooltip'] as { formatter: (raw: unknown) => string };
+    const paretoHtml = paretoTooltip.formatter({
+      data: { shortLabel: xss, value: [80, 7.5], isPareto: true, isControl: false },
+    });
+    expect(paretoHtml).not.toContain('<img');
+    expect(paretoHtml).toContain('&lt;img src=x onerror=alert(1)&gt;');
+
+    const convOpt = buildSoloConvergenceChartOption(
+      [
+        makeWavePoint({
+          waveLabel: xss,
+          bestConfigLabel: `uw/${xss}`,
+          bestBgg: 7.75,
+        }),
+      ],
+      xss,
+    );
+    const convTooltip = convOpt['tooltip'] as { formatter: (raw: unknown) => string };
+    const convHtml = convTooltip.formatter([{ dataIndex: 0 }]);
+    expect(convHtml).not.toContain('<img');
+    expect(convHtml).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
 });

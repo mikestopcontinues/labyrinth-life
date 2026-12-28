@@ -5,7 +5,7 @@ use super::ridge::{cholesky_invert, predict_ridge_sparse};
 use super::types::{FeaturePlanSpec, PLAYERS, PRIMARY_PLAYERS, RidgeFit};
 
 const MAX_STACK_RBF_KNOTS: usize = 8;
-
+const MAX_STACK_G_COLS: usize = 32;
 
 /// Exact 4-step dynamic program finding the highest-scoring monotonic target schedule
 /// across active box player counts (`2P..=5P`) in EITHER direction: non-increasing
@@ -134,7 +134,9 @@ pub fn condition_target_curve_1d(
             if k < n_t && y.is_finite() && v.is_finite() && v > 0.0 {
                 let prec = 1.0 / v.max(1e-8);
                 match merged[k] {
-                    Some((prec_sum, py_sum)) => merged[k] = Some((prec_sum + prec, py_sum + prec * y)),
+                    Some((prec_sum, py_sum)) => {
+                        merged[k] = Some((prec_sum + prec, py_sum + prec * y));
+                    }
                     None => merged[k] = Some((prec, prec * y)),
                 }
             }
@@ -281,7 +283,8 @@ pub fn predict_ridge_target_curve_exact(
     out_var.reserve(n_t);
 
     let n_rbf = basis.n_rbf;
-    if n_rbf > MAX_STACK_RBF_KNOTS {
+    let g_count = usize::from(spec.use_cont_target) + base.active_slope_cols.len();
+    if n_rbf > MAX_STACK_RBF_KNOTS || g_count > MAX_STACK_G_COLS {
         let p = PLAYERS[pi];
         for ti in 0..n_t {
             let row = eval_feature_sparse_from_base(spec, base, p, basis.t_min + (ti as i16));
@@ -298,17 +301,15 @@ pub fn predict_ridge_target_curve_exact(
     let s_cols = &base.static_ones;
 
     // Collect `g` column indices (`z_col` if `use_cont_target` + `active_slope_cols`) on stack
-    let mut g_buf = [0usize; 32];
+    let mut g_buf = [0usize; MAX_STACK_G_COLS];
     let mut g_len = 0usize;
     if spec.use_cont_target {
         g_buf[g_len] = usize::from(base.z_col);
         g_len += 1;
     }
     for &c in &base.active_slope_cols {
-        if g_len < g_buf.len() {
-            g_buf[g_len] = usize::from(c);
-            g_len += 1;
-        }
+        g_buf[g_len] = usize::from(c);
+        g_len += 1;
     }
     let g_cols = &g_buf[..g_len];
     let r0 = usize::from(base.rbf_start_col);
@@ -396,4 +397,3 @@ pub fn predict_ridge_target_curve_exact(
         out_var.push((tau2 + qf).max(1e-8));
     }
 }
-

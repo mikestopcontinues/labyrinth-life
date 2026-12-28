@@ -1,5 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import { formatCompactConfigCount, type ConvergenceRegimeShift } from '~/lib/domain/convergence';
+import { escapeHtml } from '~/lib/domain/html';
 import type { ConvergencePoint } from '~/lib/domain/schemas';
 import {
   resolveSweepChaptersMode,
@@ -118,7 +119,7 @@ export function buildConvergenceChartOption(
             ? `<br/>Active Grid: <strong>${formatCompactConfigCount(shift.prevMeasuredConfigs)} → ${formatCompactConfigCount(pt.measuredConfigs)}</strong> configs`
             : `<br/>Active Grid: ${pt.measuredConfigs.toLocaleString('en-US')} configs`;
         const noteLine = shift?.eventNote
-          ? `<div style="margin-top:6px;padding:4px 6px;background:#f6efe2;border-left:2px solid #8a4f1f;color:#1a1e1d;font-family:system-ui,sans-serif;font-size:11px;max-width:300px;white-space:normal;line-height:1.35;">${shift.eventNote}</div>`
+          ? `<div style="margin-top:6px;padding:4px 6px;background:#f6efe2;border-left:2px solid #8a4f1f;color:#1a1e1d;font-family:system-ui,sans-serif;font-size:11px;max-width:300px;white-space:normal;line-height:1.35;">${escapeHtml(shift.eventNote)}</div>`
           : '';
         return `<strong>Round #${pt.iteration}</strong><br/>Coverage: <strong>${pt.paretoHypervolume.toFixed(2)}</strong><br/>Combined: <strong>${pt.topJoint5.toFixed(2)}</strong> [${pt.topJoint5Ci90[0].toFixed(2)}, ${pt.topJoint5Ci90[1].toFixed(2)}]<br/>Top AI: ${pt.topEb5.toFixed(2)}${gridLine}${noteLine}`;
       },

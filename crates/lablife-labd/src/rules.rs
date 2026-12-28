@@ -3,13 +3,13 @@
 
 use crate::cache::{
     CachedSqlitePool, LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteSchemaCaps, SqliteWalStamp,
-    SurrogateCacheKey, stat_sqlite_wal,
+    SurrogateCacheKey, resolve_candidate, stat_sqlite_wal,
 };
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
 use crate::rules_keys::{
-    compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys,
+    compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys, select_overview_candidates,
     select_ui_summary_records_typed,
 };
 use crate::rules_model::{
@@ -201,28 +201,6 @@ async fn query_target_curves(
     Ok(by_key)
 }
 
-fn parse_detail_record(key: &str, raw: &str) -> Option<JointConfigDetailRecord> {
-    let mut det: JointConfigDetailRecord = parse_json_column_warn(key, "detail_json", raw)?;
-    key.clone_into(&mut det.key);
-    Some(det)
-}
-
-fn empty_rules_snapshot() -> LabdResult<Arc<RulesSnapshot>> {
-    let payload = json!({
-        "ready": false, "epoch": "mp", "availableEpochs": [], "bayesianRun": null,
-        "model": null, "sourceFile": null, "records": [], "topPeakKey": null,
-        "initialDetails": {}, "activeSweepConfig": null, "generatedAt": null,
-    });
-    let overview_ruleset = json!({
-        "ready": false, "epoch": "mp", "model": null, "generatedAt": null,
-        "bayesianRun": null, "defaultKey": null, "candidates": [], "initialDetails": {},
-    });
-    Ok(Arc::new(RulesSnapshot {
-        raw_json: Bytes::from(serde_json::to_vec(&payload)?),
-        overview_ruleset,
-    }))
-}
-
 /// Fetches or serves a cached `RulesSnapshot` keyed by `(db_path, wal_stamp, publish_seq, cqr_fp)`.
 pub async fn load_rules_snapshot_cached(
     cfg: &LabdConfig,
@@ -230,18 +208,20 @@ pub async fn load_rules_snapshot_cached(
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Arc<RulesSnapshot>> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
-        return empty_rules_snapshot();
+        return RulesSnapshot::empty();
     };
     let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
-        return empty_rules_snapshot();
+        return RulesSnapshot::empty();
     };
     let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
     let publish_seq = read_publish_seq(&cached_pool.pool).await?;
+    let cqr_cands = cfg.audience_candidate_paths("bgg-cqr-runtime-model.json");
     let snap_key = RulesSnapshotKey {
         db_path: db_path.clone(),
         wal_stamp,
         publish_seq: publish_seq.clone(),
         cqr_model_fp: cqr_model.map(BggCqrModelV3::fingerprint),
+        cqr_model_stamp: resolve_candidate(&cqr_cands).map(|(_, p, st, _)| (p, st)),
     };
     if let Some(hit) = cache.get_rules_snapshot(&snap_key) {
         return Ok(hit);
@@ -323,7 +303,12 @@ pub async fn load_rules_snapshot_cached(
         pinned.insert(first.key.clone());
     }
 
-    let ui_records = select_ui_summary_records_typed(&records, &pinned, MAX_CLIENT_SUMMARY_RECORDS);
+    let ui_records = select_ui_summary_records_typed(
+        &records,
+        &pinned,
+        top_config_key.as_deref(),
+        MAX_CLIENT_SUMMARY_RECORDS,
+    );
     let default_key = top_config_key.or_else(|| ui_records.first().map(|r| r.key.clone()));
 
     let mut initial_details = Map::new();
@@ -346,7 +331,7 @@ pub async fn load_rules_snapshot_cached(
     let model_name = meta.get("model").cloned();
     let generated_at = meta.get("generatedAt").cloned();
     let initial_details_val = Value::Object(initial_details);
-    let overview_candidates = &ui_records[..ui_records.len().min(240)];
+    let overview_candidates = select_overview_candidates(&ui_records, default_key.as_deref(), 240);
     let overview_ruleset = json!({
         "ready": true,
         "epoch": "mp",
@@ -425,7 +410,7 @@ async fn load_config_details_inner(
     for r in rows {
         let key: String = r.try_get("key")?;
         let raw: String = r.try_get("detail_json")?;
-        if let Some(mut det) = parse_detail_record(&key, &raw) {
+        if let Some(mut det) = JointConfigDetailRecord::parse_from_json(&key, &raw) {
             if let Some(curves) = curves_map.remove(&key) {
                 det.target_curves = Some(curves);
             }
@@ -591,7 +576,7 @@ pub async fn load_tuner_neighborhood_cached(
         for r in det_rows {
             let key: String = r.try_get("key")?;
             let det_raw: String = r.try_get("detail_json")?;
-            if let Some(mut det) = parse_detail_record(&key, &det_raw) {
+            if let Some(mut det) = JointConfigDetailRecord::parse_from_json(&key, &det_raw) {
                 if let Some(curves) = curves_map.remove(&key) {
                     det.target_curves = Some(curves);
                 }

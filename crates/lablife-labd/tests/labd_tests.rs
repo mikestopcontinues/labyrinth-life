@@ -2818,3 +2818,290 @@ async fn stat_file_cache_negative_caches_corrupt_files_and_invalidates_on_repair
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_and_pins_top_config()
+{
+    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-p5-labd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data_dir = tmp.join("data");
+    let aud_dir = data_dir.join("audience");
+    let pages_dir = data_dir.join("pages");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+    std::fs::create_dir_all(&pages_dir).unwrap();
+
+    // 1. Live stat-validated CQR model reload without restarting LabdState!
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let canonical_cqr_raw =
+        std::fs::read_to_string(repo_root.join("data/audience/bgg-cqr-runtime-model.json"))
+            .unwrap();
+    let mut cqr_v1: Value = serde_json::from_str(&canonical_cqr_raw).unwrap();
+    cqr_v1["generatedAt"] = json!("2026-01-01T00:00:00Z");
+    let cqr_path = aud_dir.join("bgg-cqr-runtime-model.json");
+    lablife_labd::config::write_json_atomic(&cqr_path, &cqr_v1).unwrap();
+
+    // 2. Seed SQLite with 260 Pareto configs where `topConfigKey` sits at index 255 (> 240!).
+    let db_path = data_dir.join("mp-sweep.sqlite");
+    let mut rows = Vec::with_capacity(260);
+    for idx in 0..260usize {
+        let key = format!("cfg-pareto-{idx:03}");
+        let ax = lablife_audience::RulesetAxes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            command: "hijack3".to_owned(),
+            move_steps: "5".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
+            ..Default::default()
+        };
+        // Strictly descending eb5 paired with strictly ascending cqrBgg -> all 260 are Pareto!
+        let eb5 = 95.0 - (idx as f64) * 0.05;
+        let bgg = 7.10 + (idx as f64) * 0.003;
+        rows.push(SqliteConfigRow {
+            key: key.clone(),
+            id: format!("id-{idx:03}"),
+            label: format!("Pareto {idx:03}"),
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            know_how_override: String::new(),
+            command: "hijack3".to_owned(),
+            deck_exhaustion: "reshuffle".to_owned(),
+            target_seg: "opt".to_owned(),
+            source: "measured",
+            coherent: 1,
+            ok_all: 1,
+            joint_pareto_std: 1,
+            avg_n: 32,
+            eb246: eb5,
+            eb5,
+            raw_ai: eb5,
+            coalition: bgg,
+            joint_score: 80.0,
+            joint_score_5p: 80.0,
+            loss_pct: 6.0,
+            ded: 0.05,
+            teach_min: 5.0,
+            acq_score: 0.5,
+            tags_json: "[]".to_owned(),
+            axes_json: serde_json::to_string(&ax).unwrap(),
+            ai_json: json!({ "eb5": eb5, "avgN": 32.0, "turns": 36.0, "p95": 54.0 }).to_string(),
+            audience_summary_json: json!({
+                "coalition": bgg, "cqrBgg": bgg, "cqr80": [bgg - 0.2, bgg + 0.2],
+                "cqr90": [bgg - 0.3, bgg + 0.3], "probBgg750": 0.6, "probBgg785": 0.2,
+                "bggNorm100": 80.0
+            })
+            .to_string(),
+            bayes_json: json!({ "source": "measured" }).to_string(),
+            detail_json: json!({ "key": key, "cells": [] }).to_string(),
+        });
+    }
+    let top_key = "cfg-pareto-255";
+    let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+    writer
+        .publish_snapshot(
+            &[(
+                "bayesianRunJson",
+                json!({ "topConfigKey": top_key }).to_string(),
+            )],
+            &rows,
+            &[],
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+    writer.close(true).await;
+
+    let cfg = LabdConfig {
+        data_dir: data_dir.clone(),
+        audience_dir: aud_dir.clone(),
+        solo_dir: data_dir.clone(),
+        repo_root: repo_root.clone(),
+        static_dir: None,
+    };
+    let state = LabdState::init(cfg.clone()).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // Verify initial CQR generatedAt = 2026-01-01
+    let cal1: Value = client
+        .get(format!("{base}/api/rules/calibration"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cal1["generatedAt"], "2026-01-01T00:00:00Z");
+
+    // Verify overview includes `topConfigKey` even though 260 > 240 Pareto rows exist!
+    let ov: Value = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov["ruleset"]["defaultKey"], top_key);
+    let cands = ov["ruleset"]["candidates"].as_array().unwrap();
+    assert_eq!(cands.len(), 240);
+    assert!(
+        cands.iter().any(|c| c["key"] == top_key),
+        "topConfigKey ({top_key}) must be guaranteed in overview candidates even with >240 Pareto rows"
+    );
+
+    // Update bgg-cqr-runtime-model.json on disk while lablife-labd is running -> live reload!
+    let mut cqr_v2 = cqr_v1.clone();
+    cqr_v2["generatedAt"] = json!("2026-12-28T00:00:00Z");
+    lablife_labd::config::write_json_atomic(&cqr_path, &cqr_v2).unwrap();
+
+    let cal2: Value = client
+        .get(format!("{base}/api/rules/calibration"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        cal2["generatedAt"], "2026-12-28T00:00:00Z",
+        "updating bgg-cqr-runtime-model.json must take effect live without restarting lablife-labd"
+    );
+
+    // 3. Manifest `screens.overview` must track `pages/*.json` and `solo-rules-report.json`!
+    let m1: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ov_fp_1 = m1["screens"]["overview"].as_str().unwrap().to_owned();
+
+    lablife_labd::config::write_json_atomic(
+        &pages_dir.join("new-report.json"),
+        &json!({ "slug": "new-report", "title": "New Report", "section": "rules" }),
+    )
+    .unwrap();
+    let m2: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ov_fp_2 = m2["screens"]["overview"].as_str().unwrap().to_owned();
+    assert_ne!(
+        ov_fp_1, ov_fp_2,
+        "adding pages/*.json must change screens.overview"
+    );
+    assert!(ov_fp_2.contains("p/new-report.json"));
+
+    lablife_labd::config::write_json_atomic(
+        &data_dir.join("solo-rules-report.json"),
+        &json!({ "schemaVersion": "1", "title": "Solo Rules", "modes": [] }),
+    )
+    .unwrap();
+    let m3: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ov_fp_3 = m3["screens"]["overview"].as_str().unwrap().to_owned();
+    assert_ne!(
+        ov_fp_2, ov_fp_3,
+        "adding solo-rules-report.json must change screens.overview"
+    );
+    assert!(ov_fp_3.contains("solo-rules-report.json"));
+
+    // 4. Solo overlay preserves `r10PolicyUndertrained` and `r10Note` across finalist merge!
+    let solo_cal = json!({
+        "schemaVersion": "solo-cqr-v3.6.0",
+        "validationSummary": {
+            "pollRecPlusSlices": { "sharedBoxes2PPlus": { "n": 10, "mae": 0.05, "spearmanRho": 0.8 } },
+            "ratingAndSplitConformalSlices": { "sharedBoxes2PPlus": { "n": 10, "r2": 0.7, "mae": 0.2, "weightedCoverage80": 0.8, "weightedCoverage90": 0.9 } },
+            "simplexViolations": 0
+        },
+        "empiricalDecision2BenchmarkAnchor": { "loocvMetrics": { "n": 10, "r2": 0.7, "mae": 0.2, "pearsonR": 0.8, "spearmanRho": 0.8 } },
+        "hypeImmunityNegativeControlAudit": { "neutralStrip91CalibratedBgg": 6.4, "hypedStrip91CalibratedBgg": 6.4, "hypeInflationBggDelta": 0.0, "bothStrictlyBelowAllFinalists": true },
+        "all23Phase2QuantV2": [],
+        "v7NeuralEvaluationSummary": [{
+            "archetype": "usurpers-wake",
+            "label": "v7-wake/undertrained-fin",
+            "unifiedSoloBggV3": 7.80,
+            "quantSoloCqrV3Bgg": 7.75,
+            "ci80": [7.5, 8.0],
+            "r10PolicyUndertrained": true,
+            "r10Note": "Policy needs 2x more self-play epochs"
+        }],
+        "finalistUnifiedSummary": [{
+            "modePrefix": "v7-wake",
+            "engineLabel": "v7-wake/undertrained-fin",
+            "currentBaseline": {
+                "quantSoloCqrV2Bgg": 7.6, "quantCi80": [7.3, 7.9], "poll1PRecPlus": 0.8, "poll1PBest": 0.25,
+                "mechDeltaBgg": 0.1, "avatarD1To5": 4.1, "avatarCalibratedBgg": 7.7, "avatarRecPlus": 0.8,
+                "avatarBounce": 0.08, "bySharedBoxCohortD1To5": {}, "unifiedSoloBggV2": 7.7, "unifiedCi80": [7.4, 8.0]
+            },
+            "wave2ZeroComponentEnhanced": {
+                "quantSoloCqrV2Bgg": 7.8, "quantCi80": [7.5, 8.1], "poll1PRecPlus": 0.85, "poll1PBest": 0.3,
+                "mechDeltaBgg": 0.15, "avatarD1To5": 4.3, "avatarCalibratedBgg": 7.9, "avatarRecPlus": 0.85,
+                "avatarBounce": 0.05, "bySharedBoxCohortD1To5": {}, "unifiedSoloBggV2": 7.9, "unifiedCi80": [7.6, 8.2]
+            },
+            "wave2StructuralLiftBgg": 0.2,
+            "wave2AvatarLiftBgg": 0.2
+        }]
+    });
+    lablife_labd::config::write_json_atomic(
+        &aud_dir.join("solo-cqr-v3-calibration.json"),
+        &solo_cal,
+    )
+    .unwrap();
+    let overlay = lablife_labd::solo_overlay::load_solo_audience_overlay(&cfg);
+    assert_eq!(
+        overlay.by_variant["v7-wake/undertrained-fin"]["r10PolicyUndertrained"],
+        true
+    );
+    assert_eq!(
+        overlay.by_variant["v7-wake/undertrained-fin"]["r10Note"],
+        "Policy needs 2x more self-play epochs"
+    );
+    assert_eq!(
+        overlay.by_archetype["usurpers-wake"]["r10PolicyUndertrained"],
+        true
+    );
+    assert_eq!(
+        overlay.by_archetype["usurpers-wake"]["r10Note"],
+        "Policy needs 2x more self-play epochs"
+    );
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
