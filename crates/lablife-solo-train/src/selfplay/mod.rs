@@ -1,3 +1,5 @@
+#[cfg(any(feature = "metal-train", test))]
+mod batched;
 pub mod episodes;
 pub mod sampler;
 pub mod shards;

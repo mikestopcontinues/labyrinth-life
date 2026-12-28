@@ -1,6 +1,7 @@
+use crate::encoder::ctx::HexFootprint;
 use crate::encoder::geom::{compute_board_maze_health, open_frontier_portals_on};
 use crate::encoder::masks::{observable_target_masks, primary_nav_target};
-use crate::encoder::outlook::write_outlook_slice;
+use crate::encoder::outlook::{LookaheadOutlook, write_outlook_slice};
 use crate::encoder::outlook_sim::compute_5step_outlook_tracked;
 use crate::encoder::state_modes::{
     write_state_mode_scalars, write_state_mode_tail, write_state_patron_sightline_extras,
@@ -10,14 +11,41 @@ use crate::encoder::STATE_DIM;
 use lablife_core::TileType;
 use lablife_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
 use lablife_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
-use lablife_rules::types::{HexCoord, Power};
+use lablife_rules::types::{ExplorerState, HexCoord, Power};
 use lablife_solo::engine::get_actor_explorer;
 use lablife_solo::modes::{lead_actor, objective_anchors};
 use lablife_solo::types::{ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState};
 
+/// Reusable baseline masks, anchors, nav target, and 5-step outlooks produced during
+/// `encode_solo_state_features_with_shared` so `SoloActionEncodeCtx` skips duplicate 5-step DFS
+/// and heap `objective_anchors` allocation whenever `active_actor == lead`.
+pub(super) struct SharedStateOutlook {
+    pub(super) pos_mask: u16,
+    pub(super) poison_mask: u16,
+    pub(super) sec_mask: u16,
+    pub(super) anchors: Vec<HexCoord>,
+    pub(super) nav_target: Option<HexCoord>,
+    pub(super) active_actor: SoloActor,
+    pub(super) active_exp: ExplorerState,
+    pub(super) active_pos_mask: u16,
+    pub(super) active_poison_mask: u16,
+    pub(super) fwd: LookaheadOutlook,
+    pub(super) fwd_fp: Option<HexFootprint>,
+    pub(super) rev: LookaheadOutlook,
+    pub(super) rev_fp: Option<HexFootprint>,
+}
+
 /// Strictly **observable-only** GPU-ready state encoder (`STATE_DIM = 384`).
 /// Never inspects `draw_pile[known_top .. len-known_bottom]`, `clock_pile`, or `unseen_reserve`!
 pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
+    encode_solo_state_features_with_shared(state, false, false).0
+}
+
+pub(super) fn encode_solo_state_features_with_shared(
+    state: &SoloState,
+    track_fwd_fp: bool,
+    track_rev_fp: bool,
+) -> ([f32; STATE_DIM], SharedStateOutlook) {
     let mut out = [0.0f32; STATE_DIM];
     // [0..12]: phase one-hot (preserving exact solo-v7b slots 1..=7 and 11; retired 0, 8, 9, 10 stay 0.0!)
     let phase_idx = match state.phase {
@@ -289,6 +317,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
     }
 
     // [348..364]: exact 5-step lookahead (forward + reversed)
+    let mut fwd_fp = track_fwd_fp.then(HexFootprint::new);
     let fwd = compute_5step_outlook_tracked(
         state,
         active_actor,
@@ -298,12 +327,13 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         active_poison_mask,
         &anchors,
         nav_target,
-        None,
+        fwd_fp.as_mut(),
     );
     write_outlook_slice(&mut out[348..356], fwd);
 
     let mut flipped = active_exp;
     flipped.facing = flipped.facing.flip();
+    let mut rev_fp = track_rev_fp.then(HexFootprint::new);
     let rev = compute_5step_outlook_tracked(
         state,
         active_actor,
@@ -313,7 +343,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         active_poison_mask,
         &anchors,
         nav_target,
-        None,
+        rev_fp.as_mut(),
     );
     write_outlook_slice(&mut out[356..364], rev);
 
@@ -331,5 +361,20 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
     out[382] = (f32::from(goal_cnt) / 12.0).clamp(0.0, 2.0);
     out[383] = (f32::from(poison_cnt) / 12.0).clamp(0.0, 2.0);
 
-    out
+    let shared = SharedStateOutlook {
+        pos_mask,
+        poison_mask,
+        sec_mask,
+        anchors,
+        nav_target,
+        active_actor,
+        active_exp,
+        active_pos_mask,
+        active_poison_mask,
+        fwd,
+        fwd_fp,
+        rev,
+        rev_fp,
+    };
+    (out, shared)
 }

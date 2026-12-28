@@ -2,6 +2,8 @@
 
 #[cfg(any(feature = "metal-train", test))]
 use super::SoloSelfPlayConfig;
+#[cfg(any(feature = "metal-train", test))]
+use super::batched::play_selfplay_games_batched;
 use super::sampler::sample_solo_v7_config;
 use super::{SOLO_V7_ARCHETYPE_COUNT, SoloSelfPlayBatch, SoloTrainingSample};
 use anyhow::Result;
@@ -16,28 +18,25 @@ use lablife_solo_ai::{
     encode_solo_state_and_actions_into, evaluate_state_lexicographic, is_progress_value,
 };
 #[cfg(any(feature = "metal-train", test))]
-use lablife_solo_ai::{
-    SoloFastNet, SoloFastWorkspace, SoloFeatureRecording, SoloGumbelConfig,
-    run_solo_gumbel_mcts_with_cache,
-};
+use lablife_solo_ai::{MAX_SOLO_TRUNK_BATCH, SoloFastNet};
 use rayon::prelude::*;
 use std::sync::Arc;
 
 const MAX_FULL_PER_GAME: usize = 24;
 const MAX_LARGE_FULL_PER_GAME: usize = 14;
-const MAX_FAST_PER_GAME: usize = 12;
+pub(super) const MAX_FAST_PER_GAME: usize = 12;
 const MAX_OFFPOLICY_PER_GAME: usize = 12;
 
-struct PendingRec {
-    input_feat: [f32; INPUT_DIM],
-    action_feats: Vec<[f32; ACTION_DIM]>,
-    policy_target: Vec<f32>,
-    policy_weight: f32,
-    root_pwin: f32,
-    turn: u32,
+pub(super) struct PendingRec {
+    pub(super) input_feat: [f32; INPUT_DIM],
+    pub(super) action_feats: Vec<[f32; ACTION_DIM]>,
+    pub(super) policy_target: Vec<f32>,
+    pub(super) policy_weight: f32,
+    pub(super) root_pwin: f32,
+    pub(super) turn: u32,
 }
 
-fn finalize_game_records(
+pub(super) fn finalize_game_records(
     pending: Vec<PendingRec>,
     final_turn: u32,
     z_term: f32,
@@ -366,7 +365,9 @@ fn play_warmstart_game(
     (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
 }
 
-/// Runs a parallel Rayon + Apple AMX `SoloFastNet` Observation-Keyed Gumbel-16 self-play batch.
+/// Runs a parallel Rayon + Apple AMX cooperative-batched `SoloFastNet` Observation-Keyed
+/// Gumbel-16 self-play batch, grouping games by config label for maximum shared-`FiLM` AMX reuse
+/// while preserving deterministic `g = 0..games_per_round` output order.
 #[cfg(any(feature = "metal-train", test))]
 pub fn run_solo_selfplay_batch(
     net: &SoloFastNet,
@@ -376,133 +377,33 @@ pub fn run_solo_selfplay_batch(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
 
-    let per_game: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..cfg.games_per_round)
-        .into_par_iter()
-        .map(|g| play_selfplay_game(net, round, g, cfg, &cards))
+    // Group game indices by sampled config label so each worker batch shares `SoloRuleCache`!
+    let mut keyed: Vec<(String, usize)> = (0..cfg.games_per_round)
+        .map(|g| {
+            let (_, scfg) = sample_solo_v7_config(round, g);
+            (scfg.label, g)
+        })
         .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let ordered_indices: Vec<usize> = keyed.into_iter().map(|(_, g)| g).collect();
 
+    let chunk_sz = cfg
+        .games_per_round
+        .div_ceil(rayon::current_num_threads().max(1))
+        .clamp(1, MAX_SOLO_TRUNK_BATCH);
+    let chunks: Vec<&[usize]> = ordered_indices.chunks(chunk_sz).collect();
+
+    let mut tagged: Vec<_> = chunks
+        .into_par_iter()
+        .flat_map(|chunk| play_selfplay_games_batched(net, round, chunk, cfg, &cards))
+        .collect();
+    tagged.sort_by_key(|r| r.0);
+
+    let per_game = tagged
+        .into_iter()
+        .map(|(_, ai, comp, won, turns, smp)| (ai, comp, won, turns, smp))
+        .collect();
     Ok(aggregate_batch(cfg.games_per_round, per_game))
-}
-
-#[cfg(any(feature = "metal-train", test))]
-fn play_selfplay_game(
-    net: &SoloFastNet,
-    round: usize,
-    g: usize,
-    sp_cfg: &SoloSelfPlayConfig,
-    cards: &Arc<[CardDef]>,
-) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
-    let (arch_idx, cfg) = sample_solo_v7_config(round, g);
-    let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(&cfg));
-    let mut ws = SoloFastWorkspace::new();
-    let seed = format!("solo-sp-r{round}-g{g}");
-    let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
-        return (arch_idx, false, false, 0, Vec::new());
-    };
-    let mut rng = SplitMix64::new(
-        0x517C_C1B7_2722_0A95u64
-            .wrapping_add((round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            .wrapping_add((g as u64).wrapping_mul(1_000_003)),
-    );
-    let mut pending = Vec::with_capacity(64);
-
-    for _ in 0..sp_cfg.max_steps_per_game {
-        if matches!(state.phase, SoloPhase::GameOver { .. }) {
-            break;
-        }
-        let is_full = ((rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
-        let is_large_k = matches!(
-            state.phase,
-            SoloPhase::PlayCard { .. }
-                | SoloPhase::ResolvePower {
-                    power: lablife_rules::types::Power::Logic
-                        | lablife_rules::types::Power::Brawn
-                        | lablife_rules::types::Power::Deviance
-                        | lablife_rules::types::Power::Creativity
-                        | lablife_rules::types::Power::Stealth,
-                    ..
-                }
-        );
-        let sims = if is_full {
-            if round >= 6 {
-                sp_cfg.full_sims.max(160)
-            } else {
-                sp_cfg.full_sims
-            }
-        } else if is_large_k {
-            sp_cfg.fast_sims.max(64)
-        } else {
-            sp_cfg.fast_sims
-        };
-        let top_k = if is_full { 16 } else { 8 };
-        let noise_scale = if is_full {
-            if state.turn <= sp_cfg.temp_drop_turn {
-                0.30
-            } else {
-                0.15
-            }
-        } else if state.turn <= sp_cfg.temp_drop_turn {
-            0.10
-        } else {
-            0.0
-        };
-        let mut search_cfg = SoloGumbelConfig::selfplay_with_k(sims, top_k, noise_scale);
-        search_cfg.record_features = if is_full {
-            SoloFeatureRecording::Full
-        } else {
-            SoloFeatureRecording::InputOnly
-        };
-        let out =
-            run_solo_gumbel_mcts_with_cache(&state, net, &rule_cache, &mut ws, search_cfg, &mut rng);
-        if !out.is_forced
-            && let Some(input_feat) = out.input_feat
-        {
-            if is_full {
-                let policy_target: Vec<f32> = out.improved_policy.iter().map(|&(_, p)| p).collect();
-                pending.push(PendingRec {
-                    input_feat,
-                    action_feats: out.action_feats,
-                    policy_target,
-                    policy_weight: 1.0,
-                    root_pwin: out.est_p_win,
-                    turn: state.turn,
-                });
-            } else {
-                pending.push(PendingRec {
-                    input_feat,
-                    action_feats: Vec::new(),
-                    policy_target: Vec::new(),
-                    policy_weight: 0.0,
-                    root_pwin: out.est_p_win,
-                    turn: state.turn,
-                });
-            }
-        }
-        if apply_action_mut(&mut state, out.action).is_err() {
-            break;
-        }
-    }
-
-    let completed = matches!(state.phase, SoloPhase::GameOver { .. });
-    let won = matches!(
-        state.phase,
-        SoloPhase::GameOver {
-            outcome: SoloOutcome::Victory
-        }
-    );
-    let won_01 = if won { 1.0 } else { 0.0 };
-    let z_term = evaluate_state_lexicographic(&state);
-    let final_prog = is_progress_value(&state);
-    let samples = finalize_game_records(
-        pending,
-        state.turn,
-        z_term,
-        won_01,
-        final_prog,
-        arch_idx,
-        MAX_FAST_PER_GAME,
-    );
-    (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
 }
 
 fn aggregate_batch(

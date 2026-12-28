@@ -7,7 +7,8 @@ use lablife_rules::types::{CardDef, default_canonical_deck};
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
     SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary, compute_solo_score,
-    measure_identity_policy_jsd, measure_paired_crn_policy_jsd, play_solo_game, summarize_results,
+    measure_identity_policy_jsd_seed, measure_paired_crn_policy_jsd_seed, play_solo_game,
+    reduce_jsd_samples, summarize_results,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -15,6 +16,38 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+pub(crate) fn measure_identity_policy_jsd_parallel(
+    cfg: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    agent: SoloAgentConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+        .into_par_iter()
+        .map(|i| measure_identity_policy_jsd_seed(cfg, cards, agent, i, seed_prefix))
+        .collect();
+    Ok(reduce_jsd_samples(&per_seed?))
+}
+
+pub(crate) fn measure_paired_crn_policy_jsd_parallel(
+    base: &SoloConfig,
+    ablated: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    agent: SoloAgentConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    let ablated_arc = Arc::new(ablated.clone());
+    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+        .into_par_iter()
+        .map(|i| {
+            measure_paired_crn_policy_jsd_seed(base, &ablated_arc, cards, agent, i, seed_prefix)
+        })
+        .collect();
+    Ok(reduce_jsd_samples(&per_seed?))
+}
 
 pub(crate) struct BaseEvalBundle {
     pub cfg: SoloConfig,
@@ -226,7 +259,7 @@ async fn run_sweep(
 
         let has_persona = cfg.archetype.has_persona();
         let id_jsd = if has_persona {
-            let v = measure_identity_policy_jsd(
+            let v = measure_identity_policy_jsd_parallel(
                 cfg,
                 &cards,
                 SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128),
@@ -323,7 +356,7 @@ async fn run_sweep(
             let base_ref = bundle.exp.as_ref().unwrap_or(&bundle.clb);
             let win_delta = base_ref.win_rate - abl_eval.win_rate;
             let prog_delta = base_ref.avg_progress_norm - abl_eval.avg_progress_norm;
-            let jsd = measure_paired_crn_policy_jsd(
+            let jsd = measure_paired_crn_policy_jsd_parallel(
                 &bundle.cfg,
                 &abl.ablated,
                 &cards,
@@ -419,4 +452,51 @@ async fn run_sweep(
         db.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lablife_solo::config::CharmCommandTreatment;
+    use lablife_solo_ai::{measure_identity_policy_jsd, measure_paired_crn_policy_jsd};
+
+    #[test]
+    fn parallel_heuristic_jsd_matches_sequential_bit_for_bit() {
+        let (cards, _) =
+            default_canonical_deck("solo-jsd-par-heur", DeckGenerationConfig::default())
+                .expect("deck");
+        let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
+
+        let base = SoloConfig::usurpers_wake_baseline();
+        let mut ablated = base.clone();
+        ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+
+        let seq_paired =
+            measure_paired_crn_policy_jsd(&base, &ablated, &cards, agent, 6, "par-h-paired")
+                .expect("seq paired heur jsd");
+        let par_paired = measure_paired_crn_policy_jsd_parallel(
+            &base,
+            &ablated,
+            &cards,
+            agent,
+            6,
+            "par-h-paired",
+        )
+        .expect("par paired heur jsd");
+        assert_eq!(
+            par_paired.to_bits(),
+            seq_paired.to_bits(),
+            "parallel paired heuristic JSD {par_paired} diverged from sequential {seq_paired}"
+        );
+
+        let seq_id = measure_identity_policy_jsd(&base, &cards, agent, 6, "par-h-id")
+            .expect("seq id heur jsd");
+        let par_id = measure_identity_policy_jsd_parallel(&base, &cards, agent, 6, "par-h-id")
+            .expect("par id heur jsd");
+        assert_eq!(
+            par_id.to_bits(),
+            seq_id.to_bits(),
+            "parallel identity heuristic JSD {par_id} diverged from sequential {seq_id}"
+        );
+    }
 }

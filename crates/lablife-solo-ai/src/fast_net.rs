@@ -209,7 +209,7 @@ impl SoloFastNet {
         for i in 0..k {
             ws.skip_logits[i] = skip_b + dot_f32(skip_w, &ws.leaf_actions[i]);
         }
-        self.finish_policy_from_tokens(k, val_z, val_pwin, rule_cache, ws)
+        self.finish_policy_from_tokens(k, val_z, val_pwin, &rule_cache.act_film, ws)
     }
 
     /// Evaluates `(val_z, val_pwin, logits, priors)` using a precomputed `SoloRuleCache` and
@@ -243,7 +243,7 @@ impl SoloFastNet {
         for i in 0..k {
             ws.skip_logits[i] = skip_b + dot_f32(skip_w, &action_feats[i]);
         }
-        self.finish_policy_from_tokens(k, val_z, val_pwin, rule_cache, ws)
+        self.finish_policy_from_tokens(k, val_z, val_pwin, &rule_cache.act_film, ws)
     }
 
     fn run_trunk_and_value(
@@ -280,10 +280,9 @@ impl SoloFastNet {
         k: usize,
         val_z: f32,
         val_pwin: f32,
-        rule_cache: &SoloRuleCache,
+        act_film: &[f32; SOLO_ACTION_HIDDEN_DIM * 2],
         ws: &mut SoloFastWorkspace,
     ) -> SoloNetEval {
-        let act_film = &rule_cache.act_film;
         for i in 0..k {
             self.act_ln1.forward_in_place(&mut ws.tokens[i]);
             for j in 0..SOLO_ACTION_HIDDEN_DIM {

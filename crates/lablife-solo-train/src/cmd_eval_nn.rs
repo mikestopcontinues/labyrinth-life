@@ -7,15 +7,76 @@ use lablife_lab::provenance::RunMetadata;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
-    SoloAblationSignal, SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
-    compute_solo_score, measure_identity_policy_jsd_with_net,
-    measure_paired_crn_policy_jsd_with_net, play_solo_game_with_net, summarize_results,
+    MAX_SOLO_TRUNK_BATCH, SoloAblationSignal, SoloAgentTier, SoloEvalSummary, SoloFastNet,
+    SoloFastWorkspace, SoloGumbelConfig, compute_solo_score, encode_solo_rule_features,
+    measure_identity_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_seed_with_net,
+    play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+pub(crate) fn measure_identity_policy_jsd_with_net_parallel(
+    cfg: &SoloConfig,
+    cards: &Arc<[lablife_rules::types::CardDef]>,
+    net: &SoloFastNet,
+    search_cfg: SoloGumbelConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(cfg));
+    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+        .into_par_iter()
+        .map_init(SoloFastWorkspace::new, |ws, i| {
+            measure_identity_policy_jsd_seed_with_net(
+                cfg,
+                cards,
+                net,
+                &rule_cache,
+                ws,
+                search_cfg,
+                i,
+                seed_prefix,
+            )
+        })
+        .collect();
+    Ok(reduce_jsd_samples(&per_seed?))
+}
+
+pub(crate) fn measure_paired_crn_policy_jsd_with_net_parallel(
+    base: &SoloConfig,
+    ablated: &SoloConfig,
+    cards: &Arc<[lablife_rules::types::CardDef]>,
+    net: &SoloFastNet,
+    search_cfg: SoloGumbelConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    let base_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(base));
+    let abl_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(ablated));
+    let ablated_arc = Arc::new(ablated.clone());
+    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+        .into_par_iter()
+        .map_init(SoloFastWorkspace::new, |ws, i| {
+            measure_paired_crn_policy_jsd_seed_with_net(
+                base,
+                &ablated_arc,
+                cards,
+                net,
+                &base_rule_cache,
+                &abl_rule_cache,
+                ws,
+                search_cfg,
+                i,
+                seed_prefix,
+            )
+        })
+        .collect();
+    Ok(reduce_jsd_samples(&per_seed?))
+}
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_eval_nn(
@@ -100,25 +161,28 @@ pub async fn run_eval_nn(
                          search_cfg: SoloGumbelConfig,
                          n_games: u32|
      -> Result<SoloEvalSummary> {
-        let results: Result<Vec<_>, String> = (0..n_games)
-            .into_par_iter()
+        let jobs: Vec<(String, u64)> = (0..n_games)
             .map(|i| {
                 let seed = format!("p2:{i}");
                 let act_seed = 0x717C_C1B7_2722_0A95u64
                     .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
                     .wrapping_add(u64::from(search_cfg.sims as u32));
-                play_solo_game_with_net(
-                    &seed,
-                    cfg.clone(),
-                    cards.clone(),
-                    &net,
-                    search_cfg,
-                    act_seed,
-                )
+                (seed, act_seed)
             })
             .collect();
-        let results =
-            results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
+        let chunk_sz = (n_games as usize)
+            .div_ceil(rayon::current_num_threads().max(1))
+            .clamp(1, MAX_SOLO_TRUNK_BATCH);
+        let chunks: Vec<&[(String, u64)]> = jobs.chunks(chunk_sz).collect();
+        let nested: Result<Vec<Vec<_>>, String> = chunks
+            .into_par_iter()
+            .map(|chunk| play_solo_games_with_net_batched(chunk, cfg, &cards, &net, search_cfg))
+            .collect();
+        let results: Vec<_> = nested
+            .map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?
+            .into_iter()
+            .flatten()
+            .collect();
         Ok(summarize_results(cfg, tier, &results))
     };
 
@@ -159,7 +223,7 @@ pub async fn run_eval_nn(
 
         let has_persona = cfg.archetype.has_persona();
         let id_jsd = if has_persona {
-            let v = measure_identity_policy_jsd_with_net(
+            let v = measure_identity_policy_jsd_with_net_parallel(
                 cfg,
                 &cards,
                 &net,
@@ -241,7 +305,7 @@ pub async fn run_eval_nn(
         {
             let win_delta = base_az.win_rate - abl_eval.win_rate;
             let prog_delta = base_az.avg_progress_norm - abl_eval.avg_progress_norm;
-            let jsd = measure_paired_crn_policy_jsd_with_net(
+            let jsd = measure_paired_crn_policy_jsd_with_net_parallel(
                 &bundle.cfg,
                 &abl.ablated,
                 &cards,
@@ -338,4 +402,71 @@ pub async fn run_eval_nn(
         db.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lablife_solo::config::CharmCommandTreatment;
+    use lablife_solo_ai::{
+        measure_identity_policy_jsd_with_net, measure_paired_crn_policy_jsd_with_net,
+    };
+
+    #[test]
+    fn parallel_neural_jsd_matches_sequential_bit_for_bit() {
+        let (cards, _) =
+            default_canonical_deck("solo-jsd-par-nn", DeckGenerationConfig::default())
+                .expect("deck");
+        let net = SoloFastNet::deterministic_random(2026);
+        let search_cfg = SoloGumbelConfig::eval_az(8);
+
+        let mut base = SoloConfig::usurpers_wake_baseline();
+        let mut ablated = base.clone();
+        ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+
+        let seq_paired = measure_paired_crn_policy_jsd_with_net(
+            &base,
+            &ablated,
+            &cards,
+            &net,
+            search_cfg,
+            6,
+            "par-nn-paired",
+        )
+        .expect("seq paired nn jsd");
+        let par_paired = measure_paired_crn_policy_jsd_with_net_parallel(
+            &base,
+            &ablated,
+            &cards,
+            &net,
+            search_cfg,
+            6,
+            "par-nn-paired",
+        )
+        .expect("par paired nn jsd");
+        assert_eq!(
+            par_paired.to_bits(),
+            seq_paired.to_bits(),
+            "parallel paired neural JSD {par_paired} diverged from sequential {seq_paired}"
+        );
+
+        base.label = "id-jsd-parity".into();
+        let seq_id =
+            measure_identity_policy_jsd_with_net(&base, &cards, &net, search_cfg, 6, "par-nn-id")
+                .expect("seq id nn jsd");
+        let par_id = measure_identity_policy_jsd_with_net_parallel(
+            &base,
+            &cards,
+            &net,
+            search_cfg,
+            6,
+            "par-nn-id",
+        )
+        .expect("par id nn jsd");
+        assert_eq!(
+            par_id.to_bits(),
+            seq_id.to_bits(),
+            "parallel identity neural JSD {par_id} diverged from sequential {seq_id}"
+        );
+    }
 }

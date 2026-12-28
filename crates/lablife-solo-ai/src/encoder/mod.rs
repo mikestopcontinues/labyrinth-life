@@ -73,15 +73,22 @@ pub fn encode_solo_input_with_rule_feat(
 }
 
 /// Zero-alloc leaf encoder: writes encoded `legal` action vectors directly into `dst[..k]` and
-/// returns the canonical `INPUT_DIM = 448` input vector using a precomputed `rule_feat`.
+/// returns the canonical `INPUT_DIM = 448` input vector using a precomputed `rule_feat`,
+/// reusing state 5-step outlooks and anchors inside `SoloActionEncodeCtx` whenever `active_actor == lead`.
 pub fn encode_solo_state_and_actions_into(
     state: &SoloState,
     legal: &[SoloAction],
     rule_feat: &[f32; RULE_DIM],
     dst: &mut [[f32; ACTION_DIM]],
 ) -> ([f32; INPUT_DIM], usize) {
-    let input = encode_solo_input_with_rule_feat(state, rule_feat);
-    let ctx = SoloActionEncodeCtx::for_actions(state, legal);
+    let (need_base, need_overlay_extras) = SoloActionEncodeCtx::flags_for_actions(legal);
+    let (st, shared) =
+        state::encode_solo_state_features_with_shared(state, need_base, need_overlay_extras);
+    let mut input = [0.0f32; INPUT_DIM];
+    input[0..RULE_DIM].copy_from_slice(rule_feat);
+    input[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
+    let ctx =
+        SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
     let k = legal.len().min(dst.len());
     for (i, &a) in legal.iter().take(k).enumerate() {
         dst[i] = action::encode_solo_action_features_with_ctx(state, &ctx, a);
@@ -90,16 +97,117 @@ pub fn encode_solo_state_and_actions_into(
 }
 
 /// Encodes both the canonical `INPUT_DIM = 448` state/rule vector and all `legal` action vectors
-/// using a single lazy hoisted `SoloActionEncodeCtx` (zero wasted DFS on non-overlay phases!).
+/// using a single lazy hoisted `SoloActionEncodeCtx` reusing state 5-step outlooks (zero wasted DFS!).
 pub fn encode_solo_state_and_actions(
     state: &SoloState,
     legal: &[SoloAction],
 ) -> ([f32; INPUT_DIM], Vec<[f32; ACTION_DIM]>) {
-    let input = encode_solo_input(state);
-    let ctx = SoloActionEncodeCtx::for_actions(state, legal);
+    let rule = encode_solo_rule_features(&state.config);
+    let (need_base, need_overlay_extras) = SoloActionEncodeCtx::flags_for_actions(legal);
+    let (st, shared) =
+        state::encode_solo_state_features_with_shared(state, need_base, need_overlay_extras);
+    let mut input = [0.0f32; INPUT_DIM];
+    input[0..RULE_DIM].copy_from_slice(&rule);
+    input[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
+    let ctx =
+        SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
     let actions = legal
         .iter()
         .map(|&a| action::encode_solo_action_features_with_ctx(state, &ctx, a))
         .collect();
     (input, actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lablife_core::DeckGenerationConfig;
+    use lablife_rules::types::default_canonical_deck;
+    use lablife_solo::config::SoloConfig;
+    use lablife_solo::engine::{apply_action_mut, create_solo_game, get_legal_actions};
+    use lablife_solo::types::{SoloPhase, SplitMix64};
+
+    #[test]
+    fn shared_state_action_encoder_matches_standalone_bit_for_bit_across_all_4_archetypes() {
+        let (cards, _) =
+            default_canonical_deck("solo-enc-shared-parity", DeckGenerationConfig::default())
+                .expect("deck");
+        let configs = [
+            SoloConfig::other_you_baseline(),
+            SoloConfig::shadow_hunt_baseline(),
+            SoloConfig::usurpers_wake_baseline(),
+            SoloConfig::patron_tour_baseline(),
+        ];
+        let mut dst = vec![[0.0f32; ACTION_DIM]; MAX_CANDIDATE_ACTIONS];
+        let mut total_states = 0usize;
+        let mut total_actions = 0usize;
+
+        for (ci, cfg) in configs.iter().enumerate() {
+            let mut state =
+                create_solo_game(&format!("shared-parity-{ci}"), cfg.clone(), cards.clone())
+                    .expect("create solo game");
+            let rule = encode_solo_rule_features(&state.config);
+            let mut rng = SplitMix64::new(0xBEEF_0001u64 + ci as u64 * 97);
+
+            for step in 0..80usize {
+                if matches!(state.phase, SoloPhase::GameOver { .. }) {
+                    break;
+                }
+                let legal = get_legal_actions(&state, MAX_CANDIDATE_ACTIONS);
+                if legal.is_empty() {
+                    break;
+                }
+
+                let exp_input = encode_solo_input(&state);
+                let (got_into_input, k_into) =
+                    encode_solo_state_and_actions_into(&state, &legal, &rule, &mut dst);
+                let (got_vec_input, got_vec_acts) = encode_solo_state_and_actions(&state, &legal);
+
+                assert_eq!(k_into, legal.len());
+                assert_eq!(got_vec_acts.len(), legal.len());
+                for d in 0..INPUT_DIM {
+                    assert_eq!(
+                        got_into_input[d].to_bits(),
+                        exp_input[d].to_bits(),
+                        "into input[{d}] mismatch arch={} step={step}",
+                        cfg.label
+                    );
+                    assert_eq!(
+                        got_vec_input[d].to_bits(),
+                        exp_input[d].to_bits(),
+                        "vec input[{d}] mismatch arch={} step={step}",
+                        cfg.label
+                    );
+                }
+
+                // Compare every action vector bit-for-bit against standalone `encode_solo_action_features`.
+                for (ai, &act) in legal.iter().enumerate() {
+                    let exp_act = encode_solo_action_features(&state, act);
+                    for d in 0..ACTION_DIM {
+                        assert_eq!(
+                            dst[ai][d].to_bits(),
+                            exp_act[d].to_bits(),
+                            "into action[{ai}][{d}] mismatch arch={} step={step} act={act:?}",
+                            cfg.label
+                        );
+                        assert_eq!(
+                            got_vec_acts[ai][d].to_bits(),
+                            exp_act[d].to_bits(),
+                            "vec action[{ai}][{d}] mismatch arch={} step={step} act={act:?}",
+                            cfg.label
+                        );
+                    }
+                    total_actions += 1;
+                }
+                total_states += 1;
+
+                let pick = legal[rng.gen_range_usize(legal.len())];
+                apply_action_mut(&mut state, pick).expect("apply legal");
+            }
+        }
+        assert!(
+            total_states >= 40 && total_actions >= 200,
+            "expected broad multi-phase coverage, checked {total_states} states / {total_actions} actions"
+        );
+    }
 }

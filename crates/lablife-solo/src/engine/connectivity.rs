@@ -12,6 +12,14 @@ mod tests;
 const BOARD_GRID_CELLS: usize = 24 * 24;
 const NO_SLOT_IDX: u8 = 0xFF;
 
+#[derive(Clone, Copy)]
+enum BfsNodeKey {
+    /// Existing card from `before` at index `bi < self.len <= 128`.
+    Existing(usize),
+    /// Newly placed overlay coordinate at index `ov_idx < 2` (absent from `before`).
+    Added(u8),
+}
+
 /// Precomputed path-connectivity summary of `before` built ONCE per `collect_power_targets` or
 /// sky-island `collect_play_card_actions` call and reused across every candidate mutation with
 /// zero `BoardMap::clone()`, zero heap allocations, and O(1) `board_grid_slot` lookups.
@@ -192,21 +200,24 @@ impl BeforeConnectivity {
             return true;
         }
 
-        let resolve_wmask = |c: HexCoord| -> (Option<u8>, Option<usize>) {
-            for &(ec, wm) in &ov_entries[..ov_len] {
+        let resolve_after = |c: HexCoord| -> Option<(u8, BfsNodeKey)> {
+            for (oi, &(ec, wm)) in ov_entries[..ov_len].iter().enumerate() {
                 if ec == c {
-                    return (wm, self.idx_of(c));
+                    return wm.map(|w| {
+                        let key = match self.idx_of(c) {
+                            Some(bi) => BfsNodeKey::Existing(bi),
+                            None => BfsNodeKey::Added(oi as u8),
+                        };
+                        (w, key)
+                    });
                 }
             }
-            if let Some(bi) = self.idx_of(c) {
-                (Some(self.wmasks[bi]), Some(bi))
-            } else {
-                (None, None)
-            }
+            self.idx_of(c)
+                .map(|bi| (self.wmasks[bi], BfsNodeKey::Existing(bi)))
         };
 
         let has_path_nbr_after = |c: HexCoord| -> bool {
-            let (Some(wm), _) = resolve_wmask(c) else {
+            let Some((wm, _)) = resolve_after(c) else {
                 return false;
             };
             if wm == 0 {
@@ -217,7 +228,7 @@ impl BeforeConnectivity {
                     continue;
                 }
                 let (nc, te) = resolve_outer_neighbor(c, edge, playmat);
-                if let (Some(nwm), _) = resolve_wmask(nc)
+                if let Some((nwm, _)) = resolve_after(nc)
                     && (nwm & (1u8 << te)) != 0
                 {
                     return true;
@@ -228,7 +239,7 @@ impl BeforeConnectivity {
 
         // Condition 1: every newly placed or rotated coord present in `after` has >= 1 path neighbor.
         for &c in newly_placed_or_rotated {
-            if resolve_wmask(c).0.is_some() && !has_path_nbr_after(c) {
+            if resolve_after(c).is_some() && !has_path_nbr_after(c) {
                 return false;
             }
         }
@@ -247,7 +258,7 @@ impl BeforeConnectivity {
         for &(ec, _) in &ov_entries[..ov_len] {
             if let Some(bi) = self.idx_of(ec)
                 && self.connected_edge_mask[bi] != 0
-                && resolve_wmask(ec).0.is_some()
+                && resolve_after(ec).is_some()
                 && !has_path_nbr_after(ec)
             {
                 return false;
@@ -256,7 +267,7 @@ impl BeforeConnectivity {
                 let (nc, _) = resolve_outer_neighbor(ec, edge, playmat);
                 if let Some(ni) = self.idx_of(nc)
                     && self.connected_edge_mask[ni] != 0
-                    && resolve_wmask(nc).0.is_some()
+                    && resolve_after(nc).is_some()
                     && !has_path_nbr_after(nc)
                 {
                     return false;
@@ -310,27 +321,24 @@ impl BeforeConnectivity {
             for bi in 0..self.len {
                 if self.comp[bi] == cid {
                     let c = self.coords[bi];
-                    if let (Some(wm), _) = resolve_wmask(c) {
-                        start_opt = Some((c, wm));
+                    if let Some((wm, _)) = resolve_after(c) {
+                        start_opt = Some((bi, c, wm));
                         break;
                     }
                 }
             }
-            let Some((start_c, start_wm)) = start_opt else {
+            let Some((start_bi, start_c, start_wm)) = start_opt else {
                 continue;
             };
 
-            let mut visited_bits = [0u64; 9];
-            let mut ov_vis = [HexCoord::ORIGIN; 16];
-            let mut ov_vis_len = 0usize;
-            if let Some(slot) = board_grid_slot(start_c) {
-                visited_bits[slot >> 6] |= 1u64 << (slot & 63);
-            } else {
-                ov_vis[0] = start_c;
-                ov_vis_len = 1;
-            }
+            // Indexed strictly by existing board index (`bi < self.len <= 128`) plus a 2-bit
+            // mask for newly added overlay coords (`ov_idx < 2`): zero heap, zero overflow for
+            // arbitrary drifted `i16 x i16` coordinates!
+            let mut visited_existing = [0u64; 2];
+            let mut visited_added = 0u8;
+            visited_existing[start_bi >> 6] |= 1u64 << (start_bi & 63);
 
-            let mut queue = [(HexCoord::ORIGIN, 0u8); 128];
+            let mut queue = [(HexCoord::ORIGIN, 0u8); 130];
             queue[0] = (start_c, start_wm);
             let mut qh = 0usize;
             let mut qt = 1usize;
@@ -347,26 +355,30 @@ impl BeforeConnectivity {
                         continue;
                     }
                     let (nc, te) = resolve_outer_neighbor(uc, edge, playmat);
-                    let already = if let Some(slot) = board_grid_slot(nc) {
-                        (visited_bits[slot >> 6] & (1u64 << (slot & 63))) != 0
-                    } else {
-                        ov_vis[..ov_vis_len].contains(&nc)
-                    };
-                    if already {
-                        continue;
-                    }
-                    let (Some(nwm), opt_bi) = resolve_wmask(nc) else {
+                    let Some((nwm, key)) = resolve_after(nc) else {
                         continue;
                     };
                     if (nwm & (1u8 << te)) == 0 {
                         continue;
                     }
-                    if let Some(slot) = board_grid_slot(nc) {
-                        visited_bits[slot >> 6] |= 1u64 << (slot & 63);
-                    } else if ov_vis_len < ov_vis.len() {
-                        ov_vis[ov_vis_len] = nc;
-                        ov_vis_len += 1;
-                    }
+                    let opt_bi = match key {
+                        BfsNodeKey::Existing(bi) => {
+                            let bit = 1u64 << (bi & 63);
+                            if (visited_existing[bi >> 6] & bit) != 0 {
+                                continue;
+                            }
+                            visited_existing[bi >> 6] |= bit;
+                            Some(bi)
+                        }
+                        BfsNodeKey::Added(oi) => {
+                            let bit = 1u8 << oi;
+                            if (visited_added & bit) != 0 {
+                                continue;
+                            }
+                            visited_added |= bit;
+                            None
+                        }
+                    };
                     if let Some(bi) = opt_bi
                         && self.comp[bi] == cid
                     {

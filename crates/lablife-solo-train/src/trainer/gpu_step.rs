@@ -373,7 +373,46 @@ fn train_step_packed(
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_finite_losses;
+    use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthetic_sample(
+        id: usize,
+        k: usize,
+        policy_weight: f32,
+        z_target: f32,
+        win_target: f32,
+        root_pwin: f32,
+        prog_target: f32,
+        rem_turns_target: f32,
+    ) -> SoloTrainingSample {
+        let mut input_feat = [0.0f32; INPUT_DIM];
+        input_feat[0] = id as f32;
+        input_feat[INPUT_DIM - 1] = (id as f32) * 0.25 + 1.0;
+
+        let mut action_feats = Vec::with_capacity(k);
+        let mut policy_target = Vec::with_capacity(k);
+        for a in 0..k {
+            let mut af = [0.0f32; ACTION_DIM];
+            af[0] = (id * 100 + a) as f32;
+            af[ACTION_DIM - 1] = (a + 1) as f32;
+            action_feats.push(af);
+            policy_target.push(if k > 0 { 1.0 / k as f32 } else { 0.0 });
+        }
+
+        SoloTrainingSample {
+            input_feat,
+            action_feats,
+            policy_target,
+            policy_weight,
+            z_target,
+            win_target,
+            root_pwin,
+            prog_target,
+            rem_turns_target,
+            archetype_idx: (id % 4) as u8,
+        }
+    }
 
     #[test]
     fn ensure_finite_losses_accepts_finite_and_rejects_nan_or_inf() {
@@ -382,5 +421,162 @@ mod tests {
         assert!(ensure_finite_losses(32, 1.2, f32::INFINITY, 0.25, 0.1).is_err());
         assert!(ensure_finite_losses(32, 1.2, 0.5, f32::NEG_INFINITY, 0.1).is_err());
         assert!(ensure_finite_losses(32, 1.2, 0.5, 0.25, f32::NAN).is_err());
+    }
+
+    #[test]
+    fn pack_decoupled_solo_batch_enforces_k_buckets_masks_and_zero_padding() {
+        assert_eq!(bucket_for_k(1), 0);
+        assert_eq!(bucket_for_k(8), 0);
+        assert_eq!(bucket_for_k(9), 1);
+        assert_eq!(bucket_for_k(24), 1);
+        assert_eq!(bucket_for_k(25), 2);
+        assert_eq!(bucket_for_k(40), 2);
+        assert_eq!(bucket_for_k(41), 3);
+        assert_eq!(bucket_for_k(64), 3);
+
+        // Exercise every K-bucket cap (`8`, `24`, `40`, `64`) including partial fill and >64 clamp.
+        let cases: [(usize, usize, usize); 5] = [
+            (0, 5, 8),
+            (1, 13, 24),
+            (2, 29, 40),
+            (3, 47, 64),
+            (3, 70, 64),
+        ];
+        for (bucket_idx, raw_k, expected_k_pad) in cases {
+            let mut replay = VecDeque::new();
+            replay.push_back(synthetic_sample(7, raw_k, 1.0, 0.4, 1.0, 0.7, 0.8, 0.3));
+            let mut pol_buckets: [Vec<usize>; 4] = Default::default();
+            pol_buckets[bucket_idx].push(0);
+
+            let mut rng = StdRng::seed_from_u64(1234 + raw_k as u64);
+            let batch =
+                pack_decoupled_solo_batch(&replay, 1, None, &pol_buckets, None, 4, &mut rng);
+
+            assert_eq!(batch.k_pad, expected_k_pad);
+            assert_eq!(batch.pol_batch_size, 4);
+            assert_eq!(batch.val_batch_size, 1);
+            assert_eq!(batch.pol_input_flat.len(), 4 * INPUT_DIM);
+            assert_eq!(batch.action_flat.len(), 4 * expected_k_pad * ACTION_DIM);
+            assert_eq!(batch.action_mask_flat.len(), 4 * expected_k_pad);
+            assert_eq!(batch.policy_target_flat.len(), 4 * expected_k_pad);
+
+            let active_k = raw_k.min(expected_k_pad);
+            for b in 0..4 {
+                assert_eq!(batch.pol_input_flat[b * INPUT_DIM].to_bits(), 7.0f32.to_bits());
+                for a in 0..expected_k_pad {
+                    let mask = batch.action_mask_flat[b * expected_k_pad + a];
+                    let target = batch.policy_target_flat[b * expected_k_pad + a];
+                    let off = (b * expected_k_pad + a) * ACTION_DIM;
+                    let af = &batch.action_flat[off..off + ACTION_DIM];
+                    if a < active_k {
+                        assert_eq!(mask.to_bits(), 1.0f32.to_bits(), "active slot {a} must have mask 1.0");
+                        assert!((target - 1.0 / raw_k as f32).abs() < 1e-6);
+                        assert_eq!(af[0].to_bits(), ((700 + a) as f32).to_bits());
+                        assert_eq!(af[ACTION_DIM - 1].to_bits(), ((a + 1) as f32).to_bits());
+                    } else {
+                        assert_eq!(mask.to_bits(), 0.0f32.to_bits(), "padded slot {a} must have mask 0.0");
+                        assert_eq!(target.to_bits(), 0.0f32.to_bits(), "padded slot {a} must have target 0.0");
+                        assert!(
+                            af.iter().all(|&v| v.to_bits() == 0.0f32.to_bits()),
+                            "padded action_flat slot {a} must be all zeros"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Empty policy pools produce a valid value-only batch with empty policy tensors.
+        let mut replay = VecDeque::new();
+        replay.push_back(synthetic_sample(1, 0, 0.0, -0.5, 0.0, 0.2, 0.3, 0.9));
+        let empty_buckets: [Vec<usize>; 4] = Default::default();
+        let mut rng = StdRng::seed_from_u64(99);
+        let batch = pack_decoupled_solo_batch(&replay, 1, None, &empty_buckets, None, 8, &mut rng);
+        assert_eq!(batch.pol_batch_size, 0);
+        assert_eq!(batch.pol_input_flat.len(), 0);
+        assert_eq!(batch.action_flat.len(), 0);
+        assert_eq!(batch.action_mask_flat.len(), 0);
+        assert_eq!(batch.policy_target_flat.len(), 0);
+        assert_eq!(batch.val_batch_size, 1);
+    }
+
+    #[test]
+    fn pack_decoupled_solo_batch_soft_win_clamping_and_recency_weighting() {
+        // 1. Exact soft-win formula & clamping for policy_weight=0 vs 1 and out-of-range root_pwin.
+        let win_cases = [
+            // (policy_weight, win_target, root_pwin, expected_soft_win)
+            (0.0f32, 0.0f32, 0.95f32, 0.02f32),
+            (0.0, 1.0, 0.01, 0.98),
+            (1.0, 0.0, -3.5, 0.75 * 0.02 + 0.25 * 0.02),
+            (1.0, 0.0, 4.2, 0.75 * 0.02 + 0.25 * 0.98),
+            (1.0, 1.0, -1.0, 0.75 * 0.98 + 0.25 * 0.02),
+            (1.0, 1.0, 0.60, 0.75 * 0.98 + 0.25 * 0.60),
+        ];
+        for (i, &(pw, wt, rp, exp_sw)) in win_cases.iter().enumerate() {
+            let mut replay = VecDeque::new();
+            replay.push_back(synthetic_sample(i, 3, pw, -0.25, wt, rp, 0.71, 0.44));
+            let empty_buckets: [Vec<usize>; 4] = Default::default();
+            let mut rng = StdRng::seed_from_u64(700 + i as u64);
+            let batch =
+                pack_decoupled_solo_batch(&replay, 1, None, &empty_buckets, None, 1, &mut rng);
+            assert_eq!(batch.val_scalars_flat[0].to_bits(), (-0.25f32).to_bits());
+            assert!(
+                (batch.val_scalars_flat[1] - exp_sw).abs() < 1e-6,
+                "case {i}: got {}, expected {exp_sw}",
+                batch.val_scalars_flat[1]
+            );
+            assert_eq!(batch.val_scalars_flat[2].to_bits(), 0.71f32.to_bits());
+            assert_eq!(batch.val_scalars_flat[3].to_bits(), 0.44f32.to_bits());
+        }
+
+        // 2. Recency weighting strongly oversamples `[recent_start..train_limit)` for both policy & value.
+        let total = 200usize;
+        let recent_start = 150usize; // top 25% of replay (`rec_len = 50 >= 32`)
+        let mut replay = VecDeque::with_capacity(total);
+        let mut pol_buckets: [Vec<usize>; 4] = Default::default();
+        let mut recent_pol_buckets: [Vec<usize>; 4] = Default::default();
+        for i in 0..total {
+            replay.push_back(synthetic_sample(i, 4, 1.0, 0.0, 1.0, 0.5, 0.5, 0.5));
+            pol_buckets[0].push(i);
+            if i >= recent_start {
+                recent_pol_buckets[0].push(i);
+            }
+        }
+
+        let mut rng_unif = StdRng::seed_from_u64(4242);
+        let batch_unif =
+            pack_decoupled_solo_batch(&replay, total, None, &pol_buckets, None, 200, &mut rng_unif);
+        let unif_pol_recent = (0..batch_unif.pol_batch_size)
+            .filter(|&b| batch_unif.pol_input_flat[b * INPUT_DIM] >= recent_start as f32)
+            .count();
+        let unif_val_recent = (0..batch_unif.val_batch_size)
+            .filter(|&b| batch_unif.val_input_flat[b * INPUT_DIM] >= recent_start as f32)
+            .count();
+
+        let mut rng_rec = StdRng::seed_from_u64(4242);
+        let batch_rec = pack_decoupled_solo_batch(
+            &replay,
+            total,
+            Some(recent_start),
+            &pol_buckets,
+            Some(&recent_pol_buckets),
+            200,
+            &mut rng_rec,
+        );
+        let rec_pol_recent = (0..batch_rec.pol_batch_size)
+            .filter(|&b| batch_rec.pol_input_flat[b * INPUT_DIM] >= recent_start as f32)
+            .count();
+        let rec_val_recent = (0..batch_rec.val_batch_size)
+            .filter(|&b| batch_rec.val_input_flat[b * INPUT_DIM] >= recent_start as f32)
+            .count();
+
+        // Uniform top-25% is ~50/200; recency-weighted (40% direct + power-law 1.65) is ~125+/200.
+        assert!(
+            unif_pol_recent < 75 && rec_pol_recent > 105,
+            "expected strong policy recency uplift: uniform={unif_pol_recent}/200 vs recent={rec_pol_recent}/200"
+        );
+        assert!(
+            unif_val_recent < 75 && rec_val_recent > 100,
+            "expected strong value recency uplift: uniform={unif_val_recent}/200 vs recent={rec_val_recent}/200"
+        );
     }
 }

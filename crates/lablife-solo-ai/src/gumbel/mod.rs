@@ -1,3 +1,4 @@
+mod batch;
 mod cache;
 mod obs_hash;
 mod tree;
@@ -7,7 +8,7 @@ use crate::encoder::{
     ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, encode_solo_rule_features,
     encode_solo_state_and_actions_into,
 };
-use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloRuleCache};
+use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
 use crate::gumbel::cache::{eval_root_cached, new_leaf_cache};
 use crate::gumbel::tree::{
     compute_pwin_mix, compute_v_mix, edge_completed_q, simulate_from_root_edge, ObsEdge, ObsNode,
@@ -16,6 +17,7 @@ use lablife_nn::{gumbel_sigma_scaled, sample_gumbel_from_unit, softmax_in_place}
 use lablife_solo::engine::{apply_action_mut, get_legal_actions};
 use lablife_solo::types::{SoloAction, SoloOutcome, SoloPhase, SoloState, SplitMix64};
 
+pub use batch::{SearchStepStatus, SoloSearchStepper};
 pub use obs_hash::active_obs_hash;
 
 /// Exact blended MCTS leaf & terminal value target in `[-1.0, +1.0]`:
@@ -197,6 +199,210 @@ pub fn run_solo_gumbel_mcts(
     run_solo_gumbel_mcts_with_cache(root_state, net, &rule_cache, &mut ws, cfg, rng)
 }
 
+fn finalize_policy_only_root(
+    root_legal: &[SoloAction],
+    root_ev: &SoloNetEval,
+    root_input: Option<&[f32; INPUT_DIM]>,
+    root_actions: Vec<[f32; ACTION_DIM]>,
+) -> SoloSearchOutcome {
+    let mut best_i = 0usize;
+    let mut best_p = f32::NEG_INFINITY;
+    let mut second_p = f32::NEG_INFINITY;
+    for (i, &p) in root_ev.priors.iter().enumerate() {
+        if p > best_p {
+            second_p = best_p;
+            best_p = p;
+            best_i = i;
+        } else if p > second_p {
+            second_p = p;
+        }
+    }
+    let mut sorted_p = root_ev.priors.clone();
+    sorted_p.sort_by(f32::total_cmp);
+    let med_p = sorted_p[sorted_p.len() / 2];
+    let policy: Vec<(SoloAction, f32)> = root_legal
+        .iter()
+        .copied()
+        .zip(root_ev.priors.iter().copied())
+        .collect();
+    SoloSearchOutcome {
+        action: root_legal[best_i],
+        improved_policy: policy,
+        q_gap: (best_p - second_p).max(0.0),
+        q_consequence: (best_p - med_p).max(0.0),
+        est_p_win: root_ev.val_pwin,
+        root_prior_pwin: root_ev.val_pwin,
+        root_val_z: root_ev.val_z,
+        is_forced: false,
+        input_feat: root_input.copied(),
+        action_feats: root_actions,
+    }
+}
+
+fn init_gumbel_schedule(
+    k: usize,
+    root_logits: &[f32],
+    cfg: SoloGumbelConfig,
+    rng: &mut SplitMix64,
+) -> (Vec<f32>, Vec<usize>, usize) {
+    let gumbels: Vec<f32> = if cfg.gumbel_noise_scale > 0.0 {
+        (0..k)
+            .map(|_| sample_gumbel(rng) * cfg.gumbel_noise_scale)
+            .collect()
+    } else {
+        vec![0.0f32; k]
+    };
+
+    // Carbon High `[HIGH-3]`: `m_init <= sims / 8` guarantees `>= 2` Phase-0 visits per
+    // candidate across `sims = 64` (`m_init=8`), `96` (`m_init=12`), and `128` (`m_init=16`)!
+    let m_init = k.min(cfg.gumbel_top_k.max(2)).min((cfg.sims / 8).max(2));
+    let mut active: Vec<usize> = (0..k).collect();
+    active.sort_by(|&a, &b| {
+        (gumbels[b] + root_logits[b]).total_cmp(&(gumbels[a] + root_logits[a]))
+    });
+    active.truncate(m_init);
+
+    let mut phases = 0usize;
+    let mut rem = active.len();
+    while rem > 1 {
+        phases += 1;
+        rem = rem.div_ceil(2);
+    }
+    (gumbels, active, phases.max(1))
+}
+
+fn halve_active_candidates(
+    arena: &[ObsNode],
+    root_v: f32,
+    root_logits: &[f32],
+    gumbels: &[f32],
+    active: &mut Vec<usize>,
+) {
+    let max_v = arena[0].edges.iter().map(|e| e.visits).max().unwrap_or(1);
+    let v_mix = compute_v_mix(root_v, &arena[0].edges);
+    active.sort_by(|&a, &b| {
+        let qa = edge_completed_q(&arena[0].edges[a], v_mix);
+        let qb = edge_completed_q(&arena[0].edges[b], v_mix);
+        let sa = gumbels[a] + root_logits[a] + gumbel_sigma(qa - v_mix, max_v);
+        let sb = gumbels[b] + root_logits[b] + gumbel_sigma(qb - v_mix, max_v);
+        sb.total_cmp(&sa)
+    });
+    let next_len = active.len().div_ceil(2).max(1);
+    active.truncate(next_len);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_gumbel_root(
+    root_legal: &[SoloAction],
+    arena: &[ObsNode],
+    root_ev: &SoloNetEval,
+    root_v: f32,
+    gumbels: &[f32],
+    active: &[usize],
+    cfg: SoloGumbelConfig,
+    rng: &mut SplitMix64,
+    root_input: Option<&[f32; INPUT_DIM]>,
+    root_actions: Vec<[f32; ACTION_DIM]>,
+) -> SoloSearchOutcome {
+    let k = root_legal.len();
+    let max_v = arena[0].edges.iter().map(|e| e.visits).max().unwrap_or(1);
+    let v_mix = compute_v_mix(root_v, &arena[0].edges);
+    let pwin_mix = compute_pwin_mix(root_ev.val_pwin, &arena[0].edges);
+
+    let mut imp_probs = Vec::with_capacity(k);
+    let mut best_q_v2 = f32::NEG_INFINITY;
+    let mut second_q_v2 = f32::NEG_INFINITY;
+    let mut best_q_v1 = f32::NEG_INFINITY;
+    let mut second_q_v1 = f32::NEG_INFINITY;
+    let mut visited_qs = Vec::with_capacity(k);
+    let mut best_action_idx = active.first().copied().unwrap_or(0);
+    let mut best_score = f32::NEG_INFINITY;
+
+    for i in 0..k {
+        let e = &arena[0].edges[i];
+        let q = edge_completed_q(e, v_mix);
+        if e.visits >= 2 {
+            if q > best_q_v2 {
+                second_q_v2 = best_q_v2;
+                best_q_v2 = q;
+            } else if q > second_q_v2 {
+                second_q_v2 = q;
+            }
+        }
+        if e.visits >= 1 {
+            visited_qs.push(q);
+            if q > best_q_v1 {
+                second_q_v1 = best_q_v1;
+                best_q_v1 = q;
+            } else if q > second_q_v1 {
+                second_q_v1 = q;
+            }
+        }
+        let il = root_ev.logits[i] + gumbel_sigma(q - v_mix, max_v);
+        imp_probs.push(il);
+
+        if active.contains(&i) {
+            let sc = gumbels[i] + il;
+            if sc > best_score {
+                best_score = sc;
+                best_action_idx = i;
+            }
+        }
+    }
+
+    softmax_in_place(&mut imp_probs);
+
+    if cfg.sample_from_improved_policy {
+        let u = rng.next_f64() as f32;
+        let mut cdf = 0.0f32;
+        for (i, &p) in imp_probs.iter().enumerate() {
+            cdf += p;
+            if u <= cdf || i + 1 == k {
+                best_action_idx = i;
+                break;
+            }
+        }
+    }
+
+    let improved_policy: Vec<(SoloAction, f32)> =
+        root_legal.iter().copied().zip(imp_probs).collect();
+    let q_gap = if second_q_v2.is_finite() {
+        (best_q_v2 - second_q_v2).max(0.0)
+    } else if second_q_v1.is_finite() {
+        (best_q_v1 - second_q_v1).max(0.0)
+    } else {
+        0.0
+    };
+    let q_consequence = if visited_qs.len() >= 2 {
+        visited_qs.sort_by(f32::total_cmp);
+        let med_q = visited_qs[visited_qs.len() / 2];
+        let top_q = *visited_qs.last().unwrap_or(&v_mix);
+        (top_q - med_q).max(0.0)
+    } else {
+        0.0
+    };
+
+    let best_edge = &arena[0].edges[best_action_idx];
+    let est_p_win = if best_edge.visits >= 2 {
+        (0.75 * (best_edge.pwin_sum / best_edge.visits as f32) + 0.25 * pwin_mix).clamp(0.0, 1.0)
+    } else {
+        pwin_mix.clamp(0.0, 1.0)
+    };
+
+    SoloSearchOutcome {
+        action: root_legal[best_action_idx],
+        improved_policy,
+        q_gap,
+        q_consequence,
+        est_p_win,
+        root_prior_pwin: root_ev.val_pwin,
+        root_val_z: root_ev.val_z,
+        is_forced: false,
+        input_feat: root_input.copied(),
+        action_feats: root_actions,
+    }
+}
+
 /// Runs Observation-Keyed Single-Observer Gumbel-16 MCTS (or raw policy when `cfg.sims == 0`),
 /// reusing a per-game `SoloRuleCache` and `SoloFastWorkspace`!
 pub fn run_solo_gumbel_mcts_with_cache(
@@ -255,38 +461,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
             SoloFeatureRecording::InputOnly | SoloFeatureRecording::Full => Some(input),
         };
         let root_ev = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
-        let mut best_i = 0usize;
-        let mut best_p = f32::NEG_INFINITY;
-        let mut second_p = f32::NEG_INFINITY;
-        for (i, &p) in root_ev.priors.iter().enumerate() {
-            if p > best_p {
-                second_p = best_p;
-                best_p = p;
-                best_i = i;
-            } else if p > second_p {
-                second_p = p;
-            }
-        }
-        let mut sorted_p = root_ev.priors.clone();
-        sorted_p.sort_by(f32::total_cmp);
-        let med_p = sorted_p[sorted_p.len() / 2];
-        let policy: Vec<(SoloAction, f32)> = root_legal
-            .iter()
-            .copied()
-            .zip(root_ev.priors.iter().copied())
-            .collect();
-        return SoloSearchOutcome {
-            action: root_legal[best_i],
-            improved_policy: policy,
-            q_gap: (best_p - second_p).max(0.0),
-            q_consequence: (best_p - med_p).max(0.0),
-            est_p_win: root_ev.val_pwin,
-            root_prior_pwin: root_ev.val_pwin,
-            root_val_z: root_ev.val_z,
-            is_forced: false,
-            input_feat: root_input,
-            action_feats: root_actions,
-        };
+        return finalize_policy_only_root(&root_legal, &root_ev, root_input.as_ref(), root_actions);
     }
 
     let mut cache = new_leaf_cache(cfg.sims);
@@ -302,7 +477,6 @@ pub fn run_solo_gumbel_mcts_with_cache(
     let root_v = mcts_value_from_heads(root_ev.val_z, root_ev.val_pwin);
     let k = root_legal.len();
 
-    // Build root node in arena.
     let mut arena: Vec<ObsNode> = Vec::with_capacity(cfg.sims + 2);
     let root_edges: Vec<ObsEdge> = root_legal
         .iter()
@@ -325,33 +499,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
         edges: root_edges,
     });
 
-    // Gumbel Top-K Sequential Halving schedule at root!
-    let gumbels: Vec<f32> = if cfg.gumbel_noise_scale > 0.0 {
-        (0..k)
-            .map(|_| sample_gumbel(rng) * cfg.gumbel_noise_scale)
-            .collect()
-    } else {
-        vec![0.0f32; k]
-    };
-
-    // Carbon High `[HIGH-3]`: `m_init <= sims / 8` guarantees `>= 2` Phase-0 visits per
-    // candidate across `sims = 64` (`m_init=8`), `96` (`m_init=12`), and `128` (`m_init=16`)!
-    let m_init = k.min(cfg.gumbel_top_k.max(2)).min((cfg.sims / 8).max(2));
-    let mut active: Vec<usize> = (0..k).collect();
-    active.sort_by(|&a, &b| {
-        (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))
-    });
-    active.truncate(m_init);
-
-    let mut phases = 0usize;
-    {
-        let mut rem = active.len();
-        while rem > 1 {
-            phases += 1;
-            rem = rem.div_ceil(2);
-        }
-    }
-    let phases = phases.max(1);
+    let (gumbels, mut active, phases) = init_gumbel_schedule(k, &root_ev.logits, cfg, rng);
     let mut sims_left = cfg.sims;
     let mut sim_counter = 0u64;
     let mut path: Vec<(usize, usize)> = Vec::with_capacity(24);
@@ -403,17 +551,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
         }
 
         if active.len() > 1 && phase_idx + 1 < phases {
-            let max_v = arena[0].edges.iter().map(|e| e.visits).max().unwrap_or(1);
-            let v_mix = compute_v_mix(root_v, &arena[0].edges);
-            active.sort_by(|&a, &b| {
-                let qa = edge_completed_q(&arena[0].edges[a], v_mix);
-                let qb = edge_completed_q(&arena[0].edges[b], v_mix);
-                let sa = gumbels[a] + root_ev.logits[a] + gumbel_sigma(qa - v_mix, max_v);
-                let sb = gumbels[b] + root_ev.logits[b] + gumbel_sigma(qb - v_mix, max_v);
-                sb.total_cmp(&sa)
-            });
-            let next_len = active.len().div_ceil(2).max(1);
-            active.truncate(next_len);
+            halve_active_candidates(&arena, root_v, &root_ev.logits, &gumbels, &mut active);
         }
     }
 
@@ -444,107 +582,16 @@ pub fn run_solo_gumbel_mcts_with_cache(
         );
     }
 
-    // Danihelka et al. (2022) improved policy + standardized Q stats + search-backed est_p_win!
-    let max_v = arena[0].edges.iter().map(|e| e.visits).max().unwrap_or(1);
-    let v_mix = compute_v_mix(root_v, &arena[0].edges);
-    let pwin_mix = compute_pwin_mix(root_ev.val_pwin, &arena[0].edges);
-
-    let mut imp_probs = Vec::with_capacity(k);
-    let mut best_q_v2 = f32::NEG_INFINITY;
-    let mut second_q_v2 = f32::NEG_INFINITY;
-    let mut best_q_v1 = f32::NEG_INFINITY;
-    let mut second_q_v1 = f32::NEG_INFINITY;
-    let mut visited_qs = Vec::with_capacity(k);
-    let mut best_action_idx = active.first().copied().unwrap_or(0);
-    let mut best_score = f32::NEG_INFINITY;
-
-    for i in 0..k {
-        let e = &arena[0].edges[i];
-        let q = edge_completed_q(e, v_mix);
-        if e.visits >= 2 {
-            if q > best_q_v2 {
-                second_q_v2 = best_q_v2;
-                best_q_v2 = q;
-            } else if q > second_q_v2 {
-                second_q_v2 = q;
-            }
-        }
-        if e.visits >= 1 {
-            visited_qs.push(q);
-            if q > best_q_v1 {
-                second_q_v1 = best_q_v1;
-                best_q_v1 = q;
-            } else if q > second_q_v1 {
-                second_q_v1 = q;
-            }
-        }
-        let il = root_ev.logits[i] + gumbel_sigma(q - v_mix, max_v);
-        imp_probs.push(il);
-
-        // Danihelka et al. (2022) Algorithm 2: final action selection MUST stay restricted to
-        // Sequential Halving survivors (`active.contains(&i)`) compared at equal visit depth,
-        // preventing shallow 1-visit mid-turn optimism from overthrowing deep finalists!
-        if active.contains(&i) {
-            let sc = gumbels[i] + il;
-            if sc > best_score {
-                best_score = sc;
-                best_action_idx = i;
-            }
-        }
-    }
-
-    softmax_in_place(&mut imp_probs);
-
-    if cfg.sample_from_improved_policy {
-        let u = rng.next_f64() as f32;
-        let mut cdf = 0.0f32;
-        for (i, &p) in imp_probs.iter().enumerate() {
-            cdf += p;
-            if u <= cdf || i + 1 == k {
-                best_action_idx = i;
-                break;
-            }
-        }
-    }
-
-    let improved_policy: Vec<(SoloAction, f32)> =
-        root_legal.iter().copied().zip(imp_probs).collect();
-    let q_gap = if second_q_v2.is_finite() {
-        (best_q_v2 - second_q_v2).max(0.0)
-    } else if second_q_v1.is_finite() {
-        (best_q_v1 - second_q_v1).max(0.0)
-    } else {
-        0.0
-    };
-    // Audit Loop 2 H3: compute `q_consequence` strictly over VISITED root edges (matching
-    // `agents`), never `v_mix`-padded unvisited actions that collapse DR as policy sharpens!
-    let q_consequence = if visited_qs.len() >= 2 {
-        visited_qs.sort_by(f32::total_cmp);
-        let med_q = visited_qs[visited_qs.len() / 2];
-        let top_q = *visited_qs.last().unwrap_or(&v_mix);
-        (top_q - med_q).max(0.0)
-    } else {
-        0.0
-    };
-
-    // Search-backed root win probability: prefer best action's backed-up mean p_win blended with pwin_mix!
-    let best_edge = &arena[0].edges[best_action_idx];
-    let est_p_win = if best_edge.visits >= 2 {
-        (0.75 * (best_edge.pwin_sum / best_edge.visits as f32) + 0.25 * pwin_mix).clamp(0.0, 1.0)
-    } else {
-        pwin_mix.clamp(0.0, 1.0)
-    };
-
-    SoloSearchOutcome {
-        action: root_legal[best_action_idx],
-        improved_policy,
-        q_gap,
-        q_consequence,
-        est_p_win,
-        root_prior_pwin: root_ev.val_pwin,
-        root_val_z: root_ev.val_z,
-        is_forced: false,
-        input_feat: root_input,
-        action_feats: root_actions,
-    }
+    finalize_gumbel_root(
+        &root_legal,
+        &arena,
+        &root_ev,
+        root_v,
+        &gumbels,
+        &active,
+        cfg,
+        rng,
+        root_input.as_ref(),
+        root_actions,
+    )
 }

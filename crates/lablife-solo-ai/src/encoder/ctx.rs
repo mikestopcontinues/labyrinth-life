@@ -1,6 +1,7 @@
 use crate::encoder::masks::{observable_target_masks, primary_nav_target};
 use crate::encoder::outlook::LookaheadOutlook;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
+use crate::encoder::state::SharedStateOutlook;
 use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry};
 use lablife_rules::types::{ExplorerState, HexCoord, Power, board_grid_slot};
 use lablife_solo::config::SoloArchetypeConfig;
@@ -117,9 +118,8 @@ impl SoloActionEncodeCtx {
         Self::new_with_flags(state, true, true)
     }
 
-    /// Computes ONLY the baseline outlooks actually required by `legal` (skips all 5-step DFS on
-    /// `ChoosePower`, `Move`, `ChooseTurnOrder`, etc., eliminating duplicate work!).
-    pub(crate) fn for_actions(state: &SoloState, legal: &[SoloAction]) -> Self {
+    /// Returns `(need_base, need_overlay_extras)` required by `legal`.
+    pub(super) fn flags_for_actions(legal: &[SoloAction]) -> (bool, bool) {
         let mut need_base = false;
         let mut need_overlay_extras = false;
         for &a in legal {
@@ -163,7 +163,182 @@ impl SoloActionEncodeCtx {
                 | SoloAction::PowerLust { .. } => {}
             }
         }
+        (need_base, need_overlay_extras)
+    }
+
+    /// Computes ONLY the baseline outlooks actually required by `legal` (skips all 5-step DFS on
+    /// `ChoosePower`, `Move`, `ChooseTurnOrder`, etc., eliminating duplicate work!).
+    pub(crate) fn for_actions(state: &SoloState, legal: &[SoloAction]) -> Self {
+        let (need_base, need_overlay_extras) = Self::flags_for_actions(legal);
         Self::new_with_flags(state, need_base, need_overlay_extras)
+    }
+
+    /// Builds `SoloActionEncodeCtx` reusing masks, anchors, `nav_target`, and forward/reversed
+    /// 5-step outlooks already computed by `encode_solo_state_features_with_shared` whenever
+    /// `active_actor == lead` (eliminating duplicate 5-step DFS on every `PlayCard`/overlay leaf!).
+    pub(super) fn from_state_shared(
+        state: &SoloState,
+        shared: SharedStateOutlook,
+        need_base: bool,
+        need_overlay_extras: bool,
+    ) -> Self {
+        let SharedStateOutlook {
+            pos_mask,
+            poison_mask,
+            sec_mask,
+            anchors,
+            nav_target,
+            active_actor,
+            active_exp,
+            active_pos_mask,
+            active_poison_mask,
+            fwd,
+            fwd_fp,
+            rev,
+            rev_fp,
+        } = shared;
+        let lead = lead_actor(state);
+        let reuse_lead = active_actor == lead;
+        let (lead_exp, lead_pos_mask, lead_poison_mask) = if reuse_lead {
+            (active_exp, active_pos_mask, active_poison_mask)
+        } else {
+            let le = get_actor_explorer(state, lead);
+            let (lpm, lpois) = match lead {
+                SoloActor::Partner => (sec_mask, 0),
+                SoloActor::Primary
+                | SoloActor::Hunter(_)
+                | SoloActor::Rival
+                | SoloActor::Patron => (pos_mask, poison_mask),
+            };
+            (le, lpm, lpois)
+        };
+        let base_o = if need_base {
+            if reuse_lead && let Some(fp) = fwd_fp {
+                Some((fwd, fp))
+            } else {
+                let mut base_fp = HexFootprint::new();
+                let o = compute_5step_outlook_tracked(
+                    state,
+                    lead,
+                    lead_exp,
+                    BoardOverlay2::None,
+                    lead_pos_mask,
+                    lead_poison_mask,
+                    &anchors,
+                    nav_target,
+                    Some(&mut base_fp),
+                );
+                Some((o, base_fp))
+            }
+        } else {
+            None
+        };
+        let mut lead_flip = lead_exp;
+        lead_flip.facing = lead_flip.facing.flip();
+        let base_flip = if need_overlay_extras {
+            if reuse_lead && let Some(fp) = rev_fp {
+                Some((rev, fp))
+            } else {
+                let mut base_flip_fp = HexFootprint::new();
+                let o = compute_5step_outlook_tracked(
+                    state,
+                    lead,
+                    lead_flip,
+                    BoardOverlay2::None,
+                    lead_pos_mask,
+                    lead_poison_mask,
+                    &anchors,
+                    nav_target,
+                    Some(&mut base_flip_fp),
+                );
+                Some((o, base_flip_fp))
+            }
+        } else {
+            None
+        };
+        let other_oy = Self::build_other_oy(
+            state,
+            need_overlay_extras,
+            lead,
+            pos_mask,
+            sec_mask,
+            &anchors,
+        );
+        Self {
+            pos_mask,
+            poison_mask,
+            sec_mask,
+            anchors,
+            nav_target,
+            lead,
+            lead_exp,
+            lead_pos_mask,
+            lead_poison_mask,
+            lead_flip,
+            base_o,
+            base_flip,
+            other_oy,
+            power_live_known: Cell::new(0),
+            power_live_val: Cell::new(0),
+        }
+    }
+
+    fn build_other_oy(
+        state: &SoloState,
+        need_overlay_extras: bool,
+        lead: SoloActor,
+        pos_mask: u16,
+        sec_mask: u16,
+        anchors: &[HexCoord],
+    ) -> Option<OtherYouFollowCtx> {
+        if need_overlay_extras
+            && let (
+                SoloArchetypeConfig::TheOtherYou { follow_steps, .. },
+                ArchetypeState::OtherYou(oy),
+            ) = (&state.config.archetype, &state.mode)
+        {
+            let other_steps = (*follow_steps).clamp(1, 5);
+            let (other_actor, other_exp, other_mask, other_target) =
+                if matches!(lead, SoloActor::Partner) {
+                    (
+                        SoloActor::Primary,
+                        state.explorer,
+                        pos_mask,
+                        Some(oy.partner.pos.coord),
+                    )
+                } else {
+                    (
+                        SoloActor::Partner,
+                        oy.partner,
+                        sec_mask,
+                        Some(state.explorer.pos.coord),
+                    )
+                };
+            let mut other_fp = HexFootprint::new();
+            let ob = compute_nstep_outlook_tracked(
+                state,
+                other_actor,
+                other_exp,
+                other_steps,
+                BoardOverlay2::None,
+                other_mask,
+                0,
+                anchors,
+                other_target,
+                Some(&mut other_fp),
+            );
+            Some(OtherYouFollowCtx {
+                actor: other_actor,
+                exp: other_exp,
+                steps: other_steps,
+                mask: other_mask,
+                target: other_target,
+                ob,
+                fp: other_fp,
+            })
+        } else {
+            None
+        }
     }
 
     fn new_with_flags(state: &SoloState, need_base: bool, need_overlay_extras: bool) -> Self {
@@ -217,54 +392,14 @@ impl SoloActionEncodeCtx {
         } else {
             None
         };
-        let other_oy = if need_overlay_extras
-            && let (
-                SoloArchetypeConfig::TheOtherYou { follow_steps, .. },
-                ArchetypeState::OtherYou(oy),
-            ) = (&state.config.archetype, &state.mode)
-        {
-            let other_steps = (*follow_steps).clamp(1, 5);
-            let (other_actor, other_exp, other_mask, other_target) =
-                if matches!(lead, SoloActor::Partner) {
-                    (
-                        SoloActor::Primary,
-                        state.explorer,
-                        pos_mask,
-                        Some(oy.partner.pos.coord),
-                    )
-                } else {
-                    (
-                        SoloActor::Partner,
-                        oy.partner,
-                        sec_mask,
-                        Some(state.explorer.pos.coord),
-                    )
-                };
-            let mut other_fp = HexFootprint::new();
-            let ob = compute_nstep_outlook_tracked(
-                state,
-                other_actor,
-                other_exp,
-                other_steps,
-                BoardOverlay2::None,
-                other_mask,
-                0,
-                &anchors,
-                other_target,
-                Some(&mut other_fp),
-            );
-            Some(OtherYouFollowCtx {
-                actor: other_actor,
-                exp: other_exp,
-                steps: other_steps,
-                mask: other_mask,
-                target: other_target,
-                ob,
-                fp: other_fp,
-            })
-        } else {
-            None
-        };
+        let other_oy = Self::build_other_oy(
+            state,
+            need_overlay_extras,
+            lead,
+            pos_mask,
+            sec_mask,
+            &anchors,
+        );
         Self {
             pos_mask,
             poison_mask,

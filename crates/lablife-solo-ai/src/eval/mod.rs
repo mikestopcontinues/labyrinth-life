@@ -1,3 +1,4 @@
+mod batch;
 mod jsd;
 mod score;
 
@@ -13,9 +14,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub use batch::play_solo_games_with_net_batched;
 pub use jsd::{
-    compute_policy_jsd, measure_identity_policy_jsd, measure_identity_policy_jsd_with_net,
-    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net,
+    compute_policy_jsd, measure_identity_policy_jsd, measure_identity_policy_jsd_seed,
+    measure_identity_policy_jsd_seed_with_net, measure_identity_policy_jsd_with_net,
+    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_seed,
+    measure_paired_crn_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_with_net,
+    reduce_jsd_samples,
 };
 pub use score::{compute_solo_score, summarize_results, SoloAblationSignal, SoloScoreBreakdown};
 

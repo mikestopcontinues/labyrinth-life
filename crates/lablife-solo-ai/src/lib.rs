@@ -5,6 +5,7 @@ pub mod agents;
 pub mod encoder;
 pub mod eval;
 pub mod fast_net;
+mod fast_net_batch;
 mod fast_net_scratch;
 pub mod gumbel;
 
@@ -21,17 +22,22 @@ pub use encoder::{
 };
 pub use eval::{
     compute_policy_jsd, compute_solo_score, measure_identity_policy_jsd,
+    measure_identity_policy_jsd_seed, measure_identity_policy_jsd_seed_with_net,
     measure_identity_policy_jsd_with_net, measure_paired_crn_policy_jsd,
+    measure_paired_crn_policy_jsd_seed, measure_paired_crn_policy_jsd_seed_with_net,
     measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
-    summarize_results, SoloAblationSignal, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
+    play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results, SoloAblationSignal,
+    SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
 };
 pub use fast_net::{
     f16_to_f32, f32_to_f16, SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock,
     SoloFastWorkspace, SoloNetEval, SoloRuleCache, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS,
     SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
 };
+pub use fast_net_batch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
 pub use gumbel::{
-    SoloFeatureRecording, SoloGumbelConfig, SoloSearchOutcome, active_obs_hash,
-    advance_forced_solo_child, advance_forced_solo_child_mut, gumbel_sigma, mcts_value_from_heads,
-    run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache, terminal_mcts_value,
+    SearchStepStatus, SoloFeatureRecording, SoloGumbelConfig, SoloSearchOutcome,
+    SoloSearchStepper, active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut,
+    gumbel_sigma, mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
+    terminal_mcts_value,
 };

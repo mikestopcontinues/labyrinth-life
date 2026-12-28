@@ -2,8 +2,14 @@
 
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SoloFastNet,
+    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
+    SoloFastNet,
 };
+
+/// Maximum state batch width for AMX/SIMD batched `SoloFastNet` trunk GEMMs.
+pub const MAX_SOLO_TRUNK_BATCH: usize = 16;
+/// Maximum concatenated action tokens evaluated in a single batched policy GEMM chunk.
+pub(crate) const MAX_BATCH_TOKENS: usize = 256;
 
 /// Verifies every parameter tensor in `SoloFastNet` is finite in `f32` (and representable as
 /// finite `f16` for weight matrices serialized into `LLNN`) and every `LayerNorm` has positive
@@ -96,6 +102,75 @@ impl SoloFastWorkspace {
             score_h: vec![[0.0; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             skip_logits: [0.0; MAX_CANDIDATE_ACTIONS],
             scores: [0.0; MAX_CANDIDATE_ACTIONS],
+        }
+    }
+}
+
+/// Reusable heap-backed batch scratch workspace for `SoloFastNet` batched trunk & action-token
+/// evaluations (tiny stack footprint so macOS 512 KB worker threads and `wasm32` 1 MB stacks
+/// never overflow).
+#[derive(Clone, Debug)]
+pub struct SoloFastBatchWorkspace {
+    pub(crate) ha: Box<[[f32; SOLO_HIDDEN_DIM]]>,
+    pub(crate) hb: Box<[[f32; SOLO_HIDDEN_DIM]]>,
+    pub(crate) s1: Box<[[f32; SOLO_HIDDEN_DIM]]>,
+    pub(crate) s2: Box<[[f32; SOLO_HIDDEN_DIM]]>,
+    pub(crate) vh: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) v_raw: Box<[[f32; 2]]>,
+    pub(crate) s_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) rule_in: Box<[[f32; RULE_DIM]]>,
+    pub(crate) rule_h1: Box<[[f32; SOLO_RULE_HIDDEN_DIM]]>,
+    pub(crate) rule_emb: Box<[[f32; SOLO_RULE_HIDDEN_DIM]]>,
+    pub(crate) block_films: Box<[[f32; SOLO_HIDDEN_DIM * 2]]>,
+    pub(crate) act_films: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 2]]>,
+    pub(crate) val_out: [(f32, f32); MAX_SOLO_TRUNK_BATCH],
+    pub(crate) flat_actions: Box<[[f32; ACTION_DIM]]>,
+    pub(crate) tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) ln_tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) qkv_buf: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 3]]>,
+    pub(crate) attn_concat: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    pub(crate) score_h: Box<[[f32; 64]]>,
+    pub(crate) skip_logits: Box<[f32]>,
+    pub(crate) scores: [f32; MAX_CANDIDATE_ACTIONS],
+    pub(crate) local_rule_cache: Option<SoloRuleCache>,
+}
+
+impl Default for SoloFastBatchWorkspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoloFastBatchWorkspace {
+    pub fn new() -> Self {
+        Self {
+            ha: vec![[0.0; SOLO_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            hb: vec![[0.0; SOLO_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            s1: vec![[0.0; SOLO_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            s2: vec![[0.0; SOLO_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            vh: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            v_raw: vec![[0.0; 2]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            s_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            rule_in: vec![[0.0; RULE_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            rule_h1: vec![[0.0; SOLO_RULE_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            rule_emb: vec![[0.0; SOLO_RULE_HIDDEN_DIM]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            block_films: vec![[0.0; SOLO_HIDDEN_DIM * 2]; MAX_SOLO_TRUNK_BATCH].into_boxed_slice(),
+            act_films: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 2]; MAX_SOLO_TRUNK_BATCH]
+                .into_boxed_slice(),
+            val_out: [(0.0, 0.0); MAX_SOLO_TRUNK_BATCH],
+            flat_actions: vec![[0.0; ACTION_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            ln_tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            qkv_buf: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            attn_concat: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            score_h: vec![[0.0; 64]; MAX_BATCH_TOKENS].into_boxed_slice(),
+            skip_logits: vec![0.0; MAX_BATCH_TOKENS].into_boxed_slice(),
+            scores: [0.0; MAX_CANDIDATE_ACTIONS],
+            local_rule_cache: None,
         }
     }
 }

@@ -3,7 +3,9 @@ use anyhow::{Context, Result};
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo_ai::{
-    SoloAgentTier, SoloFastNet, SoloGumbelConfig, play_solo_game_with_net, summarize_results,
+    ACTION_DIM, INPUT_DIM, MAX_SOLO_TRUNK_BATCH, SoloAgentTier, SoloFastBatchWorkspace,
+    SoloFastNet, SoloFastWorkspace, SoloGumbelConfig, play_solo_games_with_net_batched,
+    summarize_results,
 };
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -35,13 +37,38 @@ pub fn run_diagnose(
         let mut mean_win = 0.0f64;
 
         let step = (samples.len() / 2000).max(1);
+        let probe_samples: Vec<_> = samples.iter().step_by(step).collect();
+        let evals: Vec<_> = probe_samples
+            .par_chunks(MAX_SOLO_TRUNK_BATCH)
+            .map_init(
+                || {
+                    (
+                        SoloFastBatchWorkspace::new(),
+                        SoloFastWorkspace::new(),
+                        Vec::<[f32; INPUT_DIM]>::with_capacity(MAX_SOLO_TRUNK_BATCH),
+                        Vec::with_capacity(MAX_SOLO_TRUNK_BATCH),
+                    )
+                },
+                |(bws, ws, in_buf, ev_buf), chunk| {
+                    in_buf.clear();
+                    let mut act_slices: Vec<&[[f32; ACTION_DIM]]> = Vec::with_capacity(chunk.len());
+                    for s in chunk {
+                        in_buf.push(s.input_feat);
+                        act_slices.push(s.action_feats.as_slice());
+                    }
+                    net.evaluate_batch_with_ws(in_buf, &act_slices, bws, ws, ev_buf);
+                    std::mem::take(ev_buf)
+                },
+            )
+            .flatten()
+            .collect();
+
         let mut probed = 0u32;
         let mut arch_sm = [(0u32, 0u32, 0.0f64); 4];
         let mut arch_lg = [(0u32, 0u32, 0u32, 0.0f64); 4];
         let mut arch_val = [(0u32, 0.0f64, 0.0f64, 0.0f64); 4];
         let mut phase_stats: BTreeMap<(u8, u8), (u32, u32, u32, f64)> = BTreeMap::new();
-        for s in samples.iter().step_by(step) {
-            let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
+        for (s, ev) in probe_samples.iter().zip(evals.iter()) {
             let k = s.action_feats.len();
             let ai = usize::from(s.archetype_idx).min(3);
             if s.policy_weight > 0.5 && k > 0 {
@@ -182,22 +209,40 @@ pub fn run_diagnose(
     } else {
         "Pol   ".to_string()
     };
-    for (ai, cfg) in selfplay::solo_v7_eval_configs() {
-        let res: Result<Vec<_>, String> = (0..games)
-            .into_par_iter()
+    let eval_cfgs = selfplay::solo_v7_eval_configs();
+    let total_games = (eval_cfgs.len() as u32) * games;
+    let chunk_sz = (total_games as usize)
+        .div_ceil(rayon::current_num_threads().max(1))
+        .clamp(1, MAX_SOLO_TRUNK_BATCH);
+    let mut work_chunks: Vec<(usize, Vec<(String, u64)>)> = Vec::new();
+    for (pos, &(ai, _)) in eval_cfgs.iter().enumerate() {
+        let jobs: Vec<(String, u64)> = (0..games)
             .map(|i| {
-                play_solo_game_with_net(
-                    &format!("diag:{ai}:{i}"),
-                    cfg.clone(),
-                    cards.clone(),
-                    &net,
-                    search_cfg,
+                (
+                    format!("diag:{ai}:{i}"),
                     0x9001_u64.wrapping_add(u64::from(i) * 97 + u64::from(ai) * 17),
                 )
             })
             .collect();
-        let res = res.map_err(|e| anyhow::anyhow!(e))?;
-        let sum = summarize_results(&cfg, tier, &res);
+        for chunk in jobs.chunks(chunk_sz) {
+            work_chunks.push((pos, chunk.to_vec()));
+        }
+    }
+    let chunk_results: Result<Vec<(usize, Vec<_>)>, String> = work_chunks
+        .into_par_iter()
+        .map(|(pos, jobs)| {
+            let cfg = &eval_cfgs[pos].1;
+            let res = play_solo_games_with_net_batched(&jobs, cfg, &cards, &net, search_cfg)?;
+            Ok((pos, res))
+        })
+        .collect();
+    let chunk_results = chunk_results.map_err(|e| anyhow::anyhow!(e))?;
+    let mut by_pos: Vec<Vec<_>> = vec![Vec::with_capacity(games as usize); eval_cfgs.len()];
+    for (pos, mut res) in chunk_results {
+        by_pos[pos].append(&mut res);
+    }
+    for (pos, (ai, cfg)) in eval_cfgs.into_iter().enumerate() {
+        let sum = summarize_results(&cfg, tier, &by_pos[pos]);
         mean_w += f64::from(sum.win_rate);
         println!(
             "  {tag} {:<14} | W={:>4.0}% prog={:.2} T={:>4.1} stall={:>3.0}% rot={:>3.0}% CC={:>3.0}% defeats={:?}",
