@@ -1251,10 +1251,12 @@ pub fn run_v7_lab(
             rows.push(row);
         }
         // Crash-safe atomic flush after every parallel chunk!
-        atomic_write_json(out_path, &rows);
+        lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
     }
     if !out_path.exists() {
-        atomic_write_json(out_path, &rows);
+        lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
     }
     println!("Saved v7 Lab JSON -> {}", out_path.display());
 }
@@ -1408,32 +1410,6 @@ fn default_top4_power_pkgs(
             ("draw2-keep3".into(), "know-how".into(), "perim-inhab".into(), "canon5".into()),
         ]
     }
-}
-
-/// Atomically writes serialized JSON to `out_path` via a sibling temp file, fsync, and rename.
-pub(crate) fn atomic_write_json<T: Serialize>(out_path: &Path, value: &T) {
-    use std::io::Write;
-    let json = serde_json::to_string_pretty(value).expect("serialize v7 lab json");
-    let file_name = out_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("v7-lab.json");
-    let tmp_path = out_path.with_file_name(format!(".{file_name}.tmp"));
-    {
-        let mut f = std::fs::File::create(&tmp_path)
-            .unwrap_or_else(|e| panic!("create temp file {}: {e}", tmp_path.display()));
-        f.write_all(json.as_bytes())
-            .unwrap_or_else(|e| panic!("write temp file {}: {e}", tmp_path.display()));
-        f.sync_all()
-            .unwrap_or_else(|e| panic!("sync temp file {}: {e}", tmp_path.display()));
-    }
-    std::fs::rename(&tmp_path, out_path).unwrap_or_else(|e| {
-        panic!(
-            "atomic rename {} -> {}: {e}",
-            tmp_path.display(),
-            out_path.display()
-        )
-    });
 }
 
 /// Loads already-simulated `(id, players, target)` cells from one or more comma-separated JSON wave paths.
@@ -2133,7 +2109,8 @@ pub fn run_v8_asha(
                     AshaMatchKind::Mix => acc.mix_mut().push(res),
                 }
             }
-            atomic_write_json(&acc_path, &sidecar);
+            lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
+                .unwrap_or_else(|e| panic!("atomic write {}: {e}", acc_path.display()));
         }
 
         // Rebuild full V7LabRow list across all evaluated specs so out_path is always up-to-date
@@ -2172,7 +2149,8 @@ pub fn run_v8_asha(
                 all_rows.push(row);
             }
         }
-        atomic_write_json(out_path, &all_rows);
+        lablife_lab::atomic_io::atomic_write_json(out_path, &all_rows, true)
+            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
 
         // Print top-10 leaderboard for this rung
         let mut lb: Vec<(usize, f32, f32, usize, bool)> = active_indices
@@ -2218,7 +2196,8 @@ pub fn run_v8_asha(
                 let survivor_ids: Vec<String> =
                     active_indices.iter().map(|&si| specs[si].id.clone()).collect();
                 sidecar.rung_survivors.push(survivor_ids);
-                atomic_write_json(&acc_path, &sidecar);
+                lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
+                    .unwrap_or_else(|e| panic!("atomic write {}: {e}", acc_path.display()));
                 println!(
                     "  Promoted {} survivors to Rung N={}",
                     active_indices.len(),

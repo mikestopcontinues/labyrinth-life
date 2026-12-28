@@ -36,6 +36,11 @@ use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
     load_persisted_cells_readonly,
 };
+use crate::explorer_publish::{
+    PriorityRequest, PublishTracker, cell_match_counts, determine_publish_status,
+    has_pending_priority_requests, is_priority_request_fulfilled, is_valid_priority_request,
+    load_priority_requests, priority_target_games, prune_fulfilled_priority_requests,
+};
 use crate::trainer::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
 use rayon::prelude::*;
@@ -67,30 +72,6 @@ const fn cap_for_players(max_cell_n: usize, p: usize) -> usize {
     let bsz = block_size_for_players(p);
     let m = if max_cell_n > bsz { max_cell_n } else { bsz };
     m.div_ceil(bsz) * bsz
-}
-
-#[inline]
-fn cell_match_counts(h: &CellOutput) -> (usize, usize, usize) {
-    let sym = if h.uncertainty.sym_games > 0 {
-        h.uncertainty.sym_games
-    } else {
-        h.row.games_per_match
-    };
-    let ec = if h.uncertainty.ec_games > 0 {
-        h.uncertainty.ec_games
-    } else if h.uncertainty.sym_games == 0 {
-        h.row.games_per_match
-    } else {
-        0
-    };
-    let cp = if h.uncertainty.cp_games > 0 {
-        h.uncertainty.cp_games
-    } else if h.uncertainty.sym_games == 0 {
-        h.row.games_per_match
-    } else {
-        0
-    };
-    (sym, ec, cp)
 }
 
 #[inline]
@@ -720,97 +701,6 @@ fn evaluate_config_target_opt<'a>(
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PriorityRequestFile {
-    #[serde(default = "default_priority_version")]
-    version: u32,
-    #[serde(default)]
-    requests: Vec<PriorityRequest>,
-}
-
-const fn default_priority_version() -> u32 {
-    1
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PriorityRequest {
-    id: String,
-    axes: crate::v7_lab::V7Axes,
-    players: usize,
-    target: i16,
-    #[serde(default = "default_priority_min_games")]
-    min_games: usize,
-    #[serde(default)]
-    requested_at: String,
-}
-
-const fn default_priority_min_games() -> usize {
-    16
-}
-
-fn load_priority_requests(path: &Path) -> Vec<PriorityRequest> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<PriorityRequestFile>(&text).map_or_default(|f| f.requests)
-}
-
-fn is_valid_priority_request(req: &PriorityRequest) -> bool {
-    PRIMARY_PLAYERS.contains(&req.players)
-        && lablife_audience::try_build_ruleset_from_axes(&req.axes).is_ok()
-}
-
-fn has_pending_priority_requests(
-    path: &Path,
-    measured: &BTreeMap<String, CellOutput>,
-    max_cap: usize,
-) -> bool {
-    let prio_cap = max_cap.clamp(120, 360);
-    load_priority_requests(path).into_iter().any(|req| {
-        if !is_valid_priority_request(&req) {
-            return false;
-        }
-        let target = req.target.clamp(3, 50);
-        let sk = semantic_cell_key(&req.axes, req.players, target);
-        let (_, cur_ec, _) = measured.get(&sk).map_or((0, 0, 0), cell_match_counts);
-        cur_ec < req.min_games.clamp(4, prio_cap)
-    })
-}
-
-fn prune_fulfilled_priority_requests(
-    path: &Path,
-    measured: &BTreeMap<String, CellOutput>,
-    max_cap: usize,
-) {
-    if !path.exists() {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(mut file) = serde_json::from_str::<PriorityRequestFile>(&text) else {
-        return;
-    };
-    let prio_cap = max_cap.clamp(120, 360);
-    let before = file.requests.len();
-    file.requests.retain(|req| {
-        if !is_valid_priority_request(req) {
-            return false;
-        }
-        let target = req.target.clamp(3, 50);
-        let sk = semantic_cell_key(&req.axes, req.players, target);
-        let (_, cur_ec, _) = measured.get(&sk).map_or((0, 0, 0), cell_match_counts);
-        cur_ec < req.min_games.clamp(4, prio_cap)
-    });
-    if file.requests.len() != before
-        && let Ok(val) = serde_json::to_value(&file)
-    {
-        let _ = atomic_write_json_value(path, &val);
-    }
-}
-
 use lablife_core::fnv1a_32;
 
 struct CfgStat {
@@ -1120,27 +1010,6 @@ fn fit_surrogate_stage(
         cp_margin_aux,
         cp_margin_rho,
     }
-}
-
-fn atomic_write_json_value(out_path: &Path, val: &serde_json::Value) -> Result<()> {
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = out_path.with_extension(format!("tmp.{}", std::process::id()));
-    let body = serde_json::to_string(val)?;
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, out_path)?;
-    if let Some(parent) = out_path.parent()
-        && let Ok(dir) = std::fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-    Ok(())
 }
 
 fn load_sweep_config_with_mtime(path: &Path) -> Result<(SweepConfig, Option<SystemTime>)> {
@@ -3429,8 +3298,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let seq = pub_summary.seq;
 
         if !cfg.dry_run {
-            atomic_write_json_value(&cfg.loops_path, &loops_payload)?;
-            atomic_write_json_value(&cfg.sweep_status_path, &sweep_status)?;
+            lablife_lab::atomic_io::atomic_write_json(&cfg.loops_path, &loops_payload, false)?;
+            lablife_lab::atomic_io::atomic_write_json(&cfg.sweep_status_path, &sweep_status, false)?;
         }
 
         let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
@@ -3617,13 +3486,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         })
         .context("spawn background publisher thread")?;
 
-    let mut publish_in_flight = false;
-    let mut pending_pub_deltas: Vec<CellOutput> = Vec::new();
-    let mut in_flight_pub_deltas: Vec<CellOutput> = Vec::new();
-    // Cells whose Phase-1 Sym scout finished since the last `plan` refresh: hold them from
-    // graduating to Phase-2 Ec/Cp/Mix until the surrogate has actually scored their Sym result!
-    let mut pending_scout_refresh: HashSet<String> = HashSet::new();
-    let mut newly_measured_rule_keys: HashSet<String> = HashSet::new();
+    let mut pub_tracker = PublishTracker::default();
+    let mut last_published_status: &'static str = "running";
     let unlimited_games = cfg.max_games == 0;
 
     // Initial synchronous startup publish before batch #1
@@ -3659,22 +3523,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     {
         // Non-blocking harvest of any completed background publish (retry on transient SQLite error!)
         while let Ok(res) = plan_rx.try_recv() {
-            publish_in_flight = false;
             match res {
                 Ok(next_plan) => {
                     plan = next_plan;
-                    in_flight_pub_deltas.clear();
-                    pending_scout_refresh.clear();
-                    newly_measured_rule_keys.clear();
+                    pub_tracker.on_publish_ok();
+                    last_published_status = "running";
                 }
                 Err(err) => {
+                    let restored = pub_tracker.on_publish_err();
                     eprintln!(
-                        "[rust-bayes-explore] WARNING: background publish failed ({err}); retaining {} deltas for next retry",
-                        in_flight_pub_deltas.len()
+                        "[rust-bayes-explore] WARNING: background publish failed ({err}); retaining {restored} deltas for next retry"
                     );
-                    let mut restored = std::mem::take(&mut in_flight_pub_deltas);
-                    restored.append(&mut pending_pub_deltas);
-                    pending_pub_deltas = restored;
                 }
             }
         }
@@ -3686,37 +3545,30 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &mut board_weights,
             &mut last_config_warning,
         ) {
-            if publish_in_flight {
+            if pub_tracker.is_in_flight() {
                 match plan_rx.recv() {
-                    Ok(Ok(_)) => {
-                        in_flight_pub_deltas.clear();
-                        pending_scout_refresh.clear();
-                        newly_measured_rule_keys.clear();
-                    }
+                    Ok(Ok(_)) => pub_tracker.on_publish_ok(),
                     Ok(Err(err)) => {
+                        let restored = pub_tracker.on_publish_err();
                         eprintln!(
-                            "[rust-bayes-explore] WARNING: background publish failed during reload ({err}); retaining {} deltas for next retry",
-                            in_flight_pub_deltas.len()
+                            "[rust-bayes-explore] WARNING: background publish failed during reload ({err}); retaining {restored} deltas for next retry"
                         );
-                        let mut restored = std::mem::take(&mut in_flight_pub_deltas);
-                        restored.append(&mut pending_pub_deltas);
-                        pending_pub_deltas = restored;
                     }
                     Err(_) => return Err(anyhow!("publisher thread dropped plan during reload")),
                 }
-                publish_in_flight = false;
             }
             last_batch_summary = format!(
                 "Applied updated Sweep Designer config ({} configs)",
                 space.total_configs
             );
+            let delta_cells = pub_tracker.begin_publish();
             pub_tx
                 .send(PubCmd::Publish(Box::new(PubRequest {
                     status: "running",
                     sweep_cfg: sweep_cfg.clone(),
                     space: space.clone(),
                     board_weights: board_weights.clone(),
-                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    delta_cells,
                     iteration,
                     total_games,
                     total_leaves,
@@ -3726,42 +3578,46 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     last_config_warning: last_config_warning.clone(),
                 })))
                 .map_err(|_| anyhow!("publisher thread exited during reload"))?;
-            plan = plan_rx
+            match plan_rx
                 .recv()
-                .map_err(|_| anyhow!("publisher thread dropped reloaded plan"))??;
+                .map_err(|_| anyhow!("publisher thread dropped reloaded plan"))?
+            {
+                Ok(next_plan) => {
+                    plan = next_plan;
+                    pub_tracker.on_publish_ok();
+                    last_published_status = "running";
+                }
+                Err(err) => {
+                    let _ = pub_tracker.on_publish_err();
+                    return Err(err);
+                }
+            }
             batches_since_publish = 0;
         }
 
         let has_priority =
             has_pending_priority_requests(&priority_requests_path, &measured, sweep_cfg.sampler.max_cell_n);
         if !plan.has_any_eligible && !has_priority && in_flight.is_empty() {
-            if publish_in_flight {
+            if pub_tracker.is_in_flight() {
                 match plan_rx.recv() {
-                    Ok(Ok(_)) => {
-                        in_flight_pub_deltas.clear();
-                        pending_scout_refresh.clear();
-                        newly_measured_rule_keys.clear();
-                    }
+                    Ok(Ok(_)) => pub_tracker.on_publish_ok(),
                     Ok(Err(err)) => {
+                        let restored = pub_tracker.on_publish_err();
                         eprintln!(
-                            "[rust-bayes-explore] WARNING: background publish failed on complete ({err}); retaining {} deltas for final publish",
-                            in_flight_pub_deltas.len()
+                            "[rust-bayes-explore] WARNING: background publish failed on complete ({err}); retaining {restored} deltas for final publish"
                         );
-                        let mut restored = std::mem::take(&mut in_flight_pub_deltas);
-                        restored.append(&mut pending_pub_deltas);
-                        pending_pub_deltas = restored;
                     }
                     Err(_) => return Err(anyhow!("publisher thread dropped plan on complete")),
                 }
-                publish_in_flight = false;
             }
+            let delta_cells = pub_tracker.begin_publish();
             pub_tx
                 .send(PubCmd::Publish(Box::new(PubRequest {
                     status: "complete",
                     sweep_cfg: sweep_cfg.clone(),
                     space: space.clone(),
                     board_weights: board_weights.clone(),
-                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    delta_cells,
                     iteration,
                     total_games,
                     total_leaves,
@@ -3771,9 +3627,20 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     last_config_warning: last_config_warning.clone(),
                 })))
                 .map_err(|_| anyhow!("publisher thread exited on complete"))?;
-            plan = plan_rx
+            match plan_rx
                 .recv()
-                .map_err(|_| anyhow!("publisher thread dropped complete plan"))??;
+                .map_err(|_| anyhow!("publisher thread dropped complete plan"))?
+            {
+                Ok(next_plan) => {
+                    plan = next_plan;
+                    pub_tracker.on_publish_ok();
+                    last_published_status = "complete";
+                }
+                Err(err) => {
+                    let _ = pub_tracker.on_publish_err();
+                    return Err(err);
+                }
+            }
             if !cfg.continuous {
                 break;
             }
@@ -3793,13 +3660,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     &mut board_weights,
                     &mut last_config_warning,
                 ) {
+                    let delta_cells = pub_tracker.begin_publish();
                     pub_tx
                         .send(PubCmd::Publish(Box::new(PubRequest {
                             status: "running",
                             sweep_cfg: sweep_cfg.clone(),
                             space: space.clone(),
                             board_weights: board_weights.clone(),
-                            delta_cells: std::mem::take(&mut pending_pub_deltas),
+                            delta_cells,
                             iteration,
                             total_games,
                             total_leaves,
@@ -3809,9 +3677,20 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             last_config_warning: last_config_warning.clone(),
                         })))
                         .map_err(|_| anyhow!("publisher thread exited on idle reload"))?;
-                    plan = plan_rx
+                    match plan_rx
                         .recv()
-                        .map_err(|_| anyhow!("publisher thread dropped idle reload plan"))??;
+                        .map_err(|_| anyhow!("publisher thread dropped idle reload plan"))?
+                    {
+                        Ok(next_plan) => {
+                            plan = next_plan;
+                            pub_tracker.on_publish_ok();
+                            last_published_status = "running";
+                        }
+                        Err(err) => {
+                            let _ = pub_tracker.on_publish_err();
+                            return Err(err);
+                        }
+                    }
                     batches_since_publish = 0;
                     break;
                 }
@@ -3843,6 +3722,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             next_submit_id += 1;
             let priority_reqs = load_priority_requests(&priority_requests_path);
             let active_keys = collect_in_flight_keys(&in_flight, None);
+            let active_scouts = pub_tracker.active_scout_refresh();
+            let active_rules = pub_tracker.active_rule_keys();
             let built = build_batch_from_plan(
                 next_submit_id,
                 &plan,
@@ -3851,8 +3732,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &board_weights,
                 &measured,
                 &active_keys,
-                &pending_scout_refresh,
-                &newly_measured_rule_keys,
+                &active_scouts,
+                &active_rules,
                 &priority_reqs,
             );
             if built.tasks.is_empty() {
@@ -3863,7 +3744,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             let pending = match eng.submit_batch(next_submit_id, &built.tasks) {
                 Ok(p) => {
                     for t in &built.tasks {
-                        newly_measured_rule_keys.insert(rule_only_key(&t.axes));
+                        pub_tracker.record_rule_key(rule_only_key(&t.axes));
                     }
                     p
                 }
@@ -3900,6 +3781,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             let candidate_id = next_submit_id + 1;
             let priority_reqs = load_priority_requests(&priority_requests_path);
             let active_keys = collect_in_flight_keys(&in_flight, Some(&curr_batch.sem_keys));
+            let active_scouts = pub_tracker.active_scout_refresh();
+            let active_rules = pub_tracker.active_rule_keys();
             let built_next = build_batch_from_plan(
                 candidate_id,
                 &plan,
@@ -3908,8 +3791,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &board_weights,
                 &measured,
                 &active_keys,
-                &pending_scout_refresh,
-                &newly_measured_rule_keys,
+                &active_scouts,
+                &active_rules,
                 &priority_reqs,
             );
             if built_next.tasks.is_empty() {
@@ -3920,7 +3803,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             match eng.submit_batch(next_submit_id, &built_next.tasks) {
                 Ok(pending_next) => {
                     for t in &built_next.tasks {
-                        newly_measured_rule_keys.insert(rule_only_key(&t.axes));
+                        pub_tracker.record_rule_key(rule_only_key(&t.axes));
                     }
                     in_flight.push_back(InFlightBatch {
                         batch_id: next_submit_id,
@@ -3959,10 +3842,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             let sk = semantic_cell_key(&c.row.axes, p_c, c.row.target);
             let (sym_n, ec_n, _) = cell_match_counts(&c);
             if sym_n > 0 && ec_n == 0 {
-                pending_scout_refresh.insert(sk);
+                pub_tracker.record_scout_refresh(sk);
             }
-            newly_measured_rule_keys.insert(rule_only_key(&c.row.axes));
-            pending_pub_deltas.push(c.clone());
+            pub_tracker.record_rule_key(rule_only_key(&c.row.axes));
+            pub_tracker.record_delta(c.clone());
             record_cell(&mut measured, c);
         }
         prune_fulfilled_priority_requests(
@@ -3974,22 +3857,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
         // Harvest any background publish that finished while this GPU batch was running!
         while let Ok(res) = plan_rx.try_recv() {
-            publish_in_flight = false;
             match res {
                 Ok(next_plan) => {
                     plan = next_plan;
-                    in_flight_pub_deltas.clear();
-                    pending_scout_refresh.clear();
-                    newly_measured_rule_keys.clear();
+                    pub_tracker.on_publish_ok();
+                    last_published_status = "running";
                 }
                 Err(err) => {
+                    let restored = pub_tracker.on_publish_err();
                     eprintln!(
-                        "[rust-bayes-explore] WARNING: background publish failed ({err}); retaining {} deltas for next retry",
-                        in_flight_pub_deltas.len()
+                        "[rust-bayes-explore] WARNING: background publish failed ({err}); retaining {restored} deltas for next retry"
                     );
-                    let mut restored = std::mem::take(&mut in_flight_pub_deltas);
-                    restored.append(&mut pending_pub_deltas);
-                    pending_pub_deltas = restored;
                 }
             }
         }
@@ -4001,10 +3879,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &mut board_weights,
             &mut last_config_warning,
         );
-        let stopping_now = (stop_flag.load(Ordering::SeqCst)
-            || iteration >= cfg.max_iterations
-            || (!unlimited_games && total_games >= cfg.max_games))
-            && in_flight.is_empty();
+        let cap_reached =
+            iteration >= cfg.max_iterations || (!unlimited_games && total_games >= cfg.max_games);
+        let stopping_now = (stop_flag.load(Ordering::SeqCst) || cap_reached) && in_flight.is_empty();
         let publish_cadence = adaptive_publish_cadence(measured.len());
         let has_prio_now = has_pending_priority_requests(
             &priority_requests_path,
@@ -4013,35 +3890,31 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         );
 
         if reloaded || stopping_now {
-            if publish_in_flight {
-                publish_in_flight = false;
+            if pub_tracker.is_in_flight() {
                 match plan_rx.recv() {
-                    Ok(Ok(_)) => {
-                        in_flight_pub_deltas.clear();
-                    }
+                    Ok(Ok(_)) => pub_tracker.on_publish_ok(),
                     Ok(Err(err)) => {
+                        let restored = pub_tracker.on_publish_err();
                         eprintln!(
-                            "[rust-bayes-explore] WARNING: prior bg publish failed before sync ({err})"
+                            "[rust-bayes-explore] WARNING: prior bg publish failed before sync ({err}); retaining {restored} deltas"
                         );
-                        let mut restored = std::mem::take(&mut in_flight_pub_deltas);
-                        restored.append(&mut pending_pub_deltas);
-                        pending_pub_deltas = restored;
                     }
                     Err(_) => return Err(anyhow!("publisher thread dropped plan on sync")),
                 }
             }
-            let next_status = if stop_flag.load(Ordering::SeqCst) && in_flight.is_empty() {
-                "paused"
-            } else {
-                "running"
-            };
+            let next_status = determine_publish_status(
+                stop_flag.load(Ordering::SeqCst),
+                cap_reached,
+                in_flight.is_empty(),
+            );
+            let delta_cells = pub_tracker.begin_publish();
             pub_tx
                 .send(PubCmd::Publish(Box::new(PubRequest {
                     status: next_status,
                     sweep_cfg: sweep_cfg.clone(),
                     space: space.clone(),
                     board_weights: board_weights.clone(),
-                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    delta_cells,
                     iteration,
                     total_games,
                     total_leaves,
@@ -4051,25 +3924,34 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     last_config_warning: last_config_warning.clone(),
                 })))
                 .map_err(|_| anyhow!("publisher thread exited on sync"))?;
-            plan = plan_rx
+            match plan_rx
                 .recv()
-                .map_err(|_| anyhow!("publisher thread dropped sync plan"))??;
-            pending_scout_refresh.clear();
-            newly_measured_rule_keys.clear();
+                .map_err(|_| anyhow!("publisher thread dropped sync plan"))?
+            {
+                Ok(next_plan) => {
+                    plan = next_plan;
+                    pub_tracker.on_publish_ok();
+                    last_published_status = next_status;
+                }
+                Err(err) => {
+                    let _ = pub_tracker.on_publish_err();
+                    return Err(err);
+                }
+            }
             batches_since_publish = 0;
         } else if !stop_flag.load(Ordering::SeqCst)
-            && !publish_in_flight
+            && !pub_tracker.is_in_flight()
             && (batches_since_publish >= publish_cadence || has_prio_now)
         {
             // Fire-and-forget onto the background publisher thread: GPU keeps running at 100%!
-            in_flight_pub_deltas = std::mem::take(&mut pending_pub_deltas);
+            let delta_cells = pub_tracker.begin_publish();
             pub_tx
                 .send(PubCmd::Publish(Box::new(PubRequest {
                     status: "running",
                     sweep_cfg: sweep_cfg.clone(),
                     space: space.clone(),
                     board_weights: board_weights.clone(),
-                    delta_cells: in_flight_pub_deltas.clone(),
+                    delta_cells,
                     iteration,
                     total_games,
                     total_leaves,
@@ -4079,13 +3961,71 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     last_config_warning: last_config_warning.clone(),
                 })))
                 .map_err(|_| anyhow!("publisher thread exited unexpectedly"))?;
-            publish_in_flight = true;
             batches_since_publish = 0;
         }
     }
 
-    if publish_in_flight {
-        let _ = plan_rx.recv();
+    let mut needs_final_sync = false;
+    if pub_tracker.is_in_flight() {
+        match plan_rx.recv() {
+            Ok(Ok(_)) => {
+                pub_tracker.on_publish_ok();
+                last_published_status = "running";
+            }
+            Ok(Err(err)) => {
+                let restored = pub_tracker.on_publish_err();
+                eprintln!(
+                    "[rust-bayes-explore] WARNING: final background publish failed ({err}); retrying synchronous publish with {restored} deltas"
+                );
+                needs_final_sync = true;
+            }
+            Err(err) => {
+                eprintln!(
+                    "[rust-bayes-explore] ERROR: publisher thread disconnected before final publish ({err})"
+                );
+            }
+        }
+    }
+    let cap_or_exhausted = iteration >= cfg.max_iterations
+        || (!unlimited_games && total_games >= cfg.max_games)
+        || !plan.has_any_eligible;
+    let final_status = determine_publish_status(
+        stop_flag.load(Ordering::SeqCst),
+        cap_or_exhausted,
+        true,
+    );
+    if needs_final_sync
+        || pub_tracker.has_pending_deltas()
+        || (final_status != "running" && last_published_status != final_status)
+    {
+        let delta_cells = pub_tracker.begin_publish();
+        if let Err(err) = pub_tx.send(PubCmd::Publish(Box::new(PubRequest {
+            status: final_status,
+            sweep_cfg: sweep_cfg.clone(),
+            space: space.clone(),
+            board_weights: board_weights.clone(),
+            delta_cells,
+            iteration,
+            total_games,
+            total_leaves,
+            last_evals_per_sec,
+            last_games_per_sec,
+            last_batch_summary: last_batch_summary.clone(),
+            last_config_warning: last_config_warning.clone(),
+        }))) {
+            eprintln!("[rust-bayes-explore] ERROR: failed to send final sync publish ({err})");
+        } else {
+            match plan_rx.recv() {
+                Ok(Ok(_)) => pub_tracker.on_publish_ok(),
+                Ok(Err(err)) => {
+                    let _ = pub_tracker.on_publish_err();
+                    eprintln!("[rust-bayes-explore] ERROR: final sync publish retry failed: {err}");
+                }
+                Err(err) => eprintln!(
+                    "[rust-bayes-explore] ERROR: publisher thread dropped final sync publish ({err})"
+                ),
+            }
+        }
     }
     let _ = pub_tx.send(PubCmd::Shutdown);
     let _ = pub_handle.join();
@@ -4118,7 +4058,6 @@ fn build_batch_from_plan(
         0x51a7_beefu32 ^ ((batch_num as u32).wrapping_mul(1_597_334_677)),
     );
     let max_cell_n = sweep_cfg.sampler.max_cell_n;
-    let prio_cap = max_cell_n.clamp(120, 360);
     let target_batch_games = sweep_cfg.sampler.batch_games;
     let alpha = sweep_cfg.sampler.frontier_alpha.clamp(0.0, 1.0);
     let mut tasks: Vec<BayesTaskInput> = Vec::new();
@@ -4132,7 +4071,7 @@ fn build_batch_from_plan(
 
     // 0. Drain any on-demand "Test on GPU" priority requests from LLLab (`priority-requests.json`)
     for req in priority_requests.iter().take(24) {
-        if !is_valid_priority_request(req) {
+        if !is_valid_priority_request(req) || is_priority_request_fulfilled(req, measured, max_cell_n) {
             continue;
         }
         let p = req.players;
@@ -4141,14 +4080,10 @@ fn build_batch_from_plan(
         if in_flight_sem_keys.contains(&sk) || !seen_sem.insert(sk.clone()) {
             continue;
         }
-        let bsz = block_size_for_players(p);
-        let req_n = req.min_games.clamp(4, prio_cap).div_ceil(bsz) * bsz;
+        let req_n = priority_target_games(p, req.min_games, max_cell_n);
         let existing = measured.get(&sk);
         let (cur_sym, cur_ec, cur_cp) = existing.map_or((0, 0, 0), cell_match_counts);
         let cur_pol0 = existing.map_or(0, |e| e.uncertainty.pol0_games);
-        if cur_ec >= req_n {
-            continue;
-        }
         let next_sym = cur_sym.max(req_n);
         let next_ec = cur_ec.max(req_n);
         let next_cp = cur_cp.max(req_n);
@@ -4874,6 +4809,55 @@ mod tests {
                 assert_eq!(cp % bsz, 0, "target_n_cp={cp} not aligned to block_size={bsz}");
             }
         }
+
+        // Verify 2P priority request with sym=16, ec=16, cp=0 shortfall is NOT skipped!
+        let sk_2p = semantic_cell_key(&ax0, 2, 20);
+        let mut unc_2p = measured[&sk_scouted].uncertainty.clone();
+        unc_2p.key = sk_2p.clone();
+        unc_2p.players = 2;
+        unc_2p.target = 20;
+        unc_2p.sym_games = 16;
+        unc_2p.ec_games = 16;
+        unc_2p.cp_games = 0;
+        let mut row_2p = measured[&sk_scouted].row.clone();
+        row_2p.players = 2;
+        row_2p.target = 20;
+        row_2p.games_per_match = 16;
+        let mut measured_2p = measured.clone();
+        measured_2p.insert(
+            sk_2p.clone(),
+            CellOutput {
+                cell_key: sk_2p,
+                row: row_2p,
+                uncertainty: unc_2p,
+            },
+        );
+        let prio_2p = PriorityRequest {
+            id: "req-2p-cp-short".to_owned(),
+            axes: ax0,
+            players: 2,
+            target: 20,
+            min_games: 16,
+            requested_at: "2026-12-28T00:00:00Z".to_owned(),
+        };
+        let prio_batch = build_batch_from_plan(
+            2,
+            &plan,
+            &sweep_cfg,
+            &space,
+            &board_weights,
+            &measured_2p,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &[prio_2p],
+        );
+        let scheduled_2p = prio_batch
+            .tasks
+            .iter()
+            .find(|t| t.players == 2 && t.target == 20)
+            .expect("2P priority request with cp=0 shortfall must be scheduled");
+        assert_eq!(scheduled_2p.target_n_cp, Some(16));
     }
 
     #[test]

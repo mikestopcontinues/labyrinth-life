@@ -10,10 +10,13 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
 use crate::model::FastNet;
+use crate::trainer_guards::{
+    f32_to_f16_sat, validate_fast_linear_finite, validate_fast_ln_finite, validate_fast_net_finite,
+};
 use lablife_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, RULE_DIM, STATE_DIM};
 use lablife_ai::fast_net::{
     ACTION_HIDDEN_DIM, ATTN_HEADS, FastLayerNorm, FastLinear, HIDDEN_DIM, NUM_RES_BLOCKS,
-    RULE_HIDDEN_DIM, f32_to_f16,
+    RULE_HIDDEN_DIM,
 };
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
@@ -1483,6 +1486,8 @@ fn upload_linear_f16(
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     lin: &FastLinear,
 ) -> MetalLinear {
+    validate_fast_linear_finite("upload_linear_f16", lin)
+        .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
     let k_pad = lin.in_dim.div_ceil(32) * 32;
     let n_pad = lin.out_dim.div_ceil(32) * 32;
     // FastLinear stores w_t as `[out_dim, in_dim]`. Transpose to `[k_pad, n_pad]` FP16 once on upload!
@@ -1490,7 +1495,7 @@ fn upload_linear_f16(
     for n in 0..lin.out_dim {
         let row = &lin.w_t[n * lin.in_dim..(n + 1) * lin.in_dim];
         for (k, &v) in row.iter().enumerate() {
-            w_f16[k * n_pad + n] = f32_to_f16(v);
+            w_f16[k * n_pad + n] = f32_to_f16_sat(v);
         }
     }
     let mut b_f32 = vec![0.0f32; n_pad];
@@ -1516,12 +1521,14 @@ fn upload_all_film_f16(
     let mut w_f16 = vec![0u16; k_pad * n_pad];
     let mut b_f32 = vec![0.0f32; n_pad];
     for (bi, rb) in net.res_blocks.iter().enumerate() {
+        validate_fast_linear_finite("all_film_fc", &rb.film_fc)
+            .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
         let n_off = bi * per_blk_n;
         for n_local in 0..per_blk_n {
             let row = &rb.film_fc.w_t[n_local * RULE_HIDDEN_DIM..(n_local + 1) * RULE_HIDDEN_DIM];
             let n_glob = n_off + n_local;
             for (k, &v) in row.iter().enumerate() {
-                w_f16[k * n_pad + n_glob] = f32_to_f16(v);
+                w_f16[k * n_pad + n_glob] = f32_to_f16_sat(v);
             }
             b_f32[n_glob] = rb.film_fc.b[n_local];
         }
@@ -1540,6 +1547,8 @@ fn upload_layernorm(
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     ln: &FastLayerNorm,
 ) -> MetalLayerNorm {
+    validate_fast_ln_finite("upload_layernorm", ln)
+        .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
     MetalLayerNorm {
         gamma_f32: upload_slice_private(device, blit, staging_keepalive, &ln.gamma),
         beta_f32: upload_slice_private(device, blit, staging_keepalive, &ln.beta),
@@ -1619,41 +1628,15 @@ impl MetalSlot {
 }
 
 fn validate_linear(name: &str, lin: &FastLinear, expected_in: usize, expected_out: usize) {
-    assert_eq!(
-        lin.in_dim, expected_in,
-        "MetalFastNetEngine: {name}.in_dim={} != expected {expected_in}",
-        lin.in_dim
-    );
-    assert_eq!(
-        lin.out_dim, expected_out,
-        "MetalFastNetEngine: {name}.out_dim={} != expected {expected_out}",
-        lin.out_dim
-    );
-    assert_eq!(
-        lin.w_t.len(),
-        expected_in * expected_out,
-        "MetalFastNetEngine: {name}.w_t.len() mismatch"
-    );
-    assert_eq!(
-        lin.b.len(),
-        expected_out,
-        "MetalFastNetEngine: {name}.b.len() mismatch"
-    );
+    assert_eq!(lin.in_dim, expected_in, "MetalFastNetEngine: {name}.in_dim mismatch");
+    assert_eq!(lin.out_dim, expected_out, "MetalFastNetEngine: {name}.out_dim mismatch");
+    assert_eq!(lin.w_t.len(), expected_in * expected_out, "MetalFastNetEngine: {name}.w_t len");
+    assert_eq!(lin.b.len(), expected_out, "MetalFastNetEngine: {name}.b len");
 }
 
 fn validate_ln(name: &str, ln: &FastLayerNorm, expected_dim: usize) {
-    assert_eq!(
-        ln.gamma.len(),
-        expected_dim,
-        "MetalFastNetEngine: {name}.gamma.len()={} != expected {expected_dim}",
-        ln.gamma.len()
-    );
-    assert_eq!(
-        ln.beta.len(),
-        expected_dim,
-        "MetalFastNetEngine: {name}.beta.len()={} != expected {expected_dim}",
-        ln.beta.len()
-    );
+    assert_eq!(ln.gamma.len(), expected_dim, "MetalFastNetEngine: {name}.gamma len");
+    assert_eq!(ln.beta.len(), expected_dim, "MetalFastNetEngine: {name}.beta len");
 }
 
 /// Native Apple Silicon Metal FP16 Packed-Token Inference Engine with 2 RAII-guarded ping-pong slots.
@@ -1820,6 +1803,7 @@ impl MetalFastNetEngine {
         );
         validate_linear("act_score", &net.act_score, ACTION_HIDDEN_DIM, 64);
         validate_linear("act_out", &net.act_out, 64, 1);
+        validate_fast_net_finite(net).unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
 
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice()?;
@@ -3245,5 +3229,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "non-finite")]
+    fn metal_try_new_rejects_non_finite_weights() {
+        let mut net = FastNet::deterministic_random(7);
+        net.res_blocks[2].film_fc.w_t[0] = f32::NAN;
+        let _ = MetalFastNetEngine::try_new(&net);
     }
 }

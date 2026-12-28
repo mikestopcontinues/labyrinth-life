@@ -385,10 +385,7 @@ fn main() {
         Commands::ExportWeights { checkpoint, out } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             let bytes = net.to_bytes();
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent).expect("create output parent dir");
-            }
-            std::fs::write(&out, &bytes).expect("write LAZ4 weights");
+            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes).expect("write LAZ4 weights");
             println!(
                 "Exported {} ({:.2} MB LAZ4 f16) -> {}",
                 checkpoint.display(),
@@ -443,10 +440,8 @@ fn main() {
             let refs: Vec<&lablife_ai::FastNet> = nets.iter().collect();
             let avg = lablife_ai::FastNet::average(&refs).expect("SWA average FastNet");
             let bytes = avg.to_bytes();
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent).expect("create SWA output parent dir");
-            }
-            std::fs::write(&out, &bytes).expect("write SWA LAZ4 weights");
+            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
+                .expect("write SWA LAZ4 weights");
             println!(
                 "SWA-averaged {} checkpoints ({:.2} MB LAZ4 f16) -> {}",
                 checkpoints.len(),

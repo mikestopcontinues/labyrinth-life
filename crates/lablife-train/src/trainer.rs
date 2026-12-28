@@ -1,3 +1,6 @@
+use crate::trainer_guards::{
+    compute_round_warmup_steps, save_bpk_atomic, validate_fast_net_finite, validate_losses_finite,
+};
 use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
 use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
@@ -108,13 +111,7 @@ struct RoundMetricsRecord {
 }
 
 pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("create checkpoint dir");
-    }
-    model
-        .clone()
-        .save_file(path)
-        .expect("save burnpack checkpoint");
+    save_bpk_atomic(model, path).unwrap_or_else(|e| panic!("{e}"));
 }
 
 pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
@@ -187,7 +184,8 @@ pub fn run_training(cfg: &TrainConfig) {
         total_samples_seen: 0,
     };
 
-    let start_round = if cfg.resume && state_path.exists() {
+    let resumed = cfg.resume && state_path.exists();
+    let start_round = if resumed {
         let raw = std::fs::read_to_string(&state_path).expect("read state.json");
         tr_state = serde_json::from_str(&raw).expect("parse state.json");
         let latest_ckpt = cfg
@@ -278,7 +276,7 @@ pub fn run_training(cfg: &TrainConfig) {
             for step in 0..cfg.warmstart_steps {
                 let lr = cfg.learning_rate
                     * (0.2 + 0.8 * (1.0 - (step as f64) / (cfg.warmstart_steps.max(1) as f64)));
-                let _ = train_step(
+                let (vl, pl, al) = train_step(
                     &mut model,
                     &mut optim,
                     &replay,
@@ -288,6 +286,8 @@ pub fn run_training(cfg: &TrainConfig) {
                     &device,
                     &mut rng_ws,
                 );
+                validate_losses_finite(step + 1, vl, pl, al)
+                    .unwrap_or_else(|e| panic!("warmstart aborted: {e}"));
             }
             save_checkpoint(&model, &r0_path);
             println!(
@@ -305,6 +305,8 @@ pub fn run_training(cfg: &TrainConfig) {
         tr_state.best_round = 0;
         tr_state.best_combined_elo = r0_eval.combined_elo;
         save_checkpoint(&model, &best_bpk);
+        validate_fast_net_finite(&r0_fast)
+            .unwrap_or_else(|e| panic!("Refusing to write non-finite best.laz: {e}"));
         atomic_write_bytes(&best_laz, &r0_fast.to_bytes()).expect("write best.laz");
         atomic_write_json(&state_path, &tr_state, true).expect("write state.json");
 
@@ -473,11 +475,12 @@ pub fn run_training(cfg: &TrainConfig) {
         } else {
             (cfg.train_steps_per_round / 2).max(16)
         };
-        let warmup_steps = if round == 1 && cfg.init_checkpoint.is_some() {
-            60usize
-        } else {
-            0usize
-        };
+        let warmup_steps = compute_round_warmup_steps(
+            round,
+            start_round,
+            resumed,
+            cfg.init_checkpoint.is_some(),
+        );
 
         let (avg_vl, avg_pl, avg_al) = run_gpu_train_epoch(
             &mut model,
@@ -491,6 +494,8 @@ pub fn run_training(cfg: &TrainConfig) {
             &device,
             &mut rng,
         );
+        validate_losses_finite(steps_run, avg_vl, avg_pl, avg_al)
+            .unwrap_or_else(|e| panic!("Round {round:02} aborted before checkpoint save: {e}"));
         let gpu_sec = tr_t0.elapsed().as_secs_f32();
 
         // Save round checkpoint immediately (crash-safe resumability; replay shard already persisted!)
@@ -500,6 +505,8 @@ pub fn run_training(cfg: &TrainConfig) {
         // 3. Export round LAZ4 immediately (for staged Gen-1 playtesting / early-abort screening) & evaluate
         let eval_t0 = Instant::now();
         let new_fast = model.to_fast_net();
+        validate_fast_net_finite(&new_fast)
+            .unwrap_or_else(|e| panic!("Refusing to export non-finite round-{round:02}.laz: {e}"));
         let round_laz_bytes = new_fast.to_bytes();
         let round_laz = cfg.checkpoint_dir.join(format!("round-{round:02}.laz"));
         atomic_write_bytes(&round_laz, &round_laz_bytes).expect("write round LAZ4");
@@ -795,15 +802,14 @@ fn run_gpu_train_epoch(
 
             // Sync Metal queue only every 32 steps (and at epoch end) instead of stalling every step!
             if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
-                if let Some(t) = v_acc.take() {
-                    v_loss_sum += t.into_scalar::<f32>();
-                }
-                if let Some(t) = p_acc.take() {
-                    p_loss_sum += t.into_scalar::<f32>();
-                }
-                if let Some(t) = a_acc.take() {
-                    aux_loss_sum += t.into_scalar::<f32>();
-                }
+                let dv = v_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
+                let dp = p_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
+                let da = a_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
+                validate_losses_finite(step_idx + 1, dv, dp, da)
+                    .unwrap_or_else(|e| panic!("GPU training aborted: {e}"));
+                v_loss_sum += dv;
+                p_loss_sum += dp;
+                aux_loss_sum += da;
             }
         }
         (v_loss_sum, p_loss_sum, aux_loss_sum)

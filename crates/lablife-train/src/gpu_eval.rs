@@ -879,15 +879,11 @@ fn dispatch_single_bucket(
         );
         let a_row_off = i * k_pad * ACTION_DIM;
         let am_row_off = i * k_pad;
-        if k == 0 {
-            staging.action_mask[am_row_off] = 1.0;
-        } else {
-            for (j, act) in ql.item.actions.iter().enumerate() {
-                let off = a_row_off + j * ACTION_DIM;
-                staging.actions[off..off + ACTION_DIM].copy_from_slice(act);
-                staging.action_mask[am_row_off + j] = 1.0;
-            }
-        }
+        crate::trainer_guards::pack_row_actions_and_zero_tail(
+            &mut staging.actions[a_row_off..a_row_off + k_pad * ACTION_DIM],
+            &mut staging.action_mask[am_row_off..am_row_off + k_pad],
+            &ql.item.actions,
+        );
 
         let pm_off = i * MAX_PLAYERS;
         let pc = ql.item.player_count.clamp(1, MAX_PLAYERS);
@@ -901,6 +897,7 @@ fn dispatch_single_bucket(
         staging.action_mask[i * k_pad] = 1.0;
         staging.player_mask[i * MAX_PLAYERS] = 1.0;
     }
+    staging.actions[actual_b * k_pad * ACTION_DIM..a_len].fill(0.0);
     let pack_us = t_pack.elapsed().as_micros() as u64;
     metrics.total_pack_us.fetch_add(pack_us, Ordering::Relaxed);
 
