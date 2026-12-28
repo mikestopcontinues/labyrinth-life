@@ -310,4 +310,18 @@ describe('roleStudioState', () => {
       queuedForPunchUp: true,
     });
   });
+
+  it('prevents Object.prototype corruption in dropdown counts, ontology badges, and option lookups', () => {
+    expect(ontologyBadgeTone('constructor')).toBe('neutral');
+    expect(ontologyBadgeLabel('toString')).toBe('to string');
+
+    const dropdown = buildRoleDimensionDropdownOptions(
+      { register: { constructor: 2 } },
+      { register: { constructor: 0.25, toString: 0.1 } },
+    );
+    const ctorOpt = dropdown.register.find((o) => o.value === 'constructor');
+    const toStrOpt = dropdown.register.find((o) => o.value === 'toString');
+    expect(ctorOpt).toEqual({ value: 'constructor', label: 'constructor', count: '2' });
+    expect(toStrOpt).toEqual({ value: 'toString', label: 'toString', count: '0' });
+  });
 });

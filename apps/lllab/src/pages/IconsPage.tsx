@@ -16,6 +16,7 @@ import { cx } from '~/lib/client/cx';
 import {
   ICON_STUDIO_STORAGE_KEY,
   IconStorageSchema,
+  resolvePresetIconsBySetId,
   useIconCandidateStore,
   type IconCandidate,
 } from '~/lib/client/iconStudioState';
@@ -43,6 +44,9 @@ export default function IconsPage() {
   const [activeSetId, setActiveSetId] = createSignal(
     untrack(() => searchParams.set ?? 'LOCKED_CANONICAL'),
   );
+  const [pendingDeepLinkSetId, setPendingDeepLinkSetId] = createSignal<string | null>(
+    untrack(() => searchParams.set?.trim() || null),
+  );
   const [selectedByPower, setSelectedByPower] = createSignal<Record<string, string>>({});
   const [exportOpen, setExportOpen] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
@@ -66,9 +70,31 @@ export default function IconsPage() {
     if (searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power)) {
       setActivePower(searchParams.power);
     }
-    if (searchParams.set) setActiveSetId(searchParams.set);
+    const deepLinkSet = searchParams.set?.trim();
+    if (deepLinkSet) {
+      setActiveSetId(deepLinkSet);
+      setPendingDeepLinkSetId(deepLinkSet);
+    }
     setInitialized(true);
   });
+
+  // Apply the matched preset set's `iconsByPower` when deep-linking to `/style/icons?set=SOME_SET_ID`.
+  createEffect(
+    () => ({
+      i: initialized(),
+      targetSetId: pendingDeepLinkSetId(),
+      rankedSets: store.rankedSets(),
+      mikeWorking: store.mikeWorking(),
+    }),
+    ({ i, targetSetId, rankedSets, mikeWorking }) => {
+      if (!i || !targetSetId) return;
+      const icons = resolvePresetIconsBySetId(targetSetId, rankedSets, mikeWorking);
+      if (icons === null) return;
+      setActiveSetId(targetSetId);
+      setSelectedByPower(icons);
+      setPendingDeepLinkSetId(null);
+    },
+  );
 
   createEffect(
     () => ({
@@ -90,16 +116,19 @@ export default function IconsPage() {
   );
 
   function applySet(setId: string, icons: Record<string, string>) {
+    setPendingDeepLinkSetId(null);
     setActiveSetId(setId);
     setSelectedByPower({ ...icons });
   }
 
   function resetToLockedCanonical() {
+    setPendingDeepLinkSetId(null);
     setActiveSetId('LOCKED_CANONICAL');
     setSelectedByPower({});
   }
 
   function pickCandidate(cand: IconCandidate) {
+    setPendingDeepLinkSetId(null);
     setActiveSetId('CUSTOM');
     setSelectedByPower((prev) => ({ ...prev, [cand.power]: cand.id }));
   }

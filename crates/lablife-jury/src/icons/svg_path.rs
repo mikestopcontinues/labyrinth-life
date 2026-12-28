@@ -159,7 +159,9 @@ pub fn transform_svg_path_uniform(d: &str, scale: f64, dx: f64, dy: f64) -> Opti
             out.push(' ');
         }
         out.push(seg.cmd);
-        let is_rel = seg.cmd.is_ascii_lowercase();
+        // Per SVG Path spec, the first coordinate pair of an initial lowercase `m` at index 0
+        // is absolute (subsequent pairs are already split into relative `l` segments).
+        let is_rel = seg.cmd.is_ascii_lowercase() && !(idx == 0 && seg.cmd == 'm');
         let tx = |x: f64| if is_rel { x * scale } else { x * scale + dx };
         let ty = |y: f64| if is_rel { y * scale } else { y * scale + dy };
         let fmt = |v: f64| round4(v);
@@ -506,8 +508,7 @@ mod tests {
 
         // Absolute T following Q reflects (0.25, 0.75) across (0.5, 0.5) -> (0.75, 0.25)
         let smooth_q = flatten_svg_subpaths("M 0 0 Q 0.25 0.75 0.5 0.5 T 1.0 0.0 Z");
-        let explicit_q =
-            flatten_svg_subpaths("M 0 0 Q 0.25 0.75 0.5 0.5 Q 0.75 0.25 1.0 0.0 Z");
+        let explicit_q = flatten_svg_subpaths("M 0 0 Q 0.25 0.75 0.5 0.5 Q 0.75 0.25 1.0 0.0 Z");
         assert_paths_close(&smooth_q, &explicit_q);
 
         // Relative t following q

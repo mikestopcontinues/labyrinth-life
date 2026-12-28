@@ -1,3 +1,5 @@
+import { ownLookup } from './narrow';
+
 const STOPWORDS = new Set([
   'a',
   'an',
@@ -219,7 +221,7 @@ export function computeLiveRepeatedStems(
 
   const dupes: RepeatedStemEntry[] = [];
   for (const [stem, ids] of map.entries()) {
-    const allow = LORE_STEM_ALLOWANCE[stem] ?? 1;
+    const allow = ownLookup(LORE_STEM_ALLOWANCE, stem) ?? 1;
     if (ids.length > allow) {
       dupes.push({ stem, count: ids.length, cardIds: ids });
     }

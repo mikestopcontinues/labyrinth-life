@@ -24,7 +24,6 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -33,7 +32,6 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub struct LabdState {
     pub cfg: LabdConfig,
-    pub cqr_model: Option<BggCqrModelV3>,
     pub jobs: Arc<RoleJobManager>,
     pub file_locks: FileLockMap,
     pub cache: Arc<LabdCache>,
@@ -42,11 +40,9 @@ pub struct LabdState {
 impl LabdState {
     pub async fn init(cfg: LabdConfig) -> LabdResult<Arc<Self>> {
         crate::ensure_pq_tls_provider();
-        let cqr_model = load_cqr_model(&cfg);
         let jobs = RoleJobManager::open(cfg.clone()).await?;
         Ok(Arc::new(Self {
             cfg,
-            cqr_model,
             jobs,
             file_locks: FileLockMap::new(),
             cache: Arc::new(LabdCache::new()),
@@ -54,22 +50,14 @@ impl LabdState {
     }
 }
 
-fn load_cqr_model(cfg: &LabdConfig) -> Option<BggCqrModelV3> {
-    for (_, path) in cfg.audience_candidate_paths("bgg-cqr-runtime-model.json") {
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(model) = parse_and_validate_cqr_model_v3(&raw)
-        {
-            return Some(model);
-        }
-    }
-    None
-}
-
 type JsonBytesResponse = ([(HeaderName, HeaderValue); 1], Bytes);
 
 fn json_bytes_response(bytes: Bytes) -> JsonBytesResponse {
     (
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
         bytes,
     )
 }
@@ -105,26 +93,30 @@ async fn health() -> Json<Value> {
 }
 
 async fn get_manifest(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_manifest_cached(&st.cfg, &st.cache, st.cqr_model.is_some()).await)
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    Json(load_manifest_cached(&st.cfg, &st.cache, cqr.is_some()).await)
 }
 
 async fn get_overview(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
-    let bytes = load_overview_bytes_cached(&st.cfg, &st.cache, st.cqr_model.as_ref()).await?;
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    let bytes = load_overview_bytes_cached(&st.cfg, &st.cache, cqr.as_deref()).await?;
     Ok(json_bytes_response(bytes))
 }
 
 async fn get_rules(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
-    let snap = load_rules_snapshot_cached(&st.cfg, &st.cache, st.cqr_model.as_ref()).await?;
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    let snap = load_rules_snapshot_cached(&st.cfg, &st.cache, cqr.as_deref()).await?;
     Ok(json_bytes_response(snap.raw_json.clone()))
 }
 
 async fn get_rules_calibration(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
     let header = load_rules_meta_header_cached(&st.cfg, &st.cache).await?;
     Ok(Json(
         load_rules_calibration_data_cached(
             &st.cfg,
             &st.cache,
-            st.cqr_model.as_ref(),
+            cqr.as_deref(),
             header.model.as_deref(),
             header.generated_at,
         )
@@ -136,8 +128,9 @@ async fn post_rules_details(
     State(st): State<Arc<LabdState>>,
     Json(req): Json<KeysReq>,
 ) -> LabdResult<Json<Value>> {
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
     Ok(Json(
-        load_config_details_cached(&st.cfg, &st.cache, &req.keys, st.cqr_model.as_ref()).await?,
+        load_config_details_cached(&st.cfg, &st.cache, &req.keys, cqr.as_deref()).await?,
     ))
 }
 
@@ -145,9 +138,9 @@ async fn post_rules_tuner(
     State(st): State<Arc<LabdState>>,
     Json(req): Json<FocusKeysReq>,
 ) -> LabdResult<Json<Value>> {
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
     Ok(Json(
-        load_tuner_neighborhood_cached(&st.cfg, &st.cache, &req.focus_keys, st.cqr_model.as_ref())
-            .await?,
+        load_tuner_neighborhood_cached(&st.cfg, &st.cache, &req.focus_keys, cqr.as_deref()).await?,
     ))
 }
 
@@ -190,7 +183,8 @@ async fn post_priority_batch(
 }
 
 async fn get_loops(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_loops_data_cached(&st.cfg, &st.cache, st.cqr_model.is_some()).await)
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    Json(load_loops_data_cached(&st.cfg, &st.cache, cqr.is_some()).await)
 }
 
 async fn get_ablations(State(st): State<Arc<LabdState>>) -> Json<Value> {
@@ -291,7 +285,8 @@ async fn get_page(
     State(st): State<Arc<LabdState>>,
     AxumPath(slug): AxumPath<String>,
 ) -> Json<Value> {
-    let spec = load_dynamic_page_cached(&st.cfg, &st.cache, &slug, st.cqr_model.is_some()).await;
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    let spec = load_dynamic_page_cached(&st.cfg, &st.cache, &slug, cqr.is_some()).await;
     Json(json!({ "spec": spec }))
 }
 

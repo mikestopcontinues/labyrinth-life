@@ -9,6 +9,7 @@ import {
   jointScoreValue,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
+import { escapeHtml } from '~/lib/domain/html';
 import { formatRulesetLines } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { formatTargetVector, hasActiveTargetAtBound } from '~/lib/domain/targetOverrides';
@@ -244,19 +245,21 @@ export function ParetoScatter(props: ParetoScatterProps) {
           const cqrBgg = bggRatingValue(rec);
           return [
             `<div style="max-width:320px;white-space:normal;font-family:Avenir,sans-serif;margin-bottom:5px;line-height:1.35;">`,
-            `<div style="font-weight:600;color:#1a1e1d;">${turnLine}</div>`,
-            `<div style="font-size:10.5px;color:#5a605e;">${hzLine}</div>`,
-            `<div style="font-size:10.5px;color:#5a605e;">${powLine}</div>`,
+            `<div style="font-weight:600;color:#1a1e1d;">${escapeHtml(turnLine)}</div>`,
+            `<div style="font-size:10.5px;color:#5a605e;">${escapeHtml(hzLine)}</div>`,
+            `<div style="font-size:10.5px;color:#5a605e;">${escapeHtml(powLine)}</div>`,
             `</div>`,
             tOpt
-              ? `Targets (2P–5P) <b>${formatTargetVector(tOpt.optimal)}</b>${hasActiveTargetAtBound(tOpt) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
+              ? `Targets (2P–5P) <b>${escapeHtml(formatTargetVector(tOpt.optimal))}</b>${hasActiveTargetAtBound(tOpt) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',
             `AI (2P–5P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
             rec.audience.cqr80 !== undefined
               ? `BGG <b>${cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}]`
               : `BGG <b>${cqrBgg.toFixed(3)}</b>`,
             `Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
-            flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
+            flags.length > 0
+              ? `<span style="color:#7a4c00;">${escapeHtml(flags.join(' · '))}</span>`
+              : '',
           ]
             .filter(Boolean)
             .join('<br/>');

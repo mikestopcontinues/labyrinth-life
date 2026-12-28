@@ -1,12 +1,13 @@
 //! Stat-validated caching, read-only SQLite `PoolCache`, schema capability caching, and
 //! `spawn_blocking` multi-MB JSON parsing for `lablife-labd`.
 
-use crate::config::mtime_to_ms_iso;
+use crate::config::{LabdConfig, mtime_to_ms_iso};
 use crate::error::{LabdError, LabdResult};
 use crate::icon_api::CachedIconIndex;
 use crate::solo::{SoloDatasetDbSnap, WaveArchRaw};
 use crate::solo_overlay::SoloAudienceOverlay;
 use axum::body::Bytes;
+use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
 use lablife_lab::OnDemandSurrogateEngine;
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
@@ -484,6 +485,24 @@ pub struct RulesSnapshot {
     pub overview_ruleset: Value,
 }
 
+impl RulesSnapshot {
+    pub(crate) fn empty() -> LabdResult<Arc<Self>> {
+        let payload = serde_json::json!({
+            "ready": false, "epoch": "mp", "availableEpochs": [], "bayesianRun": null,
+            "model": null, "sourceFile": null, "records": [], "topPeakKey": null,
+            "initialDetails": {}, "activeSweepConfig": null, "generatedAt": null,
+        });
+        let overview_ruleset = serde_json::json!({
+            "ready": false, "epoch": "mp", "model": null, "generatedAt": null,
+            "bayesianRun": null, "defaultKey": null, "candidates": [], "initialDetails": {},
+        });
+        Ok(Arc::new(Self {
+            raw_json: Bytes::from(serde_json::to_vec(&payload)?),
+            overview_ruleset,
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurrogateCacheKey {
     pub db_path: PathBuf,
@@ -497,6 +516,7 @@ pub struct RulesSnapshotKey {
     pub wal_stamp: SqliteWalStamp,
     pub publish_seq: String,
     pub cqr_model_fp: Option<String>,
+    pub cqr_model_stamp: Option<(PathBuf, FileStamp)>,
 }
 
 type RoleStudioCacheEntry = (Vec<Option<(PathBuf, FileStamp)>>, Bytes);
@@ -509,6 +529,7 @@ type SoloDatasetCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloDatasetDbSn
 pub struct LabdCache {
     pub pools: PoolCache,
     pub json_files: StatFileCache<Value>,
+    pub cqr_model: StatFileCache<BggCqrModelV3>,
     pub icon_index: StatFileCache<CachedIconIndex>,
     pub writers_room: StatFileCache<Value>,
     pub solo_overlay: StatFileCache<SoloAudienceOverlay>,
@@ -523,6 +544,19 @@ impl LabdCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Loads and caches the highest-priority `bgg-cqr-runtime-model.json`, invalidated live
+    /// whenever the file's stat identity `(dev, ino, len, mtime)` or candidate priority changes.
+    pub async fn load_cqr_model_cached(&self, cfg: &LabdConfig) -> Option<Arc<BggCqrModelV3>> {
+        let candidates = cfg.audience_candidate_paths("bgg-cqr-runtime-model.json");
+        self.cqr_model
+            .get_or_load_candidates("bgg-cqr-runtime-model.json", &candidates, |path| {
+                let raw = std::fs::read_to_string(path).ok()?;
+                parse_and_validate_cqr_model_v3(&raw).ok()
+            })
+            .await
+            .map(|(model, _, _)| model)
     }
 
     #[must_use]

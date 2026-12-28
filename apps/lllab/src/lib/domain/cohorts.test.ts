@@ -22,4 +22,19 @@ describe('cohorts domain helpers', () => {
     expect(verdictLabel('situational')).toBe('Sit.');
     expect(verdictLabel('not_recommended')).toBe('Not rec');
   });
+
+  it('ignores Object.prototype keys like constructor and toString', () => {
+    expect(getCohortMeta('constructor')).toEqual({
+      id: 'constructor',
+      shortName: 'constructor',
+      role: 'swing',
+      roleLabel: 'Cohort',
+    });
+    expect(getCohortMeta('toString')).toEqual({
+      id: 'toString',
+      shortName: 'toString',
+      role: 'swing',
+      roleLabel: 'Cohort',
+    });
+  });
 });

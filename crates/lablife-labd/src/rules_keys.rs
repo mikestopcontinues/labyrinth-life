@@ -57,12 +57,13 @@ fn push_unique_typed(
     }
 }
 
-/// Typed bounded stratified UI subset preserving all pinned keys, per-board top passing
-/// rulesets, and representative scatter cloud.
+/// Typed bounded stratified UI subset preserving `priority_key` first, then all pinned/Pareto
+/// keys, per-board top passing rulesets, and representative scatter cloud.
 #[must_use]
 pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
     records: &[JointSummaryRecord],
     pinned_keys: &HashSet<String, S>,
+    priority_key: Option<&str>,
     max_records: usize,
 ) -> Vec<JointSummaryRecord> {
     if records.len() <= max_records {
@@ -70,6 +71,12 @@ pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
     }
     let mut chosen: Vec<JointSummaryRecord> = Vec::with_capacity(max_records);
     let mut seen: HashSet<String> = HashSet::with_capacity(max_records);
+
+    if let Some(pk) = priority_key
+        && let Some(top) = records.iter().find(|r| r.key == pk)
+    {
+        push_unique_typed(&mut chosen, &mut seen, max_records, top);
+    }
 
     for r in records {
         if r.joint_pareto_std || pinned_keys.contains(&r.key) {
@@ -110,6 +117,27 @@ pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
     chosen
 }
 
+/// Slices up to `max_records` candidates for `/api/overview`, guaranteeing that `priority_key`
+/// (e.g. `topConfigKey`) is included even when more than `max_records` Pareto entries precede it.
+#[must_use]
+pub(crate) fn select_overview_candidates<'a>(
+    ui_records: &'a [JointSummaryRecord],
+    priority_key: Option<&str>,
+    max_records: usize,
+) -> Vec<&'a JointSummaryRecord> {
+    let cap = ui_records.len().min(max_records);
+    let mut out: Vec<&'a JointSummaryRecord> = ui_records[..cap].iter().collect();
+    if let Some(pk) = priority_key
+        && !out.is_empty()
+        && !out.iter().any(|r| r.key == pk)
+        && let Some(top) = ui_records[cap..].iter().find(|r| r.key == pk)
+        && let Some(last) = out.last_mut()
+    {
+        *last = top;
+    }
+    out
+}
+
 /// Selects a bounded stratified UI subset preserving all pinned keys, per-board top passing
 /// rulesets, and representative scatter cloud.
 #[must_use]
@@ -122,7 +150,7 @@ pub fn select_ui_summary_records<S: std::hash::BuildHasher>(
         .iter()
         .filter_map(|v| serde_json::from_value(v.clone()).ok())
         .collect();
-    select_ui_summary_records_typed(&typed, pinned_keys, max_records)
+    select_ui_summary_records_typed(&typed, pinned_keys, None, max_records)
         .into_iter()
         .filter_map(|r| serde_json::to_value(r).ok())
         .collect()

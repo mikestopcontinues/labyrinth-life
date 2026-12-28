@@ -341,6 +341,14 @@ pub struct JointConfigDetailRecord {
     pub extra: Map<String, Value>,
 }
 
+impl JointConfigDetailRecord {
+    pub(crate) fn parse_from_json(key: &str, raw: &str) -> Option<Self> {
+        let mut det: Self = parse_json_column_warn(key, "detail_json", raw)?;
+        key.clone_into(&mut det.key);
+        Some(det)
+    }
+}
+
 impl Default for JointConfigDetailRecord {
     fn default() -> Self {
         Self {

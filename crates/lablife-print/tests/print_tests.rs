@@ -970,27 +970,46 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
     }
     assert_eq!(guard.deck_back_id.as_deref(), Some("file-maze-001"));
 
-    // Verify strict phase boundaries: all card deletes < all file deletes < all uploads < deck back update.
-    let last_card_del = guard.events.iter().rposition(|e| e == "del_card").unwrap();
-    let first_file_del = guard.events.iter().position(|e| e == "del_file").unwrap();
-    let last_file_del = guard.events.iter().rposition(|e| e == "del_file").unwrap();
-    let first_upload = guard.events.iter().position(|e| e == "upload").unwrap();
+    // Verify strict stage-then-swap phase boundaries:
+    //   all uploads & card creates < deck back update < all old card deletes < all old file deletes.
+    let last_upload = guard.events.iter().rposition(|e| e == "upload").unwrap();
+    let last_create = guard
+        .events
+        .iter()
+        .rposition(|e| e == "create_card")
+        .unwrap();
     let back_idx = guard
         .events
         .iter()
         .position(|e| e == "update_back")
         .unwrap();
-    assert!(last_card_del < first_file_del);
-    assert!(last_file_del < first_upload);
-    assert_eq!(back_idx, guard.events.len() - 1);
+    let first_card_del = guard.events.iter().position(|e| e == "del_card").unwrap();
+    let last_card_del = guard.events.iter().rposition(|e| e == "del_card").unwrap();
+    let first_file_del = guard.events.iter().position(|e| e == "del_file").unwrap();
+    assert!(
+        last_upload < back_idx,
+        "uploads must finish before update_back"
+    );
+    assert!(
+        last_create < back_idx,
+        "card creates must finish before update_back"
+    );
+    assert!(
+        back_idx < first_card_del,
+        "old cards must only be deleted after update_back succeeds"
+    );
+    assert!(
+        last_card_del < first_file_del,
+        "old cards must be deleted before old folder files"
+    );
 
     let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failure() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     let build_dir =
         std::env::temp_dir().join(format!("lablife-tgc-failfast-{}", std::process::id()));
@@ -1003,20 +1022,36 @@ async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() 
     }
 
     let back_updated = Arc::new(AtomicBool::new(false));
+    let remote_hits = Arc::new(AtomicUsize::new(0));
+    let deleted_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let back_srv = Arc::clone(&back_updated);
+    let hits_srv = Arc::clone(&remote_hits);
+    let del_srv = Arc::clone(&deleted_ids);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let back_srv = Arc::clone(&back_srv);
+            let hits_srv = Arc::clone(&hits_srv);
+            let del_srv = Arc::clone(&del_srv);
             tokio::spawn(async move {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
                 let req = read_full_http_request(&mut stream).await;
                 let first_line = req.lines().next().unwrap_or("").to_owned();
-                let (status, body) = if first_line.starts_with("GET /api/deck/d1/cards")
-                    || first_line.starts_with("GET /api/folder/f1/files")
-                {
-                    ("200 OK", r#"{"result":{"items":[]}}"#.to_owned())
+                let (status, body) = if first_line.starts_with("GET /api/deck/d1/cards") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"old-c1"},{"id":"old-c2"}]}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/f1/files") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"old-f1","name":"old-1.png"},{"id":"old-f2","name":"old-2.png"}]}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("DELETE /api/") {
+                    del_srv.lock().unwrap().push(first_line.clone());
+                    ("200 OK", r#"{"result":{}}"#.to_owned())
                 } else if first_line.starts_with("GET /api/session/") {
                     (
                         "200 OK",
@@ -1075,6 +1110,26 @@ async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() 
         card_count: 8,
     };
 
+    // 1. Raster failure on card 4 (after cards 1..3 rasterize OK) must make ZERO remote calls.
+    let raster_err = ship_deck_with_rasterizer(&cfg, |p| {
+        if p.to_string_lossy().contains("maze-004.svg") {
+            return Err(lablife_print::PrintError::Raster(
+                "corrupt card 4".to_owned(),
+            ));
+        }
+        Ok(vec![1, 2, 3, 4])
+    })
+    .await
+    .unwrap_err();
+    assert!(raster_err.to_string().contains("corrupt card 4"));
+    assert_eq!(
+        remote_hits.load(Ordering::SeqCst),
+        0,
+        "late-card raster failure must abort before touching remote TGC state"
+    );
+
+    // 2. Mid-ship upload failure (503 on card 3) must NOT update deck back AND must NOT delete
+    //    any existing remote cards or files (stage-then-swap keeps prior deck intact!).
     let err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3, 4]))
         .await
         .unwrap_err();
@@ -1084,11 +1139,16 @@ async fn tgc_shipper_fails_fast_on_mid_batch_error_without_updating_deck_back() 
         !back_updated.load(Ordering::SeqCst),
         "deck back must not be updated when a card upload fails"
     );
+    assert!(
+        deleted_ids.lock().unwrap().is_empty(),
+        "prior remote cards/files must NEVER be deleted on mid-ship failure: {:?}",
+        deleted_ids.lock().unwrap()
+    );
     let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploads_and_creates() {
+async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_post_502() {
     use lablife_print::{TgcClient, ship_deck_with_client};
     use std::sync::{Arc, Mutex};
 
@@ -1099,6 +1159,7 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
         hits: HashMap<String, usize>,
         uploaded_files: HashSet<String>,
         created_cards: HashMap<String, (String, String)>,
+        deleted_cards: Vec<String>,
         deck_back_id: Option<String>,
     }
 
@@ -1139,7 +1200,11 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
                             r#"{"error":"transient-list"}"#.to_owned(),
                         )
                     } else {
-                        ("200 OK", "", r#"{"result":{"items":[]}}"#.to_owned())
+                        (
+                            "200 OK",
+                            "",
+                            r#"{"result":{"items":[{"id":"old-retry-card"}]}}"#.to_owned(),
+                        )
                     }
                 } else if first_line.starts_with("GET /api/session/") {
                     (
@@ -1176,23 +1241,17 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
                         *c += 1;
                         *c
                     };
-                    if filename == "game-002.png" && hit == 1 {
+                    if filename == "game-002.png" && hit <= 2 {
                         (
                             "429 Too Many Requests",
                             "Retry-After: 0\r\n",
                             r#"{"error":"rate-limited"}"#.to_owned(),
                         )
-                    } else if filename == "game-002.png" && hit == 2 {
-                        (
-                            "503 Service Unavailable",
-                            "",
-                            r#"{"error":"backend-busy"}"#.to_owned(),
-                        )
-                    } else if filename == "maze-004.png" && hit == 1 {
+                    } else if filename == "fail-502.png" {
                         (
                             "502 Bad Gateway",
                             "",
-                            r#"{"error":"bad-gateway"}"#.to_owned(),
+                            r#"{"error":"bad-gateway-after-write"}"#.to_owned(),
                         )
                     } else {
                         assert!(
@@ -1221,17 +1280,17 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
                         *c += 1;
                         *c
                     };
-                    if name == "003" && hit == 1 {
+                    if name == "003" && hit <= 2 {
                         (
                             "429 Too Many Requests",
                             "Retry-After: 0\r\n",
                             r#"{"error":"card-rate-limit"}"#.to_owned(),
                         )
-                    } else if name == "003" && hit == 2 {
+                    } else if name == "fail-502-card" {
                         (
-                            "504 Gateway Timeout",
+                            "502 Bad Gateway",
                             "",
-                            r#"{"error":"card-timeout"}"#.to_owned(),
+                            r#"{"error":"card-gateway-error"}"#.to_owned(),
                         )
                     } else {
                         state
@@ -1266,6 +1325,23 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
                             "",
                             r#"{"result":{"id":"d1","name":"Labyrinth Life"}}"#.to_owned(),
                         )
+                    }
+                } else if first_line.starts_with("DELETE /api/card/old-retry-card") {
+                    let hit = {
+                        let mut g = state.lock().unwrap();
+                        let c = g.hits.entry("delete_502".to_owned()).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    if hit == 1 {
+                        ("502 Bad Gateway", "", r#"{"error":"del-retry"}"#.to_owned())
+                    } else {
+                        state
+                            .lock()
+                            .unwrap()
+                            .deleted_cards
+                            .push("old-retry-card".to_owned());
+                        ("200 OK", "", r#"{"result":{}}"#.to_owned())
                     }
                 } else if first_line.starts_with("DELETE /api/card/bad-400") {
                     let mut g = state.lock().unwrap();
@@ -1302,13 +1378,32 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
     );
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
 
+    let png_for_ship = tiny_png.clone();
     let shipped = ship_deck_with_client(Arc::clone(&client), &cfg, move |_svg_path| {
-        let png = tiny_png.clone();
+        let png = png_for_ship.clone();
         async move { Ok(png) }
     })
     .await
     .unwrap();
     assert_eq!(shipped, CARD_COUNT);
+
+    // Non-idempotent POST must FAIL FAST on 502 (exactly 1 attempt, zero duplicates!).
+    let err_upload_502 = client
+        .upload_file("fail-502.png", tiny_png, "f1")
+        .await
+        .unwrap_err();
+    assert!(
+        err_upload_502.to_string().contains("502"),
+        "got {err_upload_502}"
+    );
+    let err_card_502 = client
+        .create_card("fail-502-card", "f1", "f2", "d1")
+        .await
+        .unwrap_err();
+    assert!(
+        err_card_502.to_string().contains("502"),
+        "got {err_card_502}"
+    );
 
     // Non-retryable 400 must NOT retry.
     let err_400 = client.delete_card("bad-400").await.unwrap_err();
@@ -1319,12 +1414,23 @@ async fn tgc_shipper_recovers_from_transient_429_and_503_across_concurrent_uploa
     let guard = state.lock().unwrap();
     assert_eq!(guard.uploaded_files.len(), CARD_COUNT * 2);
     assert_eq!(guard.created_cards.len(), CARD_COUNT);
+    assert_eq!(guard.deleted_cards, vec!["old-retry-card".to_owned()]);
     assert_eq!(guard.deck_back_id.as_deref(), Some("file-maze-001"));
     assert_eq!(guard.hits.get("get_cards"), Some(&2));
     assert_eq!(guard.hits.get("upload:game-002.png"), Some(&3));
-    assert_eq!(guard.hits.get("upload:maze-004.png"), Some(&2));
     assert_eq!(guard.hits.get("create:003"), Some(&3));
     assert_eq!(guard.hits.get("put_deck"), Some(&2));
+    assert_eq!(guard.hits.get("delete_502"), Some(&2));
+    assert_eq!(
+        guard.hits.get("upload:fail-502.png"),
+        Some(&1),
+        "non-idempotent POST upload must fail fast on 502 without creating duplicates"
+    );
+    assert_eq!(
+        guard.hits.get("create:fail-502-card"),
+        Some(&1),
+        "non-idempotent POST create_card must fail fast on 502 without creating duplicates"
+    );
     assert_eq!(guard.hits.get("delete_400"), Some(&1));
 
     let _ = std::fs::remove_dir_all(&build_dir);

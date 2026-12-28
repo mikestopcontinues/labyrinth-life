@@ -1,4 +1,5 @@
 import type { EChartsCoreOption } from 'echarts/core';
+import { escapeHtml } from '~/lib/domain/html';
 import {
   formatSoloVariantLabel,
   humanSoloTier,
@@ -96,7 +97,7 @@ export function buildSoloParetoChartOption(
               ? 'Pareto Frontier'
               : 'Dominated';
         const yFmt = pareto.yMode === 'bgg' ? yVal.toFixed(3) : `${yVal.toFixed(1)}%`;
-        return `<strong>${String(item.shortLabel)}</strong><br/>${tag}<br/>SoloScore: ${xVal.toFixed(2)}<br/>${pareto.yLabel}: ${yFmt}`;
+        return `<strong>${escapeHtml(String(item.shortLabel))}</strong><br/>${tag}<br/>SoloScore: ${xVal.toFixed(2)}<br/>${escapeHtml(pareto.yLabel)}: ${yFmt}`;
       },
     },
     xAxis: {
@@ -224,7 +225,7 @@ export function buildSoloConvergenceChartOption(
         if (!pt) return '';
         const bggLine =
           pt.bestBgg !== null
-            ? `<br/>Best ${bggShortLabel}: <strong>${pt.bestBgg.toFixed(3)}</strong>`
+            ? `<br/>Best ${escapeHtml(bggShortLabel)}: <strong>${pt.bestBgg.toFixed(3)}</strong>`
             : '';
         const vlapLine =
           pt.victoryLapFrac !== null
@@ -234,7 +235,7 @@ export function buildSoloConvergenceChartOption(
           pt.primaryWinRate !== null
             ? `<br/>Primary Win: ${(pt.primaryWinRate * 100).toFixed(0)}%`
             : '';
-        return `<strong>${pt.waveLabel}</strong> (${pt.evalFamily === 'neural' ? 'Neural' : 'CPU'}, N=${pt.gamesPerTier}, ${pt.configCount} cfgs)<br/>Best: ${formatSoloVariantLabel(pt.bestConfigLabel)}<br/>SoloScore: <strong>${pt.bestTotal.toFixed(2)}</strong>${bggLine}<br/>SK ${pt.sk.toFixed(1)} · MN ${pt.mn.toFixed(1)} · TN ${pt.tn.toFixed(1)}${winLine}${vlapLine}`;
+        return `<strong>${escapeHtml(pt.waveLabel)}</strong> (${pt.evalFamily === 'neural' ? 'Neural' : 'CPU'}, N=${pt.gamesPerTier}, ${pt.configCount} cfgs)<br/>Best: ${escapeHtml(formatSoloVariantLabel(pt.bestConfigLabel))}<br/>SoloScore: <strong>${pt.bestTotal.toFixed(2)}</strong>${bggLine}<br/>SK ${pt.sk.toFixed(1)} · MN ${pt.mn.toFixed(1)} · TN ${pt.tn.toFixed(1)}${winLine}${vlapLine}`;
       },
     },
     xAxis: {

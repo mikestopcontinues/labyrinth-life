@@ -113,8 +113,6 @@ export function useConfigDetails(
           const latestVer = untrack(() => getVersion?.() ?? '');
           if (latestEpoch !== ep || latestVer !== curVer) return;
 
-          setLastError(null);
-
           const foundKeys: string[] = [];
           const missingKeys: string[] = [];
           for (const k of missing) {
@@ -135,6 +133,7 @@ export function useConfigDetails(
             });
           }
 
+          let nextFailuresSnapshot = untrack(settledFailures);
           if (missingKeys.length > 0 || foundKeys.length > 0) {
             setSettledFailures((prev) => {
               let changed = false;
@@ -150,8 +149,26 @@ export function useConfigDetails(
                 next[cacheKey(ep, k)] = { kind: 'not-found', version: curVer };
                 changed = true;
               }
-              return changed ? next : prev;
+              nextFailuresSnapshot = changed ? next : prev;
+              return nextFailuresSnapshot;
             });
+          }
+
+          // Preserve `lastError` if another currently wanted key is still failed for this version.
+          const currentWanted = untrack(() => getWantedKeys());
+          let remainingError: string | null = null;
+          for (const wk of currentWanted) {
+            if (!wk) continue;
+            const f = nextFailuresSnapshot[cacheKey(ep, wk)];
+            if (f && f.version === curVer && f.kind === 'error') {
+              remainingError = f.message;
+              break;
+            }
+          }
+          if (remainingError === null) {
+            setLastError(null);
+          } else if (untrack(lastError) !== null) {
+            setLastError(remainingError);
           }
         })
         .catch((err: unknown) => {

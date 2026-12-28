@@ -292,4 +292,35 @@ describe('solo domain helpers', () => {
     expect(bggRes.frontierLine.map((p) => p.configId)).toEqual(['c2', 'c1']);
     expect(bggRes.points.find((p) => p.configId === 'c1')?.isFinalist).toBe(true);
   });
+
+  it('ignores Object.prototype keys across all solo lookup helpers', () => {
+    expect(humanSoloArchetype('constructor')).toBe('Constructor');
+    expect(humanSoloTier('toString')).toBe('toString');
+    expect(humanModeMetricKey('constructor')).toBe('Constructor');
+    expect(humanAblationKind('toString')).toBe('ToString');
+    expect(
+      sortSoloTiers([{ agentTier: 'constructor' }, { agentTier: 'rnd' }]).map((t) => t.agentTier),
+    ).toEqual(['rnd', 'constructor']);
+    expect(
+      extractCommonSoloChips({
+        common: {
+          board: 'constructor',
+          turn_order: 'toString',
+          defense_slot: 'valueOf',
+          erosion: 'hasOwnProperty',
+          charm_command: 'constructor',
+          luck_mode: 'toString',
+        },
+      }),
+    ).toEqual(['constructor', 'toString', 'valueOf', 'hasOwnProperty', 'constructor', 'toString']);
+
+    const protoCfg = makeConfig({
+      configId: 'proto',
+      label: 'constructor',
+      tiers: [makeTier('az', 0.55)],
+    });
+    const pareto = computeSoloParetoFrontier([protoCfg], {});
+    expect(pareto.yMode).toBe('winRate');
+    expect(pareto.points[0]?.y).toBe(55);
+  });
 });

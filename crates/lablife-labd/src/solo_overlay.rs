@@ -187,6 +187,7 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
                 .map(|(k, &v)| (k.clone(), v))
                 .collect(),
         };
+        let existing_variant = by_variant.get(&fin.engine_label);
         let unified_entry = SoloVariantOverlay {
             archetype: archetype.clone(),
             variant_id: fin.engine_label.clone(),
@@ -202,8 +203,8 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
             mech_delta_bgg: Some(active.mech_delta_bgg),
             is_finalist_unified: Some(true),
             is_wave2_enhanced: Some(is_already_w2),
-            r10_policy_undertrained: None,
-            r10_note: None,
+            r10_policy_undertrained: existing_variant.and_then(|v| v.r10_policy_undertrained),
+            r10_note: existing_variant.and_then(|v| v.r10_note.clone()),
             by_cohort,
             wave2: Some(wave2),
         };

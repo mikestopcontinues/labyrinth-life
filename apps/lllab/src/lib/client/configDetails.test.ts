@@ -315,4 +315,45 @@ describe('useConfigDetails', () => {
       dispose();
     }
   });
+
+  it('preserves lastError when key B succeeds while key A is still wanted and failed', async () => {
+    fetchConfigDetailsMock
+      .mockRejectedValueOnce(new Error('key A failed'))
+      .mockResolvedValueOnce({ 'cfg-b': makeDetail('cfg-b', 18) });
+
+    const { lookup, setWanted, dispose } = createRoot((d) => {
+      const [wanted, setW] = createSignal<readonly string[]>(['cfg-a']);
+      const l = useConfigDetails(
+        () => ({}),
+        wanted,
+        () => 'mp',
+        () => 'v1',
+      );
+      return { lookup: l, setWanted: setW, dispose: d };
+    });
+
+    try {
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(lookup.errorFor('cfg-a')).toBe('key A failed');
+      expect(lookup.lastError()).toBe('key A failed');
+
+      // Add key B while key A remains wanted and failed -> B's success must NOT wipe lastError!
+      setWanted(['cfg-a', 'cfg-b']);
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(lookup('cfg-b')?.cells[0]?.n).toBe(18);
+      expect(lookup.errorFor('cfg-a')).toBe('key A failed');
+      expect(lookup.lastError()).toBe('key A failed');
+
+      // Once key A is no longer wanted, lastError clears cleanly
+      setWanted(['cfg-b']);
+      flush();
+      expect(lookup.lastError()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
 });

@@ -243,4 +243,45 @@ describe('roleHealth', () => {
     expect(obj.collisionPenaltyTotal).toBeCloseTo(0.22, 4);
     expect(obj.totalObjective100).toBeCloseTo(70 - obj.klPenaltyTotal - 0.22, 4);
   });
+
+  it('prevents Object.prototype NaN poisoning on role names like Crossword Constructor and keys constructor/toString', () => {
+    const repeated = computeLiveRepeatedStems([
+      { id: 'base-001', activeText: 'Crossword Constructor' },
+      { id: 'base-002', activeText: 'Labyrinth Constructor' },
+    ]);
+    expect(repeated.duplicateStems).toEqual([
+      { stem: 'constructor', count: 2, cardIds: ['base-001', 'base-002'] },
+    ]);
+
+    expect(humanCategory('constructor')).toBe('constructor');
+    expect(humanCategory('toString')).toBe('toString');
+
+    const dist = computeLiveDimensionDistributions([
+      {
+        ontology: 'constructor',
+        register: 'toString',
+        softShares: { humanDomain: { constructor: 0.5, toString: 0.5 } },
+      },
+      {
+        ontology: 'constructor',
+        register: 'toString',
+      },
+    ]);
+    expect(dist.counts.ontology['constructor']).toBe(2);
+    expect(dist.counts.register['toString']).toBe(2);
+    expect(dist.counts.humanDomain['constructor']).toBeCloseTo(0.5, 6);
+    expect(dist.counts.humanDomain['toString']).toBeCloseTo(0.5, 6);
+    expect(dist.shares.ontology['constructor']).toBe(1);
+    expect(Number.isFinite(dist.shares.register['toString'])).toBe(true);
+
+    const obj = computeLiveDeckHealthObjective({
+      meanQuality100: 75,
+      distributions: dist,
+      priors: { ontology: { constructor: 0.5 }, register: { toString: 0.5 } },
+      repeatedStems: repeated.duplicateStems,
+    });
+    expect(Number.isFinite(obj.totalObjective100)).toBe(true);
+    expect(Number.isFinite(obj.klPenaltyTotal)).toBe(true);
+    expect(obj.collisionPenaltyTotal).toBeCloseTo(0.11, 4);
+  });
 });

@@ -13,7 +13,7 @@ import type { RoleItem } from '~/lib/client/roleStudioState';
 import {
   isActiveJobStatus,
   type EvaluateCustomRoleJob,
-  type RoleJob,
+  type GenerateRoleIdeasJob,
   type RoleJobsSnapshot,
 } from '~/lib/domain/jobs';
 
@@ -36,6 +36,8 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
   const [submittingEvalByCard, setSubmittingEvalByCard] = createSignal<Record<string, boolean>>({});
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [appliedJobIds, setAppliedJobIds] = createSignal<readonly string[]>([]);
+  let inFlightRefresh: Promise<void> | null = null;
+  let queuedRefresh: { isInitialLoad: boolean } | null = null;
 
   function hydrateAppliedJobs() {
     const savedApplied = readStorage(APPLIED_JOBS_KEY, AppliedJobsSchema, []);
@@ -65,8 +67,8 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
     setJobsSnapshot(snap);
     const appliedSet = new Set(untrack(appliedJobIds));
     const newlySucceededEvals: EvaluateCustomRoleJob[] = [];
-    let newlySucceededGen: RoleJob | null = null;
-    let newlyFailedGen: RoleJob | null = null;
+    const newlySucceededGens: GenerateRoleIdeasJob[] = [];
+    const newlyFailedGens: GenerateRoleIdeasJob[] = [];
     const newlyFailedEvals: EvaluateCustomRoleJob[] = [];
 
     for (const job of snap.jobs) {
@@ -75,18 +77,18 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
         if (job.kind === 'evaluate_custom_role' && job.result) {
           newlySucceededEvals.push(job);
         } else if (job.kind === 'generate_role_ideas') {
-          newlySucceededGen = job;
+          newlySucceededGens.push(job);
         }
       } else if (job.status === 'failed') {
         if (job.kind === 'evaluate_custom_role') {
           newlyFailedEvals.push(job);
         } else if (job.kind === 'generate_role_ideas') {
-          newlyFailedGen = job;
+          newlyFailedGens.push(job);
         }
       }
     }
 
-    if (!isInitialLoad && (newlySucceededEvals.length > 0 || newlySucceededGen)) {
+    if (!isInitialLoad && (newlySucceededEvals.length > 0 || newlySucceededGens.length > 0)) {
       revalidate(getRoleStudioQuery.key);
       await getRoleStudioQuery();
     }
@@ -106,14 +108,17 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
       });
     }
 
-    if (newlySucceededGen && newlySucceededGen.kind === 'generate_role_ideas') {
-      markJobApplied(newlySucceededGen.id);
+    if (newlySucceededGens.length > 0) {
+      let totalAdded = 0;
+      let totalUpdated = 0;
+      for (const genJob of newlySucceededGens) {
+        markJobApplied(genJob.id);
+        totalAdded += genJob.result?.ideasAddedTotal ?? 0;
+        totalUpdated += genJob.result?.cardsUpdated ?? genJob.payload.cardIds.length;
+      }
       if (!isInitialLoad) {
-        const added = newlySucceededGen.result?.ideasAddedTotal ?? 0;
-        const updated =
-          newlySucceededGen.result?.cardsUpdated ?? newlySucceededGen.payload.cardIds.length;
         setGenNotice(
-          `Added ${added} new idea${added === 1 ? '' : 's'} across ${updated} queued card${updated === 1 ? '' : 's'}.`,
+          `Added ${totalAdded} new idea${totalAdded === 1 ? '' : 's'} across ${totalUpdated} queued card${totalUpdated === 1 ? '' : 's'}.`,
         );
         setGenError(null);
       }
@@ -126,15 +131,21 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
       }
     }
 
-    if (newlyFailedGen) {
-      markJobApplied(newlyFailedGen.id);
-      if (!isInitialLoad && newlyFailedGen.error) {
-        setGenError(newlyFailedGen.error);
+    if (newlyFailedGens.length > 0) {
+      const errors: string[] = [];
+      for (const genJob of newlyFailedGens) {
+        markJobApplied(genJob.id);
+        if (!isInitialLoad && genJob.error) {
+          errors.push(genJob.error);
+        }
+      }
+      if (errors.length > 0) {
+        setGenError([...new Set(errors)].join(' · '));
       }
     }
   }
 
-  async function refreshJobs(isInitialLoad = false) {
+  async function runRefreshOnce(isInitialLoad: boolean) {
     try {
       const snap = await listRoleJobs(40);
       await processJobsSnapshot(snap, isInitialLoad);
@@ -143,9 +154,41 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
     }
   }
 
+  function drainRefresh(isInitialLoad: boolean): Promise<void> {
+    return runRefreshOnce(isInitialLoad).then(() => {
+      if (!queuedRefresh) return undefined;
+      const next = queuedRefresh;
+      queuedRefresh = null;
+      return drainRefresh(next.isInitialLoad);
+    });
+  }
+
+  function refreshJobs(isInitialLoad = false): Promise<void> {
+    if (inFlightRefresh) {
+      queuedRefresh = {
+        isInitialLoad: (queuedRefresh?.isInitialLoad ?? true) && isInitialLoad,
+      };
+      return inFlightRefresh;
+    }
+    const loop = drainRefresh(isInitialLoad);
+    inFlightRefresh = loop;
+    void loop.finally(() => {
+      if (inFlightRefresh === loop) {
+        inFlightRefresh = null;
+      }
+    });
+    return loop;
+  }
+
   const activeJobs = createMemo(() =>
     (jobsSnapshot()?.jobs ?? []).filter((j) => isActiveJobStatus(j.status)),
   );
+  const hasUnappliedTerminalJobs = createMemo(() => {
+    const applied = new Set(appliedJobIds());
+    return (jobsSnapshot()?.jobs ?? []).some(
+      (j) => (j.status === 'succeeded' || j.status === 'failed') && !applied.has(j.id),
+    );
+  });
   const activeGenJob = createMemo(
     () => activeJobs().find((j) => j.kind === 'generate_role_ideas') ?? null,
   );
@@ -160,11 +203,12 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
   });
   const isGenerating = createMemo(() => activeGenJob() !== null);
 
-  // Poll durable SQLite job queue every 2s while any job is queued or running, and refresh on tab focus.
+  // Poll durable SQLite job queue every 2s while any job is active OR any terminal job remains
+  // unapplied (e.g. after a transient query refresh failure), and refresh on tab focus.
   createEffect(
-    () => activeJobs().length > 0,
-    (hasActive) => {
-      if (!hasActive) return undefined;
+    () => activeJobs().length > 0 || hasUnappliedTerminalJobs(),
+    (shouldPoll) => {
+      if (!shouldPoll || typeof document === 'undefined') return undefined;
       let alive = true;
       const timer = setInterval(() => {
         if (!alive || document.hidden) return;

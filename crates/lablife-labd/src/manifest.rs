@@ -70,7 +70,11 @@ fn resolve_report_section(page: &Value) -> &'static str {
     if let Some(sec) = page.get("section").and_then(Value::as_str)
         && matches!(sec, "rules" | "audience")
     {
-        return if sec == "audience" { "audience" } else { "rules" };
+        return if sec == "audience" {
+            "audience"
+        } else {
+            "rules"
+        };
     }
     if page.get("owner").and_then(Value::as_str) == Some("audience") {
         return "audience";
@@ -265,11 +269,13 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
             }
             if let Some(slug) = p.get("slug").and_then(Value::as_str) {
                 let mut obj = p.as_object().cloned().unwrap_or_default();
-                obj.insert(
-                    "section".to_owned(),
-                    Value::from(resolve_report_section(p)),
+                obj.insert("section".to_owned(), Value::from(resolve_report_section(p)));
+                insert_page(
+                    &mut pages_order,
+                    &mut pages_map,
+                    slug.to_owned(),
+                    Value::Object(obj),
                 );
-                insert_page(&mut pages_order, &mut pages_map, slug.to_owned(), Value::Object(obj));
             }
         }
     }
@@ -310,7 +316,10 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
         if let Some(generated_at) = spec.get("generatedAt").or_else(|| spec.get("updatedAt")) {
             obj.insert("generatedAt".to_owned(), generated_at.clone());
         }
-        obj.insert("specFile".to_owned(), Value::from(format!("pages/{pf_name}")));
+        obj.insert(
+            "specFile".to_owned(),
+            Value::from(format!("pages/{pf_name}")),
+        );
         insert_page(&mut pages_order, &mut pages_map, slug, Value::Object(obj));
     }
 
@@ -353,7 +362,12 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
         {
             m.insert("generatedAt".to_owned(), Value::from(upd));
         }
-        insert_page(&mut pages_order, &mut pages_map, "solo-rules".to_owned(), obj);
+        insert_page(
+            &mut pages_order,
+            &mut pages_map,
+            "solo-rules".to_owned(),
+            obj,
+        );
     }
 
     let sqlite_part = sqlite_stat
@@ -388,8 +402,11 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
         "sweep-status.json",
         "sweep-config.json",
         "priority-requests.json",
+        "manifest.json",
+        SOLO_RULES_REPORT_FILENAME,
     ]));
     overview_parts.extend(pick_aud(OVERVIEW_AUDIENCE_FILES));
+    overview_parts.extend(page_files.iter().map(|f| stat_part("p/", f)));
 
     rules_parts.extend(pick_root(&[
         "v7-joint-rules-audience.json",
@@ -404,10 +421,7 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
         "sweep-config.json",
     ]));
 
-    let ablations_parts: Vec<String> = ablation_files
-        .iter()
-        .map(|f| stat_part("ab/", f))
-        .collect();
+    let ablations_parts: Vec<String> = ablation_files.iter().map(|f| stat_part("ab/", f)).collect();
     let roles_parts = pick_aud(ROLE_STUDIO_FILES);
     let role_rate_parts = pick_aud(ROLE_RATE_FILES);
     let icons_parts = pick_aud(ICON_STUDIO_FILES);
@@ -419,7 +433,11 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
     if let Some(ref sp) = sqlite_part {
         all_fp.push(sp.clone());
     }
-    all_fp.extend(audience_files.iter().map(|(prefix, f)| stat_part(prefix, f)));
+    all_fp.extend(
+        audience_files
+            .iter()
+            .map(|(prefix, f)| stat_part(prefix, f)),
+    );
     all_fp.extend(ablation_files.iter().map(|f| stat_part("ab/", f)));
     all_fp.extend(page_files.iter().map(|f| stat_part("p/", f)));
 
@@ -436,7 +454,11 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
 
     let updated_at = manifest_doc
         .as_ref()
-        .and_then(|doc| doc.get("updatedAt").and_then(Value::as_str).map(ToOwned::to_owned))
+        .and_then(|doc| {
+            doc.get("updatedAt")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
         .or(latest_mtime);
 
     let pages: Vec<Value> = pages_order
@@ -499,7 +521,12 @@ pub async fn load_manifest_cached(
     assemble_manifest(
         cfg,
         has_cqr_model,
-        ManifestPreloaded { dirs, manifest_doc, page_specs, solo_report },
+        ManifestPreloaded {
+            dirs,
+            manifest_doc,
+            page_specs,
+            solo_report,
+        },
     )
 }
 
@@ -525,7 +552,12 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     assemble_manifest(
         cfg,
         has_cqr_model,
-        ManifestPreloaded { dirs, manifest_doc, page_specs, solo_report },
+        ManifestPreloaded {
+            dirs,
+            manifest_doc,
+            page_specs,
+            solo_report,
+        },
     )
 }
 
@@ -536,11 +568,7 @@ pub async fn load_dynamic_page_cached(
     slug: &str,
     has_cqr_model: bool,
 ) -> Option<Value> {
-    if slug.is_empty()
-        || !slug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
     let manifest = load_manifest_cached(cfg, cache, has_cqr_model).await;
@@ -564,11 +592,7 @@ pub async fn load_dynamic_page_cached(
 /// Loads one dynamic report page JSON spec by URL slug (`^[a-z0-9-]+$`).
 #[must_use]
 pub fn load_dynamic_page(cfg: &LabdConfig, slug: &str, has_cqr_model: bool) -> Option<Value> {
-    if slug.is_empty()
-        || !slug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
     let manifest = load_manifest(cfg, has_cqr_model);

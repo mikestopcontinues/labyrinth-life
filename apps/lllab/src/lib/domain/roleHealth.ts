@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { nullRecord, ownLookup } from './narrow';
 import {
   computeLiveRepeatedStems,
   extractRoleContentStems,
@@ -96,12 +97,17 @@ export function normalizeCredibleBandMap(
   dim: RoleDimensionKey,
   source: Readonly<Record<string, CategoryCredibleBand>> | undefined,
 ): Record<string, CategoryCredibleBand> {
-  if (!source) return {};
-  if (dim !== 'ontology') return { ...source };
-  const out: Record<string, CategoryCredibleBand> = {};
+  const out = nullRecord<CategoryCredibleBand>();
+  if (!source) return out;
+  if (dim !== 'ontology') {
+    for (const [k, band] of Object.entries(source)) {
+      out[k] = { ...band };
+    }
+    return out;
+  }
   for (const [k, band] of Object.entries(source)) {
     const norm = normalizeOntologySlug(k) ?? k;
-    const prev = out[norm];
+    const prev = ownLookup(out, norm);
     if (!prev) {
       out[norm] = { ...band };
     } else {
@@ -161,7 +167,7 @@ export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
 
 export function humanCategory(slug: string): string {
   const normalized = normalizeOntologySlug(slug) ?? slug;
-  return CATEGORY_LABELS[normalized] ?? normalized.replaceAll('_', ' ');
+  return ownLookup(CATEGORY_LABELS, normalized) ?? normalized.replaceAll('_', ' ');
 }
 
 export function humanDimension(dim: RoleDimensionKey): string {
@@ -201,18 +207,18 @@ export function computeLiveDimensionDistributions(
 ): LiveDimensionDistributions {
   const total = cards.length;
   const counts: Record<RoleDimensionKey, Record<string, number>> = {
-    ontology: {},
-    worldLayer: {},
-    register: {},
-    comedicDevice: {},
-    humanDomain: {},
+    ontology: nullRecord<number>(),
+    worldLayer: nullRecord<number>(),
+    register: nullRecord<number>(),
+    comedicDevice: nullRecord<number>(),
+    humanDomain: nullRecord<number>(),
   };
   const shares: Record<RoleDimensionKey, Record<string, number>> = {
-    ontology: {},
-    worldLayer: {},
-    register: {},
-    comedicDevice: {},
-    humanDomain: {},
+    ontology: nullRecord<number>(),
+    worldLayer: nullRecord<number>(),
+    register: nullRecord<number>(),
+    comedicDevice: nullRecord<number>(),
+    humanDomain: nullRecord<number>(),
   };
 
   for (const card of cards) {
@@ -231,7 +237,7 @@ export function computeLiveDimensionDistributions(
         }
         if (weightSum > 0) {
           for (const [key, w] of positiveEntries) {
-            counts[dim][key] = (counts[dim][key] ?? 0) + w / weightSum;
+            counts[dim][key] = (ownLookup(counts[dim], key) ?? 0) + w / weightSum;
           }
           usedSoft = true;
         }
@@ -240,7 +246,7 @@ export function computeLiveDimensionDistributions(
         const raw = card[dim];
         const val = dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
         if (!val) continue;
-        counts[dim][val] = (counts[dim][val] ?? 0) + 1;
+        counts[dim][val] = (ownLookup(counts[dim], val) ?? 0) + 1;
       }
     }
   }
@@ -399,28 +405,28 @@ export function computeLiveDeckHealthObjective(input: {
 
   for (const dim of ROLE_DIMENSIONS) {
     const shares = input.distributions.shares[dim] ?? {};
-    const rawPrior = input.priors?.[dim];
-    const prior: Record<string, number> = {};
+    const rawPrior = ownLookup(input.priors, dim);
+    const prior = nullRecord<number>();
     if (rawPrior) {
       for (const [k, val] of Object.entries(rawPrior)) {
         const norm = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
-        prior[norm] = (prior[norm] ?? 0) + val;
+        prior[norm] = (ownLookup(prior, norm) ?? 0) + val;
       }
     }
-    const bands = normalizeCredibleBandMap(dim, input.priorBands?.[dim]);
+    const bands = normalizeCredibleBandMap(dim, ownLookup(input.priorBands, dim));
     const keys = new Set([...Object.keys(shares), ...Object.keys(prior), ...Object.keys(bands)]);
 
     let axisKl = 0;
     for (const cat of keys) {
-      const p = shares[cat] ?? 0;
-      const band = bands[cat];
+      const p = ownLookup(shares, cat) ?? 0;
+      const band = ownLookup(bands, cat);
       if (band) {
         if (p >= band.low95 && p <= band.high95) continue;
         const edge = p < band.low95 ? band.low95 : band.high95;
         if (p > 0) axisKl += p * Math.log((p + eps) / (edge + eps));
         else axisKl += edge * Math.log((edge + eps) / eps) * 0.05;
       } else {
-        const q = prior[cat];
+        const q = ownLookup(prior, cat);
         if (q !== undefined && q > 0 && p > 0) {
           axisKl += p * Math.log((p + eps) / (q + eps));
         }
@@ -433,7 +439,7 @@ export function computeLiveDeckHealthObjective(input: {
 
   let excessStemOccurrences = 0;
   for (const entry of input.repeatedStems) {
-    const allow = LORE_STEM_ALLOWANCE[entry.stem] ?? 1;
+    const allow = ownLookup(LORE_STEM_ALLOWANCE, entry.stem) ?? 1;
     excessStemOccurrences += Math.max(0, entry.count - allow);
   }
 

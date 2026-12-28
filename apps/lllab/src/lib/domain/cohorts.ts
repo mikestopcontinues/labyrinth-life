@@ -1,3 +1,5 @@
+import { ownLookup } from './narrow';
+
 export interface CohortMeta {
   readonly id: string;
   readonly shortName: string;
@@ -46,7 +48,7 @@ export const COHORT_META: Record<string, CohortMeta> = {
 
 export function getCohortMeta(id: string): CohortMeta {
   return (
-    COHORT_META[id] ?? {
+    ownLookup(COHORT_META, id) ?? {
       id,
       shortName: id.replace(/^C\d+_/, '').replaceAll('_', ' '),
       role: 'swing',

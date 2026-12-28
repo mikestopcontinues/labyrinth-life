@@ -13,7 +13,7 @@ vi.mock('~/lib/client/api', () => ({
   submitPriorityTargetRequests: (...args: unknown[]) => submitBatchMock(...args),
 }));
 
-import { usePriorityGpuQueue } from './priorityQueue';
+import { MAX_PENDING_PRIORITY, usePriorityGpuQueue } from './priorityQueue';
 
 const UNMEASURED_V10_AXES: ConfigAxes = {
   board: 'pm18',
@@ -182,6 +182,85 @@ describe('usePriorityGpuQueue', () => {
       expect(submitBatchMock).toHaveBeenCalledTimes(1);
       expect(queue.pendingPriorityKeys().size).toBe(3);
       expect(queue.queueError()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('ignores stale GET /api/priority polls started before the latest mutation and caps local state to 24', async () => {
+    let resolveStalePoll!: (reqs: PriorityRequest[]) => void;
+    fetchPriorityRequestsMock.mockImplementationOnce(
+      () =>
+        new Promise<PriorityRequest[]>((resolve) => {
+          resolveStalePoll = resolve;
+        }),
+    );
+
+    submitSingleMock.mockImplementation(
+      async (input: { axes: ConfigAxes; players: number; target: number }) => ({
+        request: {
+          id: `req-${input.players}-${input.target}`,
+          axes: input.axes,
+          players: input.players,
+          target: input.target,
+          minGames: 16,
+          requestedAt: '2026-12-28T00:00:00Z',
+        } satisfies PriorityRequest,
+        deduplicated: false,
+        pendingCount: 1,
+      }),
+    );
+
+    const { queue, dispose } = createRoot((d) => ({
+      queue: usePriorityGpuQueue(() => ({ ready: true, genAt: 't1' })),
+      dispose: d,
+    }));
+
+    try {
+      // Initial GET /api/priority poll starts before the mutation
+      flush();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(1);
+
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30);
+      flush();
+      const key2 = semanticPriorityCellKey(UNMEASURED_V10_AXES, 2, 30);
+      expect(queue.pendingPriorityKeys().has(key2)).toBe(true);
+
+      // Stale poll started before mutation resolves with empty [] -> MUST be ignored!
+      resolveStalePoll([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(queue.pendingPriorityKeys().has(key2)).toBe(true);
+
+      // Queue 26 more distinct targets -> local pending list caps at MAX_PENDING_PRIORITY (24), keeping newest
+      submitBatchMock.mockImplementation(
+        async (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) => ({
+          requests: inputs.map((inp) => ({
+            id: `req-${inp.players}-${inp.target}`,
+            axes: inp.axes,
+            players: inp.players,
+            target: inp.target,
+            minGames: 16,
+            requestedAt: '2026-12-28T00:00:00Z',
+          })),
+          addedCount: inputs.length,
+          deduplicatedCount: 0,
+          pendingCount: Math.min(MAX_PENDING_PRIORITY, inputs.length),
+        }),
+      );
+      await queue.requestGpuTestsBatch(
+        UNMEASURED_V10_AXES,
+        Array.from({ length: 20 }, (_, i) => ({ players: 4, target: 10 + i })),
+      );
+      await queue.requestGpuTestsBatch(
+        UNMEASURED_V10_AXES,
+        Array.from({ length: 6 }, (_, i) => ({ players: 4, target: 30 + i })),
+      );
+      flush();
+      expect(queue.pendingRequests()).toHaveLength(MAX_PENDING_PRIORITY);
+      expect(queue.pendingRequests()[0]?.target).toBe(12);
+      expect(queue.pendingRequests()[MAX_PENDING_PRIORITY - 1]?.target).toBe(35);
     } finally {
       dispose();
     }

@@ -15,6 +15,7 @@ pub mod svg_game;
 pub mod svg_maze;
 pub mod tgc;
 mod tgc_retry;
+mod tgc_ship;
 
 pub use error::{PrintError, PrintResult};
 pub use heap::IndexedMinHeap;

@@ -1287,3 +1287,18 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
     );
     assert_eq!(srv_exhaust.join(), 3);
 }
+
+#[test]
+fn transform_svg_path_uniform_treats_initial_lowercase_m_as_absolute_and_subsequent_pairs_relative()
+{
+    // Per W3C SVG Path spec, the first pair of an initial lowercase `m` is absolute while
+    // subsequent pairs in the same `m` command are relative (`l`), and any later `m` after `z` is relative.
+    let transformed =
+        transform_svg_path_uniform("m 1 2 3 4 z m 5 -1 2 0 z", 2.0, 10.0, 20.0).unwrap();
+    assert_eq!(transformed, "m 12 24 l 6 8 z m 10 -2 l 4 0 z");
+
+    // Initial lowercase `m 0 0 l 1 0 0 1 z` must translate its origin by (dx, dy) just like uppercase `M`
+    let lower = transform_svg_path_uniform("m 0 0 1 0 0 1 z", 0.5, 0.25, -0.5).unwrap();
+    let upper = transform_svg_path_uniform("M 0 0 l 1 0 0 1 z", 0.5, 0.25, -0.5).unwrap();
+    assert_eq!(lower.replacen('m', "M", 1), upper);
+}

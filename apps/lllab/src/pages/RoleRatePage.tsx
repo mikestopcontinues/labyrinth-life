@@ -13,6 +13,7 @@ import * as v from 'valibot';
 import { recordHumanRoleRating } from '~/lib/client/api';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getHumanRoleRaterQuery } from '~/lib/client/queries';
+import { createRoleRatingWriteQueue } from '~/lib/client/roleRatingQueue';
 import {
   computeHumanPpiCalibrationSummary,
   normalizeRaterSlug,
@@ -72,6 +73,45 @@ export default function RoleRatePage() {
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let nameInputEl: HTMLInputElement | undefined;
   let stageEl: HTMLElement | undefined;
+
+  const writeQueue = createRoleRatingWriteQueue({
+    persist: (input) => recordHumanRoleRating(input),
+    onOptimistic: (compoundKey, entry) => {
+      setOptimisticMap((prev) => ({ ...prev, [compoundKey]: entry }));
+      setSessionRatedKeys((prev) => ({ ...prev, [entry.roleKey]: entry.rating1To5 }));
+      setSaveError(null);
+    },
+    onCommitted: (compoundKey, entry, isLatest) => {
+      if (isLatest) {
+        setOptimisticMap((prev) => ({ ...prev, [compoundKey]: entry }));
+      }
+      revalidate(getHumanRoleRaterQuery.key);
+    },
+    onRollback: (compoundKey, roleKey, restoredEntry, restoredSessionRating, message) => {
+      setSaveError(message);
+      setOptimisticMap((prev) => {
+        const next = { ...prev };
+        if (restoredEntry) {
+          next[compoundKey] = restoredEntry;
+        } else {
+          delete next[compoundKey];
+        }
+        return next;
+      });
+      setSessionRatedKeys((prev) => {
+        const next = { ...prev };
+        if (restoredSessionRating !== undefined) {
+          next[roleKey] = restoredSessionRating;
+        } else {
+          delete next[roleKey];
+        }
+        return next;
+      });
+    },
+    onPendingDelta: (delta) => {
+      setPendingWrites((n) => Math.max(0, n + delta));
+    },
+  });
 
   const pool = createMemo(() => data().pool);
   const poolRoles = createMemo(() => pool()?.roles ?? []);
@@ -144,6 +184,7 @@ export default function RoleRatePage() {
       sessionNumber,
     });
     setCursor(0);
+    writeQueue.resetSession();
     setSessionRatedKeys({});
     setSessionDurationsMs([]);
     cardShownAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -305,49 +346,16 @@ export default function RoleRatePage() {
       ratedAt: nowIso,
     };
 
-    // Optimistic state update + instant advance
-    setOptimisticMap((prev) => ({
-      ...prev,
-      [`${slug}::${role.roleKey}`]: entry,
-    }));
-    setSessionRatedKeys((prev) => ({ ...prev, [role.roleKey]: rating1To5 }));
+    // Optimistic state update + serialized per-(raterSlug, roleKey) write queue with rollback
+    const shouldPersist = !(typeof navigator !== 'undefined' && navigator.webdriver);
+    void writeQueue.enqueue(entry, shouldPersist);
     setSessionDurationsMs((prev) => [...prev, responseMs]);
-    setSaveError(null);
 
     if (flashTimer) clearTimeout(flashTimer);
     setFlashedRating(rating1To5);
     flashTimer = setTimeout(() => setFlashedRating(null), 150);
 
     setCursor((c) => Math.min(session()?.roles.length ?? 0, c + 1));
-
-    // Never write synthetic ratings to live disk during automated WebDriver / Playwright runs
-    if (typeof navigator !== 'undefined' && navigator.webdriver) {
-      return;
-    }
-
-    setPendingWrites((n) => n + 1);
-    void recordHumanRoleRating({
-      raterName: cleanName,
-      roleKey: role.roleKey,
-      cardId: role.cardId,
-      flatName: role.flatName,
-      rating1To5,
-      responseMs,
-    })
-      .then((res) => {
-        // Keep optimistic overlay aligned with server timestamp and revalidate shared cache
-        setOptimisticMap((prev) => ({
-          ...prev,
-          [`${res.entry.raterSlug}::${res.entry.roleKey}`]: res.entry,
-        }));
-        revalidate(getHumanRoleRaterQuery.key);
-      })
-      .catch((err: unknown) => {
-        setSaveError(err instanceof Error ? err.message : 'Failed to save rating to disk.');
-      })
-      .finally(() => {
-        setPendingWrites((n) => Math.max(0, n - 1));
-      });
   }
 
   function stepBack() {

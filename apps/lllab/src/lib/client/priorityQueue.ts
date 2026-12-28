@@ -11,6 +11,7 @@ import {
 } from '~/lib/client/api';
 
 const PENDING_POLL_INTERVAL_MS = 5000;
+export const MAX_PENDING_PRIORITY = 24;
 
 export interface PriorityGpuTargetCell {
   readonly players: number;
@@ -36,11 +37,30 @@ function formatQueueError(err: unknown): string {
   return 'Could not queue GPU test. Please try again.';
 }
 
+function capPendingRequests(reqs: readonly PriorityRequest[]): readonly PriorityRequest[] {
+  return reqs.length > MAX_PENDING_PRIORITY ? reqs.slice(reqs.length - MAX_PENDING_PRIORITY) : reqs;
+}
+
+function mergePendingRequests(
+  prev: readonly PriorityRequest[],
+  incoming: readonly PriorityRequest[],
+): readonly PriorityRequest[] {
+  const incomingKeys = new Set(
+    incoming.map((r) => semanticPriorityCellKey(r.axes, r.players, r.target)),
+  );
+  const merged = [
+    ...prev.filter((r) => !incomingKeys.has(semanticPriorityCellKey(r.axes, r.players, r.target))),
+    ...incoming,
+  ];
+  return capPendingRequests(merged);
+}
+
 /**
  * Shared client controller for on-demand "Test on GPU (16g)" priority requests.
  * Canonicalizes `ConfigAxes` to zero-`undefined` JSON before invoking server functions,
- * supports concurrent single and batch requests, surfaces errors instead of swallowing them,
- * and polls lightly while queued requests are waiting for the GPU daemon to pick them up.
+ * supports concurrent single and batch requests, ignores stale polls started before the latest
+ * mutation epoch, caps local optimistic state to `MAX_PENDING_PRIORITY` matching `lablife-labd`,
+ * surfaces errors instead of swallowing them, and polls lightly while queued requests wait.
  */
 export function usePriorityGpuQueue(
   getSyncTrigger: () => { readonly ready: boolean; readonly genAt: string | null },
@@ -48,12 +68,17 @@ export function usePriorityGpuQueue(
   const [priorityRequests, setPriorityRequests] = createSignal<readonly PriorityRequest[]>([]);
   const [requestingCellKeys, setRequestingCellKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [queueError, setQueueError] = createSignal<string | null>(null);
+  let mutationEpoch = 0;
+  let pollSeq = 0;
 
   const syncFromServer = () => {
     if (typeof window === 'undefined') return;
+    const startEpoch = mutationEpoch;
+    const seq = ++pollSeq;
     void fetchPriorityRequests()
       .then((reqs) => {
-        if (Array.isArray(reqs)) setPriorityRequests(reqs);
+        if (mutationEpoch !== startEpoch || seq !== pollSeq) return;
+        if (Array.isArray(reqs)) setPriorityRequests(capPendingRequests(reqs));
       })
       .catch(() => {});
   };
@@ -105,6 +130,7 @@ export function usePriorityGpuQueue(
   async function requestGpuTest(axes: ConfigAxes, players: number, target: number): Promise<void> {
     const cleanAxes = canonicalizeAxesForPriorityQueue(axes);
     const cellKey = semanticPriorityCellKey(cleanAxes, players, target);
+    mutationEpoch += 1;
     setQueueError(null);
     addRequestingKeys([cellKey]);
     try {
@@ -114,10 +140,8 @@ export function usePriorityGpuQueue(
         target,
         minGames: 16,
       });
-      setPriorityRequests((prev) => [
-        ...prev.filter((r) => semanticPriorityCellKey(r.axes, r.players, r.target) !== cellKey),
-        res.request,
-      ]);
+      mutationEpoch += 1;
+      setPriorityRequests((prev) => mergePendingRequests(prev, [res.request]));
     } catch (err) {
       setQueueError(formatQueueError(err));
     } finally {
@@ -132,6 +156,7 @@ export function usePriorityGpuQueue(
     if (cells.length === 0) return;
     const cleanAxes = canonicalizeAxesForPriorityQueue(axes);
     const cellKeys = cells.map((c) => semanticPriorityCellKey(cleanAxes, c.players, c.target));
+    mutationEpoch += 1;
     setQueueError(null);
     addRequestingKeys(cellKeys);
     try {
@@ -143,13 +168,8 @@ export function usePriorityGpuQueue(
           minGames: 16,
         })),
       );
-      const updatedKeySet = new Set(cellKeys);
-      setPriorityRequests((prev) => [
-        ...prev.filter(
-          (r) => !updatedKeySet.has(semanticPriorityCellKey(r.axes, r.players, r.target)),
-        ),
-        ...res.requests,
-      ]);
+      mutationEpoch += 1;
+      setPriorityRequests((prev) => mergePendingRequests(prev, res.requests));
     } catch (err) {
       setQueueError(formatQueueError(err));
     } finally {

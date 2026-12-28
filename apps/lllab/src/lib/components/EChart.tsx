@@ -17,7 +17,12 @@ let echartsCorePromise: Promise<EChartsCoreModule> | null = null;
 
 function loadEChartsCore(): Promise<EChartsCoreModule> {
   if (!echartsCorePromise) {
-    echartsCorePromise = import('~/lib/client/echartsCore').then((m) => m.echarts);
+    echartsCorePromise = import('~/lib/client/echartsCore')
+      .then((m) => m.echarts)
+      .catch((err: unknown) => {
+        echartsCorePromise = null;
+        throw err;
+      });
   }
   return echartsCorePromise;
 }
@@ -35,27 +40,31 @@ export function EChart(props: EChartProps) {
       let ro: ResizeObserver | null = null;
       let rafId = 0;
 
-      void loadEChartsCore().then((echarts) => {
-        if (disposed || !el.isConnected) return;
-        instance = echarts.init(el, undefined, { renderer: 'canvas' });
-        instance.on('click', (params: ECElementEvent) => {
-          props.onPointClick?.(params);
-        });
-        instance.on('mouseover', (params: ECElementEvent) => {
-          props.onPointHover?.(params);
-        });
-        // Setting the chart signal triggers the option effect below exactly once for initial render.
-        setChart(instance);
-
-        ro = new ResizeObserver(() => {
-          if (rafId) cancelAnimationFrame(rafId);
-          rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            if (!disposed) instance?.resize();
+      void loadEChartsCore()
+        .then((echarts) => {
+          if (disposed || !el.isConnected) return;
+          instance = echarts.init(el, undefined, { renderer: 'canvas' });
+          instance.on('click', (params: ECElementEvent) => {
+            props.onPointClick?.(params);
           });
+          instance.on('mouseover', (params: ECElementEvent) => {
+            props.onPointHover?.(params);
+          });
+          // Setting the chart signal triggers the option effect below exactly once for initial render.
+          setChart(instance);
+
+          ro = new ResizeObserver(() => {
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              if (!disposed) instance?.resize();
+            });
+          });
+          ro.observe(el);
+        })
+        .catch(() => {
+          // Swallow chunk-load failures so transient offline/HMR errors never emit unhandled rejections.
         });
-        ro.observe(el);
-      });
 
       return () => {
         disposed = true;

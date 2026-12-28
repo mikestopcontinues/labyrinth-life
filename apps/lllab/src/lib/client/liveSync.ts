@@ -43,6 +43,8 @@ export function createLiveSyncController(): LiveSyncController {
   let timer: ReturnType<typeof setInterval> | null = null;
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let active = false;
+  let checkSeq = 0;
+  let activeController: AbortController | null = null;
 
   function flashUpdated(): void {
     setStatus('updated');
@@ -54,16 +56,25 @@ export function createLiveSyncController(): LiveSyncController {
   }
 
   async function check(forceReload: boolean): Promise<void> {
+    const seq = ++checkSeq;
+    activeController?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeController = controller;
     if (forceReload) {
       setStatus('checking');
     }
     try {
-      const res = await fetch('/api/manifest', { cache: 'no-store' });
+      const res = await fetch('/api/manifest', {
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (seq !== checkSeq) return;
       if (!res.ok) {
         setStatus('offline');
         return;
       }
       const rawJson: unknown = await res.json();
+      if (seq !== checkSeq) return;
       const parsed = v.safeParse(ManifestPingSchema, rawJson);
       if (!parsed.success) {
         setStatus('offline');
@@ -109,7 +120,12 @@ export function createLiveSyncController(): LiveSyncController {
         setStatus('synced');
       }
     } catch {
+      if (seq !== checkSeq) return;
       setStatus('offline');
+    } finally {
+      if (activeController === controller) {
+        activeController = null;
+      }
     }
   }
 
@@ -145,6 +161,9 @@ export function createLiveSyncController(): LiveSyncController {
     },
     stop(): void {
       active = false;
+      checkSeq += 1;
+      activeController?.abort();
+      activeController = null;
       if (timer) {
         clearInterval(timer);
         timer = null;
