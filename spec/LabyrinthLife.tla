@@ -583,14 +583,15 @@ PowerKnowHow ==
               /\ phase' = "exhausted"
               /\ UNCHANGED <<activePlayer, deckCount, handCounts>>
         /\ UNCHANGED faceUpSupplyCount
-     \/ \* Open-Market refill after KnowHow discards a board card: may reshuffle discard into deck and refill face-up supply up to 3.
+     \/ \* Open-Market refill after KnowHow discards a board card: may draw straight from deck
+        \* (discardCount' = discardCount + 1) or reshuffle discard into deck (remDiscard \in {0, 1}).
         /\ ~suddenDeath
         /\ faceUpSupplyCount < 3
         /\ \E refill \in 1..3 :
              /\ faceUpSupplyCount + refill <= 3
              /\ LET totalPool == deckCount + discardCount + 1
                 IN /\ refill <= totalPool
-                   /\ \E remDiscard \in {0, 1} :
+                   /\ \E remDiscard \in {0, 1, discardCount + 1} :
                         /\ remDiscard + refill <= totalPool
                         /\ LET newDeck == totalPool - refill - remDiscard
                            IN /\ deckCount' = newDeck

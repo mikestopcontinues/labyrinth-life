@@ -804,7 +804,7 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     let insp1_done = Arc::new((AtomicBool::new(false), Notify::new()));
 
     let wait_flag = |pair: Arc<(AtomicBool, Notify)>| async move {
-        let _ = tokio::time::timeout(Duration::from_secs(5), async move {
+        tokio::time::timeout(Duration::from_secs(5), async move {
             loop {
                 let notified = pair.1.notified();
                 if pair.0.load(Ordering::SeqCst) {
@@ -813,7 +813,8 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
                 notified.await;
             }
         })
-        .await;
+        .await
+        .expect("notify gate timed out waiting for predecessor");
     };
 
     let make_critic = |name: &str, wit_base: f64, order_gate: bool| {
@@ -1075,7 +1076,7 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
     let critic_barrier = Arc::new(Barrier::new(EXPECTED_CRITIC_CONCURRENCY));
 
     let wait_flag = |pair: Arc<(AtomicBool, Notify)>| async move {
-        let _ = tokio::time::timeout(Duration::from_secs(5), async move {
+        tokio::time::timeout(Duration::from_secs(5), async move {
             loop {
                 let notified = pair.1.notified();
                 if pair.0.load(Ordering::SeqCst) {
@@ -1084,7 +1085,8 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
                 notified.await;
             }
         })
-        .await;
+        .await
+        .expect("notify gate timed out waiting for predecessor");
     };
 
     // Fable handles both brainstorming pods (no json_schema) and critic scoring (json_schema = Some).
