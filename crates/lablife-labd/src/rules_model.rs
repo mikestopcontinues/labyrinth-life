@@ -118,6 +118,12 @@ pub struct AiSummaryWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eb5: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub se: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci90_lo: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci90_hi: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_n: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill: Option<f64>,
@@ -139,6 +145,12 @@ pub struct AiSummaryWire {
     pub ded: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vl: Option<f64>,
+    #[serde(
+        default,
+        alias = "scoring_rate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scoring_rate: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -163,7 +175,7 @@ impl AiSummaryWire {
             ded: self.ded.unwrap_or(0.0),
             vl: self.vl.unwrap_or(0.4),
             avg_n: self.avg_n.unwrap_or(0.0),
-            scoring_rate: None,
+            scoring_rate: self.scoring_rate,
         }
     }
 }

@@ -9,8 +9,8 @@ use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
 use crate::rules_keys::{
-    compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys, select_overview_candidates,
-    select_ui_summary_records_typed,
+    compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys,
+    format_rules_snapshot_version, select_overview_candidates, select_ui_summary_records_typed,
 };
 use crate::rules_model::{
     AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
@@ -210,11 +210,14 @@ pub async fn load_rules_snapshot_cached(
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return RulesSnapshot::empty();
     };
+    if !db_path.is_file() {
+        return RulesSnapshot::empty();
+    }
+    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
+    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
     let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
         return RulesSnapshot::empty();
     };
-    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
-    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
     let cqr_cands = cfg.audience_candidate_paths("bgg-cqr-runtime-model.json");
     let snap_key = RulesSnapshotKey {
         db_path: db_path.clone(),
@@ -330,6 +333,7 @@ pub async fn load_rules_snapshot_cached(
 
     let model_name = meta.get("model").cloned();
     let generated_at = meta.get("generatedAt").cloned();
+    let snapshot_version = format_rules_snapshot_version(&snap_key);
     let initial_details_val = Value::Object(initial_details);
     let overview_candidates = select_overview_candidates(&ui_records, default_key.as_deref(), 240);
     let overview_ruleset = json!({
@@ -337,6 +341,7 @@ pub async fn load_rules_snapshot_cached(
         "epoch": "mp",
         "model": model_name,
         "generatedAt": generated_at,
+        "snapshotVersion": snapshot_version,
         "bayesianRun": bayesian_run,
         "defaultKey": default_key,
         "candidates": overview_candidates,
@@ -354,6 +359,7 @@ pub async fn load_rules_snapshot_cached(
         "initialDetails": initial_details_val,
         "activeSweepConfig": active_sweep,
         "generatedAt": generated_at,
+        "snapshotVersion": snapshot_version,
     });
     let raw_json = Bytes::from(serde_json::to_vec(&payload)?);
     let snap = Arc::new(RulesSnapshot {
@@ -453,11 +459,14 @@ pub async fn load_config_details_cached(
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({}));
     };
+    if !db_path.is_file() {
+        return Ok(json!({}));
+    }
+    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
+    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
     let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
         return Ok(json!({}));
     };
-    let cached_pool = cache.pools.get_or_open(&db_path, 4).await?;
-    let publish_seq = read_publish_seq(&cached_pool.pool).await?;
     let map = load_config_details_inner(
         &cached_pool,
         &db_path,
@@ -492,9 +501,9 @@ pub async fn load_tuner_neighborhood_cached(
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     };
-    let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
+    if !db_path.is_file() {
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
-    };
+    }
     let clean_focus: Vec<String> = focus_keys
         .iter()
         .filter(|k| !k.is_empty())
@@ -512,6 +521,9 @@ pub async fn load_tuner_neighborhood_cached(
     )
     .fetch_all(pool)
     .await?;
+    let Some((wal_stamp, _)) = stat_sqlite_wal(&db_path) else {
+        return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
+    };
     let mut meta: HashMap<String, String> = HashMap::with_capacity(meta_rows.len());
     for r in meta_rows {
         meta.insert(r.try_get(0)?, r.try_get(1)?);

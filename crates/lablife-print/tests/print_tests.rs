@@ -1129,7 +1129,7 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
     );
 
     // 2. Mid-ship upload failure (503 on card 3) must NOT update deck back AND must NOT delete
-    //    any existing remote cards or files (stage-then-swap keeps prior deck intact!).
+    //    any existing prior remote cards or files (only newly staged resources are rolled back!).
     let err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3, 4]))
         .await
         .unwrap_err();
@@ -1139,11 +1139,13 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
         !back_updated.load(Ordering::SeqCst),
         "deck back must not be updated when a card upload fails"
     );
-    assert!(
-        deleted_ids.lock().unwrap().is_empty(),
-        "prior remote cards/files must NEVER be deleted on mid-ship failure: {:?}",
-        deleted_ids.lock().unwrap()
-    );
+    let deleted = deleted_ids.lock().unwrap();
+    for prior in ["old-c1", "old-c2", "old-f1", "old-f2"] {
+        assert!(
+            !deleted.iter().any(|req_line| req_line.contains(prior)),
+            "prior remote resource `{prior}` must NEVER be deleted on mid-ship failure: {deleted:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&build_dir);
 }
 
@@ -1432,6 +1434,292 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         "non-idempotent POST create_card must fail fast on 502 without creating duplicates"
     );
     assert_eq!(guard.hits.get("delete_400"), Some(&1));
+
+    let _ = std::fs::remove_dir_all(&build_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_deck_back_failure() {
+    use lablife_print::{TgcClient, ship_deck_with_client};
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    const CARD_COUNT: usize = 5;
+
+    #[derive(Default)]
+    struct RollbackMockState {
+        created_file_ids: HashSet<String>,
+        created_card_ids: HashSet<String>,
+        delete_log: Vec<String>,
+        fail_mode: String,
+    }
+
+    let build_dir =
+        std::env::temp_dir().join(format!("lablife-tgc-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::create_dir_all(build_dir.join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    for idx in 1..=CARD_COUNT {
+        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+    }
+
+    let state = Arc::new(Mutex::new(RollbackMockState {
+        fail_mode: "mid_stage".to_owned(),
+        ..Default::default()
+    }));
+    let srv_state = Arc::clone(&state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let state = Arc::clone(&srv_state);
+            tokio::spawn(async move {
+                let req = read_full_http_request(&mut stream).await;
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+                let mode = state.lock().unwrap().fail_mode.clone();
+
+                let (status, body) = if first_line.starts_with("GET /api/deck/d1/cards") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"prior-card-1"},{"id":"prior-card-2"}]}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/session/") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"id":"sess-rb","user_id":"u1"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/user/u1") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"id":"u1","root_folder_id":"rf"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/rf/folders") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"f1","name":"labyrinth-life-cards"}]}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/folder/f1/files") {
+                    (
+                        "200 OK",
+                        r#"{"result":{"items":[{"id":"prior-file-1","name":"p1.png"},{"id":"prior-file-2","name":"p2.png"}]}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("POST /api/file") {
+                    let filename = req
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|s| s.split('"').next())
+                        .unwrap_or("unknown.png")
+                        .to_owned();
+                    if mode == "mid_stage" && filename == "maze-003.png" {
+                        // Let game-003.png (and earlier cards) complete first so rollback must
+                        // clean up both complete cards AND orphaned half-uploaded game-003.png!
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        (
+                            "503 Service Unavailable",
+                            r#"{"error":"mid-stage-maze-003-failed"}"#.to_owned(),
+                        )
+                    } else {
+                        let id = format!("staged-file-{}", filename.trim_end_matches(".png"));
+                        state.lock().unwrap().created_file_ids.insert(id.clone());
+                        (
+                            "200 OK",
+                            format!(r#"{{"result":{{"id":"{id}","name":"{filename}"}}}}"#),
+                        )
+                    }
+                } else if first_line.starts_with("POST /api/card") {
+                    let name = query_param(&first_line, "name").unwrap();
+                    let id = format!("staged-card-{name}");
+                    state.lock().unwrap().created_card_ids.insert(id.clone());
+                    ("200 OK", format!(r#"{{"result":{{"id":"{id}"}}}}"#))
+                } else if first_line.starts_with("PUT /api/deck/d1") {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"update-deck-back-rejected"}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("DELETE /api/card/") {
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let card_id = path
+                        .trim_start_matches("/api/card/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    state
+                        .lock()
+                        .unwrap()
+                        .delete_log
+                        .push(format!("card:{card_id}"));
+                    // Simulate a transient rollback delete error on one card to prove best-effort
+                    // rollback still deletes all other staged cards and files!
+                    if card_id == "staged-card-002" {
+                        (
+                            "400 Bad Request",
+                            r#"{"error":"rb-del-ignored"}"#.to_owned(),
+                        )
+                    } else {
+                        ("200 OK", r#"{"result":{}}"#.to_owned())
+                    }
+                } else if first_line.starts_with("DELETE /api/file/") {
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let file_id = path
+                        .trim_start_matches("/api/file/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    state
+                        .lock()
+                        .unwrap()
+                        .delete_log
+                        .push(format!("file:{file_id}"));
+                    ("200 OK", r#"{"result":{}}"#.to_owned())
+                } else {
+                    ("200 OK", r#"{"result":{}}"#.to_owned())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = TgcConfig {
+        base_url: format!("http://{addr}/api"),
+        session_id: "sess-rb".to_owned(),
+        username: "mike".to_owned(),
+        deck_id: "d1".to_owned(),
+        folder_name: "labyrinth-life-cards".to_owned(),
+        build_dir: build_dir.clone(),
+        card_count: CARD_COUNT,
+    };
+    let client = Arc::new(
+        TgcClient::new(&cfg.base_url, &cfg.session_id, &cfg.username).with_retry_base_delay_ms(2),
+    );
+
+    // Case A: Mid-stage failure rolls back every newly created card & uploaded file (including
+    // half-uploaded game-003.png), deletes cards before files, and never touches prior resources.
+    let err_mid = ship_deck_with_client(Arc::clone(&client), &cfg, |_| async {
+        Ok(vec![1, 2, 3, 4])
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err_mid.to_string().contains("mid-stage-maze-003-failed"),
+        "expected original mid-stage error, got: {err_mid}"
+    );
+    {
+        let g = state.lock().unwrap();
+        assert!(
+            !g.created_file_ids.is_empty(),
+            "expected staged files before mid-stage failure"
+        );
+        let deleted_set: HashSet<&str> = g.delete_log.iter().map(String::as_str).collect();
+        for cid in &g.created_card_ids {
+            assert!(
+                deleted_set.contains(format!("card:{cid}").as_str()),
+                "newly staged card `{cid}` was leaked on mid-stage rollback: {:?}",
+                g.delete_log
+            );
+        }
+        for fid in &g.created_file_ids {
+            assert!(
+                deleted_set.contains(format!("file:{fid}").as_str()),
+                "newly staged file `{fid}` was leaked on mid-stage rollback: {:?}",
+                g.delete_log
+            );
+        }
+        let last_card_pos = g.delete_log.iter().rposition(|e| e.starts_with("card:"));
+        let first_file_pos = g.delete_log.iter().position(|e| e.starts_with("file:"));
+        if let (Some(lc), Some(ff)) = (last_card_pos, first_file_pos) {
+            assert!(
+                lc < ff,
+                "staged cards must be deleted before staged files: {:?}",
+                g.delete_log
+            );
+        }
+        for prior in [
+            "card:prior-card-1",
+            "card:prior-card-2",
+            "file:prior-file-1",
+            "file:prior-file-2",
+        ] {
+            assert!(
+                !deleted_set.contains(prior),
+                "prior resource `{prior}` must remain untouched on mid-stage rollback"
+            );
+        }
+    }
+
+    // Case B: `update_deck_back` failure rolls back ALL 5 staged cards and ALL 10 staged files
+    // while leaving all prior deck cards & files completely untouched.
+    {
+        let mut g = state.lock().unwrap();
+        g.created_file_ids.clear();
+        g.created_card_ids.clear();
+        g.delete_log.clear();
+        g.fail_mode = "update_back".to_owned();
+    }
+    let err_back = ship_deck_with_client(Arc::clone(&client), &cfg, |_| async {
+        Ok(vec![1, 2, 3, 4])
+    })
+    .await
+    .unwrap_err();
+    server.abort();
+    assert!(
+        err_back.to_string().contains("update-deck-back-rejected"),
+        "expected original update_deck_back error, got: {err_back}"
+    );
+    {
+        let g = state.lock().unwrap();
+        assert_eq!(g.created_card_ids.len(), CARD_COUNT);
+        assert_eq!(g.created_file_ids.len(), CARD_COUNT * 2);
+        let deleted_set: HashSet<&str> = g.delete_log.iter().map(String::as_str).collect();
+        for cid in &g.created_card_ids {
+            assert!(
+                deleted_set.contains(format!("card:{cid}").as_str()),
+                "staged card `{cid}` leaked on update_deck_back rollback"
+            );
+        }
+        for fid in &g.created_file_ids {
+            assert!(
+                deleted_set.contains(format!("file:{fid}").as_str()),
+                "staged file `{fid}` leaked on update_deck_back rollback"
+            );
+        }
+        let last_card_pos = g
+            .delete_log
+            .iter()
+            .rposition(|e| e.starts_with("card:"))
+            .unwrap();
+        let first_file_pos = g
+            .delete_log
+            .iter()
+            .position(|e| e.starts_with("file:"))
+            .unwrap();
+        assert!(
+            last_card_pos < first_file_pos,
+            "all staged cards must be deleted before staged files: {:?}",
+            g.delete_log
+        );
+        for prior in [
+            "card:prior-card-1",
+            "card:prior-card-2",
+            "file:prior-file-1",
+            "file:prior-file-2",
+        ] {
+            assert!(
+                !deleted_set.contains(prior),
+                "prior resource `{prior}` must remain untouched on update_deck_back rollback"
+            );
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&build_dir);
 }

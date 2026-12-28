@@ -105,7 +105,7 @@ export default function OverviewPage() {
     () => data().ruleset.initialDetails,
     () => [selectedRecord()?.key],
     () => data().ruleset.epoch,
-    () => data().ruleset.generatedAt,
+    () => data().ruleset.snapshotVersion ?? data().ruleset.generatedAt,
   );
 
   const selectedDetail = createMemo(() => {

@@ -237,6 +237,7 @@ export default function RulesPage() {
             record={s.effectiveSelected()?.record ?? rec()}
             baseline={s.baselineRecord()}
             detail={s.effectiveSelected()?.detail ?? s.detailFor(rec().key)}
+            detailPending={s.selectedDetailPending()}
             baselineDetail={s.detailFor(s.baselineRecord()?.key)}
             targetOverrideSummary={s.effectiveSelected()?.overrideSummary ?? null}
             targetOverrides={s.targetOverrides()}

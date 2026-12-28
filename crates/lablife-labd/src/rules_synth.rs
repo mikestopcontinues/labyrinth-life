@@ -5,9 +5,7 @@ use crate::rules_model::{
     AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
     JointSummaryRecord, PlayerCellWire, TargetCurvePoint, TargetOptWire,
 };
-use lablife_audience::{
-    BggCqrModelV3, CqrUncertaintyOptions, RulesetAxes, evaluate_cqr_ruleset,
-};
+use lablife_audience::{BggCqrModelV3, CqrUncertaintyOptions, RulesetAxes, evaluate_cqr_ruleset};
 use lablife_lab::surrogate::{
     FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
     solve_monotonic_targets,
@@ -59,14 +57,63 @@ pub(crate) fn enrich_summary_record_with_cqr(
     };
 
     if let Ok(cqr) = evaluate_cqr_ruleset(model, &rec.axes, &ai_in, &aud_in, Some(opts)) {
+        const Z90: f64 = 1.644_853_6;
+        const Z95_OVER_Z90: f64 = 1.959_964 / Z90;
+
         let ai_eb5 = rec.ai.pareto_x().unwrap_or(70.0);
+        let cqr90 = [round3(cqr.cqr90[0]), round3(cqr.cqr90[1])];
+        let joint5 = round2(0.55 * ai_eb5 + 0.45 * cqr.bgg_norm_100);
         rec.audience.cqr_bgg = Some(round3(cqr.cqr_bgg));
         rec.audience.cqr80 = Some([round3(cqr.cqr80[0]), round3(cqr.cqr80[1])]);
-        rec.audience.cqr90 = Some([round3(cqr.cqr90[0]), round3(cqr.cqr90[1])]);
+        rec.audience.cqr90 = Some(cqr90);
         rec.audience.prob_bgg750 = Some(round4(cqr.prob_bgg750));
         rec.audience.prob_bgg785 = Some(round4(cqr.prob_bgg785));
         rec.audience.bgg_norm100 = Some(round2(cqr.bgg_norm_100));
-        rec.joint_score_5p = round2(0.55 * ai_eb5 + 0.45 * cqr.bgg_norm_100);
+        rec.joint_score_5p = joint5;
+
+        if let Some(bayes) = rec.bayes.as_mut() {
+            let ai_eb5_sd = rec
+                .ai
+                .se
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .or_else(|| match (rec.ai.ci90_lo, rec.ai.ci90_hi) {
+                    (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && hi >= lo => {
+                        Some((0.5 * (hi - lo)) / Z90)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            let lo_ai_half = rec
+                .ai
+                .ci90_lo
+                .filter(|v| v.is_finite())
+                .map_or(Z90 * ai_eb5_sd, |lo| (ai_eb5 - lo).max(0.0));
+            let hi_ai_half = rec
+                .ai
+                .ci90_hi
+                .filter(|v| v.is_finite())
+                .map_or(Z90 * ai_eb5_sd, |hi| (hi - ai_eb5).max(0.0));
+            let bgg_lo_norm = ((cqr.cqr90[0] - 3.0) * 20.0).clamp(0.0, 100.0);
+            let bgg_hi_norm = ((cqr.cqr90[1] - 3.0) * 20.0).clamp(0.0, 100.0);
+            let lo_bgg_half = (cqr.bgg_norm_100 - bgg_lo_norm).max(0.0);
+            let hi_bgg_half = (bgg_hi_norm - cqr.bgg_norm_100).max(0.0);
+
+            let lo90_half = (0.55 * lo_ai_half).hypot(0.45 * lo_bgg_half);
+            let hi90_half = (0.55 * hi_ai_half).hypot(0.45 * hi_bgg_half);
+            let joint5_sd = (f64::midpoint(lo90_half, hi90_half) / Z90).max(0.2);
+
+            bayes.bgg_ci90 = Some(cqr90);
+            bayes.joint5_mean = Some(joint5);
+            bayes.joint5_sd = Some(round2(joint5_sd));
+            bayes.joint5_ci90 = Some([
+                round2((joint5 - lo90_half).max(0.0)),
+                round2((joint5 + hi90_half).min(100.0)),
+            ]);
+            bayes.joint5_ci95 = Some([
+                round2((joint5 - lo90_half * Z95_OVER_Z90).max(0.0)),
+                round2((joint5 + hi90_half * Z95_OVER_Z90).min(100.0)),
+            ]);
+        }
     }
 }
 
@@ -266,6 +313,9 @@ fn build_synthesized_ai_and_bayes(
         raw246: Some(round2(eval.ai_eb246)),
         eb246: Some(round2(eval.ai_eb246)),
         eb5: Some(round2(eval.ai_eb5)),
+        se: Some(round2(ai_eb5_sd)),
+        ci90_lo: Some(round2((eval.ai_eb5 - 1.645 * ai_eb5_sd).max(0.0))),
+        ci90_hi: Some(round2((eval.ai_eb5 + 1.645 * ai_eb5_sd).min(100.0))),
         avg_n: Some(0.0),
         skill: Some(round2(mean_m(|c| c.ai.sk))),
         pacing: Some(round2(mean_m(|c| c.ai.pc))),
@@ -273,10 +323,15 @@ fn build_synthesized_ai_and_bayes(
         fairness: Some(round2(mean_m(|c| c.ai.fr))),
         turns: Some(round2(mean_m(|c| c.metrics[MetricId::Turns.index()]))),
         p95: Some(round2(max_p95)),
-        sd_pct: Some(round2(mean_m(|c| c.metrics[MetricId::SdPlusDraw.index()] * 100.0))),
-        loss_pct: Some(round2(mean_m(|c| c.metrics[MetricId::UnclampLoss.index()] * 100.0))),
+        sd_pct: Some(round2(mean_m(|c| {
+            c.metrics[MetricId::SdPlusDraw.index()] * 100.0
+        }))),
+        loss_pct: Some(round2(mean_m(|c| {
+            c.metrics[MetricId::UnclampLoss.index()] * 100.0
+        }))),
         ded: Some(round3(mean_m(|c| c.metrics[MetricId::Ded.index()]))),
         vl: Some(round3(mean_m(|c| c.metrics[MetricId::VoidLive.index()]))),
+        scoring_rate: Some(round3(mean_m(|c| c.metrics[MetricId::ScoringRate.index()]))),
         extra: Map::new(),
     };
     let bgg_ci90 = eval.cqr90.map_or_else(

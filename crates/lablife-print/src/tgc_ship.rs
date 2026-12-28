@@ -5,7 +5,7 @@ use crate::raster::rasterize_svg_file_to_png_async;
 use crate::tgc::{TGC_CARD_PNG_HEIGHT, TGC_CARD_PNG_WIDTH, TgcClient, TgcConfig};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -134,6 +134,59 @@ where
     Ok(())
 }
 
+async fn run_best_effort_deletes<F, Fut>(ids: Vec<String>, concurrency: usize, delete_fn: F)
+where
+    F: Fn(String) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = PrintResult<()>> + Send + 'static,
+{
+    if ids.is_empty() {
+        return;
+    }
+    let sem = Arc::new(Semaphore::new(concurrency));
+    let delete_fn = Arc::new(delete_fn);
+    let mut join_set = JoinSet::new();
+    for id in ids {
+        let sem = Arc::clone(&sem);
+        let delete_fn = Arc::clone(&delete_fn);
+        join_set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
+            let _ = delete_fn(id).await;
+        });
+    }
+    while join_set.join_next().await.is_some() {}
+}
+
+async fn rollback_staged_resources(
+    client: &Arc<TgcClient>,
+    staged_card_ids: &Mutex<Vec<String>>,
+    staged_file_ids: &Mutex<Vec<String>>,
+) {
+    let card_ids = std::mem::take(
+        &mut *staged_card_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let file_ids = std::mem::take(
+        &mut *staged_file_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let c_cards = Arc::clone(client);
+    run_best_effort_deletes(card_ids, TGC_CONCURRENCY, move |card_id| {
+        let c = Arc::clone(&c_cards);
+        async move { c.delete_card(&card_id).await }
+    })
+    .await;
+    let c_files = Arc::clone(client);
+    run_best_effort_deletes(file_ids, TGC_CONCURRENCY, move |file_id| {
+        let c = Arc::clone(&c_files);
+        async move { c.delete_file(&file_id).await }
+    })
+    .await;
+}
+
 /// Uploads a rendered build directory (`game/game-NNN.svg` + `maze/maze-NNN.svg`) to TGC using
 /// an injected `TgcClient` and async rasterizer: preflights & rasterizes every card locally first,
 /// stages all new uploads/cards + deck back update, and deletes prior cards/files only after success.
@@ -170,9 +223,13 @@ where
         .collect();
 
     // 3. Stage: upload all new PNGs and create all new cards concurrently before any deletes.
+    //    Track every newly uploaded file & created card immediately on Ok so any mid-stage or
+    //    deck-back failure can roll back newly staged remote resources without touching prior ones.
     let sem = Arc::new(Semaphore::new(TGC_CONCURRENCY));
     let folder_id = Arc::new(folder.id);
     let deck_id = Arc::new(config.deck_id.clone());
+    let staged_file_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let staged_card_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut join_set: JoinSet<PrintResult<(usize, String)>> = JoinSet::new();
 
     for (idx, id, game_png, maze_png) in rasterized {
@@ -180,25 +237,45 @@ where
         let client = Arc::clone(&client);
         let folder_id = Arc::clone(&folder_id);
         let deck_id = Arc::clone(&deck_id);
+        let staged_files = Arc::clone(&staged_file_ids);
+        let staged_cards = Arc::clone(&staged_card_ids);
         join_set.spawn(async move {
             let _permit = sem
                 .acquire_owned()
                 .await
                 .map_err(|_| PrintError::Http("card pipeline semaphore closed".to_owned()))?;
+            let upload_and_track = |name: String, png: Vec<u8>| {
+                let c = Arc::clone(&client);
+                let fid = Arc::clone(&folder_id);
+                let files = Arc::clone(&staged_files);
+                async move {
+                    let uploaded = c.upload_file(&name, png, &fid).await?;
+                    files
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(uploaded.id.clone());
+                    Ok::<_, PrintError>(uploaded)
+                }
+            };
             let game_name = format!("game-{id}.png");
             let maze_name = format!("maze-{id}.png");
             let (game_file, maze_file) = tokio::try_join!(
-                client.upload_file(&game_name, game_png, &folder_id),
-                client.upload_file(&maze_name, maze_png, &folder_id),
+                upload_and_track(game_name, game_png),
+                upload_and_track(maze_name, maze_png),
             )?;
-            client
+            let card = client
                 .create_card(&id, &game_file.id, &maze_file.id, &deck_id)
                 .await?;
+            staged_cards
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(card.id);
             Ok((idx, maze_file.id))
         });
     }
 
     let mut card0_maze_file_id: Option<String> = None;
+    let mut stage_err: Option<PrintError> = None;
     while let Some(res) = join_set.join_next().await {
         match res {
             Ok(Ok((idx, maze_id))) => {
@@ -207,20 +284,30 @@ where
                 }
             }
             Ok(Err(err)) => {
-                join_set.abort_all();
-                return Err(err);
+                stage_err = Some(err);
+                break;
             }
             Err(join_err) => {
-                join_set.abort_all();
-                return Err(PrintError::Http(format!(
+                stage_err = Some(PrintError::Http(format!(
                     "card upload task failed: {join_err}"
                 )));
+                break;
             }
         }
     }
 
-    if let Some(back_id) = card0_maze_file_id {
-        client.update_deck_back(&config.deck_id, &back_id).await?;
+    if let Some(err) = stage_err {
+        join_set.abort_all();
+        while join_set.join_next().await.is_some() {}
+        rollback_staged_resources(&client, &staged_card_ids, &staged_file_ids).await;
+        return Err(err);
+    }
+
+    if let Some(back_id) = card0_maze_file_id
+        && let Err(err) = client.update_deck_back(&config.deck_id, &back_id).await
+    {
+        rollback_staged_resources(&client, &staged_card_ids, &staged_file_ids).await;
+        return Err(err);
     }
 
     // 4. Swap complete: delete superseded remote cards first, then superseded folder files.

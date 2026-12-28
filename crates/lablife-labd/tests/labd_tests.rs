@@ -3105,3 +3105,466 @@ async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_an
     handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_consistently() {
+    use lablife_audience::{
+        CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
+        evaluate_cqr_ruleset, parse_and_validate_cqr_model_v3,
+    };
+    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+    use lablife_labd::rules_synth::enrich_record_with_cqr;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-p5r2-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data_dir = tmp.join("data");
+    let aud_dir = data_dir.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let canonical_cqr_raw =
+        std::fs::read_to_string(repo_root.join("data/audience/bgg-cqr-runtime-model.json"))
+            .unwrap();
+    let mut cqr_v1: Value = serde_json::from_str(&canonical_cqr_raw).unwrap();
+    cqr_v1["generatedAt"] = json!("2026-06-01T00:00:00Z");
+    let cqr_path = aud_dir.join("bgg-cqr-runtime-model.json");
+    lablife_labd::config::write_json_atomic(&cqr_path, &cqr_v1).unwrap();
+
+    let ax = RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+
+    // 1. Unit-check live CQR re-enrichment keeps `bayes` consistent AND forwards `scoringRate`.
+    let cqr_model = parse_and_validate_cqr_model_v3(&canonical_cqr_raw).unwrap();
+    let make_rec = |scoring_rate: f64| {
+        json!({
+            "key": "cfg-enrich-1",
+            "id": "cfg-enrich-1",
+            "label": "Enrich Test",
+            "tags": [],
+            "axes": ax,
+            "coherent": true,
+            "okAll": true,
+            "ai": {
+                "eb5": 86.0,
+                "se": 1.15,
+                "ci90Lo": 84.1,
+                "ci90Hi": 87.9,
+                "avgN": 48.0,
+                "skill": 80.0,
+                "pacing": 85.0,
+                "arc": 78.0,
+                "fairness": 84.0,
+                "turns": 36.0,
+                "p95": 54.0,
+                "sdPct": 1.0,
+                "lossPct": 8.0,
+                "ded": 0.02,
+                "vl": 0.22,
+                "scoringRate": scoring_rate
+            },
+            "cellCount": 4,
+            "cells": [],
+            "audience": {
+                "coalition": 7.1,
+                "lossAversion": 0.05,
+                "teachMin": 5.5,
+                "playTimeMin": 26.0,
+                "cqrBgg": 5.10,
+                "cqr80": [4.90, 5.30],
+                "cqr90": [4.80, 5.40],
+                "probBgg750": 0.01,
+                "probBgg785": 0.0,
+                "bggNorm100": 42.0
+            },
+            "jointScore": 65.0,
+            "jointScore5p": 65.0,
+            "jointParetoStd": false,
+            "bayes": {
+                "source": "measured",
+                "joint5Mean": 65.0,
+                "joint5Sd": 9.9,
+                "joint5Ci90": [48.0, 82.0],
+                "joint5Ci95": [45.0, 85.0],
+                "bggCi90": [4.80, 5.40],
+                "pGatePass": 0.96,
+                "pPareto": 0.4,
+                "pTopK": 0.3,
+                "acquisitionScore": 0.2,
+                "acquisitionBucket": "settled",
+                "minCellN": 32,
+                "maxCellN": 64,
+                "totalGames": 192
+            }
+        })
+    };
+
+    let mut rec_high_sr = make_rec(0.55);
+    let mut rec_low_sr = make_rec(0.20);
+    enrich_record_with_cqr(&mut rec_high_sr, Some(&cqr_model), false);
+    enrich_record_with_cqr(&mut rec_low_sr, Some(&cqr_model), false);
+
+    assert_eq!(
+        rec_high_sr["bayes"]["joint5Mean"], rec_high_sr["jointScore5p"],
+        "bayes.joint5Mean must equal re-enriched jointScore5p"
+    );
+    assert_eq!(
+        rec_high_sr["bayes"]["bggCi90"], rec_high_sr["audience"]["cqr90"],
+        "bayes.bggCi90 must equal re-enriched audience.cqr90"
+    );
+    let j5_mean = rec_high_sr["bayes"]["joint5Mean"].as_f64().unwrap();
+    let ci90_lo = rec_high_sr["bayes"]["joint5Ci90"][0].as_f64().unwrap();
+    let ci90_hi = rec_high_sr["bayes"]["joint5Ci90"][1].as_f64().unwrap();
+    let ci95_lo = rec_high_sr["bayes"]["joint5Ci95"][0].as_f64().unwrap();
+    let ci95_hi = rec_high_sr["bayes"]["joint5Ci95"][1].as_f64().unwrap();
+    assert!(
+        ci95_lo <= ci90_lo && ci90_lo <= j5_mean && j5_mean <= ci90_hi && ci90_hi <= ci95_hi,
+        "re-enriched Bayes intervals must remain nested: ci95=[{ci95_lo},{ci95_hi}] ci90=[{ci90_lo},{ci90_hi}] mean={j5_mean}"
+    );
+    assert_ne!(
+        rec_high_sr["audience"]["cqrBgg"], rec_low_sr["audience"]["cqrBgg"],
+        "scoringRate must be forwarded into CQR evaluation"
+    );
+    let direct_low = evaluate_cqr_ruleset(
+        &cqr_model,
+        &ax,
+        &CqrTelemetryInput {
+            skill: 80.0,
+            pacing: 85.0,
+            arc: 78.0,
+            fairness: 84.0,
+            turns: 36.0,
+            p95: 54.0,
+            sd_pct: 1.0,
+            loss_pct: 8.0,
+            ded: 0.02,
+            vl: 0.22,
+            avg_n: 48.0,
+            scoring_rate: Some(0.20),
+        },
+        &CqrAudienceSummaryInput {
+            loss_aversion: 0.05,
+            teach_min: Some(5.5),
+            play_time_min: Some(26.0),
+        },
+        Some(CqrUncertaintyOptions {
+            is_surrogate: false,
+            avg_n: Some(48.0),
+            surrogate_bgg_ci90: None,
+            include_bridge_epistemic_sd: true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        rec_low_sr["audience"]["cqrBgg"].as_f64().unwrap(),
+        (direct_low.cqr_bgg * 1000.0).round() / 1000.0
+    );
+
+    // 2. End-to-end HTTP check: `/api/rules` & `/api/overview` emit identical `snapshotVersion`
+    //    that advances on live CQR model edit AND on SQLite republish even with identical `generatedAt`.
+    let db_path = data_dir.join("mp-sweep.sqlite");
+    let row = SqliteConfigRow {
+        key: "cfg-snap-1".to_owned(),
+        id: "cfg-snap-1".to_owned(),
+        label: "Snap 1".to_owned(),
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        know_how_override: String::new(),
+        command: "hijack3".to_owned(),
+        deck_exhaustion: "reshuffle".to_owned(),
+        target_seg: "opt".to_owned(),
+        source: "measured",
+        coherent: 1,
+        ok_all: 1,
+        joint_pareto_std: 1,
+        avg_n: 48,
+        eb246: 86.0,
+        eb5: 86.0,
+        raw_ai: 86.0,
+        coalition: 7.1,
+        joint_score: 65.0,
+        joint_score_5p: 65.0,
+        loss_pct: 8.0,
+        ded: 0.02,
+        teach_min: 5.5,
+        acq_score: 0.2,
+        tags_json: "[]".to_owned(),
+        axes_json: serde_json::to_string(&ax).unwrap(),
+        ai_json: rec_high_sr["ai"].to_string(),
+        audience_summary_json: json!({
+            "coalition": 7.1, "lossAversion": 0.05, "teachMin": 5.5, "playTimeMin": 26.0,
+            "cqrBgg": 5.10, "cqr80": [4.90, 5.30], "cqr90": [4.80, 5.40],
+            "probBgg750": 0.01, "probBgg785": 0.0, "bggNorm100": 42.0
+        })
+        .to_string(),
+        bayes_json: json!({
+            "source": "measured", "joint5Mean": 65.0, "joint5Sd": 9.9,
+            "joint5Ci90": [48.0, 82.0], "joint5Ci95": [45.0, 85.0], "bggCi90": [4.80, 5.40],
+            "pGatePass": 0.96, "pPareto": 0.4, "pTopK": 0.3,
+            "acquisitionScore": 0.2, "acquisitionBucket": "settled",
+            "minCellN": 32, "maxCellN": 64, "totalGames": 192
+        })
+        .to_string(),
+        detail_json: json!({ "key": "cfg-snap-1", "cells": [] }).to_string(),
+    };
+    let fixed_gen_at = "2026-12-27T12:00:00Z";
+    {
+        let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+        writer
+            .publish_snapshot(
+                &[
+                    ("generatedAt", fixed_gen_at.to_owned()),
+                    ("cqrModelFingerprint", "stale-cqr-fp".to_owned()),
+                ],
+                std::slice::from_ref(&row),
+                &[],
+                &[],
+                false,
+            )
+            .await
+            .unwrap();
+        writer.close(true).await;
+    }
+
+    let cfg = LabdConfig {
+        data_dir: data_dir.clone(),
+        audience_dir: aud_dir.clone(),
+        solo_dir: data_dir.clone(),
+        repo_root: repo_root.clone(),
+        static_dir: None,
+    };
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    let r1: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let o1: Value = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r1["generatedAt"], fixed_gen_at);
+    assert_eq!(o1["ruleset"]["generatedAt"], fixed_gen_at);
+    let sv1 = r1["snapshotVersion"].as_str().unwrap().to_owned();
+    assert_ne!(sv1, "");
+    assert_eq!(o1["ruleset"]["snapshotVersion"], sv1);
+    let wire_rec = &r1["records"][0];
+    assert_eq!(wire_rec["bayes"]["joint5Mean"], wire_rec["jointScore5p"]);
+    assert_eq!(wire_rec["bayes"]["bggCi90"], wire_rec["audience"]["cqr90"]);
+
+    // Live CQR file update advances snapshotVersion while generatedAt stays unchanged!
+    let mut cqr_v2 = cqr_v1.clone();
+    cqr_v2["generatedAt"] = json!("2026-12-28T03:00:00Z");
+    lablife_labd::config::write_json_atomic(&cqr_path, &cqr_v2).unwrap();
+
+    let r2: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let o2: Value = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sv2 = r2["snapshotVersion"].as_str().unwrap().to_owned();
+    assert_ne!(
+        sv1, sv2,
+        "updating CQR model live must advance snapshotVersion"
+    );
+    assert_eq!(o2["ruleset"]["snapshotVersion"], sv2);
+    assert_eq!(r2["generatedAt"], fixed_gen_at);
+
+    // Republishing SQLite with the SAME generatedAt advances publishSeq -> advances snapshotVersion!
+    {
+        let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+        writer
+            .publish_snapshot(
+                &[
+                    ("generatedAt", fixed_gen_at.to_owned()),
+                    ("cqrModelFingerprint", "stale-cqr-fp".to_owned()),
+                ],
+                std::slice::from_ref(&row),
+                &[],
+                &[],
+                false,
+            )
+            .await
+            .unwrap();
+        writer.close(true).await;
+    }
+
+    let r3: Value = client
+        .get(format!("{base}/api/rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let o3: Value = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sv3 = r3["snapshotVersion"].as_str().unwrap().to_owned();
+    assert_ne!(
+        sv2, sv3,
+        "republishing SQLite snapshot with identical generatedAt must advance snapshotVersion"
+    );
+    assert_eq!(o3["ruleset"]["snapshotVersion"], sv3);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn role_job_bounded_pipe_drain_unblocks_when_grandchild_holds_pipes_open() {
+    use lablife_labd::jobs::RoleJobManager;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-pipe-drain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let fake_dir = tmp.join("target/release");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    let pid_file = tmp.join("grandchild.pid");
+
+    let fake_bin = fake_dir.join("lablife-jury");
+    let script = format!(
+        r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --text=leaky-grandchild)
+      sleep 30 &
+      echo $! > "{}"
+      printf '{{"ok":true,"score":88}}\n'
+      exit 0
+      ;;
+    --text=follow-up)
+      printf '{{"ok":true,"score":95}}\n'
+      exit 0
+      ;;
+  esac
+done
+printf '{{"ok":true}}\n'
+"#,
+        pid_file.display()
+    );
+    std::fs::write(&fake_bin, script).unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_millis(450))
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    let j1 = mgr
+        .enqueue_eval(&json!({ "cardId": "base-001", "customText": "leaky-grandchild" }))
+        .await
+        .unwrap();
+    let j1_id = j1["job"]["id"].as_str().unwrap().to_owned();
+    let j2 = mgr
+        .enqueue_eval(&json!({ "cardId": "base-002", "customText": "follow-up" }))
+        .await
+        .unwrap();
+    let j2_id = j2["job"]["id"].as_str().unwrap().to_owned();
+
+    let mut done1 = None;
+    let mut done2 = None;
+    for _ in 0..80 {
+        let snap = mgr.list_snapshot(20).await.unwrap();
+        let arr = snap["jobs"].as_array().unwrap();
+        if let Some(j) = arr.iter().find(|j| j["id"] == j1_id)
+            && matches!(j["status"].as_str(), Some("succeeded" | "failed"))
+        {
+            done1 = Some(j.clone());
+        }
+        if let Some(j) = arr.iter().find(|j| j["id"] == j2_id)
+            && matches!(j["status"].as_str(), Some("succeeded" | "failed"))
+        {
+            done2 = Some(j.clone());
+        }
+        if done1.is_some() && done2.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    // Clean up background sleep grandchild before assertions so no stray process lingers.
+    if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
+        && let Ok(pid) = pid_str.trim().parse::<i32>()
+    {
+        let _ = std::process::Command::new("kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .status();
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "bounded pipe drain must not hang waiting on grandchild pipe EOF (took {elapsed:?})"
+    );
+    let job1 = done1.expect("first job must complete after bounded pipe drain");
+    assert_eq!(job1["status"], "succeeded");
+    assert_eq!(job1["result"]["score"], 88);
+    let job2 = done2.expect("follow-up job must execute immediately after ActiveJobLease release");
+    assert_eq!(job2["status"], "succeeded");
+    assert_eq!(job2["result"]["score"], 95);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

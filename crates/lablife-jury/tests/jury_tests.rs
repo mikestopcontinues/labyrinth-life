@@ -1302,3 +1302,155 @@ fn transform_svg_path_uniform_treats_initial_lowercase_m_as_absolute_and_subsequ
     let upper = transform_svg_path_uniform("M 0 0 l 1 0 0 1 z", 0.5, 0.25, -0.5).unwrap();
     assert_eq!(lower.replacen('m', "M", 1), upper);
 }
+
+#[tokio::test]
+async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert() {
+    use lablife_jury::{
+        AudienceArtifactPaths, CriticPanelConfig, GenRolesWorkflowInput, QueuedGenRequest,
+        run_gen_roles_workflow_with_panel, write_json_atomically,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jury-allowlist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Both base-001 and base-002 exist in the audit, but ONLY base-001 is requested!
+    let audit = All120Audit {
+        ranked120: vec![
+            make_audit_row(1, [Power::ALL[0], Power::ALL[1]]),
+            make_audit_row(2, [Power::ALL[2], Power::ALL[3]]),
+        ],
+        pooled_model_calibration_stats: None,
+        extra: BTreeMap::new(),
+    };
+    let wr = WritersRoomPayload {
+        study_id: "allowlist-guard".to_owned(),
+        cards: Vec::new(),
+        prior_clinic_cards: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+    let wr_path = tmp.join("wr.json");
+    let audit_path = tmp.join("audit.json");
+    write_json_atomically(&wr_path, &wr).unwrap();
+    write_json_atomically(&audit_path, &audit).unwrap();
+
+    let critic_calls = Arc::new(AtomicUsize::new(0));
+    let critic_calls_fable = Arc::clone(&critic_calls);
+    let dummy_in_flight = Arc::new(AtomicUsize::new(0));
+    let dummy_peak = Arc::new(AtomicUsize::new(0));
+
+    // Writer LLM hallucinates pitches for unrequested `base-002` (exists in audit!) and `base-999`
+    // alongside the legitimately requested `base-001`.
+    let fable: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(DelayedFnProvider {
+        name: "hallucinating-writer-and-critic".to_owned(),
+        in_flight: dummy_in_flight,
+        peak_in_flight: dummy_peak,
+        handler: move |req: &lablife_jury::JudgeRequest| {
+            if req.json_schema.is_none() {
+                (
+                    Duration::from_millis(1),
+                    json!({
+                        "pitches": [
+                            { "cardId": "base-002", "slotTag": "COMPACT_BADGE", "rawLine": "an unrequested card intruder" },
+                            { "cardId": "base-999", "slotTag": "COMPACT_BADGE", "rawLine": "a phantom card halluciation" },
+                            { "cardId": "base-001", "slotTag": "COMPACT_BADGE", "rawLine": "a poised guild auditor" }
+                        ]
+                    }),
+                )
+            } else {
+                critic_calls_fable.fetch_add(1, Ordering::SeqCst);
+                (
+                    Duration::from_millis(1),
+                    json!({
+                        "note": "critic note",
+                        "labyrinthWit10": 8.4,
+                        "deckFitAndAppeal10": 8.2,
+                        "inhabitableAgency10": 8.6,
+                        "ontology": "human_vocational_aspirational",
+                        "worldLayer": "life_navigation_metaphor",
+                        "register": "deadpan_meta_restraint",
+                        "humanDomain": "commerce_hustle",
+                        "comedicDevice": "self_detonating_oxymoron"
+                    }),
+                )
+            }
+        },
+    });
+
+    let critic_stub = |name: &str| -> Arc<dyn lablife_jury::JudgeProvider> {
+        Arc::new(MockJudgeProvider::new(
+            name,
+            json!({
+                "note": "critic",
+                "labyrinthWit10": 8.2,
+                "deckFitAndAppeal10": 8.1,
+                "inhabitableAgency10": 8.5,
+                "ontology": "human_vocational_aspirational",
+                "worldLayer": "life_navigation_metaphor",
+                "register": "deadpan_meta_restraint",
+                "humanDomain": "commerce_hustle",
+                "comedicDevice": "self_detonating_oxymoron"
+            }),
+        ))
+    };
+
+    let panel = Arc::new(CriticPanelConfig {
+        grok: (critic_stub("grok"), "grok-4.7".to_owned()),
+        fable: (fable, "claude-sonnet-4-5".to_owned()),
+        astra: (critic_stub("astra"), "gemini-2.5-pro".to_owned()),
+        carbon: (critic_stub("carbon"), "gemini-2.5-flash".to_owned()),
+    });
+
+    let input = GenRolesWorkflowInput {
+        request: QueuedGenRequest {
+            job_id: "allowlist-job".to_owned(),
+            card_ids: vec!["base-001".to_owned()],
+            ideas_per_card: Some(2),
+            active_flat_names_by_card: BTreeMap::new(),
+        },
+        per_card_default: 2,
+        status_path: None,
+        paths: AudienceArtifactPaths {
+            primary_wr: wr_path.clone(),
+            mirror_wr: wr_path.clone(),
+            audit_file: audit_path,
+        },
+        dry_run: false,
+        mock_panel: false,
+    };
+
+    let out = run_gen_roles_workflow_with_panel(&input, panel)
+        .await
+        .unwrap();
+    assert_eq!(out.cards_updated, 1);
+    assert_eq!(out.ideas_added_total, 1);
+    assert_eq!(out.added_by_card.get("base-001"), Some(&1));
+    assert!(
+        !out.added_by_card.contains_key("base-002"),
+        "hallucinated cardId `base-002` must not be upserted"
+    );
+    assert!(
+        !out.added_by_card.contains_key("base-999"),
+        "hallucinated cardId `base-999` must not be upserted"
+    );
+    assert_eq!(
+        critic_calls.load(Ordering::SeqCst),
+        1,
+        "hallucinated cardIds must be dropped BEFORE burning critic API calls"
+    );
+
+    let saved_wr: WritersRoomPayload =
+        serde_json::from_str(&std::fs::read_to_string(&wr_path).unwrap()).unwrap();
+    let saved_ids: Vec<&str> = saved_wr
+        .cards
+        .iter()
+        .chain(saved_wr.prior_clinic_cards.iter())
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(saved_ids, vec!["base-001"]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

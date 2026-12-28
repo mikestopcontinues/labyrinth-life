@@ -272,6 +272,7 @@ export interface JointConfigDetail {
 export const JointDatasetSchema = v.object({
   schemaVersion: v.number(),
   generatedAt: v.string(),
+  snapshotVersion: v.optional(v.nullable(v.string())),
   epoch: v.optional(v.string()),
   model: v.optional(v.string()),
   bayesianRun: v.optional(BayesianRunSchema),
