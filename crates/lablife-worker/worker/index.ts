@@ -25,7 +25,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
 
-    if (!path.startsWith('/api/')) {
+    if (path !== '/api' && !path.startsWith('/api/')) {
       return env.ASSETS.fetch(request);
     }
 
