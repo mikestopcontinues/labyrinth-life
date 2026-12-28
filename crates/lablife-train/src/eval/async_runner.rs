@@ -1,13 +1,10 @@
+use super::tracker::{ArenaGameInit, MAX_ARENA_STEPS, init_arena_game};
 use super::types::{AsyncSeatAgent, SingleGameStats};
 use crate::eval_dispatch::ArenaModelEvaluator;
-use crate::selfplay::build_subset_deck;
 use lablife_ai::heuristic::choose_ai_action;
-use lablife_ai::mcts::{MctsSession, run_mcts_with_session_async};
-use lablife_core::hash_seed;
-use lablife_rules::engine::{
-    apply_action, apply_action_mut, create_game, get_acting_player_index, get_legal_actions,
-};
-use lablife_rules::types::{GameAction, GamePhase, Power, RulesetConfig};
+use lablife_ai::mcts::run_mcts_with_session_async;
+use lablife_rules::engine::get_acting_player_index;
+use lablife_rules::types::{GamePhase, Power, RulesetConfig};
 
 /// Async single-game runner driving cooperative GPU fibers (identical CRN seeding, rotation,
 /// telemetry, and scoring logic to `run_arena_match`!).
@@ -49,365 +46,58 @@ pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
     collect_full_telemetry: bool,
 ) -> SingleGameStats {
     let n = agents.len();
-    let use_crn = label.starts_with("crn");
-    let deal_idx = deal_idx_override.unwrap_or(g);
-    let seed = if use_crn {
-        format!("crn-{n}p-g{deal_idx}")
-    } else {
-        format!("arena-{label}-{n}p-T{target_points}-{deal_idx}")
-    };
-    let prebuilt = cached_deck.or_else(|| power_subset.map(|sub| build_subset_deck(&seed, sub)));
-    let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
-        .expect("valid arena game config");
-    let seat_n = state.players.len();
-    let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
-    let rot = g % n;
-    let mut sessions: Vec<MctsSession> = (0..seat_n).map(|_| MctsSession::new()).collect();
+    let ArenaGameInit {
+        mut state,
+        mut rng,
+        mut sessions,
+        mut tracker,
+    } = init_arena_game(
+        label,
+        n,
+        target_points,
+        ruleset,
+        power_subset,
+        cached_deck,
+        g,
+        deal_idx_override,
+        collect_full_telemetry,
+    );
 
     let mut steps = 0usize;
-    let mut lead_changes = 0u32;
-    let mut late_lead_changes = 0u32;
-    let mut last_sole_leader: Option<usize> = None;
-    let mut last_late_leader: Option<usize> = None;
-    let late_threshold = ((target_points as f32) * 0.35).ceil().max(1.0) as i16;
-    let mut turn_scores_history: Vec<(u32, Vec<i16>)> = Vec::with_capacity(80);
-    let mut last_recorded_turn = 0u32;
-
-    let mut entropy_sum = 0.0f32;
-    let mut entropy_cnt = 0u32;
-    let mut kl_sum = 0.0f32;
-    let mut overthrow_sum = 0u32;
-    let mut q_spread_sum = 0.0f32;
-    let mut search_cnt = 0u32;
-    let mut midgame_preds: Vec<(usize, f32)> = Vec::new();
-    let mut last_brier_turn = 0u32;
-    let mut power_pair_wins = [[0u32; 16]; 16];
-    let mut forced_power_fizzles = [0u32; 16];
-    let mut last_choose_other_was_live = false;
-    let constructive = 0u32;
-    let dual_purpose = 0u32;
-    let pure_grief = 0u32;
-    let spatial_classified = 0u32;
-
-    while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
+    while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < MAX_ARENA_STEPS {
         let actor = get_acting_player_index(&state).expect("acting player") as usize;
-        let team = if state.is_twin_explorers {
-            actor % 2
-        } else {
-            actor
-        };
-        let orig_agent_idx = (team + rot) % n;
+        let (team, orig_agent_idx) = tracker.team_and_agent(&state, actor);
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
             AsyncSeatAgent::AlphaZero(cfg) | AsyncSeatAgent::AlphaZeroModel(cfg, _) => {
-                let sr =
-                    if let AsyncSeatAgent::AlphaZeroModel(_, model_id) = agents[orig_agent_idx] {
-                        let m_eval = eval.for_model(model_id);
-                        run_mcts_with_session_async(
-                            &state,
-                            &m_eval,
-                            &cfg,
-                            &mut rng,
-                            Some(&mut sessions[actor]),
-                        )
-                        .await
-                    } else {
-                        run_mcts_with_session_async(
-                            &state,
-                            eval,
-                            &cfg,
-                            &mut rng,
-                            Some(&mut sessions[actor]),
-                        )
-                        .await
-                    };
-                if collect_full_telemetry {
-                    if sr.visit_policy.len() >= 2 {
-                        let h: f32 = sr
-                            .visit_policy
-                            .iter()
-                            .filter(|&&p| p > 1e-6)
-                            .map(|&p| -p * p.ln())
-                            .sum();
-                        entropy_sum += h / (sr.visit_policy.len() as f32).ln().max(1e-6);
-                        entropy_cnt += 1;
-                        if cfg.simulations > 0 {
-                            kl_sum += sr.kl_policy_prior;
-                            if sr.prior_top1_overthrown {
-                                overthrow_sum += 1;
-                            }
-                            q_spread_sum += sr.q_spread;
-                            search_cnt += 1;
-                        }
-                    }
-                    if sr.visit_policy.len() >= 2
-                        && state.turn >= 6
-                        && state.turn <= 42
-                        && (state.turn - 6).is_multiple_of(seat_n as u32 + 1)
-                        && state.turn != last_brier_turn
-                        && midgame_preds.len() < 12
-                    {
-                        last_brier_turn = state.turn;
-                        let p_win = if state.is_twin_explorers {
-                            sr.root_value[0] + sr.root_value[2]
-                        } else {
-                            sr.root_value[0]
-                        };
-                        midgame_preds.push((team, p_win));
-                    }
-                }
+                let sr = if let AsyncSeatAgent::AlphaZeroModel(_, model_id) = agents[orig_agent_idx]
+                {
+                    let m_eval = eval.for_model(model_id);
+                    run_mcts_with_session_async(
+                        &state,
+                        &m_eval,
+                        &cfg,
+                        &mut rng,
+                        Some(&mut sessions[actor]),
+                    )
+                    .await
+                } else {
+                    run_mcts_with_session_async(
+                        &state,
+                        eval,
+                        &cfg,
+                        &mut rng,
+                        Some(&mut sessions[actor]),
+                    )
+                    .await
+                };
+                tracker.record_search_result(&state, team, &cfg, &sr);
                 sr.chosen_action
             }
         };
-
-        if collect_full_telemetry {
-            if let GamePhase::ChoosePower {
-                played_card_id,
-                ref luck_chain,
-                ..
-            } = state.phase
-            {
-                if let GameAction::ChoosePower { power } = action {
-                    let ps = state.card(played_card_id).powers;
-                    let other = if ps[0] == power { ps[1] } else { ps[0] };
-                    if luck_chain.is_none() {
-                        power_pair_wins[power.index()][other.index()] += 1;
-                    }
-                    last_choose_other_was_live =
-                        apply_action(&state, GameAction::ChoosePower { power: other }).is_ok_and(
-                            |alt| {
-                                let la = get_legal_actions(&alt, 2);
-                                !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
-                            },
-                        );
-                } else {
-                    last_choose_other_was_live = false;
-                }
-            } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
-                if matches!(action, GameAction::PowerFizzle)
-                    && (pending.chain_sources.len() > 1 || !last_choose_other_was_live)
-                {
-                    forced_power_fizzles[pending.power.index()] += 1;
-                }
-                last_choose_other_was_live = false;
-            } else {
-                last_choose_other_was_live = false;
-            }
-        }
-
-        let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
-        apply_action_mut(&mut state, action).expect("arena action legal");
-        sessions[actor].advance_after_action_meta(prev_meta, action, &state);
-        for (si, sess) in sessions.iter_mut().enumerate() {
-            if si != actor {
-                sess.clear();
-            }
-        }
-
-        if collect_full_telemetry {
-            let team_scores: Vec<i16> = (0..n)
-                .map(|i| lablife_rules::engine::effective_team_score(&state, i as u8))
-                .collect();
-            if state.turn > last_recorded_turn {
-                last_recorded_turn = state.turn;
-                turn_scores_history.push((state.turn, team_scores.clone()));
-            }
-            let max_sc = team_scores.iter().copied().max().unwrap_or(0);
-            if max_sc > 0 {
-                let leaders: Vec<usize> = team_scores
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &sc)| sc == max_sc)
-                    .map(|(i, _)| i)
-                    .collect();
-                if leaders.len() == 1 {
-                    let sole = Some(leaders[0]);
-                    if last_sole_leader.is_some() && last_sole_leader != sole {
-                        lead_changes += 1;
-                    }
-                    last_sole_leader = sole;
-                    if max_sc >= late_threshold {
-                        if last_late_leader.is_some() && last_late_leader != sole {
-                            late_lead_changes += 1;
-                        }
-                        last_late_leader = sole;
-                    }
-                }
-            }
-        }
+        tracker.apply_step(&mut state, &mut sessions, actor, action);
         steps += 1;
     }
 
-    let mut wins = vec![0.0f32; n];
-    let mut phys_wins = vec![0.0f32; n];
-    let mut is_draw = true;
-    if let GamePhase::GameOver { winner_ids, .. } = &state.phase
-        && !winner_ids.is_empty()
-    {
-        is_draw = false;
-        let share = 1.0 / (winner_ids.len() as f32);
-        for &wid in winner_ids {
-            let seat = if state.is_twin_explorers {
-                wid as usize % 2
-            } else {
-                wid as usize
-            };
-            phys_wins[seat] += share;
-            wins[(seat + rot) % n] += share;
-        }
-    }
-
-    let mut rank_scores = vec![0.0f32; n];
-    if n > 1 {
-        let mut scores_by_seat: Vec<(usize, i16, bool)> = (0..n)
-            .map(|i| {
-                (
-                    i,
-                    lablife_rules::engine::effective_team_score(&state, i as u8),
-                    phys_wins[i] > 0.0,
-                )
-            })
-            .collect();
-        scores_by_seat.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
-        let mut idx = 0usize;
-        while idx < n {
-            let mut end = idx + 1;
-            while end < n
-                && scores_by_seat[end].2 == scores_by_seat[idx].2
-                && scores_by_seat[end].1 == scores_by_seat[idx].1
-            {
-                end += 1;
-            }
-            let avg_pos = ((idx + end - 1) as f32) * 0.5;
-            let r_score = 1.0 - (avg_pos / ((n - 1) as f32));
-            for &(seat, _, _) in &scores_by_seat[idx..end] {
-                let orig = (seat + rot) % n;
-                rank_scores[orig] = r_score;
-            }
-            idx = end;
-        }
-    }
-
-    let mut close_tension_2nd = 0.0f32;
-    let mut mid_leader_won = 0.0f32;
-    let mut has_mid = false;
-    if turn_scores_history.len() >= 4 {
-        let mid_i = turn_scores_history.len() / 2;
-        let half_slice = &turn_scores_history[mid_i..];
-        let mp = state.ruleset.match_points.max(1);
-        let mut close_cnt = 0u32;
-        for (_, scs) in half_slice {
-            let mut s_sorted = scs.clone();
-            s_sorted.sort_by(|a, b| b.cmp(a));
-            if s_sorted.len() >= 2 && (s_sorted[0] - s_sorted[1]) <= mp {
-                close_cnt += 1;
-            }
-        }
-        close_tension_2nd = (close_cnt as f32) / (half_slice.len() as f32);
-
-        let mid_scs = &turn_scores_history[mid_i].1;
-        let mid_max = *mid_scs.iter().max().unwrap_or(&0);
-        if mid_max > 0 && !is_draw {
-            let mid_tied = mid_scs.iter().filter(|&&sc| sc == mid_max).count() as f32;
-            has_mid = true;
-            for (seat, &sc) in mid_scs.iter().enumerate() {
-                if sc == mid_max && phys_wins[seat] > 0.0 {
-                    mid_leader_won += phys_wins[seat] / mid_tied;
-                }
-            }
-        }
-    }
-
-    let mut brier_sum = 0.0f32;
-    let mut brier_cnt = 0u32;
-    for (seat, pred) in midgame_preds {
-        let actual = phys_wins[seat];
-        let err = pred - actual;
-        brier_sum += err * err;
-        brier_cnt += 1;
-    }
-
-    let mut sorted_final: Vec<i16> = (0..n)
-        .map(|i| lablife_rules::engine::effective_team_score(&state, i as u8))
-        .collect();
-    sorted_final.sort_by(|a, b| b.cmp(a));
-    let max_s = sorted_final.first().copied().unwrap_or(0);
-    let second_s = sorted_final.get(1).copied().unwrap_or(max_s);
-    let min_s = sorted_final.last().copied().unwrap_or(0);
-    let runner_up_margin = ((max_s - second_s) as f32) / (target_points.max(1) as f32);
-
-    let mut norm_scores = vec![0.0f32; n];
-    let inv_target = 1.0 / (target_points.max(1) as f32);
-    for seat in 0..n {
-        let orig = (seat + rot) % n;
-        norm_scores[orig] =
-            (lablife_rules::engine::effective_team_score(&state, seat as u8) as f32) * inv_target;
-    }
-
-    SingleGameStats {
-        wins,
-        phys_wins,
-        rank_scores,
-        norm_scores,
-        turns: state.turn,
-        sd: state.telemetry.sudden_death_triggered,
-        is_draw,
-        spread: (max_s - min_s) as f32,
-        runner_up_margin,
-        dead_ends: state.telemetry.dead_ends,
-        voids: state.telemetry.voids,
-        sabotage: state.telemetry.sabotage_powers,
-        lead_changes,
-        late_lead_changes,
-        close_tension_2nd,
-        mid_leader_won,
-        has_mid,
-        avg_ent: if entropy_cnt > 0 {
-            entropy_sum / entropy_cnt as f32
-        } else {
-            0.0
-        },
-        avg_kl: if search_cnt > 0 {
-            kl_sum / search_cnt as f32
-        } else {
-            0.0
-        },
-        overthrow_rate: if search_cnt > 0 {
-            overthrow_sum as f32 / search_cnt as f32
-        } else {
-            0.0
-        },
-        avg_q_spread: if search_cnt > 0 {
-            q_spread_sum / search_cnt as f32
-        } else {
-            0.0
-        },
-        brier_sum,
-        brier_cnt,
-        sanc_self: state.telemetry.sanctuary_self_uses,
-        sanc_perim: state.telemetry.sanctuary_perimeter_uses,
-        void_swaps: state.telemetry.void_goal_swaps,
-        void_keeps: state.telemetry.void_goal_keeps,
-        voluntary_voids_live: state.telemetry.voluntary_voids_live_goal,
-        dead_end_dodges: state.telemetry.dead_end_dodges,
-        total_move_turns: state.telemetry.total_move_turns,
-        endowment_loss_turns: state.telemetry.endowment_loss_turns,
-        unclamped_punished_turns: state.telemetry.unclamped_punished_turns,
-        scoring_turns: state.telemetry.scoring_turns,
-        total_player_turns: state.telemetry.total_player_turns,
-        command_damage_pts: state.telemetry.command_damage_pts,
-        self_move_gain_pts: state.telemetry.self_move_gain_pts,
-        constructive,
-        dual_purpose,
-        pure_grief,
-        spatial_classified,
-        power_usage: state.telemetry.power_usage,
-        power_fizzles: state.telemetry.power_fizzles,
-        forced_power_fizzles,
-        power_offered: state.telemetry.power_offered,
-        power_chosen: state.telemetry.power_chosen,
-        hand_turns_held: state.telemetry.hand_turns_held,
-        hand_cards_played: state.telemetry.hand_cards_played,
-        power_pair_wins,
-    }
+    tracker.finalize(&state)
 }

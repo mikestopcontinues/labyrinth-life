@@ -37,7 +37,11 @@ pub(super) fn fit_surrogate_stage(
             let ax = &h.row.axes;
             let cfg_key = rule_only_key(ax);
             let sp = eval_feature_sparse_for_cell(fp, ax, p, h.row.target);
-            let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
+            let mut m = cell_to_metrics(
+                &h.row,
+                h.uncertainty.sym_games,
+                h.uncertainty.sd_or_draw_count,
+            );
             let (t_adj, t_sc) =
                 adjust_cell_with_crn_cv(m[MetricId::Turns.index()], &h.uncertainty, &crn_cv, 0);
             let (sd_adj, sd_sc) =

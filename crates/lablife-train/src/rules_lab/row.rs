@@ -188,7 +188,7 @@ pub(crate) fn build_v7_lab_row(
     let power_bt_spread = compute_power_bt_spread(&r_sym.power_pair_wins);
 
     let rpp = r_sym.avg_turns / (players as f32);
-    let sd_plus_draw = (r_sym.sd_rate + r_sym.draw_rate).min(1.0);
+    let sd_plus_draw = r_sym.sd_or_draw_rate;
 
     // Single source of truth: delegate 4-pillar scoring to `bayes_surrogate::score_cell_ai`
     let m_arr = [
@@ -282,6 +282,7 @@ pub(crate) fn build_v7_lab_row(
         turns_cv: r_sym.turns_cv,
         sd_rate: r_sym.sd_rate,
         draw_rate: r_sym.draw_rate,
+        sd_or_draw_rate: Some(r_sym.sd_or_draw_rate),
         avg_late_lead_changes: r_sym.avg_late_lead_changes,
         second_half_close_tension: r_sym.second_half_close_tension,
         midpoint_leader_conversion_lift: r_sym.midpoint_leader_conversion_lift,
@@ -290,9 +291,6 @@ pub(crate) fn build_v7_lab_row(
         unclamped_punished_turn_rate: r_sym.unclamped_punished_turn_rate,
         void_rate_when_goal_live: r_sym.void_rate_when_goal_live,
         dead_end_dodge_rate: r_sym.dead_end_dodge_rate,
-        constructive_turn_rate: r_sym.constructive_turn_rate,
-        dual_purpose_turn_rate: r_sym.dual_purpose_turn_rate,
-        pure_grief_turn_rate: r_sym.pure_grief_turn_rate,
         scoring_turn_rate: r_sym.scoring_turn_rate,
         command_damage_ratio: r_sym.command_damage_ratio,
         max_seat_skew,

@@ -294,9 +294,14 @@ pub const METRIC_DEFAULTS: [f64; NUM_METRICS] = [
 
 /// Converts a measured cell row into the 22-metric surrogate vector, shrinking binomial
 /// `max_seat_skew` using the exact `sym_games` denominator (critical under Phase 3 Neyman
-/// tapering where `ec_games > sym_games`).
+/// tapering where `ec_games > sym_games`) and using exact `sd_or_draw_count / sym_n` when
+/// available (falling back to legacy row fields only when `None`).
 #[must_use]
-pub fn cell_to_metrics(r: &LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
+pub fn cell_to_metrics(
+    r: &LabRow,
+    sym_games: usize,
+    sd_or_draw_count: Option<u32>,
+) -> [f64; NUM_METRICS] {
     let fair = 1.0 / (r.players as f64);
     let sym_n = if sym_games > 0 {
         sym_games
@@ -306,6 +311,10 @@ pub fn cell_to_metrics(r: &LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
     let seat_ev_mult = PlayerCount::from_usize(r.players)
         .map_or(1.60, PlayerCount::seat_ev_mult);
     let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt() * seat_ev_mult;
+    let sd_plus_draw = match sd_or_draw_count {
+        Some(cnt) => (f64::from(cnt) / (sym_n.max(1) as f64)).clamp(0.0, 1.0),
+        None => f64::from(r.effective_sd_or_draw_rate()),
+    };
     [
         f64::from(r.exp_minus_clb_rank),
         f64::from(r.clb_minus_pol_rank),
@@ -314,7 +323,7 @@ pub fn cell_to_metrics(r: &LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
         f64::from(r.avg_turns),
         f64::from(r.p95_turns),
         f64::from(r.turns_cv),
-        (f64::from(r.sd_rate) + f64::from(r.draw_rate)).min(1.0),
+        sd_plus_draw,
         f64::from(r.avg_late_lead_changes),
         f64::from(r.second_half_close_tension),
         f64::from(r.midpoint_leader_conversion_lift),
@@ -334,7 +343,7 @@ pub fn cell_to_metrics(r: &LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
 
 #[must_use]
 pub fn row_to_metrics(r: &LabRow) -> [f64; NUM_METRICS] {
-    cell_to_metrics(r, r.games_per_match)
+    cell_to_metrics(r, r.games_per_match, None)
 }
 
 /// Smooth conjugate Empirical-Bayes block SE (`nu0 = 3.0`) eliminating the discontinuous
@@ -481,4 +490,107 @@ pub fn sampling_se_for_metric(
     players: usize,
 ) -> f64 {
     MetricId::from_index(idx).map_or(f64::INFINITY, |m| sampling_se_for_metric_id(m, u, players))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lablife_audience::RulesetAxes;
+
+    fn sample_lab_row(sd_rate: f32, draw_rate: f32, sd_or_draw_rate: Option<f32>) -> LabRow {
+        LabRow {
+            wave: 1,
+            id: "test-sd-union".to_owned(),
+            label: "test-sd-union".to_owned(),
+            players: 4,
+            target: 18,
+            games_per_match: 20,
+            axes: RulesetAxes::default(),
+            expert_rank_score: 0.7,
+            club_rank_score: 0.5,
+            policy_rank_score: 0.3,
+            exp_minus_clb_rank: 0.4,
+            clb_minus_pol_rank: 0.4,
+            exp_vs_clb_wr: 0.65,
+            avg_kl_policy_prior: 0.2,
+            prior_top1_overthrown_rate: 0.3,
+            avg_q_spread: 0.08,
+            avg_turns: 40.0,
+            rounds_per_player: 10.0,
+            p95_turns: 60.0,
+            turns_cv: 0.2,
+            sd_rate,
+            draw_rate,
+            sd_or_draw_rate,
+            avg_late_lead_changes: 2.5,
+            second_half_close_tension: 0.5,
+            midpoint_leader_conversion_lift: 1.5,
+            avg_runner_up_margin: 0.15,
+            endowment_loss_turn_rate: 0.05,
+            unclamped_punished_turn_rate: 0.05,
+            void_rate_when_goal_live: 0.5,
+            dead_end_dodge_rate: 0.5,
+            scoring_turn_rate: 0.45,
+            command_damage_ratio: 0.2,
+            max_seat_skew: 0.05,
+            physical_seat_wrs: vec![0.25; 4],
+            min_power_hand_play_ratio: 0.5,
+            max_power_fizzle_rate: 0.02,
+            power_bt_spread: 1.2,
+            avg_dead_ends: 1.0,
+            avg_voids: 1.0,
+            avg_sanctuary_self: 0.0,
+            avg_sanctuary_perimeter: 0.0,
+            avg_void_swaps: 0.0,
+            avg_void_keeps: 0.0,
+            pillar_skill: 80.0,
+            pillar_pacing: 80.0,
+            pillar_arc: 80.0,
+            pillar_fairness: 80.0,
+            pareto_mean: 80.0,
+            hard_gate_passed: true,
+            gate_failures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cell_to_metrics_uses_exact_sd_or_draw_count_and_falls_back_only_when_absent() {
+        // 3 out of 20 games triggered SD and ALL 3 ended in draws:
+        // sd_rate = 0.15, draw_rate = 0.15, exact union = 3/20 = 0.15 (naive sum would double-count to 0.30!).
+        let row_exact = sample_lab_row(0.15, 0.15, Some(0.15));
+        let row_legacy = sample_lab_row(0.15, 0.15, None);
+
+        // 1. Exact sd_or_draw_count = Some(3) overrides naive sum even on legacy row without sd_or_draw_rate.
+        let m_count = cell_to_metrics(&row_legacy, 20, Some(3));
+        assert!(
+            (m_count[MetricId::SdPlusDraw.index()] - 0.15).abs() < 1e-9,
+            "expected exact 3/20 = 0.15, got {}",
+            m_count[MetricId::SdPlusDraw.index()]
+        );
+
+        // 2. When count is None, uses LabRow::sd_or_draw_rate when present.
+        let m_row_exact = cell_to_metrics(&row_exact, 20, None);
+        assert!(
+            (m_row_exact[MetricId::SdPlusDraw.index()] - 0.15).abs() < 1e-6,
+            "expected LabRow exact union 0.15, got {}",
+            m_row_exact[MetricId::SdPlusDraw.index()]
+        );
+
+        // 3. Only when both count and LabRow::sd_or_draw_rate are None does legacy fallback apply.
+        let m_legacy = cell_to_metrics(&row_legacy, 20, None);
+        assert!(
+            (m_legacy[MetricId::SdPlusDraw.index()] - 0.30).abs() < 1e-6,
+            "expected legacy fallback 0.30, got {}",
+            m_legacy[MetricId::SdPlusDraw.index()]
+        );
+
+        // 4. Legacy JSON without `sd_or_draw_rate` deserializes to None and falls back cleanly.
+        let mut val = serde_json::to_value(&row_exact).expect("serialize LabRow");
+        val.as_object_mut()
+            .expect("LabRow object")
+            .remove("sd_or_draw_rate");
+        let parsed: LabRow = serde_json::from_value(val).expect("deserialize legacy LabRow");
+        assert_eq!(parsed.sd_or_draw_rate, None);
+        assert!((parsed.effective_sd_or_draw_rate() - 0.30).abs() < 1e-6);
+    }
 }

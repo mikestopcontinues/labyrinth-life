@@ -30,6 +30,8 @@ pub struct LabRow {
     pub turns_cv: f32,
     pub sd_rate: f32,
     pub draw_rate: f32,
+    #[serde(default)]
+    pub sd_or_draw_rate: Option<f32>,
     // Pillar 3: Arc, Climax, Loss-Aversion & Trade-Off Coherence
     pub avg_late_lead_changes: f32,
     pub second_half_close_tension: f32,
@@ -39,9 +41,6 @@ pub struct LabRow {
     pub unclamped_punished_turn_rate: f32,
     pub void_rate_when_goal_live: f32,
     pub dead_end_dodge_rate: f32,
-    pub constructive_turn_rate: f32,
-    pub dual_purpose_turn_rate: f32,
-    pub pure_grief_turn_rate: f32,
     #[serde(default)]
     pub scoring_turn_rate: f32,
     pub command_damage_ratio: f32,
@@ -66,6 +65,17 @@ pub struct LabRow {
     pub pareto_mean: f32,
     pub hard_gate_passed: bool,
     pub gate_failures: Vec<String>,
+}
+
+impl LabRow {
+    /// Exact union rate `P(sudden_death ∪ draw)`, falling back to `(sd_rate + draw_rate).min(1.0)`
+    /// ONLY when deserializing legacy persisted JSON/SQLite rows that lack `sd_or_draw_rate`.
+    #[inline]
+    #[must_use]
+    pub fn effective_sd_or_draw_rate(&self) -> f32 {
+        self.sd_or_draw_rate
+            .unwrap_or_else(|| (self.sd_rate + self.draw_rate).min(1.0))
+    }
 }
 
 /// Minimum seat-balanced & duplicate-deal-complete increment for player count `p`.

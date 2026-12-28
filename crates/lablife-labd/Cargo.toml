@@ -17,6 +17,7 @@ lablife-audience = { path = "../lablife-audience" }
 lablife-core = { path = "../lablife-core" }
 lablife-jury = { path = "../lablife-jury" }
 lablife-lab = { path = "../lablife-lab" }
+rayon = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

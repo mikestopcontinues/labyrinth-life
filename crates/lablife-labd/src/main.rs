@@ -6,8 +6,11 @@ use lablife_lab::init_tracing;
 use lablife_labd::{LabdConfig, LabdState, build_router};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 #[derive(Debug, Parser)]
 #[command(name = "lablife-labd", about = "Labyrinth Life local research daemon & dev orchestrator")]
@@ -40,6 +43,45 @@ enum Cmd {
     },
 }
 
+/// Terminates a child process and its entire Unix process group (`-pgid`) cleanly via
+/// `SIGTERM` followed by a bounded grace window and `SIGKILL`, preventing orphaned
+/// `node .../vite` grandchildren on shutdown without `unsafe`.
+async fn kill_process_group_graceful(child: &mut Child, pid: Option<u32>, grace: Duration) {
+    #[cfg(unix)]
+    if let Some(pgid) = pid {
+        let neg_pgid = format!("-{pgid}");
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &neg_pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if tokio::time::timeout(grace, child.wait()).await.is_ok() {
+            // Ensure any stubborn grandchild in the group is also gone.
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &neg_pgid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            return;
+        }
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &neg_pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, grace);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 async fn run_serve(
     host: String,
     port: u16,
@@ -53,14 +95,17 @@ async fn run_serve(
     let state = LabdState::init(cfg)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let jobs = Arc::clone(&state.jobs);
     let app = build_router(state);
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "lablife-labd listening");
 
-    axum::serve(listener, app)
+    let serve_res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
+    jobs.shutdown().await;
+    serve_res?;
     Ok(())
 }
 
@@ -70,12 +115,14 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
     let state = LabdState::init(cfg)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let jobs = Arc::clone(&state.jobs);
     let app = build_router(state);
     let addr: SocketAddr = format!("127.0.0.1:{api_port}").parse()?;
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, ui_port, "lablife dev orchestrator started");
 
-    let mut vite = Command::new("pnpm")
+    let mut vite_cmd = Command::new("pnpm");
+    vite_cmd
         .args([
             "--filter",
             "@lablife/lllab",
@@ -87,19 +134,31 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
         ])
         .current_dir(&repo_root)
         .env("LABLIFE_LABD_URL", format!("http://127.0.0.1:{api_port}"))
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        vite_cmd.process_group(0);
+    }
+    let mut vite = vite_cmd
         .spawn()
         .context("spawn apps/lllab Vite SPA dev server")?;
+    let vite_pid = vite.id();
 
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    tokio::select! {
+    let serve_res = tokio::select! {
         res = server => {
-            let _ = vite.kill().await;
-            res?;
+            kill_process_group_graceful(&mut vite, vite_pid, Duration::from_millis(500)).await;
+            Some(res)
         }
         status = vite.wait() => {
             tracing::info!(?status, "Vite dev server exited");
+            kill_process_group_graceful(&mut vite, vite_pid, Duration::from_millis(100)).await;
+            None
         }
+    };
+    jobs.shutdown().await;
+    if let Some(res) = serve_res {
+        res?;
     }
     Ok(())
 }

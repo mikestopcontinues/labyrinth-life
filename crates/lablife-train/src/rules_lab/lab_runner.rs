@@ -178,7 +178,7 @@ pub fn run_v7_lab(
                 if row.hard_gate_passed { "OK" } else { "NO" },
                 row.avg_turns,
                 row.p95_turns,
-                (row.sd_rate + row.draw_rate) * 100.0,
+                row.effective_sd_or_draw_rate() * 100.0,
                 row.exp_minus_clb_rank,
                 row.void_rate_when_goal_live,
                 row.dead_end_dodge_rate,

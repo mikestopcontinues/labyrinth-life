@@ -7,14 +7,16 @@ use crate::rules_model::{
 };
 use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
-    evaluate_cqr_ruleset,
+    evaluate_cqr_mean_bgg, evaluate_cqr_ruleset,
 };
 use lablife_lab::surrogate::{
     FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
     solve_monotonic_targets,
 };
 use lablife_lab::{OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine};
+use rayon::prelude::*;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -256,15 +258,7 @@ fn build_target_curve_points(
         play_time_min: None,
     };
     let base_raw_bgg = cqr_model.and_then(|model| {
-        evaluate_cqr_ruleset(
-            model,
-            axes,
-            &build_cqr_telemetry_from_cells(&base_refs),
-            &aud_in,
-            None,
-        )
-        .ok()
-        .map(|o| o.raw_mean_bgg)
+        evaluate_cqr_mean_bgg(model, axes, &build_cqr_telemetry_from_cells(&base_refs), &aud_in).ok()
     });
 
     let mut target_curves = Vec::new();
@@ -281,14 +275,13 @@ fn build_target_curve_points(
                         if pi < shifted_refs.len() {
                             shifted_refs[pi] = c;
                         }
-                        if let Ok(shifted) = evaluate_cqr_ruleset(
+                        if let Ok(shifted_bgg) = evaluate_cqr_mean_bgg(
                             model,
                             axes,
                             &build_cqr_telemetry_from_cells(&shifted_refs),
                             &aud_in,
-                            None,
                         ) {
-                            let raw_delta = shifted.raw_mean_bgg - base_bgg;
+                            let raw_delta = shifted_bgg - base_bgg;
                             // `raw_delta` already carries its 1/4 slice weight across 2P..=5P;
                             // match `bayes_explorer.rs`: `bgg_local = base_bgg + 4 * bgg_delta`.
                             let bgg_local = (base_bgg + (PRIMARY_PLAYERS.len() as f64) * raw_delta)
@@ -545,6 +538,46 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
         None
     };
     Some((record, detail))
+}
+
+/// Synthesizes full `JointConfigDetailRecord`s for unmaterialized keys, parallelizing across
+/// keys via Rayon when `missing.len() > 1` while preserving deterministic input key order.
+#[must_use]
+pub(crate) fn synthesize_missing_details_batch(
+    missing: &[String],
+    engine: &OnDemandSurrogateEngine,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> Vec<(String, JointConfigDetailRecord)> {
+    let synth_one = |k: &String| {
+        synthesize_unmaterialized_config_typed(k, engine, cqr_model, true)
+            .and_then(|(_, det)| det.map(|d| (k.clone(), d)))
+    };
+    if missing.len() > 1 {
+        missing.par_iter().filter_map(synth_one).collect()
+    } else {
+        missing.iter().filter_map(synth_one).collect()
+    }
+}
+
+/// Synthesizes unmaterialized tuner neighbors (and optional full detail for focus keys),
+/// parallelizing via Rayon when `missing.len() > 1` while preserving deterministic key order.
+#[must_use]
+pub(crate) fn synthesize_missing_tuner_batch(
+    missing: &[String],
+    focus_set: &HashSet<String>,
+    engine: &OnDemandSurrogateEngine,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> Vec<(String, JointSummaryRecord, Option<JointConfigDetailRecord>)> {
+    let synth_one = |k: &String| {
+        let is_focus = focus_set.contains(k.as_str());
+        synthesize_unmaterialized_config_typed(k, engine, cqr_model, is_focus)
+            .map(|(rec, det)| (k.clone(), rec, det))
+    };
+    if missing.len() > 1 {
+        missing.par_iter().filter_map(synth_one).collect()
+    } else {
+        missing.iter().filter_map(synth_one).collect()
+    }
 }
 
 /// Synthesizes an unmaterialized config's `JointRecord`, `JointConfigDetail`, `targetOpt`,

@@ -5,6 +5,7 @@ mod bench_studies;
 mod studies;
 mod suite;
 mod sync_runner;
+mod tracker;
 mod types;
 
 #[cfg(test)]

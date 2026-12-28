@@ -218,7 +218,7 @@ fn calibrate_phase_b_tier2_multipliers() {
             m[4] = f64::from(r.avg_turns);
             m[5] = f64::from(r.p95_turns);
             m[6] = f64::from(r.turns_cv);
-            m[7] = f64::from(r.sd_rate + r.draw_rate);
+            m[7] = f64::from(r.sd_or_draw_rate);
             m[8] = f64::from(r.avg_late_lead_changes);
             m[9] = f64::from(r.second_half_close_tension);
             m[10] = f64::from(r.midpoint_leader_conversion_lift);
