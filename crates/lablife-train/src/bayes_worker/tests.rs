@@ -316,8 +316,8 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
         None,
         None,
     );
-    let m_72 = cell_to_metrics(&row, 72);
-    let m_120 = cell_to_metrics(&row, 120);
+    let m_72 = cell_to_metrics(&row, 72, None);
+    let m_120 = cell_to_metrics(&row, 120, None);
     // Larger null SE at sym_n=72 subtracts more noise than at 120 -> smaller shrunk seat skew!
     assert!(
         m_72[14] < m_120[14],

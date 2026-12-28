@@ -8,15 +8,18 @@ use crate::cache::{
 use crate::config::{
     LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
 };
-use crate::error::LabdResult;
+use crate::error::{LabdError, LabdResult};
 use crate::solo_overlay::{load_solo_audience_overlay_cached, solo_calibration_candidate_paths};
 use crate::solo_queries::{load_single_wave_convergence_raw, load_solo_dataset_db_snap};
 use axum::body::Bytes;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
 
@@ -170,6 +173,51 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     }
 }
 
+const MAX_CONCURRENT_CONVERGENCE_WAVES: usize = 6;
+
+async fn join_bounded<'a, F, T>(
+    mut pending: VecDeque<(usize, F)>,
+    max_in_flight: usize,
+) -> Vec<T>
+where
+    F: Future<Output = T> + 'a,
+{
+    let limit = max_in_flight.max(1);
+    let total = pending.len();
+    let mut results: Vec<Option<T>> = (0..total).map(|_| None).collect();
+    let mut active: Vec<(usize, Pin<Box<F>>)> = Vec::with_capacity(limit);
+    std::future::poll_fn(|cx| {
+        while active.len() < limit {
+            let Some((idx, fut)) = pending.pop_front() else {
+                break;
+            };
+            active.push((idx, Box::pin(fut)));
+        }
+        let mut i = 0;
+        while i < active.len() {
+            match active[i].1.as_mut().poll(cx) {
+                Poll::Ready(val) => {
+                    let (idx, _) = active.swap_remove(i);
+                    results[idx] = Some(val);
+                    if let Some((next_idx, next_fut)) = pending.pop_front() {
+                        active.push((next_idx, Box::pin(next_fut)));
+                    }
+                }
+                Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+        if active.is_empty() && pending.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    results.into_iter().flatten().collect()
+}
+
 async fn load_convergence_by_archetype(
     found: &[FoundSoloDb],
     wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
@@ -179,13 +227,28 @@ async fn load_convergence_by_archetype(
         .iter()
         .map(|(k, _, _, p, _)| (*k, p.as_path()))
         .collect();
+    let targets: Vec<(&'static str, &'static str, &Path)> = SOLO_CONVERGENCE_WAVES
+        .iter()
+        .filter_map(|&(wave_key, wave_label)| {
+            by_key.get(wave_key).map(|&p| (wave_key, wave_label, p))
+        })
+        .collect();
+    let pending: VecDeque<_> = targets
+        .iter()
+        .enumerate()
+        .map(|(idx, &(wave_key, wave_label, db_path))| {
+            (idx, async move {
+                let res = load_single_wave_convergence_raw(db_path, cache).await;
+                (wave_key, wave_label, db_path, res)
+            })
+        })
+        .collect();
+    let wave_outcomes = join_bounded(pending, MAX_CONCURRENT_CONVERGENCE_WAVES).await;
+
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut had_wave_error = false;
-    for &(wave_key, wave_label) in SOLO_CONVERGENCE_WAVES {
-        let Some(&db_path) = by_key.get(wave_key) else {
-            continue;
-        };
-        match load_single_wave_convergence_raw(db_path, cache).await {
+    for (wave_key, wave_label, db_path, res) in wave_outcomes {
+        match res {
             Ok(wave_map) => {
                 for (arch, pt) in wave_map.iter() {
                     let best_bgg = wave_best_bgg
@@ -291,26 +354,31 @@ pub async fn load_solo_dataset_bytes_cached(
     let (convergence, had_wave_error) =
         load_convergence_by_archetype(&found, &overlay.wave_best_bgg, cache).await;
 
-    let configs = db_snap.as_ref().map_or(&[][..], |s| s.configs.as_slice());
-    let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
-    let wire = SoloDatasetWire {
-        ready: !configs.is_empty(),
-        dataset: ds_key,
-        available_datasets: &available,
-        dataset_labels: labels,
-        source_file: filename,
-        updated_at: db_snap.as_ref().and_then(|s| s.updated_at.as_deref()),
-        run: db_snap.as_ref().and_then(|s| s.run.as_ref()),
-        configs,
-        ablations,
-        audience_study_label: overlay.study_label.as_deref(),
-        audience_by_archetype: &overlay.by_archetype,
-        audience_by_variant: &overlay.by_variant,
-        audience_calibration: &overlay.calibration,
-        convergence_by_archetype: convergence,
-        rules_report: rules_report.as_deref(),
-    };
-    let bytes = Bytes::from(serde_json::to_vec(&wire)?);
+    let ds_key_owned = ds_key.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
+        let configs = db_snap.as_ref().map_or(&[][..], |s| s.configs.as_slice());
+        let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
+        let wire = SoloDatasetWire {
+            ready: !configs.is_empty(),
+            dataset: &ds_key_owned,
+            available_datasets: &available,
+            dataset_labels: labels,
+            source_file: filename,
+            updated_at: db_snap.as_ref().and_then(|s| s.updated_at.as_deref()),
+            run: db_snap.as_ref().and_then(|s| s.run.as_ref()),
+            configs,
+            ablations,
+            audience_study_label: overlay.study_label.as_deref(),
+            audience_by_archetype: &overlay.by_archetype,
+            audience_by_variant: &overlay.by_variant,
+            audience_calibration: &overlay.calibration,
+            convergence_by_archetype: convergence,
+            rules_report: rules_report.as_deref(),
+        };
+        Ok(Bytes::from(serde_json::to_vec(&wire)?))
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("solo serialize task failed: {e}")))??;
 
     if !had_wave_error {
         let post_found = resolve_solo_dbs_with_stamps(cfg);

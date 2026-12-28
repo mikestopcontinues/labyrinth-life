@@ -4198,6 +4198,7 @@ dependencies = [
  "lablife-core",
  "lablife-jury",
  "lablife-lab",
+ "rayon",
  "reqwest",
  "rustls",
  "serde",

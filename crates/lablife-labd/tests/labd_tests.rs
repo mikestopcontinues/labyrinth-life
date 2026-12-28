@@ -5420,3 +5420,530 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
 
     handle.abort();
 }
+
+#[test]
+fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
+    use lablife_lab::store::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
+    use lablife_lab::surrogate::{
+        FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, TargetRangeConfig,
+        build_feature_plan_spec, format_opt_config_key, pack_beta_f32, pack_cov_upper_f32,
+    };
+    use reqwest::StatusCode;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let tmp = TestTempDir::new("lablife-synth-single-worker");
+        let db_path = tmp.join("mp-sweep.sqlite");
+        let fp = build_feature_plan_spec(
+            &FeaturePlanDomains::default(),
+            TargetRangeConfig {
+                min: 12,
+                max: 22,
+                coarse_step: 1,
+            },
+        );
+        let dim = fp.dim;
+        let fp_json = serde_json::to_string(&fp).unwrap();
+        let mut surrogates = Vec::new();
+        for p in [2i32, 3, 4, 5] {
+            for (mi, &name) in METRIC_NAMES.iter().enumerate() {
+                let mut beta = vec![0.0; dim];
+                beta[0] = METRIC_DEFAULTS[mi];
+                if dim > 2 {
+                    beta[1] = 0.08;
+                    beta[2] = -0.02;
+                }
+                let cov = vec![0.0; dim * dim];
+                surrogates.push(SqliteSurrogateRow {
+                    players: p,
+                    metric: name.to_owned(),
+                    dim: dim as i32,
+                    n_obs: 32,
+                    tau2: 0.01,
+                    grand_mean: METRIC_DEFAULTS[mi],
+                    beta_f32: pack_beta_f32(&beta),
+                    cov_upper_f32: Some(pack_cov_upper_f32(&cov, dim)),
+                });
+            }
+        }
+        let base_axes = lablife_audience::RulesetAxes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            command: "hijack3".to_owned(),
+            move_steps: "5".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
+            ..Default::default()
+        };
+        let mat_key = format_opt_config_key(&base_axes);
+        let mat_row = SqliteConfigRow {
+            key: mat_key.clone(),
+            id: "cfg-mat".to_owned(),
+            label: "Mat".to_owned(),
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            know_how_override: String::new(),
+            command: "hijack3".to_owned(),
+            deck_exhaustion: "reshuffle".to_owned(),
+            target_seg: "opt".to_owned(),
+            source: "measured",
+            coherent: 1,
+            ok_all: 1,
+            joint_pareto_std: 1,
+            avg_n: 32,
+            eb246: 82.0,
+            eb5: 84.0,
+            raw_ai: 84.0,
+            coalition: 7.6,
+            joint_score: 85.0,
+            joint_score_5p: 85.0,
+            loss_pct: 8.0,
+            ded: 0.1,
+            teach_min: 5.0,
+            acq_score: 0.5,
+            tags_json: "[]".to_owned(),
+            axes_json: serde_json::to_string(&base_axes).unwrap(),
+            ai_json: json!({ "eb5": 84.0, "avgN": 32.0, "turns": 38.0, "p95": 58.0 }).to_string(),
+            audience_summary_json: json!({ "coalition": 7.6, "cqrBgg": 7.6, "bggNorm100": 92.0 })
+                .to_string(),
+            bayes_json: json!({ "source": "measured" }).to_string(),
+            detail_json: json!({ "key": mat_key, "cells": [] }).to_string(),
+        };
+
+        let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
+        writer
+            .publish_snapshot(
+                &[("featurePlanJson", fp_json), ("model", "single-worker-test".to_owned())],
+                &[mat_row],
+                &surrogates,
+                &[],
+                false,
+            )
+            .await
+            .unwrap();
+        drop(writer);
+
+        // Build 16 distinct unmaterialized keys spanning multiple axes.
+        let mut unmat_keys = Vec::new();
+        for board in ["pm9", "pm18"] {
+            for to in ["choice", "play-then-move"] {
+                for hz in ["physical-only", "all-three"] {
+                    for cmd in ["hijack3", "pos3"] {
+                        let mut ax = base_axes.clone();
+                        ax.board = board.to_owned();
+                        ax.turn_order = to.to_owned();
+                        ax.hazards = hz.to_owned();
+                        ax.command = cmd.to_owned();
+                        let k = format_opt_config_key(&ax);
+                        if k != mat_key {
+                            unmat_keys.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(unmat_keys.len(), 16);
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cfg = LabdConfig {
+            data_dir: tmp.clone(),
+            audience_dir: tmp.join("audience"),
+            solo_dir: tmp.clone(),
+            repo_root,
+            static_dir: None,
+        };
+        let state = LabdState::init(cfg).await.unwrap();
+        let app = build_router(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Warm TCP connection & CQR model before timing single-worker non-blocking health.
+        let warm_ok = client.get(format!("{base}/api/health")).send().await.unwrap();
+        assert_eq!(warm_ok.status(), StatusCode::OK);
+
+        // 1. POST /api/rules/details (16 unmaterialized keys) concurrent with /api/health & ticks.
+        let done = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let done_t = Arc::clone(&done);
+        let ticks_t = Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            while !done_t.load(Ordering::Relaxed) {
+                ticks_t.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+        let client_h = client.clone();
+        let health_url = format!("{base}/api/health");
+        let details_fut = client
+            .post(format!("{base}/api/rules/details"))
+            .json(&json!({ "keys": unmat_keys }))
+            .send();
+        let health_fut = async move {
+            tokio::task::yield_now().await;
+            let t0 = Instant::now();
+            let res = client_h.get(&health_url).send().await.unwrap();
+            (res.status(), t0.elapsed())
+        };
+        let (details_res, (health_status, health_elapsed)) = tokio::join!(details_fut, health_fut);
+        done.store(true, Ordering::Relaxed);
+        ticker.await.unwrap();
+
+        assert_eq!(health_status, StatusCode::OK);
+        assert!(
+            health_elapsed < Duration::from_secs(2),
+            "health must respond promptly during details synthesis, took {health_elapsed:?}"
+        );
+        assert!(
+            ticks.load(Ordering::Relaxed) > 0,
+            "single Tokio worker must remain unblocked during POST /api/rules/details synthesis"
+        );
+        let det_resp = details_res.unwrap();
+        assert_eq!(det_resp.status(), StatusCode::OK);
+        let det_body: Value = det_resp.json().await.unwrap();
+        for k in &unmat_keys {
+            let entry = det_body
+                .get(k)
+                .unwrap_or_else(|| panic!("missing synthesized detail for key {k}"));
+            let curves = entry["targetCurves"].as_array().unwrap();
+            assert!(!curves.is_empty(), "expected targetCurves for {k}");
+            assert!(
+                curves.iter().any(|c| c["bggDelta"].is_number()),
+                "expected CQR bggDelta in synthesized targetCurves for {k}"
+            );
+        }
+
+        // 2. POST /api/rules/tuner (4 unmaterialized focusKeys) concurrent with /api/health & ticks,
+        //    plus deterministic synthesizedKeys ordering across repeated calls.
+        let focus4: Vec<String> = unmat_keys.iter().take(4).cloned().collect();
+        let done2 = Arc::new(AtomicBool::new(false));
+        let ticks2 = Arc::new(AtomicUsize::new(0));
+        let done2_t = Arc::clone(&done2);
+        let ticks2_t = Arc::clone(&ticks2);
+        let ticker2 = tokio::spawn(async move {
+            while !done2_t.load(Ordering::Relaxed) {
+                ticks2_t.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+        let client_h2 = client.clone();
+        let health_url2 = format!("{base}/api/health");
+        let tuner_fut = client
+            .post(format!("{base}/api/rules/tuner"))
+            .json(&json!({ "focusKeys": focus4 }))
+            .send();
+        let health_fut2 = async move {
+            tokio::task::yield_now().await;
+            let t0 = Instant::now();
+            let res = client_h2.get(&health_url2).send().await.unwrap();
+            (res.status(), t0.elapsed())
+        };
+        let (tuner_res, (h2_status, h2_elapsed)) = tokio::join!(tuner_fut, health_fut2);
+        done2.store(true, Ordering::Relaxed);
+        ticker2.await.unwrap();
+
+        assert_eq!(h2_status, StatusCode::OK);
+        assert!(
+            h2_elapsed < Duration::from_secs(2),
+            "health must respond promptly during tuner synthesis, took {h2_elapsed:?}"
+        );
+        assert!(
+            ticks2.load(Ordering::Relaxed) > 0,
+            "single Tokio worker must remain unblocked during POST /api/rules/tuner synthesis"
+        );
+        let tuner_resp = tuner_res.unwrap();
+        assert_eq!(tuner_resp.status(), StatusCode::OK);
+        let tuner_body1: Value = tuner_resp.json().await.unwrap();
+        let synth1 = tuner_body1["synthesizedKeys"].as_array().unwrap();
+        assert!(synth1.len() > 4, "expected >4 synthesized tuner keys");
+        for fk in &focus4 {
+            assert!(
+                tuner_body1["details"].get(fk).is_some(),
+                "expected synthesized focus detail for {fk}"
+            );
+        }
+
+        let tuner_body2: Value = client
+            .post(format!("{base}/api/rules/tuner"))
+            .json(&json!({ "focusKeys": focus4 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            tuner_body1["synthesizedKeys"], tuner_body2["synthesizedKeys"],
+            "parallel Rayon tuner synthesis must collect keys in deterministic order"
+        );
+
+        server_handle.abort();
+    });
+}
+
+#[tokio::test]
+async fn repo_audience_dir_edit_advances_manifest_rules_overview_and_manifest_screens() {
+    use lablife_labd::config::write_json_atomic;
+    use reqwest::StatusCode;
+
+    let tmp = TestTempDir::new("lablife-repo-aud-livesync");
+    let data_dir = tmp.join("data");
+    let audience_dir = tmp.join("custom-audience");
+    let fake_repo_root = tmp.join("fake-repo");
+    let repo_aud_dir = fake_repo_root.join("data/audience");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&audience_dir).unwrap();
+    std::fs::create_dir_all(&repo_aud_dir).unwrap();
+
+    // Seed real CQR model exclusively in `repo_audience_dir` (distinct from data_dir/audience & audience_dir).
+    let real_model_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/audience/bgg-cqr-runtime-model.json");
+    let repo_model_path = repo_aud_dir.join("bgg-cqr-runtime-model.json");
+    let raw_model = std::fs::read_to_string(&real_model_src).unwrap();
+    std::fs::write(&repo_model_path, &raw_model).unwrap();
+
+    let cfg = LabdConfig {
+        data_dir,
+        audience_dir,
+        solo_dir: tmp.join("solo"),
+        repo_root: fake_repo_root,
+        static_dir: None,
+    };
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let m1: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rules_1 = m1["screens"]["rules"].as_str().unwrap().to_owned();
+    let overview_1 = m1["screens"]["overview"].as_str().unwrap().to_owned();
+    let manifest_1 = m1["screens"]["manifest"].as_str().unwrap().to_owned();
+    assert!(
+        m1["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["slug"] == "audience-calibration"),
+        "repo_audience_dir calibration model must surface audience-calibration page"
+    );
+
+    // Edit `bgg-cqr-runtime-model.json` in `repo_audience_dir` (changing size + inode atomically).
+    let mut edited_model: Value = serde_json::from_str(&raw_model).unwrap();
+    edited_model["generatedAt"] = json!("2026-12-28T23:59:59.000Z");
+    write_json_atomic(&repo_model_path, &edited_model).unwrap();
+
+    let m2: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        m2["screens"]["rules"].as_str().unwrap(),
+        rules_1,
+        "editing repo_audience_dir CQR model must advance screens.rules"
+    );
+    assert_ne!(
+        m2["screens"]["overview"].as_str().unwrap(),
+        overview_1,
+        "editing repo_audience_dir CQR model must advance screens.overview"
+    );
+    assert_ne!(
+        m2["screens"]["manifest"].as_str().unwrap(),
+        manifest_1,
+        "editing repo_audience_dir CQR model must advance screens.manifest"
+    );
+
+    // Also verify adding a non-CQR frontier file (`bgg-cohorts.json`) in `repo_audience_dir`
+    // advances `screens.manifest` and `screens.overview` and is detected by `/api/overview`.
+    let manifest_2 = m2["screens"]["manifest"].as_str().unwrap().to_owned();
+    let overview_2 = m2["screens"]["overview"].as_str().unwrap().to_owned();
+    write_json_atomic(
+        &repo_aud_dir.join("bgg-cohorts.json"),
+        &json!({ "cohorts": [{ "id": "euro-strategy", "share": 0.42 }] }),
+    )
+    .unwrap();
+    let m3: Value = client
+        .get(format!("{base}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        m3["screens"]["manifest"].as_str().unwrap(),
+        manifest_2,
+        "adding FRONTIER_AUDIENCE_FILES in repo_audience_dir must advance screens.manifest"
+    );
+    assert_ne!(
+        m3["screens"]["overview"].as_str().unwrap(),
+        overview_2,
+        "adding FRONTIER_AUDIENCE_FILES in repo_audience_dir must advance screens.overview"
+    );
+
+    let ov_res = client.get(format!("{base}/api/overview")).send().await.unwrap();
+    assert_eq!(ov_res.status(), StatusCode::OK);
+    let ov: Value = ov_res.json().await.unwrap();
+    assert!(
+        ov["reports"]["rulesCount"].as_u64().unwrap_or(0) >= 1,
+        "overview must count audience-calibration discovered in repo_audience_dir: {ov}"
+    );
+
+    handle.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn role_job_manager_shutdown_kills_active_process_group_including_grandchildren() {
+    use lablife_labd::jobs::RoleJobManager;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = TestTempDir::new("lablife-job-shutdown-pgid");
+    let fake_dir = tmp.join("target/release");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+
+    let gc_pid_file = tmp.join("shutdown-grandchild.pid");
+    let fake_bin = fake_dir.join("lablife-jury");
+    let script = format!(
+        r#"#!/bin/sh
+sleep 30 &
+echo $! > "{}"
+sleep 30
+exit 0
+"#,
+        gc_pid_file.display()
+    );
+    std::fs::write(&fake_bin, script).unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.join("data"),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_secs(30))
+        .await
+        .unwrap();
+
+    // Enqueue 1 active job (spawns grandchild) + 1 queued job waiting behind `exec_lock`.
+    let enq1 = mgr
+        .enqueue_eval(&json!({ "cardId": "base-001", "customText": "shutdown-active" }))
+        .await
+        .unwrap();
+    let enq2 = mgr
+        .enqueue_eval(&json!({ "cardId": "base-002", "customText": "shutdown-queued" }))
+        .await
+        .unwrap();
+    let job1_id = enq1["job"]["id"].as_str().unwrap().to_owned();
+    let job2_id = enq2["job"]["id"].as_str().unwrap().to_owned();
+
+    // Wait for grandchild PID file to appear and confirm it is alive.
+    let mut gc_pid: Option<i32> = None;
+    for _ in 0..80 {
+        if let Ok(s) = std::fs::read_to_string(&gc_pid_file)
+            && let Ok(pid) = s.trim().parse::<i32>()
+        {
+            gc_pid = Some(pid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let gc_pid = gc_pid.expect("timed out waiting for shutdown grandchild pid file");
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-0", &gc_pid.to_string()])
+            .status()
+            .unwrap()
+            .success(),
+        "grandchild {gc_pid} must be alive before RoleJobManager::shutdown()"
+    );
+
+    // Shut down manager: must kill child + grandchild process group and mark all active/queued jobs interrupted.
+    mgr.shutdown().await;
+
+    let mut alive = true;
+    for _ in 0..40 {
+        let st = std::process::Command::new("kill")
+            .args(["-0", &gc_pid.to_string()])
+            .status()
+            .unwrap();
+        if !st.success() {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    if alive {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &gc_pid.to_string()])
+            .status();
+    }
+    assert!(
+        !alive,
+        "grandchild process {gc_pid} must be terminated by RoleJobManager::shutdown()"
+    );
+
+    let snap = mgr.list_snapshot(10).await.unwrap();
+    assert!(snap["worker"]["currentJobId"].is_null());
+    let jobs = snap["jobs"].as_array().unwrap();
+    for jid in [&job1_id, &job2_id] {
+        let job = jobs
+            .iter()
+            .find(|j| j["id"] == *jid)
+            .unwrap_or_else(|| panic!("missing job {jid} in snapshot"));
+        assert_eq!(job["status"], "failed", "job {jid} must be marked failed: {job}");
+        assert_eq!(
+            job["error"], "interrupted by daemon shutdown",
+            "job {jid} must record daemon shutdown reason: {job}"
+        );
+    }
+
+    // Enqueuing after shutdown must fail cleanly with Conflict.
+    let after = mgr
+        .enqueue_eval(&json!({ "cardId": "base-003", "customText": "after-shutdown" }))
+        .await;
+    assert!(after.is_err(), "enqueue after shutdown must be rejected");
+}

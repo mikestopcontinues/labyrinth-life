@@ -384,6 +384,12 @@ fn main() {
         }
         Commands::ExportWeights { checkpoint, out } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
+            lablife_train::trainer_guards::validate_fast_net_finite(&net).unwrap_or_else(|e| {
+                panic!(
+                    "refusing to export non-finite weights from {}: {e}",
+                    checkpoint.display()
+                )
+            });
             let bytes = net.to_bytes();
             lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes).expect("write LAZ4 weights");
             println!(
@@ -439,6 +445,8 @@ fn main() {
                 .collect();
             let refs: Vec<&lablife_ai::FastNet> = nets.iter().collect();
             let avg = lablife_ai::FastNet::average(&refs).expect("SWA average FastNet");
+            lablife_train::trainer_guards::validate_fast_net_finite(&avg)
+                .unwrap_or_else(|e| panic!("refusing to export non-finite SWA weights: {e}"));
             let bytes = avg.to_bytes();
             lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
                 .expect("write SWA LAZ4 weights");

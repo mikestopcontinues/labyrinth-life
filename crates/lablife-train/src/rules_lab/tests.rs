@@ -282,3 +282,177 @@ fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
     };
     let _ = build_ruleset_from_axes(&ax);
 }
+
+#[test]
+fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion() {
+    use super::asha_select::select_asha_survivors;
+    use super::promotion::select_promoted_axes;
+    use crate::eval::ArenaMatchResult;
+    use std::collections::HashMap;
+
+    let mk_axes = |hz: &str, cmd: &str| V7Axes {
+        board: "open".into(),
+        turn_order: "choice".into(),
+        hazards: hz.into(),
+        void_rule: "auto-replace".into(),
+        hazard_move: "stop".into(),
+        luck: "draw2-keep3".into(),
+        sanctuary_slot: "know-how".into(),
+        sanctuary_mode: "self-and-perim".into(),
+        command: cmd.into(),
+        rules_weight: 3,
+        ..Default::default()
+    };
+
+    let mk_sym = |sd_rate: f32, draw_rate: f32, sd_or_draw_rate: f32| ArenaMatchResult {
+        games: 20,
+        win_rates: vec![0.25; 4],
+        physical_seat_win_rates: vec![0.25; 4],
+        avg_rank_scores: vec![0.5; 4],
+        avg_turns: 44.0,
+        p95_turns: 64.0,
+        turns_cv: 0.18,
+        sd_rate,
+        draw_rate,
+        sd_or_draw_rate,
+        avg_spread: 4.0,
+        avg_runner_up_margin: 0.12,
+        avg_dead_ends: 1.0,
+        avg_voids: 1.0,
+        avg_sabotage: 1.0,
+        avg_lead_changes: 4.0,
+        avg_late_lead_changes: 2.5,
+        second_half_close_tension: 0.55,
+        midpoint_leader_conversion_lift: 1.4,
+        avg_policy_entropy: 0.7,
+        avg_kl_policy_prior: 0.25,
+        prior_top1_overthrown_rate: 0.3,
+        avg_q_spread: 0.08,
+        midgame_value_brier: 0.12,
+        avg_sanctuary_self: 0.5,
+        avg_sanctuary_perimeter: 0.5,
+        avg_void_swaps: 0.0,
+        avg_void_keeps: 0.0,
+        void_rate_when_goal_live: 0.4,
+        dead_end_dodge_rate: 0.4,
+        endowment_loss_turn_rate: 0.05,
+        unclamped_punished_turn_rate: 0.05,
+        command_damage_ratio: 0.2,
+        scoring_turn_rate: 0.48,
+        power_usage_totals: [20; 16],
+        power_fizzle_totals: [0; 16],
+        forced_power_fizzle_totals: [0; 16],
+        power_offered_totals: [30; 16],
+        power_chosen_totals: [20; 16],
+        hand_turns_held_totals: [40; 16],
+        hand_cards_played_totals: [20; 16],
+        power_pair_wins: [[1; 16]; 16],
+    };
+
+    // 1. Hard gate (`sd_plus_draw > 0.20`): 3/20 overlapping SD+draw games -> exact union = 0.15 (PASS),
+    //    whereas naive `sd_rate + draw_rate = 0.30` would falsely fail the > 20% hard gate!
+    let ax_overlap = mk_axes("physical-only", "pos3");
+    let row_pass = build_v7_lab_row(
+        1,
+        "overlap-pass",
+        "overlap-pass",
+        &ax_overlap,
+        4,
+        18,
+        20,
+        mk_sym(0.15, 0.15, 0.15),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(row_pass.sd_or_draw_rate, Some(0.15));
+    assert!(
+        row_pass.hard_gate_passed,
+        "exact union 0.15 must pass <= 0.20 hard gate; failures={:?}",
+        row_pass.gate_failures
+    );
+
+    // 5/20 overlapping SD+draw games -> exact union = 0.25 (> 0.20), must fail hard gate cleanly.
+    let row_fail = build_v7_lab_row(
+        1,
+        "overlap-fail",
+        "overlap-fail",
+        &ax_overlap,
+        4,
+        18,
+        20,
+        mk_sym(0.25, 0.25, 0.25),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(row_fail.sd_or_draw_rate, Some(0.25));
+    assert!(!row_fail.hard_gate_passed);
+    assert!(
+        row_fail
+            .gate_failures
+            .iter()
+            .any(|g| g.contains("SD+Draw 25% > 20%")),
+        "expected exact 25% SD+Draw failure, got {:?}",
+        row_fail.gate_failures
+    );
+
+    // 2. ASHA survivor selection (`early = true` catastrophic threshold > 0.40 & soft pass <= 0.20 + sd_slack):
+    //    Candidate 0 has sd_rate=0.25, draw_rate=0.25, exact union=0.25 (naive sum=0.50 > 0.40 catastrophic!).
+    //    With exact union 0.25 <= 0.20 + sd_slack (~0.322 at N=24) and <= 0.40, Candidate 0 stays eligible
+    //    and beats Candidate 1 (lower pareto_mean).
+    let ax_weak = mk_axes("all-three", "canon5");
+    let specs = vec![make_spec(ax_overlap.clone()), make_spec(ax_weak.clone())];
+    let mut r0 = row_fail.clone();
+    r0.pareto_mean = 92.0;
+    r0.pillar_skill = 90.0;
+    let mut r1 = build_v7_lab_row(
+        1,
+        "weak-clean",
+        "weak-clean",
+        &ax_weak,
+        4,
+        18,
+        20,
+        mk_sym(0.0, 0.0, 0.0),
+        None,
+        None,
+        None,
+    );
+    r1.pareto_mean = 70.0;
+    r1.pillar_skill = 70.0;
+    let mut rows_by_spec = HashMap::new();
+    rows_by_spec.insert(0usize, vec![r0]);
+    rows_by_spec.insert(1usize, vec![r1.clone()]);
+    let kept = select_asha_survivors(&[0, 1], &specs, &rows_by_spec, 24, 1);
+    assert_eq!(
+        kept,
+        vec![0],
+        "overlapping 0.25 SD+draw candidate must not be flagged catastrophic (>0.40) by naive 0.50 sum"
+    );
+
+    // 3. Promotion (`catastrophic > 0.30`):
+    //    Candidate with sd_rate=0.20, draw_rate=0.20, exact union=0.20 (naive sum=0.40 > 0.30!)
+    //    must remain eligible and outrank weaker clean candidates in `select_promoted_axes`.
+    let mut promo_overlap = build_v7_lab_row(
+        1,
+        "promo-overlap",
+        "promo-overlap",
+        &ax_overlap,
+        4,
+        18,
+        20,
+        mk_sym(0.20, 0.20, 0.20),
+        None,
+        None,
+        None,
+    );
+    assert!(promo_overlap.hard_gate_passed);
+    promo_overlap.pareto_mean = 95.0;
+    let promoted = select_promoted_axes(&[promo_overlap, r1], 3);
+    assert_eq!(
+        promoted.first().map(|a| a.command.as_str()),
+        Some("pos3"),
+        "overlapping 0.20 SD+draw candidate must not be disqualified by promotion catastrophic > 0.30"
+    );
+}

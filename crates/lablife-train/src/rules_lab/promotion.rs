@@ -44,7 +44,7 @@ pub(super) fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Ax
             let pass_cnt = arr.iter().filter(|r| r.hard_gate_passed).count();
             let catastrophic = arr
                 .iter()
-                .any(|r| (r.sd_rate + r.draw_rate) > 0.30 || r.max_power_fizzle_rate > 0.15);
+                .any(|r| r.effective_sd_or_draw_rate() > 0.30 || r.max_power_fizzle_rate > 0.15);
             let eligible = if wave == 3 {
                 pass_cnt == arr.len() && !catastrophic
             } else {

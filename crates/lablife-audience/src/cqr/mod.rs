@@ -366,3 +366,26 @@ pub fn evaluate_cqr_ruleset(
     let (out, _, _) = score_cqr_from_dense_and_ridge(model, &dense76, spline_pred, &exec, unc);
     Ok(out)
 }
+
+/// Mean-only CQR v3 fast path returning the unrounded continuous mean BGG (`raw_mean_bgg`),
+/// skipping the 5 quantile heads (`Q05..Q95`), voter-arrival heads, stddev/churn ridges, and
+/// probit exceedance while staying bit-identical to `evaluate_cqr_ruleset(...).raw_mean_bgg`.
+pub fn evaluate_cqr_mean_bgg(
+    model: &BggCqrModelV3,
+    axes: &RulesetAxes,
+    ai: &CqrTelemetryInput,
+    audience: &CqrAudienceSummaryInput,
+) -> AudienceResult<f64> {
+    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    let spline_pred = model
+        .tag_cache()
+        .predict_mult_ridge(&model.full_mult_ridge, &dense76, flags);
+    let mut xt = [0.0f64; 77];
+    xt[0] = spline_pred;
+    xt[1..77].copy_from_slice(&dense76);
+
+    let gbdt_resid_mean = predict_flat_gbdt_mean(&model.full_residual_gbdt, &xt);
+    let catalog_bgg = spline_pred + model.residual_gbdt_weight * gbdt_resid_mean;
+    let exec_delta = compute_within_game_exec_delta(&exec, &model.within_game_review_model);
+    Ok(catalog_bgg + exec_delta)
+}

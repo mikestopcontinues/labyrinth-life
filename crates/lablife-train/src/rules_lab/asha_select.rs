@@ -22,7 +22,11 @@ fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
         .map(|r| r.unclamped_punished_turn_rate)
         .sum::<f32>()
         / n;
-    let mean_sd = arr.iter().map(|r| r.sd_rate + r.draw_rate).sum::<f32>() / n;
+    let mean_sd = arr
+        .iter()
+        .map(V7LabRow::effective_sd_or_draw_rate)
+        .sum::<f32>()
+        / n;
     let mean_vl = arr
         .iter()
         .map(|r| r.void_rate_when_goal_live)
@@ -113,7 +117,7 @@ pub(super) fn select_asha_survivors(
                 return None;
             }
             let catastrophic = arr.iter().any(|r| {
-                (r.sd_rate + r.draw_rate) > 0.40
+                r.effective_sd_or_draw_rate() > 0.40
                     || r.void_rate_when_goal_live > 6.0
                     || r.dead_end_dodge_rate > 8.0
                     || r.max_power_fizzle_rate > 0.18
@@ -121,7 +125,7 @@ pub(super) fn select_asha_survivors(
             let eligible = if early {
                 let soft_pass = arr.iter().all(|r| {
                     let p95_lim = 108.0 + 4.0 * (r.players.saturating_sub(4) as f32) + p95_slack;
-                    (r.sd_rate + r.draw_rate) <= (0.20 + sd_slack)
+                    r.effective_sd_or_draw_rate() <= (0.20 + sd_slack)
                         && r.void_rate_when_goal_live <= 4.3
                         && r.dead_end_dodge_rate <= 6.0
                         && r.max_power_fizzle_rate <= 0.13

@@ -45,10 +45,6 @@ pub struct ArenaMatchAccumulator {
     pub pturn_tot: u64,
     pub cmd_dmg_tot: u64,
     pub self_gain_tot: u64,
-    pub const_tot: u64,
-    pub dual_tot: u64,
-    pub grief_tot: u64,
-    pub sp_tot: u64,
     pub pwr_totals: [u64; 16],
     pub pwr_fizzle_totals: [u64; 16],
     pub forced_pwr_fizzle_totals: [u64; 16],
@@ -101,10 +97,6 @@ impl ArenaMatchAccumulator {
             pturn_tot: 0,
             cmd_dmg_tot: 0,
             self_gain_tot: 0,
-            const_tot: 0,
-            dual_tot: 0,
-            grief_tot: 0,
-            sp_tot: 0,
             pwr_totals: [0; 16],
             pwr_fizzle_totals: [0; 16],
             forced_pwr_fizzle_totals: [0; 16],
@@ -167,10 +159,6 @@ impl ArenaMatchAccumulator {
         self.pturn_tot += r.total_player_turns as u64;
         self.cmd_dmg_tot += r.command_damage_pts as u64;
         self.self_gain_tot += r.self_move_gain_pts as u64;
-        self.const_tot += r.constructive as u64;
-        self.dual_tot += r.dual_purpose as u64;
-        self.grief_tot += r.pure_grief as u64;
-        self.sp_tot += r.spatial_classified as u64;
         for i in 0..16 {
             self.pwr_totals[i] += r.power_usage[i] as u64;
             self.pwr_fizzle_totals[i] += r.power_fizzles[i] as u64;
@@ -227,10 +215,6 @@ impl ArenaMatchAccumulator {
         self.pturn_tot += other.pturn_tot;
         self.cmd_dmg_tot += other.cmd_dmg_tot;
         self.self_gain_tot += other.self_gain_tot;
-        self.const_tot += other.const_tot;
-        self.dual_tot += other.dual_tot;
-        self.grief_tot += other.grief_tot;
-        self.sp_tot += other.sp_tot;
         for i in 0..16 {
             self.pwr_totals[i] += other.pwr_totals[i];
             self.pwr_fizzle_totals[i] += other.pwr_fizzle_totals[i];
@@ -277,6 +261,12 @@ impl ArenaMatchAccumulator {
             1.0
         };
 
+        let sd_or_draw_sum = if self.sd_or_draw_sum + 0.5 >= self.sd_sum.max(self.draw_sum) {
+            self.sd_or_draw_sum
+        } else {
+            (self.sd_sum + self.draw_sum).min(denom)
+        };
+
         ArenaMatchResult {
             games: self.games,
             win_rates: self.total_wins.iter().map(|&w| w / denom).collect(),
@@ -287,6 +277,7 @@ impl ArenaMatchAccumulator {
             turns_cv,
             sd_rate: self.sd_sum / denom,
             draw_rate: self.draw_sum / denom,
+            sd_or_draw_rate: sd_or_draw_sum / denom,
             avg_spread: self.spread_sum / denom,
             avg_runner_up_margin: self.ru_margin_sum / denom,
             avg_dead_ends: self.de_sum / denom,
@@ -315,9 +306,6 @@ impl ArenaMatchAccumulator {
             unclamped_punished_turn_rate: (self.unclamp_tot as f32)
                 / (self.pturn_tot.max(1) as f32),
             command_damage_ratio: (self.cmd_dmg_tot as f32) / (self.self_gain_tot.max(1) as f32),
-            constructive_turn_rate: (self.const_tot as f32) / (self.sp_tot.max(1) as f32),
-            dual_purpose_turn_rate: (self.dual_tot as f32) / (self.sp_tot.max(1) as f32),
-            pure_grief_turn_rate: (self.grief_tot as f32) / (self.sp_tot.max(1) as f32),
             scoring_turn_rate: (self.scoring_turn_tot as f32) / (self.pturn_tot.max(1) as f32),
             power_usage_totals: self.pwr_totals,
             power_fizzle_totals: self.pwr_fizzle_totals,

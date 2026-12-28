@@ -5,8 +5,9 @@ use lablife_audience::cqr::train::{
 use lablife_audience::{
     AudienceError, AudienceInput, AvatarCohortCard, AvatarCohortDeck, CqrAudienceSummaryInput,
     CqrTelemetryInput, CqrUncertaintyOptions, DENSE_FEATURE_SPECS, PlayerCountTelemetrySlice,
-    RulesetAxes, SoloModeProfile, compute_ppi_estimate, evaluate_cqr_ruleset,
-    evaluate_cqr_ruleset_with_debug, evaluate_shared_box_uplift, evaluate_single_permutation,
+    RulesetAxes, SoloModeProfile, compute_ppi_estimate, evaluate_cqr_mean_bgg,
+    evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug, evaluate_shared_box_uplift,
+    evaluate_single_permutation,
     evaluate_solo_mode_bgg, load_cqr_model_v3, parse_and_validate_cqr_model_v3,
     try_build_ruleset_from_axes,
 };
@@ -291,6 +292,17 @@ fn cqr_v3_matches_20_case_golden_parity_fixture() {
         assert_eq!(fast.prob_bgg750, out.prob_bgg750);
         assert_eq!(fast.prob_bgg785, out.prob_bgg785);
         assert_eq!(fast.bgg_norm_100, out.bgg_norm_100);
+
+        // Verify mean-only fast path is bit-identical to evaluate_cqr_ruleset(...).raw_mean_bgg.
+        let mean_only = evaluate_cqr_mean_bgg(&model, &axes, &ai_in, &aud_in)
+            .unwrap_or_else(|e| panic!("mean-only case {} failed: {e}", c.case_id));
+        assert_eq!(
+            mean_only.to_bits(),
+            fast.raw_mean_bgg.to_bits(),
+            "case {} mean-only bit drift: {mean_only:.17} vs {:.17}",
+            c.case_id,
+            fast.raw_mean_bgg
+        );
     }
 }
 

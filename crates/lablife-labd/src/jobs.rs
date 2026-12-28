@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
@@ -70,6 +70,7 @@ pub struct RoleJobManager {
     job_timeout: Duration,
     exec_lock: AsyncMutex<()>,
     active_job: StdMutex<Option<ActiveJobHandle>>,
+    shutting_down: AtomicBool,
 }
 
 impl RoleJobManager {
@@ -151,6 +152,7 @@ impl RoleJobManager {
             job_timeout,
             exec_lock: AsyncMutex::new(()),
             active_job: StdMutex::new(None),
+            shutting_down: AtomicBool::new(false),
         });
         mgr.touch_heartbeat(None).await?;
         Ok(mgr)
@@ -281,6 +283,11 @@ impl RoleJobManager {
         dedupe_key: &str,
         payload: &Value,
     ) -> LabdResult<Value> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(LabdError::Conflict(
+                "daemon is shutting down; refusing new role job".to_owned(),
+            ));
+        }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         if let Some(existing) = sqlx::query(
@@ -377,6 +384,47 @@ impl RoleJobManager {
         Ok(job_row_to_json(&row).unwrap_or(Value::Null))
     }
 
+    /// Gracefully shuts down all active/queued role jobs on daemon teardown: prevents new
+    /// spawns, signals any active `lablife-jury` process group to be killed via
+    /// `kill_process_group_and_child`, waits for in-flight teardown to finish, and marks
+    /// queued/running jobs interrupted in SQLite.
+    pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+
+        let cancel_tx = {
+            let mut active = self
+                .active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            active.as_mut().and_then(|h| h.cancel_tx.take())
+        };
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(());
+        }
+
+        let mark_interrupted = || async {
+            let now = Timestamp::now().to_string();
+            let _ = sqlx::query(
+                "UPDATE jobs SET status = ?, error = 'interrupted by daemon shutdown',
+                 updated_at = ?, finished_at = ?
+                 WHERE status IN (?, ?)",
+            )
+            .bind(JobStatus::Failed.as_str())
+            .bind(&now)
+            .bind(&now)
+            .bind(JobStatus::Queued.as_str())
+            .bind(JobStatus::Running.as_str())
+            .execute(&self.pool)
+            .await;
+        };
+
+        mark_interrupted().await;
+        // Wait for any in-flight `run_job_background` task to finish killing its process group.
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.exec_lock.lock()).await;
+        mark_interrupted().await;
+        let _ = self.touch_heartbeat(None).await;
+    }
+
     async fn finalize_job_outcome(&self, job_id: &str, outcome: JuryExecOutcome) {
         let done_ts = Timestamp::now().to_string();
         match outcome {
@@ -430,6 +478,9 @@ impl RoleJobManager {
 
     async fn run_job_background(&self, job_id: String, kind: String, payload: Value) {
         let _exec_guard = self.exec_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
 
         let now = Timestamp::now().to_string();
         let Ok(res) = sqlx::query(
@@ -451,9 +502,12 @@ impl RoleJobManager {
             return;
         }
 
-        // Acquire RAII cancel lease BEFORE any further awaits/IO, then re-verify DB status so
-        // concurrent `cancel_job` calls between status='running' and spawn() can never be missed.
+        // Acquire RAII cancel lease BEFORE any further awaits/IO, then re-verify shutdown flag
+        // and DB status so concurrent `cancel_job`/`shutdown` calls can never be missed.
         let (lease, mut cancel_rx) = ActiveJobLease::acquire(&self.active_job, job_id.clone());
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
 
         let still_running = sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = ?")
             .bind(&job_id)

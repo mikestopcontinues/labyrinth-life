@@ -74,10 +74,6 @@ fn make_game_stats(
         total_player_turns: 20,
         command_damage_pts: 2 + tag,
         self_move_gain_pts: 10,
-        constructive: 3 + tag,
-        dual_purpose: 2,
-        pure_grief: 1 + tag,
-        spatial_classified: 6 + 2 * tag,
         power_usage,
         power_fizzles,
         forced_power_fizzles,
@@ -103,6 +99,7 @@ fn assert_results_close(a: &ArenaMatchResult, b: &ArenaMatchResult, tol: f32) {
         ("turns_cv", a.turns_cv, b.turns_cv),
         ("sd_rate", a.sd_rate, b.sd_rate),
         ("draw_rate", a.draw_rate, b.draw_rate),
+        ("sd_or_draw_rate", a.sd_or_draw_rate, b.sd_or_draw_rate),
         ("avg_spread", a.avg_spread, b.avg_spread),
         (
             "avg_runner_up_margin",
@@ -185,21 +182,6 @@ fn assert_results_close(a: &ArenaMatchResult, b: &ArenaMatchResult, tol: f32) {
             "command_damage_ratio",
             a.command_damage_ratio,
             b.command_damage_ratio,
-        ),
-        (
-            "constructive_turn_rate",
-            a.constructive_turn_rate,
-            b.constructive_turn_rate,
-        ),
-        (
-            "dual_purpose_turn_rate",
-            a.dual_purpose_turn_rate,
-            b.dual_purpose_turn_rate,
-        ),
-        (
-            "pure_grief_turn_rate",
-            a.pure_grief_turn_rate,
-            b.pure_grief_turn_rate,
         ),
         (
             "scoring_turn_rate",
@@ -313,6 +295,9 @@ fn arena_match_accumulator_computes_exact_summary_math() {
 
     assert!((res.sd_rate - 0.5).abs() < 1e-6);
     assert!((res.draw_rate - 0.25).abs() < 1e-6);
+    // Game 1: sd=false, draw=false; Game 2: sd=true, draw=false; Game 3: sd=true, draw=true; Game 4: false, false
+    // Exact union is 2/4 = 0.5 (NOT naive 0.5 + 0.25 = 0.75!).
+    assert!((res.sd_or_draw_rate - 0.5).abs() < 1e-6);
     assert!((res.avg_spread - 5.0).abs() < 1e-6);
     assert!((res.avg_runner_up_margin - 2.0).abs() < 1e-6);
 
@@ -435,5 +420,147 @@ impl SingleGameStatsTestExt for SingleGameStats {
             norm_scores: self.norm_scores.clone(),
             ..*self
         }
+    }
+}
+
+/// Deterministic CPU mock `ArenaModelEvaluator` that yields `Poll::Pending` once per batch before
+/// resolving via `FastNet`, verifying async suspension/polling produces bit-identical results to
+/// the synchronous CPU runner across standard 2P, 2P `TwinExplorers`, and 3P games.
+struct YieldingCpuEvaluator<'a> {
+    net: &'a crate::model::FastNet,
+    eval_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl<'a> YieldingCpuEvaluator<'a> {
+    fn new(net: &'a crate::model::FastNet) -> Self {
+        Self {
+            net,
+            eval_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+struct YieldOnceThen<T> {
+    yielded: bool,
+    value: Option<T>,
+}
+
+impl<T: Unpin> core::future::Future for YieldOnceThen<T> {
+    type Output = T;
+
+    fn poll(
+        mut self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<Self::Output> {
+        if !self.yielded {
+            self.yielded = true;
+            cx.waker().wake_by_ref();
+            return core::task::Poll::Pending;
+        }
+        core::task::Poll::Ready(self.value.take().expect("polled after completion"))
+    }
+}
+
+impl lablife_ai::mcts::AsyncLeafEvaluator for &YieldingCpuEvaluator<'_> {
+    fn eval_batch<'a>(
+        &'a self,
+        states: &'a [[f32; lablife_ai::encoder::STATE_DIM]],
+        actions: &'a [&'a [[f32; lablife_ai::encoder::ACTION_DIM]]],
+        player_count: usize,
+    ) -> impl core::future::Future<Output = Vec<lablife_ai::mcts::EvalOutput>> + 'a {
+        self.eval_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let out = self
+            .net
+            .evaluate_batch_with_rule_cache(states, actions, player_count, None);
+        YieldOnceThen {
+            yielded: false,
+            value: Some(out),
+        }
+    }
+}
+
+impl crate::eval_dispatch::ArenaModelEvaluator for &YieldingCpuEvaluator<'_> {
+    type ModelEval<'a>
+        = Self
+    where
+        Self: 'a;
+
+    fn for_model(&self, model_id: usize) -> Self::ModelEval<'_> {
+        assert_eq!(model_id, 0);
+        *self
+    }
+}
+
+fn block_on_yielding<F: core::future::Future>(fut: F) -> F::Output {
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    let mut pinned = core::pin::pin!(fut);
+    loop {
+        if let core::task::Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
+            return out;
+        }
+    }
+}
+
+#[test]
+fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
+    use lablife_ai::mcts::MctsConfig;
+    use lablife_rules::types::{RulesetConfig, TwoPlayerMode};
+
+    let net = crate::model::FastNet::deterministic_random(1337);
+    let cfg = MctsConfig {
+        simulations: 4,
+        determinizations: 1,
+        c_puct: 1.4,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: 0.0,
+        use_gumbel: true,
+        gumbel_top_k: 8,
+        gumbel_noise: false,
+        prune_policy_target: false,
+        record_features: false,
+        fast_argmax_clinch: false,
+    };
+
+    let mut twin_rs = RulesetConfig::canonical();
+    twin_rs.two_player_mode = TwoPlayerMode::TwinExplorersMin;
+
+    let cases: [(&str, usize, i16, RulesetConfig); 3] = [
+        ("crn-2p-canon", 2, 6, RulesetConfig::canonical()),
+        ("crn-2p-twin", 2, 6, twin_rs),
+        ("crn-3p-canon", 3, 5, RulesetConfig::canonical()),
+    ];
+
+    for (label, players, target, rs) in cases {
+        let sync_agents = vec![SeatAgent::AlphaZero { net: &net, cfg }; players];
+        let async_agents = vec![AsyncSeatAgent::AlphaZero(cfg); players];
+        let games = 2usize;
+
+        let sync_res = run_arena_match(label, &sync_agents, target, &rs, None, games);
+
+        let mock_eval = YieldingCpuEvaluator::new(&net);
+        let mock_ref = &mock_eval;
+        let mut async_acc = ArenaMatchAccumulator::new(players);
+        for g in 0..games {
+            let st = block_on_yielding(play_single_arena_game_async(
+                label,
+                &async_agents,
+                &mock_ref,
+                target,
+                &rs,
+                None,
+                g,
+            ));
+            async_acc.push(&st);
+        }
+        let async_res = async_acc.finalize();
+
+        assert!(
+            mock_eval.eval_calls.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "{label}: mock ArenaModelEvaluator must be exercised"
+        );
+        assert_results_close(&sync_res, &async_res, 1e-6);
     }
 }

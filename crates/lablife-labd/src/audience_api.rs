@@ -124,15 +124,14 @@ pub async fn load_rules_calibration_data_cached(
     model_name: Option<&str>,
     generated_at: Option<String>,
 ) -> Value {
-    let confidence = load_audience_file_cached(cfg, cache, "bgg-confidence-calibration-study.json")
-        .await
-        .map(|(v, _, _)| v);
-    let cohorts = load_audience_file_cached(cfg, cache, "bgg-cohorts.json")
-        .await
-        .map(|(v, _, _)| v);
-    let category = load_audience_file_cached(cfg, cache, "role-category-calibration-study.json")
-        .await
-        .map(|(v, _, _)| v);
+    let (confidence, cohorts, category) = tokio::join!(
+        load_audience_file_cached(cfg, cache, "bgg-confidence-calibration-study.json"),
+        load_audience_file_cached(cfg, cache, "bgg-cohorts.json"),
+        load_audience_file_cached(cfg, cache, "role-category-calibration-study.json"),
+    );
+    let confidence = confidence.map(|(v, _, _)| v);
+    let cohorts = cohorts.map(|(v, _, _)| v);
+    let category = category.map(|(v, _, _)| v);
     assemble_rules_calibration_data(
         confidence.as_deref(),
         cohorts.as_deref(),
@@ -332,36 +331,42 @@ pub async fn load_role_studio_bytes_cached(cfg: &LabdConfig, cache: &LabdCache) 
     if let Some(bytes) = cache.get_role_studio_bytes(&stamps) {
         return bytes;
     }
-    let audit = load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json").await;
-    let wr_cands = cfg.audience_candidate_paths("role-writers-room-32.json");
-    let wr = cache
-        .writers_room
-        .get_or_load_candidates("role-writers-room-32.json", &wr_cands, |path| {
-            Some(project_writers_room(&read_json_value_blocking(path)?))
-        })
-        .await;
-    let set_grad = load_audience_file_cached(cfg, cache, "deck-set-gradient-study.json").await;
-    let wb = load_audience_file_cached(cfg, cache, "working-baseline-v1-audit.json").await;
-    let ext =
-        load_audience_file_cached(cfg, cache, "bgg-external-published-decks-backtest.json").await;
-    let fat = load_audience_file_cached(cfg, cache, "longitudinal-5game-fatigue-study.json").await;
-    let rank =
-        load_audience_file_cached(cfg, cache, "role-card-ranking-calibration-study.json").await;
-    let cat = load_audience_file_cached(cfg, cache, "role-category-calibration-study.json").await;
-
-    let payload = build_role_studio_payload(
-        audit.as_ref().map(|(v, _, _)| v.as_ref()),
-        audit.as_ref().map_or("missing", |(_, src, _)| *src),
-        wr.as_ref().map(|(v, _, _)| v.as_ref()),
-        wr.as_ref().map(|(_, _, iso)| iso.as_str()),
-        set_grad.as_ref().map(|(v, _, _)| v.as_ref()),
-        wb.as_ref().map(|(v, _, _)| v.as_ref()),
-        ext.as_ref().map(|(v, _, _)| v.as_ref()),
-        fat.as_ref().map(|(v, _, _)| v.as_ref()),
-        rank.as_ref().map(|(v, _, _)| v.as_ref()),
-        cat.as_ref().map(|(v, _, _)| v.as_ref()),
+    let (audit, wr, set_grad, wb, ext, fat, rank, cat) = tokio::join!(
+        load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json"),
+        async {
+            let wr_cands = cfg.audience_candidate_paths("role-writers-room-32.json");
+            cache
+                .writers_room
+                .get_or_load_candidates("role-writers-room-32.json", &wr_cands, |path| {
+                    Some(project_writers_room(&read_json_value_blocking(path)?))
+                })
+                .await
+        },
+        load_audience_file_cached(cfg, cache, "deck-set-gradient-study.json"),
+        load_audience_file_cached(cfg, cache, "working-baseline-v1-audit.json"),
+        load_audience_file_cached(cfg, cache, "bgg-external-published-decks-backtest.json"),
+        load_audience_file_cached(cfg, cache, "longitudinal-5game-fatigue-study.json"),
+        load_audience_file_cached(cfg, cache, "role-card-ranking-calibration-study.json"),
+        load_audience_file_cached(cfg, cache, "role-category-calibration-study.json"),
     );
-    let bytes = Bytes::from(serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec()));
+
+    let bytes = tokio::task::spawn_blocking(move || {
+        let payload = build_role_studio_payload(
+            audit.as_ref().map(|(v, _, _)| v.as_ref()),
+            audit.as_ref().map_or("missing", |(_, src, _)| *src),
+            wr.as_ref().map(|(v, _, _)| v.as_ref()),
+            wr.as_ref().map(|(_, _, iso)| iso.as_str()),
+            set_grad.as_ref().map(|(v, _, _)| v.as_ref()),
+            wb.as_ref().map(|(v, _, _)| v.as_ref()),
+            ext.as_ref().map(|(v, _, _)| v.as_ref()),
+            fat.as_ref().map(|(v, _, _)| v.as_ref()),
+            rank.as_ref().map(|(v, _, _)| v.as_ref()),
+            cat.as_ref().map(|(v, _, _)| v.as_ref()),
+        );
+        Bytes::from(serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec()))
+    })
+    .await
+    .unwrap_or_else(|_| Bytes::from_static(b"{}"));
     cache.set_role_studio_bytes(stamps, bytes.clone());
     bytes
 }
@@ -463,16 +468,15 @@ fn assemble_overview_audience_summary(
 
 /// Overview audience summary backed by `LabdCache`.
 pub async fn load_overview_audience_summary_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
-    let audit = load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json")
-        .await
-        .map(|(v, _, _)| v);
-    let wb = load_audience_file_cached(cfg, cache, "working-baseline-v1-audit.json")
-        .await
-        .map(|(v, _, _)| v);
-    let backup = load_audience_file_cached(cfg, cache, "user-role-selections-live.json")
-        .await
-        .map(|(v, _, _)| v);
-    let icons = load_overview_icon_summary_cached(cfg, cache).await;
+    let (audit, wb, backup, icons) = tokio::join!(
+        load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json"),
+        load_audience_file_cached(cfg, cache, "working-baseline-v1-audit.json"),
+        load_audience_file_cached(cfg, cache, "user-role-selections-live.json"),
+        load_overview_icon_summary_cached(cfg, cache),
+    );
+    let audit = audit.map(|(v, _, _)| v);
+    let wb = wb.map(|(v, _, _)| v);
+    let backup = backup.map(|(v, _, _)| v);
     assemble_overview_audience_summary(
         audit.as_deref(),
         wb.as_deref(),

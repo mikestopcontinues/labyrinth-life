@@ -111,7 +111,11 @@ pub(super) fn evaluate_config_target_opt<'a>(
                     }
                     curve_sym_n[pi] += sym_n;
                     curve_ec_n[pi] += ec_n;
-                    let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
+                    let mut m = cell_to_metrics(
+                        &h.row,
+                        h.uncertainty.sym_games,
+                        h.uncertainty.sd_or_draw_count,
+                    );
                     let (t_adj, t_sc) =
                         adjust_cell_with_crn_cv(m[4], &h.uncertainty, ctx.crn_cv, 0);
                     let (sd_adj, sd_sc) =

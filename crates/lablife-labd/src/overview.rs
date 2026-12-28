@@ -4,7 +4,9 @@
 use crate::audience_api::{
     load_overview_audience_summary_cached, load_rater_overview_stats_cached,
 };
-use crate::cache::{FileStamp, LabdCache, OverviewCacheKey, stat_file};
+use crate::cache::{
+    FileStamp, LabdCache, OverviewCacheKey, read_json_value_blocking, stat_file,
+};
 use crate::config::{LabdConfig, format_bytes, read_json_with_stat, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached};
@@ -64,6 +66,47 @@ pub async fn load_loops_data_cached(
 pub fn load_loops_data(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     let manifest = load_manifest(cfg, has_cqr_model);
     assemble_loops_data(cfg, &manifest)
+}
+
+/// `GET /api/ablations` backed by `StatFileCache` (avoids synchronous disk reads on Tokio workers).
+pub async fn load_ablations_data_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
+    let empty = || json!({ "ready": false, "updatedAt": null, "index": [], "experiments": [] });
+    let Some(ab_dir) = safe_resolve(&cfg.data_dir, "ablations") else {
+        return empty();
+    };
+    let Some(idx_path) = safe_resolve(&ab_dir, "index.json") else {
+        return empty();
+    };
+    let Some((index_doc, _)) = cache
+        .json_files
+        .get_or_load_path(&idx_path, read_json_value_blocking)
+        .await
+    else {
+        return empty();
+    };
+    let index_entries = index_doc
+        .get("experiments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut experiments = Vec::with_capacity(index_entries.len());
+    for entry in &index_entries {
+        if let Some(file) = entry.get("file").and_then(Value::as_str)
+            && let Some(exp_path) = safe_resolve(&ab_dir, file)
+            && let Some((exp, _)) = cache
+                .json_files
+                .get_or_load_path(&exp_path, read_json_value_blocking)
+                .await
+        {
+            experiments.push((*exp).clone());
+        }
+    }
+    json!({
+        "ready": !experiments.is_empty(),
+        "updatedAt": index_doc.get("updatedAt").cloned(),
+        "index": index_entries,
+        "experiments": experiments,
+    })
 }
 
 /// `GET /api/ablations`
@@ -133,13 +176,20 @@ fn probe_overview_pages(cfg: &LabdConfig) -> Vec<(String, FileStamp)> {
 
 fn has_any_frontier_audience_file(cfg: &LabdConfig) -> bool {
     let drop_aud = cfg.data_dir.join("audience");
-    let same_dir = cfg.audience_dir == drop_aud;
+    let repo_aud = cfg.repo_audience_dir();
+    let check_aud_dir = cfg.audience_dir != drop_aud;
+    let check_repo_dir = repo_aud != drop_aud && repo_aud != cfg.audience_dir;
     for &name in FRONTIER_AUDIENCE_FILES {
         if safe_resolve(&drop_aud, name).is_some_and(|p| stat_file(&p).is_some()) {
             return true;
         }
-        if !same_dir
+        if check_aud_dir
             && safe_resolve(&cfg.audience_dir, name).is_some_and(|p| stat_file(&p).is_some())
+        {
+            return true;
+        }
+        if check_repo_dir
+            && safe_resolve(&repo_aud, name).is_some_and(|p| stat_file(&p).is_some())
         {
             return true;
         }

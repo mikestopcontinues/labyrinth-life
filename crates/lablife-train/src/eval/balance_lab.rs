@@ -46,6 +46,8 @@ pub struct BalanceLabRow {
     pub avg_voids: f32,
     pub sd_rate: f32,
     pub draw_rate: f32,
+    #[serde(default)]
+    pub sd_or_draw_rate: Option<f32>,
     pub power_entropy: f32,
     pub goldilocks_score: f32,
     #[serde(default)]
@@ -437,7 +439,7 @@ pub fn run_balance_lab(
                 clb_lift,
                 r_sym.avg_turns,
                 r_sym.avg_lead_changes,
-                r_sym.sd_rate + r_sym.draw_rate,
+                r_sym.sd_or_draw_rate,
                 r_sym.avg_policy_entropy,
             );
             let mut extra = String::new();
@@ -498,6 +500,7 @@ pub fn run_balance_lab(
                 avg_voids: r_sym.avg_voids,
                 sd_rate: r_sym.sd_rate,
                 draw_rate: r_sym.draw_rate,
+                sd_or_draw_rate: Some(r_sym.sd_or_draw_rate),
                 power_entropy: p_ent,
                 goldilocks_score: gs,
                 avg_sanctuary_self: r_sym.avg_sanctuary_self,

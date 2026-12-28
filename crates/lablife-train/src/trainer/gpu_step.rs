@@ -292,3 +292,150 @@ pub(super) fn train_step(
         aux_loss.into_scalar(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_sample(k: usize, player_count: usize, tag: f32, policy_weight: f32) -> TrainingSample {
+        let mut state_feat = [tag; STATE_DIM];
+        // Distinct sentinel inside hidden-info dropout window [232..264]
+        for slot in &mut state_feat[232..264] {
+            *slot = 7.5 + tag;
+        }
+        let action_feats: Vec<[f32; ACTION_DIM]> = (0..k)
+            .map(|a| [tag + (a as f32) * 0.1; ACTION_DIM])
+            .collect();
+        let visit_policy: Vec<f32> = (0..k).map(|a| 1.0 / (k.max(1) as f32) + (a as f32) * 0.001).collect();
+        let mut ego_value_target = [9.0; MAX_PLAYERS];
+        let mut ego_rank_target = [8.0; MAX_PLAYERS];
+        let mut ego_margin_target = [7.0; MAX_PLAYERS];
+        for p in 0..player_count {
+            ego_value_target[p] = 0.1 * ((p + 1) as f32) + tag * 0.01;
+            ego_rank_target[p] = 0.2 * ((p + 1) as f32);
+            ego_margin_target[p] = -0.3 + 0.1 * (p as f32);
+        }
+        TrainingSample {
+            state_feat,
+            action_feats,
+            visit_policy,
+            policy_weight,
+            ego_value_target,
+            ego_rank_target,
+            ego_margin_target,
+            rem_turns_target: 12.0 + tag,
+            player_count,
+        }
+    }
+
+    #[test]
+    fn pack_bucketed_batch_routes_k_buckets_masks_and_zeroes_padding() {
+        // 0: small (k=4, 2P), 1: small boundary (k=12, 3P), 2: large (k=20, 4P), 3: oversized (k=70 > 64, 5P)
+        let mut replay = VecDeque::new();
+        replay.push_back(make_sample(4, 2, 1.0, 1.0));
+        replay.push_back(make_sample(12, 3, 2.0, 0.0));
+        replay.push_back(make_sample(20, 4, 3.0, 1.0));
+        replay.push_back(make_sample(70, 5, 4.0, 0.5));
+
+        let small_idx = [0usize, 1];
+        let large_idx = [2usize, 3];
+        let mut rng = StdRng::seed_from_u64(42);
+
+        // 1. Small-only pool always uses SMALL_K_BUCKET_MAX (12) and zeroes inactive tail slots.
+        let b_small = pack_bucketed_batch(&replay, &[0], &[], 8, &mut rng);
+        assert_eq!(b_small.k_pad, SMALL_K_BUCKET_MAX);
+        assert_eq!(b_small.batch_size, 8);
+        assert!((b_small.pw_sum - 8.0).abs() < 1e-6);
+        for b in 0..b_small.batch_size {
+            let k = 4usize;
+            for a in 0..k {
+                assert_eq!(b_small.action_mask_flat[b * b_small.k_pad + a], 1.0);
+                let off = (b * b_small.k_pad + a) * ACTION_DIM;
+                assert_eq!(&b_small.action_flat[off..off + ACTION_DIM], &replay[0].action_feats[a]);
+                assert!((b_small.policy_target_flat[b * b_small.k_pad + a] - replay[0].visit_policy[a]).abs() < 1e-6);
+            }
+            for a in k..b_small.k_pad {
+                assert_eq!(b_small.action_mask_flat[b * b_small.k_pad + a], 0.0);
+                assert_eq!(b_small.policy_target_flat[b * b_small.k_pad + a], 0.0);
+                let off = (b * b_small.k_pad + a) * ACTION_DIM;
+                assert!(
+                    b_small.action_flat[off..off + ACTION_DIM].iter().all(|&v| v == 0.0),
+                    "inactive action feature padding must be strictly zero"
+                );
+            }
+            for p in 0..2 {
+                assert_eq!(b_small.player_mask_flat[b * MAX_PLAYERS + p], 1.0);
+                assert_eq!(b_small.value_target_flat[b * MAX_PLAYERS + p], replay[0].ego_value_target[p]);
+                assert_eq!(b_small.rank_target_flat[b * MAX_PLAYERS + p], replay[0].ego_rank_target[p]);
+                assert_eq!(b_small.margin_target_flat[b * MAX_PLAYERS + p], replay[0].ego_margin_target[p]);
+            }
+            for p in 2..MAX_PLAYERS {
+                assert_eq!(b_small.player_mask_flat[b * MAX_PLAYERS + p], 0.0);
+                assert_eq!(b_small.value_target_flat[b * MAX_PLAYERS + p], 0.0);
+                assert_eq!(b_small.rank_target_flat[b * MAX_PLAYERS + p], 0.0);
+                assert_eq!(b_small.margin_target_flat[b * MAX_PLAYERS + p], 0.0);
+            }
+            assert_eq!(b_small.turns_target_flat[b], replay[0].rem_turns_target);
+        }
+
+        // 2. Large-only pool always uses MAX_CANDIDATE_ACTIONS (64), clamps k > 64 safely, and zeroes tail.
+        let b_large = pack_bucketed_batch(&replay, &[], &large_idx, 16, &mut rng);
+        assert_eq!(b_large.k_pad, MAX_CANDIDATE_ACTIONS);
+        let pw_expected: f32 = b_large.policy_weight_flat.iter().sum();
+        assert!((b_large.pw_sum - pw_expected).abs() < 1e-6);
+        for b in 0..b_large.batch_size {
+            let active_k: usize = (0..b_large.k_pad)
+                .filter(|&a| b_large.action_mask_flat[b * b_large.k_pad + a] > 0.5)
+                .count();
+            assert!(active_k == 20 || active_k == MAX_CANDIDATE_ACTIONS);
+            for a in active_k..b_large.k_pad {
+                assert_eq!(b_large.action_mask_flat[b * b_large.k_pad + a], 0.0);
+                assert_eq!(b_large.policy_target_flat[b * b_large.k_pad + a], 0.0);
+                let off = (b * b_large.k_pad + a) * ACTION_DIM;
+                assert!(b_large.action_flat[off..off + ACTION_DIM].iter().all(|&v| v == 0.0));
+            }
+            let active_p: usize = (0..MAX_PLAYERS)
+                .filter(|&p| b_large.player_mask_flat[b * MAX_PLAYERS + p] > 0.5)
+                .count();
+            assert!(active_p == 4 || active_p == 5);
+            for p in active_p..MAX_PLAYERS {
+                assert_eq!(b_large.value_target_flat[b * MAX_PLAYERS + p], 0.0);
+                assert_eq!(b_large.rank_target_flat[b * MAX_PLAYERS + p], 0.0);
+                assert_eq!(b_large.margin_target_flat[b * MAX_PLAYERS + p], 0.0);
+            }
+        }
+
+        // 3. Mixed pool visits both K=12 and K=64 buckets, and applies 20% hidden-info dropout on [232..264].
+        let mut saw_small = false;
+        let mut saw_large = false;
+        let mut saw_dropout = false;
+        let mut saw_kept = false;
+        for _ in 0..40 {
+            let batch = pack_bucketed_batch(&replay, &small_idx, &large_idx, 4, &mut rng);
+            if batch.k_pad == SMALL_K_BUCKET_MAX {
+                saw_small = true;
+            } else if batch.k_pad == MAX_CANDIDATE_ACTIONS {
+                saw_large = true;
+            } else {
+                panic!("unexpected k_pad={}", batch.k_pad);
+            }
+            for b in 0..batch.batch_size {
+                let row = &batch.state_feat_slice(b);
+                if row[232..264].iter().all(|&v| v == 0.0) {
+                    saw_dropout = true;
+                } else {
+                    saw_kept = true;
+                }
+                assert!(row[0] > 0.0, "non-dropout prefix must remain intact");
+            }
+        }
+        assert!(saw_small && saw_large, "mixed pool must route to both small and large K buckets");
+        assert!(saw_dropout && saw_kept, "20% hidden-info dropout must both trigger and preserve");
+    }
+
+    impl PackedBatch {
+        fn state_feat_slice(&self, b: usize) -> &[f32] {
+            &self.state_flat[b * STATE_DIM..(b + 1) * STATE_DIM]
+        }
+    }
+}
