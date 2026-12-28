@@ -20,16 +20,46 @@ fn sample_cell(id: &str, players: usize, target: i16, games: usize) -> BayesCell
     cell
 }
 
+struct TestTempDir(std::path::PathBuf);
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("mkdir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for TestTempDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
-    let dir = std::env::temp_dir().join(format!(
-        "labyrinth_ooo_wal_seq_test_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = TestTempDir::new("labyrinth_ooo_wal_seq_test");
     let sidecar = dir.join("bayes-cells.json");
     let wal = dir.join("bayes-wal.jsonl");
 
@@ -91,20 +121,11 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
             .games,
         18
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn out_of_order_uncompacted_wal_entries_both_replay_cleanly() {
-    let dir = std::env::temp_dir().join(format!(
-        "labyrinth_ooo_wal_uncompacted_test_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = TestTempDir::new("labyrinth_ooo_wal_uncompacted_test");
     let sidecar = dir.join("bayes-cells.json");
     let wal = dir.join("bayes-wal.jsonl");
 
@@ -137,8 +158,6 @@ fn out_of_order_uncompacted_wal_entries_both_replay_cleanly() {
     assert_eq!(recovered.total_games_run, 525);
     assert!(recovered.cells.contains_key("cell-52|2p|t22"));
     assert!(recovered.cells.contains_key("cell-51|5p|t14"));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -173,14 +192,7 @@ fn fast_net_fingerprint_changes_when_res_block_or_attention_weights_mutate() {
 
 #[test]
 fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() {
-    let dir = std::env::temp_dir().join(format!(
-        "ll-sparse-sidecar-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = TestTempDir::new("ll-sparse-sidecar");
     let sidecar = dir.join("bayes-cells.json");
     let wal = dir.join("bayes-wal.jsonl");
 
@@ -250,6 +262,4 @@ fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() 
         legacy_str.len(),
         compacted_str.len()
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -16,6 +16,45 @@ use lablife_jury::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+
+struct TestTempDir(PathBuf);
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl Deref for TestTempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn role_clearance_preserves_explicit_breaks_and_auto_wraps_long_lines() {
@@ -447,9 +486,7 @@ async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
     use lablife_jury::{CliJudgeProvider, JudgeProvider, JudgeRequest, JuryError};
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jury-cli-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-jury-cli");
 
     // 1. Timeout script (`exec sleep 10`) with 1s timeout
     let slow_script = tmp.join("slow-judge.sh");
@@ -507,8 +544,6 @@ async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
     let parsed = ok_provider.judge_json(&req).await.unwrap();
     assert_eq!(parsed["score"], 9);
     assert_eq!(parsed["ok"], true);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -695,6 +730,29 @@ where
     }
 }
 
+struct AsyncFnProvider<F> {
+    name: String,
+    handler: F,
+}
+
+impl<F, Fut> lablife_jury::JudgeProvider for AsyncFnProvider<F>
+where
+    F: Fn(&lablife_jury::JudgeRequest) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = serde_json::Value> + Send + 'static,
+{
+    fn provider_name(&self) -> &str {
+        &self.name
+    }
+
+    fn judge_json<'a>(
+        &'a self,
+        req: &'a lablife_jury::JudgeRequest,
+    ) -> lablife_jury::provider::BoxFuture<'a, lablife_jury::JuryResult<serde_json::Value>> {
+        let fut = (self.handler)(req);
+        Box::pin(async move { Ok(fut.await) })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     use lablife_jury::{
@@ -703,12 +761,13 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
         write_json_atomically,
     };
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::{Barrier, Notify};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jury-conc-seeds-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    const EXPECTED_CONCURRENCY: usize = 16;
+
+    let tmp = TestTempDir::new("lablife-jury-conc-seeds");
 
     let audit = All120Audit {
         ranked120: vec![
@@ -731,80 +790,124 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     write_json_atomically(&wr_path, &initial_wr).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
-    // Skew delays inversely by seed index (`inspector 1` slowest at 72ms, `inspector 4` fastest at 54ms)
-    // so concurrent tasks genuinely finish OUT OF ORDER, proving deterministic seed-order upsert!
-    let make_critic =
-        |name: &str, wit_base: f64, in_f: Arc<AtomicUsize>, peak: Arc<AtomicUsize>| {
-            let p: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(DelayedFnProvider {
-                name: name.to_owned(),
-                in_flight: in_f,
-                peak_in_flight: peak,
-                handler: move |req: &lablife_jury::JudgeRequest| {
-                    let (delay_ms, bonus) = if req.user_prompt.contains("inspector 1") {
-                        (72u64, 0.4)
-                    } else if req.user_prompt.contains("inspector 2") {
-                        (66, 0.3)
-                    } else if req.user_prompt.contains("inspector 3") {
-                        (60, 0.2)
-                    } else {
-                        (54, 0.1)
-                    };
-                    (
-                        Duration::from_millis(delay_ms),
-                        json!({
-                            "note": format!("note-{delay_ms}"),
-                            "labyrinthWit10": wit_base + bonus,
-                            "deckFitAndAppeal10": 8.1,
-                            "inhabitableAgency10": 8.7,
-                            "ontology": "human_vocational_aspirational",
-                            "worldLayer": "life_navigation_metaphor",
-                            "register": "deadpan_meta_restraint",
-                            "humanDomain": "commerce_hustle",
-                            "comedicDevice": "self_detonating_oxymoron"
-                        }),
-                    )
-                },
-            });
-            p
-        };
-
+    // Gate the first 16 provider calls behind a Barrier (deterministic concurrency proof >= 16)
+    // and serialize `base-001` completions in strict reverse interleaved order via Notify
+    // (insp 4 -> insp 3 -> insp 1 -> insp 2) so deterministic `option_number` assignment is
+    // proven without wall-clock sleeps!
     let in_flight = Arc::new(AtomicUsize::new(0));
     let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let barrier_entered = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(EXPECTED_CONCURRENCY));
+
+    let insp4_done = Arc::new((AtomicBool::new(false), Notify::new()));
+    let insp3_done = Arc::new((AtomicBool::new(false), Notify::new()));
+    let insp1_done = Arc::new((AtomicBool::new(false), Notify::new()));
+
+    let wait_flag = |pair: Arc<(AtomicBool, Notify)>| async move {
+        let _ = tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                let notified = pair.1.notified();
+                if pair.0.load(Ordering::SeqCst) {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    };
+
+    let make_critic = |name: &str, wit_base: f64, order_gate: bool| {
+        let in_f = Arc::clone(&in_flight);
+        let peak = Arc::clone(&peak_in_flight);
+        let entered = Arc::clone(&barrier_entered);
+        let bar = Arc::clone(&barrier);
+        let d4 = Arc::clone(&insp4_done);
+        let d3 = Arc::clone(&insp3_done);
+        let d1 = Arc::clone(&insp1_done);
+        let p: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(AsyncFnProvider {
+            name: name.to_owned(),
+            handler: move |req: &lablife_jury::JudgeRequest| {
+                let in_f = Arc::clone(&in_f);
+                let peak = Arc::clone(&peak);
+                let entered = Arc::clone(&entered);
+                let bar = Arc::clone(&bar);
+                let d4 = Arc::clone(&d4);
+                let d3 = Arc::clone(&d3);
+                let d1 = Arc::clone(&d1);
+                let is_logic_card = req.user_prompt.contains("a quiet logic inspector");
+                let seed_num = if req.user_prompt.contains("inspector 1") {
+                    1u8
+                } else if req.user_prompt.contains("inspector 2") {
+                    2u8
+                } else if req.user_prompt.contains("inspector 3") {
+                    3u8
+                } else {
+                    4u8
+                };
+                let bonus = match seed_num {
+                    1 => 0.4,
+                    2 => 0.3,
+                    3 => 0.2,
+                    _ => 0.1,
+                };
+                async move {
+                    let cur = in_f.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(cur, Ordering::SeqCst);
+                    if entered.fetch_add(1, Ordering::SeqCst) < EXPECTED_CONCURRENCY {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), bar.wait()).await;
+                    }
+                    if order_gate && is_logic_card {
+                        match seed_num {
+                            4 => {
+                                d4.0.store(true, Ordering::SeqCst);
+                                d4.1.notify_waiters();
+                            }
+                            3 => {
+                                wait_flag(d4).await;
+                                d3.0.store(true, Ordering::SeqCst);
+                                d3.1.notify_waiters();
+                            }
+                            1 => {
+                                wait_flag(d3).await;
+                                d1.0.store(true, Ordering::SeqCst);
+                                d1.1.notify_waiters();
+                            }
+                            2 => {
+                                wait_flag(d1).await;
+                            }
+                            _ => {}
+                        }
+                    }
+                    in_f.fetch_sub(1, Ordering::SeqCst);
+                    json!({
+                        "note": format!("note-{seed_num}"),
+                        "labyrinthWit10": wit_base + bonus,
+                        "deckFitAndAppeal10": 8.1,
+                        "inhabitableAgency10": 8.7,
+                        "ontology": "human_vocational_aspirational",
+                        "worldLayer": "life_navigation_metaphor",
+                        "register": "deadpan_meta_restraint",
+                        "humanDomain": "commerce_hustle",
+                        "comedicDevice": "self_detonating_oxymoron"
+                    })
+                }
+            },
+        });
+        p
+    };
+
     let panel = Arc::new(CriticPanelConfig {
-        grok: (
-            make_critic(
-                "d-grok",
-                8.0,
-                Arc::clone(&in_flight),
-                Arc::clone(&peak_in_flight),
-            ),
-            "grok-4.7".to_owned(),
-        ),
+        grok: (make_critic("d-grok", 8.0, true), "grok-4.7".to_owned()),
         fable: (
-            make_critic(
-                "d-fable",
-                8.3,
-                Arc::clone(&in_flight),
-                Arc::clone(&peak_in_flight),
-            ),
+            make_critic("d-fable", 8.3, false),
             "claude-sonnet-4-5".to_owned(),
         ),
         astra: (
-            make_critic(
-                "d-astra",
-                8.2,
-                Arc::clone(&in_flight),
-                Arc::clone(&peak_in_flight),
-            ),
+            make_critic("d-astra", 8.2, false),
             "gemini-2.5-pro".to_owned(),
         ),
         carbon: (
-            make_critic(
-                "d-carbon",
-                8.1,
-                Arc::clone(&in_flight),
-                Arc::clone(&peak_in_flight),
-            ),
+            make_critic("d-carbon", 8.1, false),
             "gemini-2.5-flash".to_owned(),
         ),
     });
@@ -827,34 +930,18 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
         mock_panel: true,
     };
 
-    let started = Instant::now();
     let out = run_gen_roles_workflow_with_panel(&input, Arc::clone(&panel))
         .await
         .unwrap();
-    let elapsed_ms = started.elapsed().as_millis();
 
     assert!(out.ok);
     assert_eq!(out.cards_updated, 2);
     assert_eq!(out.ideas_added_total, 8);
     assert_eq!(out.added_by_card.get("base-001"), Some(&4));
     assert_eq!(out.added_by_card.get("base-002"), Some(&4));
-
-    // Sequential baseline for 8 seeds: 2 * (72 + 66 + 60 + 54) = 504 ms (floor 8 * 54 = 432 ms).
-    let sequential_min_ms = 8u128 * 54;
-    let sequential_actual_ms = 2u128 * (72 + 66 + 60 + 54);
-    let speedup_vs_min = (sequential_min_ms as f64) / (elapsed_ms.max(1) as f64);
-    let speedup_vs_actual = (sequential_actual_ms as f64) / (elapsed_ms.max(1) as f64);
-    eprintln!(
-        "[bench:lablife-jury] 8-seed scoring: {elapsed_ms} ms (serial actual: {sequential_actual_ms} ms -> {speedup_vs_actual:.2}x; serial 8x54ms floor: {sequential_min_ms} ms -> {speedup_vs_min:.2}x; peak provider in-flight: {})",
-        peak_in_flight.load(Ordering::SeqCst)
-    );
     assert!(
-        speedup_vs_min > 2.5,
-        "expected >2.5x speedup over 8x54ms serial floor ({sequential_min_ms} ms), got {elapsed_ms} ms ({speedup_vs_min:.2}x)"
-    );
-    assert!(
-        peak_in_flight.load(Ordering::SeqCst) >= 16,
-        "expected >=4 concurrent seeds * 4 critics = 16 in-flight provider calls, got {}",
+        peak_in_flight.load(Ordering::SeqCst) >= EXPECTED_CONCURRENCY,
+        "expected >= {EXPECTED_CONCURRENCY} concurrent provider calls (4 seeds * 4 critics), got {}",
         peak_in_flight.load(Ordering::SeqCst)
     );
 
@@ -931,8 +1018,6 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     assert_eq!(final_status.state, "succeeded");
     assert_eq!(final_status.ideas_added_total, Some(8));
     assert_eq!(final_status.cards_updated, Some(2));
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -942,14 +1027,15 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
         run_gen_roles_workflow_with_panel, write_json_atomically,
     };
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::{Barrier, Notify};
 
     const CARD_COUNT: usize = 16; // 4 writer pod chunks (5 + 5 + 5 + 1)
+    const EXPECTED_POD_CONCURRENCY: usize = 4;
+    const EXPECTED_CRITIC_CONCURRENCY: usize = 6;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jury-conc-pods-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-jury-conc-pods");
 
     let rows: Vec<All120AuditRow> = (1..=CARD_COUNT)
         .map(|i| {
@@ -978,43 +1064,115 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
 
     let pod_in_flight = Arc::new(AtomicUsize::new(0));
     let pod_peak = Arc::new(AtomicUsize::new(0));
-    let pod_in_f = Arc::clone(&pod_in_flight);
-    let pod_pk = Arc::clone(&pod_peak);
+    let pod_barrier = Arc::new(Barrier::new(EXPECTED_POD_CONCURRENCY));
+    let pod4_done = Arc::new((AtomicBool::new(false), Notify::new()));
+    let pod3_done = Arc::new((AtomicBool::new(false), Notify::new()));
+    let pod2_done = Arc::new((AtomicBool::new(false), Notify::new()));
+
+    let critic_in_flight = Arc::new(AtomicUsize::new(0));
+    let critic_peak = Arc::new(AtomicUsize::new(0));
+    let critic_entered = Arc::new(AtomicUsize::new(0));
+    let critic_barrier = Arc::new(Barrier::new(EXPECTED_CRITIC_CONCURRENCY));
+
+    let wait_flag = |pair: Arc<(AtomicBool, Notify)>| async move {
+        let _ = tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                let notified = pair.1.notified();
+                if pair.0.load(Ordering::SeqCst) {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    };
 
     // Fable handles both brainstorming pods (no json_schema) and critic scoring (json_schema = Some).
-    // Reverse chunk delays (pod 1 = 90ms, pod 2 = 80ms, pod 3 = 70ms, pod 4 = 60ms) ensure chunks
-    // complete in strict reverse order, verifying deterministic chunk-index merging!
-    let fable: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(DelayedFnProvider {
+    // Barriers deterministically prove 4-way pod concurrency & 6-way seed scoring concurrency, while
+    // Notify chaining forces strict reverse pod completion (4 -> 3 -> 2 -> 1) without sleeps!
+    let pod_in_f = Arc::clone(&pod_in_flight);
+    let pod_pk = Arc::clone(&pod_peak);
+    let pod_bar = Arc::clone(&pod_barrier);
+    let p4 = Arc::clone(&pod4_done);
+    let p3 = Arc::clone(&pod3_done);
+    let p2 = Arc::clone(&pod2_done);
+    let crit_in_f = Arc::clone(&critic_in_flight);
+    let crit_pk = Arc::clone(&critic_peak);
+    let crit_ent = Arc::clone(&critic_entered);
+    let crit_bar = Arc::clone(&critic_barrier);
+
+    let fable: Arc<dyn lablife_jury::JudgeProvider> = Arc::new(AsyncFnProvider {
         name: "pod-and-critic-fable".to_owned(),
-        in_flight: pod_in_f,
-        peak_in_flight: pod_pk,
         handler: move |req: &lablife_jury::JudgeRequest| {
-            if req.json_schema.is_none() {
-                let (delay_ms, start, end) = if req.user_prompt.contains("queued-pod-1-of-4") {
-                    (90u64, 1usize, 5usize)
-                } else if req.user_prompt.contains("queued-pod-2-of-4") {
-                    (80, 6, 10)
-                } else if req.user_prompt.contains("queued-pod-3-of-4") {
-                    (70, 11, 15)
-                } else {
-                    (60, 16, 16)
-                };
-                let pitches: Vec<serde_json::Value> = (start..=end)
-                    .map(|idx| {
-                        json!({
-                            "cardId": format!("base-{idx:03}"),
-                            "slotTag": "COMPACT_BADGE",
-                            "rawLine": format!("a poised guild auditor {idx}")
-                        })
-                    })
-                    .collect();
-                (
-                    Duration::from_millis(delay_ms),
-                    json!({ "pitches": pitches }),
-                )
+            let is_pod = req.json_schema.is_none();
+            let pod_idx = if req.user_prompt.contains("queued-pod-1-of-4") {
+                1usize
+            } else if req.user_prompt.contains("queued-pod-2-of-4") {
+                2
+            } else if req.user_prompt.contains("queued-pod-3-of-4") {
+                3
             } else {
-                (
-                    Duration::from_millis(50),
+                4
+            };
+            let pod_in_f = Arc::clone(&pod_in_f);
+            let pod_pk = Arc::clone(&pod_pk);
+            let pod_bar = Arc::clone(&pod_bar);
+            let p4 = Arc::clone(&p4);
+            let p3 = Arc::clone(&p3);
+            let p2 = Arc::clone(&p2);
+            let crit_in_f = Arc::clone(&crit_in_f);
+            let crit_pk = Arc::clone(&crit_pk);
+            let crit_ent = Arc::clone(&crit_ent);
+            let crit_bar = Arc::clone(&crit_bar);
+
+            async move {
+                if is_pod {
+                    let cur = pod_in_f.fetch_add(1, Ordering::SeqCst) + 1;
+                    pod_pk.fetch_max(cur, Ordering::SeqCst);
+                    let _ = tokio::time::timeout(Duration::from_secs(5), pod_bar.wait()).await;
+                    match pod_idx {
+                        4 => {
+                            p4.0.store(true, Ordering::SeqCst);
+                            p4.1.notify_waiters();
+                        }
+                        3 => {
+                            wait_flag(p4).await;
+                            p3.0.store(true, Ordering::SeqCst);
+                            p3.1.notify_waiters();
+                        }
+                        2 => {
+                            wait_flag(p3).await;
+                            p2.0.store(true, Ordering::SeqCst);
+                            p2.1.notify_waiters();
+                        }
+                        _ => {
+                            wait_flag(p2).await;
+                        }
+                    }
+                    pod_in_f.fetch_sub(1, Ordering::SeqCst);
+                    let (start, end) = match pod_idx {
+                        1 => (1usize, 5usize),
+                        2 => (6, 10),
+                        3 => (11, 15),
+                        _ => (16, 16),
+                    };
+                    let pitches: Vec<serde_json::Value> = (start..=end)
+                        .map(|idx| {
+                            json!({
+                                "cardId": format!("base-{idx:03}"),
+                                "slotTag": "COMPACT_BADGE",
+                                "rawLine": format!("a poised guild auditor {idx}")
+                            })
+                        })
+                        .collect();
+                    json!({ "pitches": pitches })
+                } else {
+                    let cur = crit_in_f.fetch_add(1, Ordering::SeqCst) + 1;
+                    crit_pk.fetch_max(cur, Ordering::SeqCst);
+                    if crit_ent.fetch_add(1, Ordering::SeqCst) < EXPECTED_CRITIC_CONCURRENCY {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), crit_bar.wait()).await;
+                    }
+                    crit_in_f.fetch_sub(1, Ordering::SeqCst);
                     json!({
                         "note": "pod critic note",
                         "labyrinthWit10": 8.3,
@@ -1025,8 +1183,8 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
                         "register": "deadpan_meta_restraint",
                         "humanDomain": "commerce_hustle",
                         "comedicDevice": "self_detonating_oxymoron"
-                    }),
-                )
+                    })
+                }
             }
         },
     });
@@ -1073,25 +1231,21 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
         mock_panel: false,
     };
 
-    let started = Instant::now();
     let out = run_gen_roles_workflow_with_panel(&input, panel)
         .await
         .unwrap();
-    let elapsed_ms = started.elapsed().as_millis();
 
     assert_eq!(out.cards_updated, CARD_COUNT);
     assert_eq!(out.ideas_added_total, CARD_COUNT);
-
-    // Serial baseline: pods (90 + 80 + 70 + 60 = 300 ms) + 16 seeds * 50 ms (800 ms) = 1,100 ms.
-    let serial_ms = 300u128 + (CARD_COUNT as u128) * 50;
-    let speedup = (serial_ms as f64) / (elapsed_ms.max(1) as f64);
-    eprintln!(
-        "[bench:lablife-jury] 4-pod brainstorm + 16-seed scoring: {elapsed_ms} ms (serial: {serial_ms} ms, speedup: {speedup:.2}x, peak in-flight: {})",
+    assert!(
+        pod_peak.load(Ordering::SeqCst) >= EXPECTED_POD_CONCURRENCY,
+        "expected >= {EXPECTED_POD_CONCURRENCY} concurrent writer pods, got {}",
         pod_peak.load(Ordering::SeqCst)
     );
     assert!(
-        speedup > 2.5,
-        "expected >2.5x speedup over serial ({serial_ms} ms), got {elapsed_ms} ms ({speedup:.2}x)"
+        critic_peak.load(Ordering::SeqCst) >= EXPECTED_CRITIC_CONCURRENCY,
+        "expected >= {EXPECTED_CRITIC_CONCURRENCY} concurrent seed scorings, got {}",
+        critic_peak.load(Ordering::SeqCst)
     );
 
     // Deterministic chunk-index merge preserves exact base-001..base-016 card insertion order!
@@ -1103,8 +1257,6 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
         .map(|c| c.id.clone())
         .collect();
     assert_eq!(got_ids, card_ids);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[tokio::test]
@@ -1323,9 +1475,7 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jury-allowlist-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-jury-allowlist");
 
     // Both base-001 and base-002 exist in the audit, but ONLY base-001 is requested!
     let audit = All120Audit {
@@ -1461,8 +1611,6 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
         .map(|c| c.id.as_str())
         .collect();
     assert_eq!(saved_ids, vec!["base-001"]);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -1472,9 +1620,7 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
         JuryError, build_calibration_model_map, run_calibrate_files, write_json_atomically,
     };
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jury-cal-pool-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-jury-cal-pool");
 
     let mut row1 = make_audit_row(1, [Power::ALL[0], Power::ALL[1]]);
     row1.flat_name = "canon only".to_owned();
@@ -1584,8 +1730,6 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
         run_calibrate_files(&other_ratings, None, Some(&sibling_pool_path), false).unwrap();
     assert_eq!(pool_only.total_ratings_count, 1);
     assert_eq!(pool_only.dropped_rating_count, 0);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(unix)]
@@ -1595,9 +1739,7 @@ async fn cli_judge_provider_timeout_kills_child_and_grandchild_process_group() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-cli-pgid-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-cli-pgid");
 
     let pid_file = tmp.join("grandchild.pid");
     let script_path = tmp.join("hang-with-grandchild.sh");
@@ -1648,6 +1790,4 @@ async fn cli_judge_provider_timeout_kills_child_and_grandchild_process_group() {
         !alive,
         "grandchild process {grandchild_pid} must be terminated when CliJudgeProvider times out"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }

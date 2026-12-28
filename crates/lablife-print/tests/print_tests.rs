@@ -8,8 +8,47 @@ use lablife_print::{
     ship_deck_with_rasterizer,
 };
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+struct TestTempDir(PathBuf);
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl Deref for TestTempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn canonical_layout_matches_120_cards_and_384_tiles_per_card() {
@@ -142,8 +181,7 @@ fn pure_rust_png_encoding_emits_valid_png_bytes() {
 async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
     use std::sync::{Arc, Mutex};
 
-    let build_dir = std::env::temp_dir().join(format!("lablife-tgc-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-test");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
     std::fs::write(build_dir.join("game/game-001.svg"), "<svg/>").unwrap();
@@ -200,7 +238,7 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth life & cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: 1,
     };
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
@@ -227,8 +265,6 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
             || post_folder.contains("name=labyrinth%20life%20%26%20cards"),
         "query parameters must be URL-encoded: {post_folder}"
     );
-
-    let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test]
@@ -251,9 +287,8 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
     });
 
     // 1. Missing SVG directory must fail preflight with ZERO remote API calls.
-    let missing_dir =
-        std::env::temp_dir().join(format!("lablife-tgc-missing-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&missing_dir);
+    let missing_parent = TestTempDir::new("lablife-tgc-missing");
+    let missing_dir = missing_parent.join("nonexistent");
     let cfg_missing = TgcConfig {
         base_url: format!("http://{addr}/api"),
         session_id: "secret-sess-abc".to_owned(),
@@ -270,14 +305,13 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
     assert_eq!(remote_hits.load(Ordering::SeqCst), 0);
 
     // 2. Existing SVGs but broken rasterizer must also fail BEFORE any remote API calls.
-    let ok_dir = std::env::temp_dir().join(format!("lablife-tgc-broken-r-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&ok_dir);
+    let ok_dir = TestTempDir::new("lablife-tgc-broken-r");
     std::fs::create_dir_all(ok_dir.join("game")).unwrap();
     std::fs::create_dir_all(ok_dir.join("maze")).unwrap();
     std::fs::write(ok_dir.join("game/game-001.svg"), "<svg/>").unwrap();
     std::fs::write(ok_dir.join("maze/maze-001.svg"), "<svg/>").unwrap();
     let cfg_broken = TgcConfig {
-        build_dir: ok_dir.clone(),
+        build_dir: ok_dir.to_path_buf(),
         ..cfg_missing
     };
     let err2 = ship_deck_with_rasterizer(&cfg_broken, |_| {
@@ -291,7 +325,6 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
     assert_eq!(remote_hits.load(Ordering::SeqCst), 0);
 
     server.abort();
-    let _ = std::fs::remove_dir_all(&ok_dir);
 }
 
 #[test]
@@ -635,9 +668,7 @@ fn svg_renderers_produce_well_formed_xml_and_escape_all_xml_entities() {
 async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_errors() {
     use std::sync::{Arc, Mutex};
 
-    let build_dir =
-        std::env::temp_dir().join(format!("lablife-tgc-partial-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-partial");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
 
@@ -678,7 +709,7 @@ async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_erro
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: 3,
     };
 
@@ -710,7 +741,6 @@ async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_erro
     assert!(err_str.contains("[REDACTED]"));
 
     server.abort();
-    let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> String {
@@ -766,12 +796,14 @@ fn query_param(request_line: &str, key: &str) -> Option<String> {
 async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_integrity() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use tokio::sync::Barrier;
 
     const CARD_COUNT: usize = 12;
     const EXISTING_CARDS: usize = 6;
     const EXISTING_FILES: usize = 12;
-    const OP_DELAY_MS: u64 = 25;
+    const EXPECTED_UPLOAD_CONCURRENCY: usize = 6;
+    const EXPECTED_DELETE_CONCURRENCY: usize = 4;
 
     #[derive(Default)]
     struct MockState {
@@ -783,9 +815,7 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
         events: Vec<String>,
     }
 
-    let build_dir =
-        std::env::temp_dir().join(format!("lablife-tgc-concurrent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-concurrent");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
@@ -796,30 +826,71 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
     let state = Arc::new(Mutex::new(MockState::default()));
     let in_flight = Arc::new(AtomicUsize::new(0));
     let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let upload_in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_upload_in_flight = Arc::new(AtomicUsize::new(0));
+    let upload_barrier_entered = Arc::new(AtomicUsize::new(0));
+    let upload_barrier = Arc::new(Barrier::new(EXPECTED_UPLOAD_CONCURRENCY));
+    let delete_in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_delete_in_flight = Arc::new(AtomicUsize::new(0));
+    let delete_barrier_entered = Arc::new(AtomicUsize::new(0));
+    let delete_barrier = Arc::new(Barrier::new(EXPECTED_DELETE_CONCURRENCY));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let state_srv = Arc::clone(&state);
     let in_flight_srv = Arc::clone(&in_flight);
     let peak_srv = Arc::clone(&peak_in_flight);
+    let up_in_flight_srv = Arc::clone(&upload_in_flight);
+    let up_peak_srv = Arc::clone(&peak_upload_in_flight);
+    let up_entered_srv = Arc::clone(&upload_barrier_entered);
+    let up_barrier_srv = Arc::clone(&upload_barrier);
+    let del_in_flight_srv = Arc::clone(&delete_in_flight);
+    let del_peak_srv = Arc::clone(&peak_delete_in_flight);
+    let del_entered_srv = Arc::clone(&delete_barrier_entered);
+    let del_barrier_srv = Arc::clone(&delete_barrier);
 
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let state = Arc::clone(&state_srv);
             let in_flight = Arc::clone(&in_flight_srv);
             let peak = Arc::clone(&peak_srv);
+            let up_in_flight = Arc::clone(&up_in_flight_srv);
+            let up_peak = Arc::clone(&up_peak_srv);
+            let up_entered = Arc::clone(&up_entered_srv);
+            let up_barrier = Arc::clone(&up_barrier_srv);
+            let del_in_flight = Arc::clone(&del_in_flight_srv);
+            let del_peak = Arc::clone(&del_peak_srv);
+            let del_entered = Arc::clone(&del_entered_srv);
+            let del_barrier = Arc::clone(&del_barrier_srv);
             tokio::spawn(async move {
                 let req = read_full_http_request(&mut stream).await;
                 let first_line = req.lines().next().unwrap_or("").to_owned();
+                let is_upload = first_line.starts_with("POST /api/file");
+                let is_del_card = first_line.starts_with("DELETE /api/card/");
                 let is_mutating = first_line.starts_with("DELETE /api/")
-                    || first_line.starts_with("POST /api/file")
+                    || is_upload
                     || first_line.starts_with("POST /api/card")
                     || first_line.starts_with("PUT /api/deck/");
 
                 if is_mutating {
                     let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(cur, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(OP_DELAY_MS)).await;
+                }
+                if is_upload {
+                    let cur = up_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    up_peak.fetch_max(cur, Ordering::SeqCst);
+                    if up_entered.fetch_add(1, Ordering::SeqCst) < EXPECTED_UPLOAD_CONCURRENCY {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), up_barrier.wait())
+                            .await;
+                    }
+                }
+                if is_del_card {
+                    let cur = del_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    del_peak.fetch_max(cur, Ordering::SeqCst);
+                    if del_entered.fetch_add(1, Ordering::SeqCst) < EXPECTED_DELETE_CONCURRENCY {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), del_barrier.wait())
+                            .await;
+                    }
                 }
 
                 let body = if first_line.starts_with("GET /api/deck/d1/cards") {
@@ -897,6 +968,12 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
                     r#"{"result":{}}"#.to_owned()
                 };
 
+                if is_upload {
+                    up_in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
+                if is_del_card {
+                    del_in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
                 if is_mutating {
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -916,40 +993,30 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: CARD_COUNT,
     };
 
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
-    let started = Instant::now();
-    let count = ship_deck_with_rasterizer(&cfg, move |_svg_path| {
-        std::thread::sleep(Duration::from_millis(OP_DELAY_MS));
-        Ok(tiny_png.clone())
-    })
-    .await
-    .unwrap();
-    let elapsed_ms = started.elapsed().as_millis();
+    let count = ship_deck_with_rasterizer(&cfg, move |_svg_path| Ok(tiny_png.clone()))
+        .await
+        .unwrap();
     server.abort();
 
     assert_eq!(count, CARD_COUNT);
-
-    // Sequential baseline:
-    //   6 card deletes + 12 file deletes + 24 rasterizes + 24 uploads + 12 card creates + 1 deck back
-    //   = 79 ops * 25 ms = 1,975 ms (even the 12-card upload+rasterize+create phase alone is 1,525 ms).
-    let sequential_total_ms =
-        u128::from(OP_DELAY_MS) * ((EXISTING_CARDS + EXISTING_FILES + CARD_COUNT * 5 + 1) as u128);
-    let speedup = (sequential_total_ms as f64) / (elapsed_ms.max(1) as f64);
-    eprintln!(
-        "[bench:lablife-print] 12-card ship + cleanup: {elapsed_ms} ms (sequential baseline: {sequential_total_ms} ms, speedup: {speedup:.2}x, peak remote in-flight: {})",
-        peak_in_flight.load(Ordering::SeqCst)
+    assert!(
+        peak_upload_in_flight.load(Ordering::SeqCst) >= EXPECTED_UPLOAD_CONCURRENCY,
+        "expected >= {EXPECTED_UPLOAD_CONCURRENCY} concurrent remote uploads, peak was {}",
+        peak_upload_in_flight.load(Ordering::SeqCst)
     );
     assert!(
-        speedup > 3.0,
-        "expected >3.0x speedup over sequential baseline ({sequential_total_ms} ms), got {elapsed_ms} ms ({speedup:.2}x)"
+        peak_delete_in_flight.load(Ordering::SeqCst) >= EXPECTED_DELETE_CONCURRENCY,
+        "expected >= {EXPECTED_DELETE_CONCURRENCY} concurrent remote card deletes, peak was {}",
+        peak_delete_in_flight.load(Ordering::SeqCst)
     );
     assert!(
-        peak_in_flight.load(Ordering::SeqCst) >= 4,
-        "expected concurrent remote API calls, peak in-flight was {}",
+        peak_in_flight.load(Ordering::SeqCst) >= EXPECTED_UPLOAD_CONCURRENCY,
+        "expected >= {EXPECTED_UPLOAD_CONCURRENCY} concurrent remote API calls, peak in-flight was {}",
         peak_in_flight.load(Ordering::SeqCst)
     );
 
@@ -1002,8 +1069,6 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
         last_card_del < first_file_del,
         "old cards must be deleted before old folder files"
     );
-
-    let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1011,9 +1076,7 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    let build_dir =
-        std::env::temp_dir().join(format!("lablife-tgc-failfast-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-failfast");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
     for idx in 1..=8 {
@@ -1106,7 +1169,7 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: 8,
     };
 
@@ -1146,7 +1209,6 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
             "prior remote resource `{prior}` must NEVER be deleted on mid-ship failure: {deleted:?}"
         );
     }
-    let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1165,8 +1227,7 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         deck_back_id: Option<String>,
     }
 
-    let build_dir = std::env::temp_dir().join(format!("lablife-tgc-retry-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-retry");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
@@ -1372,7 +1433,7 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: CARD_COUNT,
     };
     let client = Arc::new(
@@ -1434,17 +1495,19 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         "non-idempotent POST create_card must fail fast on 502 without creating duplicates"
     );
     assert_eq!(guard.hits.get("delete_400"), Some(&1));
-
-    let _ = std::fs::remove_dir_all(&build_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_deck_back_failure() {
     use lablife_print::{TgcClient, ship_deck_with_client};
     use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::Notify;
 
     const CARD_COUNT: usize = 5;
+    const SIBLING_CARDS: usize = CARD_COUNT - 1;
 
     #[derive(Default)]
     struct RollbackMockState {
@@ -1454,9 +1517,7 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
         fail_mode: String,
     }
 
-    let build_dir =
-        std::env::temp_dir().join(format!("lablife-tgc-rollback-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&build_dir);
+    let build_dir = TestTempDir::new("lablife-tgc-rollback");
     std::fs::create_dir_all(build_dir.join("game")).unwrap();
     std::fs::create_dir_all(build_dir.join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
@@ -1468,17 +1529,30 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
         fail_mode: "mid_stage".to_owned(),
         ..Default::default()
     }));
+    let game_003_committed = Arc::new(AtomicBool::new(false));
+    let sibling_cards_committed = Arc::new(AtomicUsize::new(0));
+    let mid_stage_notify = Arc::new(Notify::new());
+
     let srv_state = Arc::clone(&state);
+    let srv_game_003 = Arc::clone(&game_003_committed);
+    let srv_siblings = Arc::clone(&sibling_cards_committed);
+    let srv_notify = Arc::clone(&mid_stage_notify);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let state = Arc::clone(&srv_state);
+            let game_003 = Arc::clone(&srv_game_003);
+            let siblings = Arc::clone(&srv_siblings);
+            let notify = Arc::clone(&srv_notify);
             tokio::spawn(async move {
                 let req = read_full_http_request(&mut stream).await;
                 let first_line = req.lines().next().unwrap_or("").to_owned();
                 let mode = state.lock().unwrap().fail_mode.clone();
+
+                let mut signal_game_003 = false;
+                let mut signal_sibling_card = false;
 
                 let (status, body) = if first_line.starts_with("GET /api/deck/d1/cards") {
                     (
@@ -1515,9 +1589,24 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
                         .unwrap_or("unknown.png")
                         .to_owned();
                     if mode == "mid_stage" && filename == "maze-003.png" {
-                        // Let game-003.png (and earlier cards) complete first so rollback must
-                        // clean up both complete cards AND orphaned half-uploaded game-003.png!
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        // Deterministically wait until `game-003.png` AND all sibling cards have
+                        // committed and delivered their responses so mid-stage rollback ALWAYS
+                        // exercises both complete cards and orphaned half-uploaded `game-003.png`.
+                        let wait_fut = async {
+                            loop {
+                                let notified = notify.notified();
+                                if game_003.load(Ordering::SeqCst)
+                                    && siblings.load(Ordering::SeqCst) >= SIBLING_CARDS
+                                {
+                                    break;
+                                }
+                                notified.await;
+                            }
+                        };
+                        tokio::time::timeout(Duration::from_secs(10), wait_fut)
+                            .await
+                            .expect("mid-stage barrier timed out waiting for game-003 and sibling cards");
+                        tokio::task::yield_now().await;
                         (
                             "503 Service Unavailable",
                             r#"{"error":"mid-stage-maze-003-failed"}"#.to_owned(),
@@ -1525,6 +1614,9 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
                     } else {
                         let id = format!("staged-file-{}", filename.trim_end_matches(".png"));
                         state.lock().unwrap().created_file_ids.insert(id.clone());
+                        if mode == "mid_stage" && filename == "game-003.png" {
+                            signal_game_003 = true;
+                        }
                         (
                             "200 OK",
                             format!(r#"{{"result":{{"id":"{id}","name":"{filename}"}}}}"#),
@@ -1534,6 +1626,9 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
                     let name = query_param(&first_line, "name").unwrap();
                     let id = format!("staged-card-{name}");
                     state.lock().unwrap().created_card_ids.insert(id.clone());
+                    if mode == "mid_stage" && name != "003" {
+                        signal_sibling_card = true;
+                    }
                     ("200 OK", format!(r#"{{"result":{{"id":"{id}"}}}}"#))
                 } else if first_line.starts_with("PUT /api/deck/d1") {
                     (
@@ -1586,6 +1681,23 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                if signal_game_003 || signal_sibling_card {
+                    let _ = stream.shutdown().await;
+                    let mut eof = [0u8; 1];
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        stream.read(&mut eof),
+                    )
+                    .await;
+                    if signal_game_003 {
+                        game_003.store(true, Ordering::SeqCst);
+                    }
+                    if signal_sibling_card {
+                        siblings.fetch_add(1, Ordering::SeqCst);
+                    }
+                    notify.notify_waiters();
+                }
             });
         }
     });
@@ -1596,7 +1708,7 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.clone(),
+        build_dir: build_dir.to_path_buf(),
         card_count: CARD_COUNT,
     };
     let client = Arc::new(
@@ -1617,10 +1729,20 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
     {
         let g = state.lock().unwrap();
         assert!(
-            !g.created_file_ids.is_empty(),
-            "expected staged files before mid-stage failure"
+            g.created_file_ids.contains("staged-file-game-003"),
+            "deterministic barrier must guarantee game-003.png committed before maze-003.png failed"
+        );
+        assert_eq!(
+            g.created_card_ids.len(),
+            SIBLING_CARDS,
+            "deterministic barrier must guarantee all sibling cards committed before mid-stage abort"
         );
         let deleted_set: HashSet<&str> = g.delete_log.iter().map(String::as_str).collect();
+        assert!(
+            deleted_set.contains("file:staged-file-game-003"),
+            "orphaned half-uploaded game-003.png must be rolled back: {:?}",
+            g.delete_log
+        );
         for cid in &g.created_card_ids {
             assert!(
                 deleted_set.contains(format!("card:{cid}").as_str()),
@@ -1720,6 +1842,4 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
             );
         }
     }
-
-    let _ = std::fs::remove_dir_all(&build_dir);
 }

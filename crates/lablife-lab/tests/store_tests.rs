@@ -9,6 +9,7 @@ use lablife_lab::{
     OnDemandSurrogateEngine, RunMetadata, SqliteConfigRow, SqliteSurrogateRow,
     SqliteTargetCurveRow, SweepSqliteReader, SweepSqliteWriter,
 };
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -19,16 +20,45 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn temp_test_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ll-lab-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
+struct TestTempDir(PathBuf);
+
+impl TestTempDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir temp dir");
-    dir
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("ll-lab-{tag}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl Deref for TestTempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_test_dir(tag: &str) -> TestTempDir {
+    TestTempDir::new(tag)
 }
 
 fn sample_config(key: &str, avg_n: i32, joint: f64) -> SqliteConfigRow {
@@ -171,7 +201,7 @@ async fn incremental_publish_and_run_metadata_roundtrip() {
     assert_eq!(meta.get("lastRunId"), Some(&run_meta.run_id));
     reader.close().await;
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&*dir);
 }
 
 #[tokio::test]
@@ -216,7 +246,7 @@ async fn publish_snapshot_rejects_non_finite_floats_before_writing() {
 
     assert_eq!(writer.publish_seq(), 0);
     writer.close(true).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&*dir);
 }
 
 #[tokio::test]
@@ -538,7 +568,7 @@ async fn rust_sqlite_on_demand_and_lllab_contract_parity() {
         );
     }
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&*dir);
 }
 
 #[tokio::test]
@@ -607,7 +637,7 @@ async fn sweep_sqlite_partial_indexes_eliminate_table_scan_and_temp_btree() {
 
     reader.close().await;
     writer.close(true).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&*dir);
 }
 
 #[tokio::test]
@@ -749,5 +779,5 @@ async fn reader_fails_loud_on_missing_feature_plan_truncated_blobs_negative_dims
     reader6.close().await;
 
     rw_pool.close().await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&*dir);
 }

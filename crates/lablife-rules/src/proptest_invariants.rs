@@ -378,6 +378,13 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             Just(VoidOnEmptyDeck::DrawDiscard),
             Just(VoidOnEmptyDeck::NoGoal),
         ],
+        // Continuously fuzz disabled_powers subsets (none, single, small subset, arbitrary mask, all-disabled)
+        prop_oneof![
+            2 => Just(0u16),
+            2 => (0usize..Power::ALL.len()).prop_map(|i| Power::ALL[i].bit()),
+            3 => any::<u16>().prop_filter("non-empty disabled_powers subset", |m| *m != 0),
+            1 => Just(u16::MAX),
+        ],
     );
 
     (part1, part2, part3, part4, part5, part6).prop_map(
@@ -394,7 +401,14 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 radius_limit,
                 rim_mode,
             ),
-            (avatar_charges, sabotage_cooldown, cmd_win_other, greed_limit, void_empty),
+            (
+                avatar_charges,
+                sabotage_cooldown,
+                cmd_win_other,
+                greed_limit,
+                void_empty,
+                disabled_powers_mask,
+            ),
         )| {
             let (kh, dev) = if luck == LuckMode::Sanctuary {
                 (
@@ -470,6 +484,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 creativity_mode,
                 faith_mode,
                 two_player_mode,
+                disabled_powers_mask,
                 ..RulesetConfig::canonical()
             };
             crate::types::RulesetSpec::try_from_config(&cfg)

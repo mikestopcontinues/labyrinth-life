@@ -41,10 +41,8 @@ fn fallback_temp_png_path(svg_path: &Path) -> PathBuf {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("card");
-    std::env::temp_dir().join(format!(
-        "lablife-raster-{}-{seq}-{stem}.png",
-        std::process::id(),
-    ))
+    let file_name = format!("lablife-raster-{}-{seq}-{stem}.png", std::process::id());
+    std::env::temp_dir().join(file_name)
 }
 
 /// Rasterizes an SVG file to a `width x height` PNG byte buffer via `rsvg-convert` or `resvg`

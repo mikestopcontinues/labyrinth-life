@@ -110,14 +110,50 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Deref;
+
+    struct TestTempDir(PathBuf);
+
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let base = std::env::temp_dir();
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            loop {
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                let path = base.join(name);
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        panic!("failed to create test temp dir {}: {err}", path.display())
+                    }
+                }
+            }
+        }
+    }
+
+    impl Deref for TestTempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn atomic_write_bytes_and_json_leave_no_temp_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "lablife-lab-atomic-io-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestTempDir::new("lablife-lab-atomic-io-test");
         let bin_path = dir.join("nested/payload.bin");
         atomic_write_bytes(&bin_path, b"hello-atomic").expect("atomic bytes");
         assert_eq!(std::fs::read(&bin_path).expect("read bytes"), b"hello-atomic");
@@ -140,17 +176,11 @@ mod tests {
         let tmp_bpk = unique_sibling_tmp_path(&dir.join("best.bpk"), ".bpk");
         assert!(tmp_bpk.to_string_lossy().ends_with(".bpk"));
         assert!(tmp_bpk.to_string_lossy().contains(".tmp."));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn atomic_write_with_tmp_commits_cleanly_and_cleans_up_without_clobbering_on_error() {
-        let dir = std::env::temp_dir().join(format!(
-            "lablife-lab-atomic-tmp-fn-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestTempDir::new("lablife-lab-atomic-tmp-fn-test");
         let target = dir.join("nested/checkpoint.bpk");
 
         atomic_write_with_tmp(&target, ".bpk", |tmp| {
@@ -208,7 +238,5 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

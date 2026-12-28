@@ -491,18 +491,39 @@ mod tests {
 
     #[test]
     fn find_unexpected_files_detects_orphaned_generated_artifacts() {
-        let tmp = std::env::temp_dir().join(format!(
-            "lablife-codegen-orphan-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).expect("mkdir");
-        std::fs::write(tmp.join("types.ts"), "").expect("write types.ts");
-        std::fs::write(tmp.join("stale.ts"), "").expect("write stale.ts");
+        struct TestTempDir(PathBuf);
+        impl TestTempDir {
+            fn new(prefix: &str) -> Self {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let base = std::env::temp_dir();
+                let pid = std::process::id();
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                loop {
+                    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                    let path = base.join(name);
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => return Self(path),
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => panic!("mkdir {}: {err}", path.display()),
+                    }
+                }
+            }
+        }
+        impl Drop for TestTempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let tmp = TestTempDir::new("lablife-codegen-orphan-test");
+        std::fs::write(tmp.0.join("types.ts"), "").expect("write types.ts");
+        std::fs::write(tmp.0.join("stale.ts"), "").expect("write stale.ts");
 
         let expected: BTreeSet<&str> = ["types.ts"].into_iter().collect();
-        let orphans = find_unexpected_files(&tmp, &expected).expect("scan orphans");
+        let orphans = find_unexpected_files(&tmp.0, &expected).expect("scan orphans");
         assert_eq!(orphans, vec!["stale.ts".to_owned()]);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

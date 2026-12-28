@@ -416,12 +416,35 @@ mod tests {
 
     #[tokio::test]
     async fn summary_handles_missing_clb32_eval_row_without_crashing() {
-        let dir = std::env::temp_dir().join(format!(
-            "lablife-solo-summary-null-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let db_path = dir.join("partial.sqlite");
+        struct TestTempDir(PathBuf);
+        impl TestTempDir {
+            fn new(prefix: &str) -> Self {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let base = std::env::temp_dir();
+                let pid = std::process::id();
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                loop {
+                    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                    let path = base.join(name);
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => return Self(path),
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => panic!("mkdir {}: {err}", path.display()),
+                    }
+                }
+            }
+        }
+        impl Drop for TestTempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TestTempDir::new("lablife-solo-summary-null-test");
+        let db_path = dir.0.join("partial.sqlite");
         let pool = store::open_solo_db(&db_path).await.expect("open db");
         store::insert_run(
             &pool,
@@ -505,6 +528,5 @@ mod tests {
         assert!((rows[1].7.expect("present clb32") - 0.45).abs() < 1e-6);
 
         store::checkpoint_and_close(pool).await.expect("close");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

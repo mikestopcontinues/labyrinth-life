@@ -224,11 +224,46 @@ fn v12_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
     }
 }
 
+struct TestTempDir(std::path::PathBuf);
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("mkdir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for TestTempDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_temp_files() {
-    let tmp = std::env::temp_dir().join(format!("lablife-replay-io-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = TestTempDir::new("lablife-replay-io");
 
     // 1. Valid round-trip with save_replay_slice + load_replay_buffer leaves zero temp files
     let sample = TrainingSample {
@@ -250,7 +285,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert_eq!(loaded[0].player_count, 2);
 
     // Verify no leftover temp files exist
-    let leftover_tmps: Vec<_> = std::fs::read_dir(&tmp)
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&*tmp)
         .expect("readdir")
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -393,7 +428,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
             .expect("parse json");
     assert_eq!(parsed_json["ok"], true);
 
-    let leftover_after_err: Vec<_> = std::fs::read_dir(&tmp)
+    let leftover_after_err: Vec<_> = std::fs::read_dir(&*tmp)
         .expect("readdir")
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -402,15 +437,11 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         leftover_after_err.is_empty(),
         "failed save_replay_slice must clean up temp file"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_legacy_fallback() {
-    let tmp = std::env::temp_dir().join(format!("lablife-replay-shards-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = TestTempDir::new("lablife-replay-shards");
 
     let s0 = make_sample(1.0, 2, 2);
     let s1a = make_sample(2.0, 3, 3);
@@ -479,8 +510,6 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
     let from_legacy = load_replay_shards(&empty_dir, &legacy, 10, 8).expect("load legacy");
     assert_eq!(from_legacy.len(), 1);
     assert!((from_legacy[0].state_feat[0] - 7.0).abs() < 1e-3);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

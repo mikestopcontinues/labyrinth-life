@@ -188,7 +188,7 @@ fn choose_ai_action_checked_returns_err_on_game_over_and_empty_legal_actions() {
     };
     let mut rng = 7u32;
     assert!(choose_ai_action_checked(&core, "hard", &mut rng, 0, "default").is_err());
-    assert!(choose_ai_action_checked(&core, "alphazero-standard", &mut rng, 4, "default").is_err());
+    assert!(choose_ai_action_checked(&core, "az-expert", &mut rng, 4, "default").is_err());
 
     // Synthetic non-terminal deadlock (SetupGoal with empty hand -> 0 legal actions) must also Err cleanly.
     let mut deadlocked = wire_state_to_core(&ws).expect("to_core");
@@ -975,4 +975,95 @@ fn wasm_game_session_incremental_wire_events_matches_reference_verbatim() {
         assert_matches_reference(&session, &format!("rewind-{target}"));
     }
     assert_eq!(session.cached_wire_events().len(), 1);
+}
+
+#[test]
+fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_overwrite() {
+    use lablife_ai::fast_net::FastNet;
+    use lablife_wasm::{
+        load_model_slot_inner, model_slot_has_rule_cache, wasm_has_model_slot,
+        wasm_last_weight_load_error, wasm_load_model_slot,
+    };
+
+    let slot_a = "test-slot-alpha";
+    let slot_b = "test-slot-beta";
+    assert!(!wasm_has_model_slot(slot_a));
+    assert!(!wasm_has_model_slot(slot_b));
+    assert!(!model_slot_has_rule_cache(slot_a));
+
+    // 1. Invalid magic bytes are rejected, leave slot unloaded, and populate wasm_last_weight_load_error.
+    let bad_err = load_model_slot_inner(slot_a, b"NOPE-INVALID-MAGIC-BYTES")
+        .expect_err("invalid magic bytes must be rejected");
+    assert_ne!(
+        bad_err, "",
+        "expected descriptive invalid-magic error"
+    );
+    assert!(!wasm_has_model_slot(slot_a));
+    assert_eq!(wasm_last_weight_load_error().as_deref(), Some(bad_err.as_str()));
+
+    // 2. Valid LLNN bytes load into slot A via wasm_load_model_slot and clear last_weight_load_error.
+    let bytes_a1 = FastNet::deterministic_random(101).to_bytes();
+    wasm_load_model_slot(slot_a, &bytes_a1).expect("valid LLNN load into slot A");
+    assert!(wasm_has_model_slot(slot_a));
+    assert!(!wasm_has_model_slot(slot_b));
+    assert_eq!(wasm_last_weight_load_error(), None);
+    assert!(
+        !model_slot_has_rule_cache(slot_a),
+        "freshly loaded slot starts with empty rule_cache"
+    );
+
+    // 3. Running AlphaZero MCTS on slot A populates slot A's rule_cache while keeping slot B isolated.
+    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let live_core = wire_state_to_core(&ws).expect("live core");
+    let mut rng = 77u32;
+    let chosen_a1 =
+        choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
+            .expect("AZ action on slot A");
+    assert!(get_legal_actions(&live_core, 64).contains(&chosen_a1));
+    assert!(
+        model_slot_has_rule_cache(slot_a),
+        "MCTS evaluation must populate rule_cache on slot A"
+    );
+    assert!(!wasm_has_model_slot(slot_b));
+    assert!(!model_slot_has_rule_cache(slot_b));
+
+    // 4. Load distinct model into slot B; verify slot isolation and that a failed reload on slot B
+    //    records wasm_last_weight_load_error WITHOUT clobbering slot B or slot A's cached state.
+    let bytes_b = FastNet::deterministic_random(202).to_bytes();
+    load_model_slot_inner(slot_b, &bytes_b).expect("load slot B");
+    assert!(wasm_has_model_slot(slot_a));
+    assert!(wasm_has_model_slot(slot_b));
+    assert!(model_slot_has_rule_cache(slot_a));
+    assert!(!model_slot_has_rule_cache(slot_b));
+
+    let bad_b_err = load_model_slot_inner(slot_b, b"BAD!")
+        .expect_err("corrupt reload on slot B must fail");
+    assert_eq!(
+        wasm_last_weight_load_error().as_deref(),
+        Some(bad_b_err.as_str())
+    );
+    assert!(
+        wasm_has_model_slot(slot_b),
+        "failed reload must preserve prior valid model in slot B"
+    );
+    assert!(
+        model_slot_has_rule_cache(slot_a),
+        "failed reload on slot B must not affect slot A"
+    );
+
+    // 5. Overwriting slot A with a new model clears wasm_last_weight_load_error AND resets
+    //    slot A's rule_cache cleanly to None before the next evaluation rebuilds it.
+    let bytes_a2 = FastNet::deterministic_random(303).to_bytes();
+    load_model_slot_inner(slot_a, &bytes_a2).expect("overwrite slot A");
+    assert!(wasm_has_model_slot(slot_a));
+    assert_eq!(wasm_last_weight_load_error(), None);
+    assert!(
+        !model_slot_has_rule_cache(slot_a),
+        "overwriting an existing slot MUST reset its rule_cache cleanly"
+    );
+    let chosen_a2 =
+        choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
+            .expect("AZ action on overwritten slot A");
+    assert!(get_legal_actions(&live_core, 64).contains(&chosen_a2));
+    assert!(model_slot_has_rule_cache(slot_a));
 }

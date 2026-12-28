@@ -268,12 +268,12 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
             greed_depth,
         } => {
             state.turn_moved = true;
-            state.phase = GamePhase::ChoosePower {
+            super::phase_handlers::enter_choose_power_or_skip(
+                state,
                 played_card_id,
                 is_greed_bonus,
                 greed_depth,
-                luck_chain: None,
-            };
+            );
         }
         AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
         AfterMove::EndTurn => {

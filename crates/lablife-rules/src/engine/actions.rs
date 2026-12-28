@@ -483,14 +483,13 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     }
                 }
             } else {
-                actions.push(GameAction::ChoosePower {
-                    power: card.powers[0],
-                });
-                actions.push(GameAction::ChoosePower {
-                    power: card.powers[1],
-                });
+                for p in card.powers {
+                    if !state.ruleset.is_power_disabled(p) {
+                        actions.push(GameAction::ChoosePower { power: p });
+                    }
+                }
             }
-            if state.ruleset.optional_power {
+            if state.ruleset.optional_power || (luck_chain.is_none() && actions.is_empty()) {
                 actions.push(GameAction::DeclinePower);
             }
             actions.truncate(limit);

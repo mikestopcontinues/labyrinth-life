@@ -433,13 +433,29 @@ pub(super) fn apply_play_card_phase(
     state.telemetry.hand_cards_played[played_powers[0].index()] += 1;
     state.telemetry.hand_cards_played[played_powers[1].index()] += 1;
     state.turn_played_card = true;
+    enter_choose_power_or_skip(state, card_id, is_greed_bonus, greed_depth);
+    Ok(())
+}
+
+pub(super) fn enter_choose_power_or_skip(
+    state: &mut GameState,
+    played_card_id: CardId,
+    is_greed_bonus: bool,
+    greed_depth: u8,
+) {
+    let card_powers = state.card(played_card_id).powers;
+    if state.ruleset.is_power_disabled(card_powers[0])
+        && state.ruleset.is_power_disabled(card_powers[1])
+    {
+        finish_after_power(state, is_greed_bonus);
+        return;
+    }
     state.phase = GamePhase::ChoosePower {
-        played_card_id: card_id,
+        played_card_id,
         is_greed_bonus,
         greed_depth,
         luck_chain: None,
     };
-    Ok(())
 }
 
 pub(super) fn apply_choose_power_phase(
@@ -451,13 +467,21 @@ pub(super) fn apply_choose_power_phase(
     action: GameAction,
 ) -> Result<(), EngineError> {
     if matches!(action, GameAction::DeclinePower) {
-        if !state.ruleset.optional_power {
+        let all_disabled = luck_chain.is_none()
+            && state
+                .card(played_card_id)
+                .powers
+                .iter()
+                .all(|&p| state.ruleset.is_power_disabled(p));
+        if !state.ruleset.optional_power && !all_disabled {
             return Err(EngineError::InvalidAction("power use is mandatory"));
         }
         if luck_chain.is_none() {
-            let card_powers = state.card(played_card_id).powers;
-            state.telemetry.power_offered[card_powers[0].index()] += 1;
-            state.telemetry.power_offered[card_powers[1].index()] += 1;
+            for p in state.card(played_card_id).powers {
+                if !state.ruleset.is_power_disabled(p) {
+                    state.telemetry.power_offered[p.index()] += 1;
+                }
+            }
         }
         state.telemetry.powers_declined += 1;
         finish_after_power(state, is_greed_bonus);
@@ -503,11 +527,16 @@ pub(super) fn apply_choose_power_phase(
         };
         return Ok(());
     }
-    state.telemetry.power_offered[card_powers[0].index()] += 1;
-    state.telemetry.power_offered[card_powers[1].index()] += 1;
+    if state.ruleset.is_power_disabled(power) {
+        return Err(EngineError::IllegalTarget("power disabled"));
+    }
+    for p in card_powers {
+        if !state.ruleset.is_power_disabled(p) {
+            state.telemetry.power_offered[p.index()] += 1;
+        }
+    }
     state.telemetry.power_chosen[power.index()] += 1;
-    let power_enabled = !state.ruleset.is_power_disabled(power);
-    if power_enabled && !is_greed_bonus && state.side_hustle_followup.is_none() {
+    if !is_greed_bonus && state.side_hustle_followup.is_none() {
         let side_ok = match state.ruleset.side_hustle_mode {
             SideHustleMode::Off => false,
             SideHustleMode::LuckOnly => power == Power::Luck,
@@ -523,7 +552,7 @@ pub(super) fn apply_choose_power_phase(
             state.side_hustle_followup = Some((played_card_id, other, power.bit()));
         }
     }
-    if power_enabled && power == Power::Luck && ensure_draw_pile_for_luck(state) {
+    if power == Power::Luck && ensure_draw_pile_for_luck(state) {
         return Ok(());
     }
     let src = PowerSourceKey::Played(played_card_id);

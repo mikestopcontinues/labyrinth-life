@@ -183,3 +183,197 @@ pub fn spawn_shutdown_signal_listener(stop_flag: Arc<AtomicBool>) -> Result<()> 
         .recv()
         .map_err(|_| anyhow!("signal listener thread exited before registering handlers"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::path::{Path, PathBuf};
+
+    struct TestTempDir(PathBuf);
+
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let base = std::env::temp_dir();
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            loop {
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                let path = base.join(name);
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        panic!("failed to create test temp dir {}: {err}", path.display())
+                    }
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn run_metadata_capture_populates_provenance_and_hashes_config_deterministically() {
+        let meta_a = RunMetadata::capture(
+            "lablife-az sweep --dry-run",
+            r#"{"axis":"board","players":4}"#,
+            Some("abc123def456".to_owned()),
+            Some("seed-42".to_owned()),
+        );
+        let meta_b = RunMetadata::capture(
+            "lablife-az sweep --dry-run",
+            r#"{"axis":"board","players":4}"#,
+            None,
+            None,
+        );
+        let meta_c = RunMetadata::capture(
+            "lablife-az sweep --dry-run",
+            r#"{"axis":"board","players":6}"#,
+            None,
+            None,
+        );
+
+        assert!(meta_a.run_id.starts_with("run-"));
+        assert_eq!(meta_a.run_id.len(), 20);
+        assert_eq!(meta_a.command, "lablife-az sweep --dry-run");
+        assert_ne!(meta_a.git_sha, "");
+        assert!(meta_a.started_at.parse::<Timestamp>().is_ok());
+        assert_ne!(meta_a.host, "");
+        assert_eq!(meta_a.config_hash.len(), 16);
+        assert!(meta_a.config_hash.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(meta_a.config_hash, meta_b.config_hash);
+        assert_ne!(meta_a.config_hash, meta_c.config_hash);
+        assert_eq!(
+            meta_a.parent_model_sha256.as_deref(),
+            Some("abc123def456")
+        );
+        assert_eq!(meta_a.rng_seed.as_deref(), Some("seed-42"));
+
+        let json_a = serde_json::to_value(&meta_a).expect("serialize meta_a");
+        assert_eq!(json_a["runId"], meta_a.run_id);
+        assert_eq!(json_a["configHash"], meta_a.config_hash);
+        assert_eq!(json_a["parentModelSha256"], "abc123def456");
+        assert_eq!(json_a["rngSeed"], "seed-42");
+        let parsed_a: RunMetadata =
+            serde_json::from_value(json_a).expect("round-trip deserialize meta_a");
+        assert_eq!(parsed_a, meta_a);
+
+        // Optional None fields must be omitted via skip_serializing_if.
+        let json_b = serde_json::to_value(&meta_b).expect("serialize meta_b");
+        assert!(json_b.get("parentModelSha256").is_none());
+        assert!(json_b.get("rngSeed").is_none());
+    }
+
+    #[tokio::test]
+    async fn wal_checkpoint_truncate_flushes_and_truncates_wal_file_to_zero_bytes() {
+        let tmp = TestTempDir::new("lablife-provenance-wal");
+        let db_path = tmp.path().join("wal-truncate.sqlite");
+        let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&db_path)
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await
+            .expect("open WAL sqlite db");
+
+        // Disable automatic WAL checkpoints so committed writes accumulate in `-wal`.
+        sqlx::query("PRAGMA wal_autocheckpoint = 0;")
+            .execute(&pool)
+            .await
+            .expect("disable autocheckpoint");
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);")
+            .execute(&pool)
+            .await
+            .expect("create table");
+
+        let payload = "x".repeat(2048);
+        let mut tx = pool.begin().await.expect("begin tx");
+        for id in 0..40i64 {
+            sqlx::query("INSERT INTO items (id, payload) VALUES (?, ?);")
+                .bind(id)
+                .bind(&payload)
+                .execute(&mut *tx)
+                .await
+                .expect("insert item");
+        }
+        tx.commit().await.expect("commit tx");
+
+        let wal_len_before = std::fs::metadata(&wal_path)
+            .expect("WAL file must exist after uncheckpointed writes")
+            .len();
+        assert!(
+            wal_len_before > 0,
+            "expected non-empty -wal before checkpoint, got {wal_len_before}"
+        );
+
+        wal_checkpoint_truncate(&pool).await;
+
+        let wal_len_after = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+        assert_eq!(
+            wal_len_after, 0,
+            "wal_checkpoint_truncate must truncate -wal to 0 bytes (got {wal_len_after})"
+        );
+        pool.close().await;
+
+        // Re-open read-only and verify all 40 rows were flushed cleanly to the main DB file.
+        let ro_pool = crate::open_sqlite_read_only(&db_path, 1)
+            .await
+            .expect("reopen read-only");
+        let count: i64 = sqlx::query("SELECT COUNT(*) FROM items;")
+            .fetch_one(&ro_pool)
+            .await
+            .expect("count items")
+            .try_get(0)
+            .expect("decode count");
+        assert_eq!(count, 40);
+        ro_pool.close().await;
+    }
+
+    #[test]
+    fn spawn_shutdown_signal_listener_registers_and_handles_sigterm() {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        spawn_shutdown_signal_listener(Arc::clone(&stop_flag))
+            .expect("register shutdown signal listener");
+        assert!(
+            !stop_flag.load(Ordering::SeqCst),
+            "stop_flag must start false before any signal arrives"
+        );
+
+        #[cfg(unix)]
+        {
+            let status = Command::new("kill")
+                .args(["-TERM", &std::process::id().to_string()])
+                .status()
+                .expect("invoke kill -TERM on self");
+            assert!(status.success(), "kill -TERM exited with {status}");
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !stop_flag.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(
+                stop_flag.load(Ordering::SeqCst),
+                "SIGTERM must set shutdown stop_flag to true"
+            );
+        }
+    }
+}

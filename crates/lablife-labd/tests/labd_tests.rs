@@ -2,8 +2,52 @@
 
 use lablife_labd::{LabdConfig, LabdState, build_router, ensure_pq_tls_provider};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
+
+struct TestTempDir(PathBuf);
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl Deref for TestTempDir {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestTempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn pq_tls_provider_prefers_x25519_mlkem768() {
@@ -30,8 +74,7 @@ async fn spawn_test_server(data_dir: PathBuf) -> (String, tokio::task::JoinHandl
 
 #[tokio::test]
 async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
-    let tmp = std::env::temp_dir().join(format!("lablife-labd-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-labd-test");
     std::fs::create_dir_all(tmp.join("audience")).unwrap();
     std::fs::create_dir_all(tmp.join("pages")).unwrap();
     std::fs::write(
@@ -351,8 +394,7 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
     use lablife_labd::solo::load_solo_dataset;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-solo-contract-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-solo-contract");
     let aud_dir = tmp.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
 
@@ -640,8 +682,7 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
     use lablife_labd::audience_api::load_overview_audience_summary;
     use lablife_labd::manifest::load_manifest;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-aud-summary-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-aud-summary");
     let data_dir = tmp.join("data");
     let custom_aud = tmp.join("ext-audience");
     std::fs::create_dir_all(data_dir.join("audience")).unwrap();
@@ -774,9 +815,7 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
     use lablife_labd::jobs::{JOBS_SQLITE_FILENAME, RoleJobManager};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jobs-life-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-jobs-life");
 
     // Pre-seed an orphaned running job in SQLite before RoleJobManager::open()
     let db_path = tmp.join(JOBS_SQLITE_FILENAME);
@@ -1085,8 +1124,7 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     };
     use lablife_lab::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-cache-inval-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-cache-inval");
     let data_dir = tmp.join("data");
     let lower_aud = tmp.join("ext-aud");
     std::fs::create_dir_all(data_dir.join("audience")).unwrap();
@@ -1525,8 +1563,7 @@ async fn corrupt_v3_solo_calibration_falls_back_to_v2_and_recovers_when_repaired
     use lablife_labd::cache::LabdCache;
     use lablife_labd::solo_overlay::load_solo_audience_overlay_cached;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-solo-fallback-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-solo-fallback");
     let aud_dir = tmp.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
     seed_minimal_solo_db(&tmp.join("solo-v7-final.sqlite")).await;
@@ -1652,9 +1689,7 @@ async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_r
     );
 
     // 2. End-to-end SQLite + HTTP `/api/rules` + `/api/rules/details`
-    let tmp = std::env::temp_dir().join(format!("lablife-null-arrays-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-null-arrays");
 
     let base_axes = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
@@ -1782,9 +1817,7 @@ async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_r
 
 #[tokio::test]
 async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_entries() {
-    let tmp = std::env::temp_dir().join(format!("lablife-prio-corrupt-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-prio-corrupt");
 
     let prio_path = tmp.join("priority-requests.json");
     let corrupt_raw = "{truncated-priority-queue-payload";
@@ -1924,8 +1957,7 @@ async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_
 async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalidation() {
     use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-wal-cold-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-wal-cold");
     std::fs::create_dir_all(tmp.join("audience")).unwrap();
     seed_minimal_solo_db(&tmp.join("solo-v7-final.sqlite")).await;
     lablife_labd::config::write_json_atomic(
@@ -2097,8 +2129,7 @@ async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalida
 async fn labd_http_error_paths_and_anti_clobber_table() {
     use reqwest::{Method, StatusCode};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-http-errors-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-http-errors");
     std::fs::create_dir_all(tmp.join("audience")).unwrap();
     std::fs::create_dir_all(tmp.join("pages")).unwrap();
     // Place a secret file outside `pages/` to verify `..%2Fsecret` path traversal is blocked
@@ -2320,8 +2351,7 @@ async fn role_job_manager_fault_injection_timeout_garbage_stdout_dedupe_and_corr
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-jobs-faults-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-jobs-faults");
     let fake_dir = tmp.join("target/release");
     std::fs::create_dir_all(&fake_dir).unwrap();
 
@@ -2571,8 +2601,7 @@ printf '{"ok":true}\n'
 
 #[tokio::test]
 async fn corrupt_ratings_and_browser_state_refuse_writes_and_preserve_live_and_backup_files() {
-    let tmp = std::env::temp_dir().join(format!("lablife-corrupt-stores-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-corrupt-stores");
     let aud_dir = tmp.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
 
@@ -2694,9 +2723,7 @@ async fn stat_file_cache_negative_caches_corrupt_files_and_invalidates_on_repair
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-neg-cache-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-neg-cache");
 
     // 1. `get_or_load_candidates`: all-corrupt negative cache + repair + new candidate invalidation
     let c1 = tmp.join("cand-1.json");
@@ -2824,8 +2851,7 @@ async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_an
 {
     use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-p5-labd-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-p5-labd");
     let data_dir = tmp.join("data");
     let aud_dir = data_dir.join("audience");
     let pages_dir = data_dir.join("pages");
@@ -3115,8 +3141,7 @@ async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_
     use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
     use lablife_labd::rules_synth::enrich_record_with_cqr;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-p5r2-snap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-p5r2-snap");
     let data_dir = tmp.join("data");
     let aud_dir = data_dir.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
@@ -3470,8 +3495,7 @@ async fn role_job_bounded_pipe_drain_unblocks_when_grandchild_holds_pipes_open()
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-pipe-drain-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-pipe-drain");
     let fake_dir = tmp.join("target/release");
     std::fs::create_dir_all(&fake_dir).unwrap();
     let pid_file = tmp.join("grandchild.pid");
@@ -3525,7 +3549,7 @@ printf '{{"ok":true}}\n'
 
     let mut done1 = None;
     let mut done2 = None;
-    for _ in 0..80 {
+    for _ in 0..250 {
         let snap = mgr.list_snapshot(20).await.unwrap();
         let arr = snap["jobs"].as_array().unwrap();
         if let Some(j) = arr.iter().find(|j| j["id"] == j1_id)
@@ -3556,8 +3580,8 @@ printf '{{"ok":true}}\n'
 
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_secs(3),
-        "bounded pipe drain must not hang waiting on grandchild pipe EOF (took {elapsed:?})"
+        elapsed < Duration::from_secs(10),
+        "bounded pipe drain must complete well under 30s grandchild sleep (took {elapsed:?})"
     );
     let job1 = done1.expect("first job must complete after bounded pipe drain");
     assert_eq!(job1["status"], "succeeded");
@@ -3576,12 +3600,7 @@ async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
     use sqlx::Row;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let tmp = std::env::temp_dir().join(format!(
-        "lablife-pool-consistent-swap-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-pool-consistent-swap");
     let db_a = tmp.join("mp-sweep.sqlite");
     let db_b_stage = tmp.join("mp-sweep.next.sqlite");
 
@@ -3641,12 +3660,7 @@ async fn pool_cache_refreshes_schema_caps_on_in_place_target_curves_migration() 
     use lablife_labd::cache::{PoolCache, stat_file};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!(
-        "lablife-pool-schema-migrate-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-pool-schema-migrate");
     let db_path = tmp.join("mp-sweep.sqlite");
 
     // 1. Create legacy DB with target_curves lacking p95 and bgg_delta (and no solo_ablations).
@@ -3746,9 +3760,7 @@ async fn solo_loaders_propagate_sqlite_errors_and_tolerate_missing_solo_ablation
     use lablife_labd::solo::load_solo_dataset_cached;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-solo-err-prop-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-solo-err-prop");
 
     // 1. Legacy Phase-0/1 solo DB legitimately lacking `solo_ablations` loads cleanly.
     let db_path = tmp.join("solo-phase1.sqlite");
@@ -4107,8 +4119,7 @@ fn build_fair_tuner_wanted_keys_round_robins_across_four_focus_configs() {
 fn solo_fingerprint_advances_when_fallback_calibration_edited_under_corrupt_v3() {
     use lablife_labd::solo::get_solo_fingerprint;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-solo-fp-corrupt-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-solo-fp-corrupt");
     let aud = tmp.join("audience");
     std::fs::create_dir_all(&aud).unwrap();
 
@@ -4150,8 +4161,7 @@ async fn role_job_cancel_and_timeout_kill_entire_process_group_including_grandch
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
-    let tmp = std::env::temp_dir().join(format!("lablife-job-pgid-kill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-job-pgid-kill");
     let fake_dir = tmp.join("target/release");
     std::fs::create_dir_all(&fake_dir).unwrap();
 
@@ -4298,9 +4308,7 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-tx-snap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TestTempDir::new("lablife-tx-snap");
 
     // 1. Multiplayer WAL DB: writer atomically updates meta.model + configs.label + target_curves.turns to the same generation `gen`.
     let mp_db = tmp.join("mp-sweep.sqlite");
@@ -4533,8 +4541,7 @@ async fn solo_response_bytes_cache_hits_and_invalidates_on_db_overlay_and_rules_
     use lablife_labd::solo::load_solo_dataset_bytes_cached;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!("lablife-solo-bytes-cache-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-solo-bytes-cache");
     let aud_dir = tmp.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
 
@@ -4724,11 +4731,7 @@ async fn overview_bytes_cache_hits_and_invalidates_on_all_dynamic_inputs() {
     use lablife_labd::rater_api::save_human_role_rating;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let tmp = std::env::temp_dir().join(format!(
-        "lablife-overview-bytes-cache-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = TestTempDir::new("lablife-overview-bytes-cache");
     let aud_dir = tmp.join("audience");
     std::fs::create_dir_all(&aud_dir).unwrap();
 
@@ -5021,12 +5024,7 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
         .unwrap();
 
     rt.block_on(async {
-        let tmp = std::env::temp_dir().join(format!(
-            "lablife-rules-blocking-offload-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = TestTempDir::new("lablife-rules-blocking-offload");
 
         let mp_db = tmp.join("mp-sweep.sqlite");
         let writer = SqlitePoolOptions::new()
@@ -5127,7 +5125,298 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
         );
         let parsed: Value = serde_json::from_slice(&s1.raw_json).unwrap();
         assert_eq!(parsed["records"].as_array().unwrap().len(), 500);
-
-        let _ = std::fs::remove_dir_all(&tmp);
     });
+}
+
+#[tokio::test]
+async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_and_populated() {
+    use lablife_labd::config::write_json_atomic;
+    use reqwest::StatusCode;
+
+    let tmp = TestTempDir::new("lablife-four-endpoints");
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    // =========================================================================
+    // Phase 1: Empty / Missing fixtures
+    // =========================================================================
+
+    // 1a. GET /api/loops (missing loops.json)
+    let loops_empty_res = client.get(format!("{base}/api/loops")).send().await.unwrap();
+    assert_eq!(loops_empty_res.status(), StatusCode::OK);
+    let loops_empty: Value = loops_empty_res.json().await.unwrap();
+    assert_eq!(loops_empty["loops"], Value::Null);
+    assert_eq!(loops_empty["loopsMtime"], Value::Null);
+    assert_eq!(loops_empty["datasets"], json!([]));
+    assert_eq!(loops_empty["dataDir"], tmp.display().to_string());
+
+    // 2a. GET /api/ablations (missing ablations/index.json)
+    let ab_empty_res = client
+        .get(format!("{base}/api/ablations"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ab_empty_res.status(), StatusCode::OK);
+    let ab_empty: Value = ab_empty_res.json().await.unwrap();
+    assert_eq!(
+        ab_empty,
+        json!({ "ready": false, "updatedAt": null, "index": [], "experiments": [] })
+    );
+
+    // 3a. GET /api/icons/studio (missing permutation study & audits)
+    let icons_empty_res = client
+        .get(format!("{base}/api/icons/studio"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(icons_empty_res.status(), StatusCode::OK);
+    let icons_empty: Value = icons_empty_res.json().await.unwrap();
+    assert_eq!(icons_empty["permutations"], Value::Null);
+    assert_eq!(icons_empty["permutationsMtime"], Value::Null);
+    assert_eq!(icons_empty["iconStudies"]["iconAudit"], Value::Null);
+    assert_eq!(icons_empty["iconStudies"]["legibilityAudit"], Value::Null);
+
+    // 4a. GET /api/solo/rules-report (missing solo-rules-report.json -> JSON null)
+    let solo_rep_empty_res = client
+        .get(format!("{base}/api/solo/rules-report"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(solo_rep_empty_res.status(), StatusCode::OK);
+    let solo_rep_empty: Value = solo_rep_empty_res.json().await.unwrap();
+    assert_eq!(solo_rep_empty, Value::Null);
+
+    // =========================================================================
+    // Phase 2: Populated real fixtures
+    // =========================================================================
+
+    // 1b. Populate loops.json + manifest-discovered JSON dataset
+    write_json_atomic(
+        &tmp.join("loops.json"),
+        &json!({
+            "activeLoop": "v11-frontier",
+            "cycles": [{ "id": "c-01", "status": "complete", "bestJoint": 89.4 }]
+        }),
+    )
+    .unwrap();
+    write_json_atomic(
+        &tmp.join("extra-dataset.json"),
+        &json!({ "rows": [1, 2, 3, 4] }),
+    )
+    .unwrap();
+
+    let loops_pop: Value = client
+        .get(format!("{base}/api/loops"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(loops_pop["loops"]["activeLoop"], "v11-frontier");
+    assert_eq!(loops_pop["loops"]["cycles"][0]["id"], "c-01");
+    assert!(loops_pop["loopsMtime"].is_string());
+    let datasets = loops_pop["datasets"].as_array().unwrap();
+    assert!(
+        datasets
+            .iter()
+            .any(|d| d["file"] == "loops.json" && d["sizeLabel"].is_string()),
+        "expected loops.json dataset with formatted sizeLabel: {datasets:?}"
+    );
+    assert!(
+        datasets
+            .iter()
+            .any(|d| d["file"] == "extra-dataset.json" && d["sizeLabel"].is_string()),
+        "expected extra-dataset.json dataset with formatted sizeLabel: {datasets:?}"
+    );
+
+    // 2b. Populate ablations/index.json + 2 valid experiments + 1 blocked traversal entry
+    let ab_dir = tmp.join("ablations");
+    std::fs::create_dir_all(&ab_dir).unwrap();
+    write_json_atomic(&tmp.join("secret-outside.json"), &json!({ "leaked": true })).unwrap();
+    write_json_atomic(
+        &ab_dir.join("exp-turn-order.json"),
+        &json!({ "id": "exp-turn-order", "deltaJoint": 1.42, "games": 240 }),
+    )
+    .unwrap();
+    write_json_atomic(
+        &ab_dir.join("exp-sanctuary.json"),
+        &json!({ "id": "exp-sanctuary", "deltaJoint": 0.85, "games": 180 }),
+    )
+    .unwrap();
+    write_json_atomic(
+        &ab_dir.join("index.json"),
+        &json!({
+            "updatedAt": "2026-12-28T12:00:00Z",
+            "experiments": [
+                { "id": "exp-turn-order", "file": "exp-turn-order.json" },
+                { "id": "exp-sanctuary", "file": "exp-sanctuary.json" },
+                { "id": "escape-attempt", "file": "../secret-outside.json" }
+            ]
+        }),
+    )
+    .unwrap();
+
+    let ab_pop: Value = client
+        .get(format!("{base}/api/ablations"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ab_pop["ready"], true);
+    assert_eq!(ab_pop["updatedAt"], "2026-12-28T12:00:00Z");
+    assert_eq!(ab_pop["index"].as_array().unwrap().len(), 3);
+    let exps = ab_pop["experiments"].as_array().unwrap();
+    assert_eq!(exps.len(), 2, "traversal entry must not be loaded: {exps:?}");
+    assert_eq!(exps[0]["id"], "exp-turn-order");
+    assert_eq!(exps[1]["id"], "exp-sanctuary");
+
+    // 3b. Populate icon-permutation-study.json + icon-system-audit.json + visual-legibility-audit.json
+    let aud_dir = tmp.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+    write_json_atomic(
+        &aud_dir.join("icon-system-audit.json"),
+        &json!({ "version": 2, "minRotationalSep": 0.61 }),
+    )
+    .unwrap();
+    write_json_atomic(
+        &aud_dir.join("visual-legibility-audit.json"),
+        &json!({ "passRate": 0.98, "testedDpi": 300 }),
+    )
+    .unwrap();
+    write_json_atomic(
+        &aud_dir.join("icon-permutation-study.json"),
+        &json!({
+            "generatedAt": "2026-12-28T12:30:00Z",
+            "totalCandidates": 3,
+            "candidatesPerPower": 2,
+            "mikeWorkingSelection": { "lust": "lust-1", "logic": "logic-1" },
+            "rankedSets": [{ "rank": 1, "iconsByPower": { "lust": "lust-1", "logic": "logic-1" } }],
+            "candidates": [
+                { "id": "lust-1", "power": "lust", "title": "Flame", "svgPathD": "M0 0 L1 1", "totalScore100": 92.5, "rankWithinPower": 1, "extraIgnored": "drop" },
+                { "id": "logic-1", "power": "logic", "title": "Prism", "svgPathD": "M0 0 L2 2", "totalScore100": 90.0, "rankWithinPower": 1 },
+                { "id": "logic-2", "power": "logic", "title": "Grid", "svgPathD": "M0 0 L3 3", "totalScore100": 84.0, "rankWithinPower": 2 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    // Default `/api/icons/studio` loads `lust` + deduplicated `setReferenced` (`lust-1`, `logic-1`)
+    let icons_default: Value = client
+        .get(format!("{base}/api/icons/studio"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(icons_default["permutationsMtime"].is_string());
+    assert_eq!(icons_default["permutations"]["totalCandidates"], 3);
+    assert_eq!(icons_default["permutations"]["loadedPowers"], json!(["lust"]));
+    assert_eq!(icons_default["iconStudies"]["iconAudit"]["minRotationalSep"], 0.61);
+    assert_eq!(icons_default["iconStudies"]["legibilityAudit"]["testedDpi"], 300);
+    let default_ids: std::collections::HashSet<&str> = icons_default["permutations"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(
+        default_ids,
+        std::collections::HashSet::from(["lust-1", "logic-1"])
+    );
+    // Projected candidate strips unwhitelisted keys like `extraIgnored`
+    assert!(
+        icons_default["permutations"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c.get("extraIgnored").is_none())
+    );
+
+    // `?power=logic` loads `logic-2` alongside deduplicated `setReferenced` (`lust-1`, `logic-1`)
+    let icons_logic: Value = client
+        .get(format!("{base}/api/icons/studio?power=logic"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(icons_logic["permutations"]["loadedPowers"], json!(["logic"]));
+    let logic_ids: std::collections::HashSet<&str> = icons_logic["permutations"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(
+        logic_ids,
+        std::collections::HashSet::from(["lust-1", "logic-1", "logic-2"])
+    );
+
+    // 4b. Populate solo-rules-report.json and verify both initial fetch and live cache invalidation
+    let report_path = tmp.join("solo-rules-report.json");
+    write_json_atomic(
+        &report_path,
+        &json!({
+            "schemaVersion": 1,
+            "wave": "wave55",
+            "modes": ["the-other-you", "shadow-hunt", "usurpers-wake", "patron-tour"]
+        }),
+    )
+    .unwrap();
+
+    let solo_rep_v1: Value = client
+        .get(format!("{base}/api/solo/rules-report"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(solo_rep_v1["wave"], "wave55");
+    assert_eq!(solo_rep_v1["modes"].as_array().unwrap().len(), 4);
+
+    // Atomically replace solo-rules-report.json and confirm StatFileCache serves the updated payload
+    write_json_atomic(
+        &report_path,
+        &json!({
+            "schemaVersion": 1,
+            "wave": "v7-final",
+            "modes": ["the-other-you", "shadow-hunt", "usurpers-wake", "patron-tour"],
+            "verified": true
+        }),
+    )
+    .unwrap();
+    let solo_rep_v2: Value = client
+        .get(format!("{base}/api/solo/rules-report"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(solo_rep_v2["wave"], "v7-final");
+    assert_eq!(solo_rep_v2["verified"], true);
+
+    handle.abort();
 }

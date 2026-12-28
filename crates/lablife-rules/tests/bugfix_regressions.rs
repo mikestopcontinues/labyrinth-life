@@ -780,9 +780,10 @@ fn session_step_move_attributes_hijack_score_to_commander() {
 
 #[test]
 fn disabled_powers_never_stash_side_hustle_or_trigger_luck_reshuffle_overdrive() {
-    use lablife_rules::types::{LuckMode, OverdriveMode, SideHustleMode};
+    use lablife_rules::types::{EngineError, LuckMode, OverdriveMode, SideHustleMode};
 
-    // 1. Disabled Luck / KnowHow / Greed must NOT stash side_hustle_followup or grant a free follow-up!
+    // 1. Disabled Luck / KnowHow / Greed must NOT be offered in ChoosePower, must be rejected
+    //    if submitted directly, and must never enter ResolvePower or stash side_hustle_followup!
     for (power, sh_mode) in [
         (Power::Luck, SideHustleMode::LuckOnly),
         (Power::KnowHow, SideHustleMode::KnowHowOnly),
@@ -809,23 +810,23 @@ fn disabled_powers_never_stash_side_hustle_or_trigger_luck_reshuffle_overdrive()
             greed_depth: 0,
             luck_chain: None,
         };
-        let after_choose =
-            apply_action(&st, GameAction::ChoosePower { power }).expect("choose disabled power");
+        let legal = get_legal_actions(&st, 8);
         assert_eq!(
-            after_choose.side_hustle_followup, None,
-            "disabled {power:?} must not stash side_hustle_followup"
+            legal,
+            vec![GameAction::ChoosePower {
+                power: Power::Curiosity
+            }],
+            "ChoosePower must omit disabled {power:?} and offer only enabled Curiosity"
         );
-        // Resolving the disabled power must fizzle and advance directly without offering Side Hustle!
-        let after_fizzle =
-            apply_action(&after_choose, GameAction::PowerFizzle).expect("fizzle disabled power");
-        assert!(
-            !matches!(after_fizzle.phase, GamePhase::ChoosePower { .. }),
-            "disabled {power:?} must not grant a Side Hustle follow-up after fizzle"
-        );
-        assert_eq!(after_fizzle.telemetry.side_hustle_triggers, 0);
+        let err = apply_action(&st, GameAction::ChoosePower { power })
+            .expect_err("direct ChoosePower on disabled power must fail");
+        assert_eq!(err, EngineError::IllegalTarget("power disabled"));
+        assert_eq!(st.side_hustle_followup, None);
+        assert_eq!(st.telemetry.side_hustle_triggers, 0);
+        assert_eq!(validate_invariants(&st), Vec::<String>::new());
     }
 
-    // 2. Disabled Luck must NOT call ensure_draw_pile_for_luck (no reshuffle / Overdrive win!)
+    // 2. Disabled Luck must NOT be offered or trigger discard reshuffle / premature Overdrive win!
     let mut rs_od = RulesetConfig::canonical();
     rs_od.luck_mode = LuckMode::Draw3Keep3;
     rs_od.overdrive_mode = OverdriveMode::LowerTargetByTwo;
@@ -841,7 +842,6 @@ fn disabled_powers_never_stash_side_hustle_or_trigger_luck_reshuffle_overdrive()
         .find(|c| c.has_power(Power::Luck))
         .expect("luck card")
         .id;
-    // Leave only 1 card in draw_pile and move the rest to discard_pile; set P0 score = 8 (target - 2).
     let rest: Vec<_> = st_od.draw_pile.drain(1..).collect();
     st_od.discard_pile.extend(rest);
     st_od.players[0].score = 8;
@@ -851,16 +851,24 @@ fn disabled_powers_never_stash_side_hustle_or_trigger_luck_reshuffle_overdrive()
         greed_depth: 0,
         luck_chain: None,
     };
-    let after_disabled_luck = apply_action(&st_od, GameAction::ChoosePower { power: Power::Luck })
-        .expect("choose disabled luck");
-    assert_eq!(
-        after_disabled_luck.telemetry.reshuffles, 0,
-        "disabled Luck must not trigger discard reshuffle"
-    );
-    assert!(
-        !matches!(after_disabled_luck.phase, GamePhase::GameOver { .. }),
-        "disabled Luck must not trigger premature Overdrive victory"
-    );
+    let err = apply_action(&st_od, GameAction::ChoosePower { power: Power::Luck })
+        .expect_err("choosing disabled Luck must be rejected");
+    assert_eq!(err, EngineError::IllegalTarget("power disabled"));
+    assert_eq!(st_od.telemetry.reshuffles, 0);
+
+    // 3. Playing a card when ALL powers are disabled skips ChoosePower cleanly without deadlock!
+    let mut rs_all_off = RulesetConfig::canonical();
+    rs_all_off.disabled_powers_mask = u16::MAX;
+    let mut st_off = create_game("all-powers-disabled", 2, 10, rs_all_off, None).expect("game");
+    for _ in 0..40 {
+        if matches!(st_off.phase, GamePhase::GameOver { .. }) {
+            break;
+        }
+        let legal = get_legal_actions(&st_off, 16);
+        assert!(!legal.is_empty(), "all-disabled ruleset must not deadlock");
+        st_off = apply_action(&st_off, legal[0]).expect("apply legal action");
+        assert_eq!(validate_invariants(&st_off), Vec::<String>::new());
+    }
 }
 
 #[test]

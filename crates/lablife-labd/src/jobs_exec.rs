@@ -555,14 +555,39 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn resolve_jury_command_fails_fast_without_cargo_fallback_when_prebuilt_binary_missing() {
-        let tmp = std::env::temp_dir().join(format!("lablife-jury-res-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        struct TestTempDir(PathBuf);
+        impl TestTempDir {
+            fn new(prefix: &str) -> Self {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let base = std::env::temp_dir();
+                let pid = std::process::id();
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                loop {
+                    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                    let path = base.join(name);
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => return Self(path),
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => panic!("mkdir {}: {err}", path.display()),
+                    }
+                }
+            }
+        }
+        impl Drop for TestTempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let tmp = TestTempDir::new("lablife-jury-res");
         let cfg = LabdConfig {
-            data_dir: tmp.clone(),
-            audience_dir: tmp.join("audience"),
-            solo_dir: tmp.clone(),
-            repo_root: tmp.clone(),
+            data_dir: tmp.0.clone(),
+            audience_dir: tmp.0.join("audience"),
+            solo_dir: tmp.0.clone(),
+            repo_root: tmp.0.clone(),
             static_dir: None,
         };
         let args = vec!["eval-role".to_owned()];
@@ -578,13 +603,11 @@ mod tests {
                 .unwrap_err();
         assert!(missing_env.contains("LABLIFE_JURY_BIN"));
 
-        let dbg_bin = tmp.join("target/debug/lablife-jury");
+        let dbg_bin = tmp.0.join("target/debug/lablife-jury");
         std::fs::create_dir_all(dbg_bin.parent().unwrap()).unwrap();
         std::fs::write(&dbg_bin, b"stub").unwrap();
         let (resolved, resolved_args) = resolve_jury_command_with_env(&cfg, None, &args).unwrap();
         assert_eq!(resolved, dbg_bin);
         assert_eq!(resolved_args, args);
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

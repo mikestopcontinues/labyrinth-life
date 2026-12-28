@@ -466,6 +466,33 @@ mod tests {
         assert_eq!(determine_publish_status(false, true, true), "complete");
     }
 
+    struct TestTempDir(std::path::PathBuf);
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let base = std::env::temp_dir();
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            loop {
+                let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+                let path = base.join(name);
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => panic!("mkdir {}: {err}", path.display()),
+                }
+            }
+        }
+    }
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn valid_test_axes() -> V7Axes {
         V7Axes {
             board: "open".to_owned(),
@@ -525,13 +552,8 @@ mod tests {
         assert!(is_priority_request_fulfilled(&req_3p, &measured, 180));
 
         // Concurrent append preservation test:
-        let dir = std::env::temp_dir().join(format!(
-            "lablife-prio-concurrent-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let path = dir.join("priority-requests.json");
+        let dir = TestTempDir::new("lablife-prio-concurrent-test");
+        let path = dir.0.join("priority-requests.json");
 
         let req_pending = PriorityRequest {
             id: "req-4p-pending".to_owned(),
@@ -582,7 +604,5 @@ mod tests {
             vec!["req-4p-pending", "req-concurrent-new", "req-3p"],
             "concurrently appended priority requests must be preserved!"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

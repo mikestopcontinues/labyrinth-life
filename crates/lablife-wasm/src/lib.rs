@@ -44,6 +44,7 @@ struct LoadedModel {
 
 thread_local! {
     static MODEL_SLOTS: RefCell<HashMap<String, LoadedModel>> = RefCell::new(HashMap::new());
+    static LAST_WEIGHT_LOAD_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone, Copy)]
@@ -471,24 +472,50 @@ pub fn wasm_validate_invariants(state_json: &str) -> Result<String, JsValue> {
     serde_json::to_string(&v).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+pub fn load_model_slot_inner(slot: &str, bytes: &[u8]) -> Result<(), String> {
+    match FastNet::from_bytes(bytes) {
+        Ok(net) => {
+            MODEL_SLOTS.with(|cell| {
+                cell.borrow_mut().insert(
+                    slot.to_string(),
+                    LoadedModel {
+                        net,
+                        rule_cache: None,
+                    },
+                );
+            });
+            LAST_WEIGHT_LOAD_ERROR.with(|cell| *cell.borrow_mut() = None);
+            Ok(())
+        }
+        Err(err) => {
+            LAST_WEIGHT_LOAD_ERROR.with(|cell| *cell.borrow_mut() = Some(err.clone()));
+            Err(err)
+        }
+    }
+}
+
 #[wasm_bindgen]
 pub fn wasm_load_model_slot(slot: &str, bytes: &[u8]) -> Result<(), JsValue> {
-    let net = FastNet::from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
-    MODEL_SLOTS.with(|cell| {
-        cell.borrow_mut().insert(
-            slot.to_string(),
-            LoadedModel {
-                net,
-                rule_cache: None,
-            },
-        );
-    });
-    Ok(())
+    load_model_slot_inner(slot, bytes).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
 pub fn wasm_has_model_slot(slot: &str) -> bool {
     MODEL_SLOTS.with(|cell| cell.borrow().contains_key(slot))
+}
+
+#[wasm_bindgen]
+pub fn wasm_last_weight_load_error() -> Option<String> {
+    LAST_WEIGHT_LOAD_ERROR.with(|cell| cell.borrow().clone())
+}
+
+#[doc(hidden)]
+pub fn model_slot_has_rule_cache(slot: &str) -> bool {
+    MODEL_SLOTS.with(|cell| {
+        cell.borrow()
+            .get(slot)
+            .is_some_and(|loaded| loaded.rule_cache.is_some())
+    })
 }
 
 #[wasm_bindgen]
