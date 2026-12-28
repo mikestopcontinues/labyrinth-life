@@ -1,6 +1,6 @@
 # Labyrinth Life — Ruleset Audit, Formal Proofs & Balance Baseline
 
-Evidence-backed findings from formal TLA+ model checking with [`everystate`](https://github.com/mattzcarey/everystate) (`spec/`) and headless AI sweeps (`@labyrinth-life/engine`).
+Evidence-backed findings from formal TLA+ model checking with [`everystate`](https://github.com/mattzcarey/everystate) (`spec/`) and headless AI sweeps (`@lablife/engine`).
 
 ---
 
