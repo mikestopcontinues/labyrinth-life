@@ -42,5 +42,9 @@
     display: block;
     inline-size: 100%;
     block-size: auto;
+
+    &[role='button'] {
+      cursor: pointer;
+    }
   }
 }

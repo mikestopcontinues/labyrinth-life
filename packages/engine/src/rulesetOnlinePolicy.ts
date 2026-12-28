@@ -73,7 +73,9 @@ export const getOptionDisabledReason = (
   const gate = policy[key];
   if (!gate) return undefined;
   if (!gate.enabled) return gate.disabledReason ?? 'Disabled for online play.';
-  return gate.disabledOptions?.[optionValue];
+  return gate.disabledOptions && Object.hasOwn(gate.disabledOptions, optionValue)
+    ? gate.disabledOptions[optionValue]
+    : undefined;
 };
 
 export const getEffectiveRulesetValue = (
@@ -164,7 +166,11 @@ export const validateOnlineRuleset = (
     }
 
     const disabledOptReason =
-      typeof currentValue === 'string' ? gate.disabledOptions?.[currentValue] : undefined;
+      typeof currentValue === 'string' &&
+      gate.disabledOptions &&
+      Object.hasOwn(gate.disabledOptions, currentValue)
+        ? gate.disabledOptions[currentValue]
+        : undefined;
     if (disabledOptReason) {
       violations.push({
         key,

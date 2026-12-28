@@ -1,4 +1,4 @@
-import { CANONICAL_INK_COLOR, CANONICAL_POWER_META, STANDARD_CARD_LAYOUT } from '@lablife/contract';
+import { CANONICAL_INK_COLOR, getPowerThemeMeta, STANDARD_CARD_LAYOUT } from '@lablife/contract';
 import { createMemo, Show } from 'solid-js';
 import styles from './CornerPentagon.module.css';
 
@@ -14,7 +14,7 @@ const FONT = 'Avenir, "Century Gothic", sans-serif';
 
 export function CornerPentagon(props: CornerPentagonProps) {
   const layout = STANDARD_CARD_LAYOUT;
-  const meta = createMemo(() => CANONICAL_POWER_META[props.power.toLowerCase()]);
+  const meta = createMemo(() => getPowerThemeMeta(props.power));
   const glyphD = createMemo(() => props.iconPath ?? meta()?.iconPath ?? '');
 
   return (

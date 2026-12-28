@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META } from '@lablife/contract';
+import { getPowerThemeMeta } from '@lablife/contract';
 import type { CardDef, PowerName, RulesetConfig } from '@lablife/engine';
 
 export type ActivePowerCopy = {
@@ -74,7 +74,7 @@ const getSanctuaryCopy = (
  * Full action-bar / tooltip copy for a power under the active ruleset.
  */
 export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActivePowerCopy => {
-  const base = CANONICAL_POWER_META[power];
+  const base = getPowerThemeMeta(power);
   const displayName = base?.displayName ?? power;
   if (isSanctuarySlot(power, rs)) {
     const s = getSanctuaryCopy(rs.sanctuaryMode);

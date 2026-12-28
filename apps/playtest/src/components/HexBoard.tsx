@@ -14,7 +14,7 @@ import {
   type PowerName,
   type TilePos,
 } from '@lablife/engine';
-import { CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
+import { CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT, svgButtonProps } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
@@ -253,13 +253,11 @@ export function HexBoard(props: HexBoardProps) {
                   <g
                     transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
                     class={`${styles.snapSlot}${isPreviewHere() ? ` ${styles.isSelected}` : ''}`}
-                    role="button"
-                    aria-label={`Place card at (${coord.q}, ${coord.r})`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (camera.didDrag()) return;
-                      props.onSelectSlot(coord);
-                    }}
+                    {...svgButtonProps({
+                      label: `Place card at (${coord.q}, ${coord.r})`,
+                      onActivate: () => props.onSelectSlot(coord),
+                      shouldIgnoreClick: camera.didDrag,
+                    })}
                   >
                     <path d={OUTER_HEX_PATH} class={styles.snapSlotHex} />
                     <Show when={!isPreviewHere()}>
@@ -323,17 +321,12 @@ export function HexBoard(props: HexBoardProps) {
                             }
                             onClick={
                               isTargetable()
-                                ? () => {
-                                    if (camera.didDrag()) return;
-                                    props.onSelectBoardCard(key);
-                                  }
+                                ? () => props.onSelectBoardCard(key)
                                 : props.onInspectBoardCard
-                                  ? () => {
-                                      if (camera.didDrag()) return;
-                                      props.onInspectBoardCard?.(p().cardId, p().coord);
-                                    }
+                                  ? () => props.onInspectBoardCard?.(p().cardId, p().coord)
                                   : undefined
                             }
+                            shouldIgnoreClick={camera.didDrag}
                           />
                         </g>
                       );
@@ -451,13 +444,11 @@ export function HexBoard(props: HexBoardProps) {
                   <g
                     transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)})`}
                     class={`${styles.tileTarget} ${tileTargetKindClass(hl.kind)}${isSelectedStart() ? ` ${styles.isSelected}` : ''}`}
-                    role="button"
-                    aria-label={`Tile ${hl.pos.cardKey} edge ${hl.pos.worldEdge} ${hl.pos.portal}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (camera.didDrag()) return;
-                      hl.onSelect();
-                    }}
+                    {...svgButtonProps({
+                      label: `Tile ${hl.pos.cardKey} edge ${hl.pos.worldEdge} ${hl.pos.portal}`,
+                      onActivate: () => hl.onSelect(),
+                      shouldIgnoreClick: camera.didDrag,
+                    })}
                   >
                     <circle
                       r={hl.kind === 'explorer-start' ? 10 : 13.5}

@@ -42,6 +42,9 @@ pub trait DeckStore {
 /// Narrow storage boundary for R2-backed neural/statistical model weights.
 pub trait ModelStore {
     fn manifest(&self) -> Option<&ModelManifest>;
+    fn has_model(&self, r2_key: &str) -> WorkerResult<bool> {
+        Ok(self.get_model_bytes(r2_key)?.is_some())
+    }
     fn get_model_bytes(&self, r2_key: &str) -> WorkerResult<Option<Vec<u8>>>;
 }
 
@@ -104,6 +107,10 @@ impl DeckStore for InMemoryStore {
 impl ModelStore for InMemoryStore {
     fn manifest(&self) -> Option<&ModelManifest> {
         self.manifest.as_ref()
+    }
+
+    fn has_model(&self, r2_key: &str) -> WorkerResult<bool> {
+        Ok(self.models.contains_key(r2_key))
     }
 
     fn get_model_bytes(&self, r2_key: &str) -> WorkerResult<Option<Vec<u8>>> {

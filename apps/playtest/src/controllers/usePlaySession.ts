@@ -25,6 +25,7 @@ import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import { serializePlaySearch, type AiSpeed } from '../search';
 import { getAiWorkerClient } from '../worker/aiWorkerClient';
 import {
+  derivePlayInteractionMode,
   fetchOrStoreDeck,
   findHumanUndoIndex,
   formatActiveRulesSummary,
@@ -32,8 +33,11 @@ import {
   resolvePlaySessionConfig,
   rollRandomSeed,
   saveOrDownloadReplay,
+  type PlayInteractionMode,
   type ResolvedPlaySessionConfig,
 } from './playSessionHelpers';
+
+export { derivePlayInteractionMode, type PlayInteractionMode } from './playSessionHelpers';
 
 export interface PlaySessionHooks {
   readonly onCancelAi: () => void;
@@ -59,44 +63,101 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const [policyViolations, setPolicyViolations] = createSignal<readonly OnlinePolicyViolation[]>(
     initialConfig.policyViolations,
   );
+  const [configLoading, setConfigLoading] = createSignal(false);
+
   const initialSession = GameSessionClient.create({
     seed: initialConfig.seed,
     players: initialConfig.players,
     targetPoints: initialConfig.targetPoints,
     ruleset: initialConfig.safeEngineRuleset,
   });
+  const initialState = initialSession.getState();
+
   const [gameSession, setGameSession] = createSignal<GameSessionClient>(initialSession);
-  const [state, setState] = createSignal<GameState>(initialSession.getState());
+  const [state, setState] = createSignal<GameState>(initialState);
   const [activeConfigKey, setActiveConfigKey] = createSignal(initialConfig.configKey);
 
   const [history, setHistory] = createSignal<HistoryEntry[]>([]);
-  const [recordedActions, setRecordedActions] = createSignal<GameAction[]>([]);
   const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
-  const [replayIndex, setReplayIndex] = createSignal<number | null>(null);
+  const [replayIndex, setReplayIndexSignal] = createSignal<number | null>(null);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
-  const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>(initialConfig.speed);
+  const [aiSpeed, setAiSpeedSignal] = createSignal<AiSpeed>(initialConfig.speed);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
+
+  // Authoritative synchronous controller state (SolidJS 2 batches signal writes to microtasks).
+  let activeSession: GameSessionClient = initialSession;
+  let latestState: GameState = initialState;
+  let latestHistory: HistoryEntry[] = [];
+  let latestRecordedActions: GameAction[] = [];
+  let latestPolicyViolations: readonly OnlinePolicyViolation[] = initialConfig.policyViolations;
+  let latestReplayIndex: number | null = null;
+  let latestConfigLoading = false;
+  let latestAiSpeed: AiSpeed = initialConfig.speed;
 
   let configReqSeq = 0;
   let activeConfigController: AbortController | null = null;
-  const initialDeckController = new AbortController();
   let disposed = false;
+  const pendingDisposals = new Set<GameSessionClient>();
+
+  const scheduleSessionDispose = (sess: GameSessionClient) => {
+    pendingDisposals.add(sess);
+    queueMicrotask(() => {
+      if (pendingDisposals.delete(sess)) {
+        sess.dispose();
+      }
+    });
+  };
+
+  const setReplayIndex = (next: number | null) => {
+    latestReplayIndex = next;
+    setReplayIndexSignal(next);
+  };
+
+  const setAiSpeedState = (next: AiSpeed) => {
+    latestAiSpeed = next;
+    setAiSpeedSignal(next);
+  };
+
+  const setConfigLoadingState = (loading: boolean) => {
+    latestConfigLoading = loading;
+    setConfigLoading(loading);
+  };
+
+  const getAuthoritativeInteractionMode = (): PlayInteractionMode =>
+    derivePlayInteractionMode({
+      policyViolations: latestPolicyViolations,
+      configLoading: latestConfigLoading,
+      replayIndex: latestReplayIndex,
+      state: latestState,
+    });
 
   onCleanup(() => {
     disposed = true;
-    initialDeckController.abort();
     if (activeConfigController) {
       activeConfigController.abort();
       activeConfigController = null;
     }
-    untrack(gameSession).dispose();
+    for (const pending of pendingDisposals) {
+      pending.dispose();
+    }
+    pendingDisposals.clear();
+    activeSession.dispose();
   });
 
-  const isReplayMode = createMemo(() => replayIndex() !== null);
+  const interactionMode = createMemo<PlayInteractionMode>(() =>
+    derivePlayInteractionMode({
+      policyViolations: policyViolations(),
+      configLoading: configLoading(),
+      replayIndex: replayIndex(),
+      state: state(),
+    }),
+  );
+
+  const isReplayMode = createMemo(() => interactionMode().kind === 'replay');
   const displayedState = createMemo<GameState>(() => {
-    const idx = replayIndex();
-    if (idx === null) return state();
-    return history()[idx]?.state ?? state();
+    const mode = interactionMode();
+    if (mode.kind !== 'replay') return state();
+    return history()[mode.replayIndex]?.state ?? state();
   });
 
   const currentPlayHref = createMemo(() =>
@@ -141,9 +202,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     },
   );
 
-  // Persist initial seed in SQLite deck store
-  void fetchOrStoreDeck(initialConfig.seed, initialDeckController.signal);
-
   // Ensure URL always carries the active seed when navigated directly to /play without ?seed=
   createEffect(
     () => search.seed,
@@ -174,11 +232,17 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     activeConfigController = controller;
     hooks.onCancelAi();
     setReplayIndex(null);
+    setConfigLoadingState(true);
+
     let deck: readonly CardDef[] | undefined;
     try {
       deck = await fetchOrStoreDeck(cfg.seed, controller.signal);
     } catch (err) {
       if (disposed || reqSeq !== configReqSeq || controller.signal.aborted) return;
+      if (activeConfigController === controller) {
+        activeConfigController = null;
+      }
+      setConfigLoadingState(false);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load deck for configuration.');
       return;
     }
@@ -200,11 +264,22 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       nextState = nextSession.getState();
     } catch (err) {
       nextSession?.dispose();
+      setConfigLoadingState(false);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to initialize game session.');
       return;
     }
-    const prevSession = untrack(gameSession);
 
+    const prevSession = activeSession;
+    activeSession = nextSession;
+    latestState = nextState;
+    latestHistory = [];
+    latestRecordedActions = [];
+    latestPolicyViolations = cfg.policyViolations;
+    latestReplayIndex = null;
+    latestConfigLoading = false;
+
+    setErrorMsg(null);
+    setConfigLoading(false);
     setActiveConfigKey(cfg.configKey);
     setSeed(cfg.seed);
     setBasePreset(cfg.basePreset);
@@ -213,11 +288,12 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     setPolicyViolations(cfg.policyViolations);
     hooks.onResetAiTurnSeq();
     setHistory([]);
-    setRecordedActions([]);
     setSavedReplayId(null);
+    setReplayIndexSignal(null);
     setGameSession(nextSession);
     setState(nextState);
-    prevSession.dispose();
+    // Defer WASM free until after SolidJS 2 flushes `setGameSession(nextSession)`.
+    scheduleSessionDispose(prevSession);
     hooks.onResetHandSelection();
     hooks.onClearDrafts();
   };
@@ -238,8 +314,8 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     }),
     (urlSearch) => {
       const nextSpeed: AiSpeed = urlSearch.speed ?? 'normal';
-      if (nextSpeed !== untrack(aiSpeed)) {
-        setAiSpeed(nextSpeed);
+      if (nextSpeed !== latestAiSpeed) {
+        setAiSpeedState(nextSpeed);
       }
       const nextGoals = urlSearch.goals ?? true;
       if (nextGoals !== untrack(highlightGoalMatches)) {
@@ -255,6 +331,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
         configReqSeq += 1;
         activeConfigController.abort();
         activeConfigController = null;
+        setConfigLoadingState(false);
       }
     },
   );
@@ -289,22 +366,25 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const isHumanTurn = createMemo(() => actingPlayer()?.control === 'human');
 
   const legalActions = createMemo(() => {
-    const s = state();
+    const mode = interactionMode();
     const sess = gameSession();
-    if (
-      isReplayMode() ||
-      policyViolations().length > 0 ||
-      s.phase.kind === 'game-over' ||
-      !isHumanTurn()
-    ) {
+    // Subscribe to state() so legalActions recomputes after every turn transition.
+    void state();
+    if (mode.kind !== 'live-human') {
       return [];
     }
     return sess.legalActions();
   });
 
-  const dispatch = (action: GameAction): GameState | null => {
-    const curr = state();
-    const sess = untrack(gameSession);
+  const applyLiveAction = (
+    action: GameAction,
+    expectedMode: 'live-human' | 'live-ai',
+  ): GameState | null => {
+    if (getAuthoritativeInteractionMode().kind !== expectedMode) {
+      return null;
+    }
+    const curr = latestState;
+    const sess = activeSession;
     const prevActionCount = sess.actionCount();
     const res = sess.applyAction(action);
     if (!res.ok) {
@@ -312,18 +392,28 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       return null;
     }
     const nextState = res.value;
+    latestState = nextState;
+    latestHistory = appendHistoryEntry(latestHistory, curr, prevActionCount);
+    latestRecordedActions = [...latestRecordedActions, action];
     setReplayIndex(null);
-    setHistory((h) => appendHistoryEntry(h, curr, prevActionCount));
-    setRecordedActions((acts) => [...acts, action]);
+    setHistory(latestHistory);
     setSavedReplayId(null);
     setState(nextState);
     hooks.onClearDrafts();
     return nextState;
   };
 
+  const dispatch = (action: GameAction): GameState | null => applyLiveAction(action, 'live-human');
+
+  const dispatchAi = (action: GameAction): GameState | null => applyLiveAction(action, 'live-ai');
+
   const dispatchSequence = (actions: readonly GameAction[]): GameState | null => {
-    let curr = state();
-    const sess = untrack(gameSession);
+    if (getAuthoritativeInteractionMode().kind !== 'live-human') {
+      return null;
+    }
+    if (actions.length === 0) return latestState;
+    let curr = latestState;
+    const sess = activeSession;
     const baseActionCount = sess.actionCount();
     const snapshots: HistoryEntry[] = [];
     const rollback = (message: string): null => {
@@ -356,16 +446,19 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     } catch (err) {
       return rollback(err instanceof Error ? err.message : 'Failed to apply action sequence.');
     }
+    latestState = curr;
+    latestHistory = appendHistorySequence(latestHistory, snapshots);
+    latestRecordedActions = [...latestRecordedActions, ...actions];
     setReplayIndex(null);
-    setHistory((h) => appendHistorySequence(h, snapshots));
-    setRecordedActions((acts) => [...acts, ...actions]);
+    setHistory(latestHistory);
     setSavedReplayId(null);
     setState(curr);
     hooks.onClearDrafts();
     return curr;
   };
 
-  const toReplayJson = (): string => untrack(gameSession).toReplayJson();
+  const toReplayJson = (): string => activeSession.toReplayJson();
+  const getLatestState = (): GameState => latestState;
 
   const handleSaveReplay = async () => {
     const outcome = await saveOrDownloadReplay({
@@ -382,16 +475,18 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const persistPausedSpeed = () => {
-    setAiSpeed('paused');
+    setAiSpeedState('paused');
     setSearch({ speed: 'paused' }, { replace: true });
   };
 
   const applyRewind = (targetIdx: number): GameState | null => {
-    const sliced = sliceHistoryAndActions(history(), recordedActions(), targetIdx);
+    const sliced = sliceHistoryAndActions(latestHistory, latestRecordedActions, targetIdx);
     if (!sliced) return null;
-    const rewoundState = untrack(gameSession).rewindTo(sliced.nextActions.length);
-    setHistory(sliced.nextHistory);
-    setRecordedActions(sliced.nextActions);
+    const rewoundState = activeSession.rewindTo(sliced.nextActions.length);
+    latestState = rewoundState;
+    latestHistory = sliced.nextHistory;
+    latestRecordedActions = sliced.nextActions;
+    setHistory(latestHistory);
     setSavedReplayId(null);
     setState(rewoundState);
     hooks.onClearDrafts();
@@ -399,25 +494,27 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const handleUndo = () => {
+    const mode = getAuthoritativeInteractionMode();
+    if (mode.kind === 'policy-blocked' || mode.kind === 'config-loading') return;
     hooks.onCancelAi();
     setReplayIndex(null);
-    const h = history();
+    const h = latestHistory;
     if (h.length === 0) return;
 
-    const hasHumans = state().players.some((p) => p.control === 'human');
-    if (hasHumans && aiSpeed() !== 'paused') {
+    const hasHumans = latestState.players.some((p) => p.control === 'human');
+    if (hasHumans && latestAiSpeed !== 'paused') {
       applyRewind(findHumanUndoIndex(h));
       return;
     }
 
-    if (aiSpeed() !== 'paused') {
+    if (latestAiSpeed !== 'paused') {
       persistPausedSpeed();
     }
     applyRewind(h.length - 1);
   };
 
   const handleBranchFromReplay = () => {
-    const idx = replayIndex();
+    const idx = latestReplayIndex;
     if (idx === null) return;
     hooks.onCancelAi();
     const targetState = applyRewind(idx);
@@ -425,7 +522,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     if (!targetState) return;
     const actorIdx = getActingPlayerIndex(targetState);
     const actor = actorIdx >= 0 ? targetState.players[actorIdx] : null;
-    if (actor && actor.control !== 'human' && aiSpeed() !== 'paused') {
+    if (actor && actor.control !== 'human' && latestAiSpeed !== 'paused') {
       persistPausedSpeed();
     }
   };
@@ -439,8 +536,8 @@ export function usePlaySession(hooks: PlaySessionHooks) {
           ruleset: ruleset(),
           basePreset: basePreset(),
           players: playerConfigs(),
-          targetPoints: state().targetPoints,
-          speed: aiSpeed(),
+          targetPoints: latestState.targetPoints,
+          speed: latestAiSpeed,
           goals: highlightGoalMatches(),
         }),
       ),
@@ -456,7 +553,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
           basePreset: CANONICAL_ONLINE_RULESET,
           players: playerConfigs(),
           targetPoints: getDefaultTargetPoints(playerConfigs().length, CANONICAL_ONLINE_RULESET),
-          speed: aiSpeed(),
+          speed: latestAiSpeed,
           goals: highlightGoalMatches(),
         }),
       ),
@@ -465,7 +562,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const changeAiSpeed = (next: AiSpeed) => {
-    setAiSpeed(next);
+    setAiSpeedState(next);
     setSearch({ speed: next === 'normal' ? undefined : next }, { replace: true });
   };
 
@@ -477,8 +574,10 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   return {
     gameSession,
     toReplayJson,
+    getLatestState,
     state,
     displayedState,
+    interactionMode,
     history,
     savedReplayId,
     replayIndex,
@@ -496,6 +595,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     isHumanTurn,
     legalActions,
     dispatch,
+    dispatchAi,
     dispatchSequence,
     handleSaveReplay,
     handleUndo,

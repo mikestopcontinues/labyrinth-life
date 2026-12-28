@@ -15,6 +15,7 @@ import {
 import { createMemo, createSignal, type Accessor } from 'solid-js';
 import type { PlacementPreview, StagedHexOverlay, TileHighlight } from '../components/HexBoard';
 import { findLegalDevianceAction } from '../playHelpers';
+import type { PlayInteractionMode } from './playSessionHelpers';
 import {
   computeDevianceRotationStep,
   computeDimmedBoardKeys,
@@ -39,9 +40,7 @@ export interface UseTabletopStagingOptions {
   readonly session: Accessor<GameSessionClient>;
   readonly state: Accessor<GameState>;
   readonly actingPlayer: Accessor<PlayerState | null>;
-  readonly isHumanTurn: Accessor<boolean>;
-  readonly isReplayMode: Accessor<boolean>;
-  readonly hasPolicyViolations: Accessor<boolean>;
+  readonly interactionMode: Accessor<PlayInteractionMode>;
   readonly legalActions: Accessor<readonly GameAction[]>;
   readonly dispatch: (action: GameAction) => GameState | null;
   readonly dispatchSequence: (actions: readonly GameAction[]) => GameState | null;
@@ -49,6 +48,7 @@ export interface UseTabletopStagingOptions {
 }
 
 export function useTabletopStaging(options: UseTabletopStagingOptions) {
+  const isLiveHuman = createMemo(() => options.interactionMode().kind === 'live-human');
   const [rawSelectedHandCardId, setSelectedHandCardId] = createSignal<number | null>(null);
   const [selectedSlot, setSelectedSlot] = createSignal<HexCoord | null>(null);
   const [selectedRotation, setSelectedRotation] = createSignal<EdgeIdx>(0);
@@ -100,12 +100,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   const turnOrderPreview = createMemo(() => {
     const s = options.state();
     const sess = options.session();
-    if (
-      options.isReplayMode() ||
-      options.hasPolicyViolations() ||
-      !options.isHumanTurn() ||
-      s.phase.kind !== 'choose-turn-order'
-    ) {
+    if (!isLiveHuman() || s.phase.kind !== 'choose-turn-order') {
       return null;
     }
     const moveRes = sess.previewAction({ type: 'choose-turn-order', order: 'move-first' });
@@ -124,7 +119,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   const currentMoveStep = createMemo(() => {
     const s = options.state();
     const sess = options.session();
-    if (options.isReplayMode() || s.phase.kind !== 'move') return null;
+    if (!isLiveHuman() || s.phase.kind !== 'move') return null;
     const mover = s.players[s.phase.move.targetPlayerId];
     if (!mover?.explorer) return null;
     return {
@@ -134,7 +129,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const placementInfo = createMemo<PlacementInfo>(() => {
-    if (options.isReplayMode() || options.hasPolicyViolations() || !options.isHumanTurn()) {
+    if (!isLiveHuman()) {
       return EMPTY_PLACEMENT_INFO;
     }
     return computePlacementInfo({
@@ -147,7 +142,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const stagedBoardCardRotations = createMemo(() => {
-    if (options.isReplayMode() || !options.isHumanTurn()) return [];
+    if (!isLiveHuman()) return [];
     return computeStagedBoardCardRotations(
       options.state(),
       options.legalActions(),
@@ -157,7 +152,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const stagedDeviancePairs = createMemo(() => {
-    if (options.isReplayMode() || !options.isHumanTurn()) return [];
+    if (!isLiveHuman()) return [];
     return computeStagedDeviancePairs(
       options.state(),
       options.legalActions(),
@@ -167,7 +162,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const targetableBoardKeys = createMemo<ReadonlySet<CoordKey>>(() => {
-    if (options.isReplayMode() || !options.isHumanTurn()) return EMPTY_COORD_KEYS;
+    if (!isLiveHuman()) return EMPTY_COORD_KEYS;
     return computeTargetableBoardKeys(
       options.state(),
       options.legalActions(),
@@ -178,14 +173,14 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
   const selectedBoardKeys = createMemo<ReadonlySet<CoordKey>>(() => {
     const keys = new Set<CoordKey>();
-    if (options.isReplayMode()) return keys;
+    if (!isLiveHuman()) return keys;
     if (selectedBoardKey1()) keys.add(selectedBoardKey1()!);
     if (selectedBoardKey2()) keys.add(selectedBoardKey2()!);
     return keys;
   });
 
   const dimmedBoardKeys = createMemo<ReadonlySet<CoordKey>>(() => {
-    if (options.isReplayMode() || !options.isHumanTurn()) return EMPTY_COORD_KEYS;
+    if (!isLiveHuman()) return EMPTY_COORD_KEYS;
     return computeDimmedBoardKeys(
       options.state(),
       selectedBoardKey1(),
@@ -197,7 +192,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   const tileHighlights = createMemo<TileHighlight[]>(() => {
     const s = options.state();
     const sess = options.session();
-    if (options.isReplayMode() || options.hasPolicyViolations() || !options.isHumanTurn()) {
+    if (!isLiveHuman()) {
       return [];
     }
 
@@ -267,7 +262,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const placementPreviews = createMemo<readonly PlacementPreview[]>(() => {
-    if (options.isReplayMode() || !options.isHumanTurn()) return [];
+    if (!isLiveHuman()) return [];
     return computePlacementPreviews({
       state: options.state(),
       selectedHandCardId: selectedHandCardId(),
@@ -281,6 +276,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const rotatePreview = (delta: 1 | -1) => {
+    if (!isLiveHuman()) return;
     const s = options.state();
     if (
       s.phase.kind === 'resolve-power' &&
@@ -295,6 +291,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   };
 
   const rotateDevianceCard = (which: 'A' | 'B', delta: 1 | -1) => {
+    if (!isLiveHuman()) return;
     const next = computeDevianceRotationStep(
       stagedDeviancePairs(),
       which,
@@ -308,8 +305,9 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   };
 
   const handleSelectSlot = (coord: HexCoord) => {
+    if (!isLiveHuman()) return;
     const s = options.state();
-    if (s.phase.kind === 'choose-turn-order' && options.isHumanTurn()) {
+    if (s.phase.kind === 'choose-turn-order') {
       const valid = placementInfo().validRotationsFor(coord);
       const next = options.dispatch({ type: 'choose-turn-order', order: 'play-first' });
       if (next) {
@@ -327,6 +325,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   };
 
   const handleSelectBoardCard = (key: CoordKey) => {
+    if (!isLiveHuman()) return;
     const s = options.state();
     if (s.phase.kind !== 'resolve-power') return;
     const power = s.phase.pending.power;
@@ -381,20 +380,17 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   };
 
   const handleSelectHandCard = (cardId: number) => {
+    if (!isLiveHuman()) return;
     const s = options.state();
-    if (options.isHumanTurn() && s.phase.kind === 'setup-goal') {
+    if (s.phase.kind === 'setup-goal') {
       options.dispatch({ type: 'setup-goal', cardId });
       return;
     }
-    if (options.isHumanTurn() && s.phase.kind === 'trim-hand') {
+    if (s.phase.kind === 'trim-hand') {
       options.dispatch({ type: 'discard-hand-card', cardId });
       return;
     }
-    if (
-      options.isHumanTurn() &&
-      s.phase.kind === 'resolve-power' &&
-      s.phase.pending.power === 'philosophy'
-    ) {
+    if (s.phase.kind === 'resolve-power' && s.phase.pending.power === 'philosophy') {
       options.dispatch({ type: 'power-philosophy', newGoalCardId: cardId });
       return;
     }
@@ -440,7 +436,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   };
 
   const confirmStagedPreview = () => {
-    if (!options.isHumanTurn()) return;
+    if (!isLiveHuman()) return;
     const action = resolveConfirmStagedAction({
       state: options.state(),
       explorerDraft: explorerDraft(),
@@ -457,7 +453,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
   const stagedOverlay = createMemo<StagedHexOverlay | null>(() => {
     const s = options.state();
-    if (options.isReplayMode() || !options.isHumanTurn()) return null;
+    if (!isLiveHuman()) return null;
 
     if (s.phase.kind === 'setup-explorer') {
       const draft = explorerDraft();

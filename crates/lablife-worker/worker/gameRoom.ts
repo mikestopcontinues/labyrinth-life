@@ -5,7 +5,12 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { apply_room_meta_event_json, create_room_meta_json } from '../pkg/lablife_worker.js';
-import { isSendableWebSocketCloseCode, jsonResponse, parseWasmError } from './http.js';
+import {
+  NO_STORE_HEADERS,
+  isSendableWebSocketCloseCode,
+  jsonResponse,
+  parseWasmError,
+} from './http.js';
 import {
   SPECTATOR_ATTACHMENT,
   generateSeatToken,
@@ -425,16 +430,20 @@ export class GameRoom extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-      return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426);
+      return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426, NO_STORE_HEADERS);
     }
     const url = new URL(request.url);
     for (const key of url.searchParams.keys()) {
       if (key.toLowerCase().includes('token')) {
-        return jsonResponse({ error: 'Seat tokens must not be passed in URL query parameters' }, 400);
+        return jsonResponse(
+          { error: 'Seat tokens must not be passed in URL query parameters' },
+          400,
+          NO_STORE_HEADERS,
+        );
       }
     }
     if (this.loadMeta() === null) {
-      return jsonResponse({ error: 'Room not initialized' }, 404);
+      return jsonResponse({ error: 'Room not initialized' }, 404, NO_STORE_HEADERS);
     }
 
     let attachment: WsAttachment = SPECTATOR_ATTACHMENT;
@@ -445,13 +454,17 @@ export class GameRoom extends DurableObject<Env> {
       const seatIndex = parseSeatIndexHeader(seatIndexHeader);
       if (token === null || seatIndex === null) {
         return jsonResponse(
-          { error: 'Unauthorized: WebSocket pre-auth requires Bearer Authorization and X-Seat-Index headers' },
+          {
+            error:
+              'Unauthorized: WebSocket pre-auth requires Bearer Authorization and X-Seat-Index headers',
+          },
           401,
+          NO_STORE_HEADERS,
         );
       }
       const providedHash = await hashSeatToken(token);
       if (this.loadMeta() === null || !this.verifySeatTokenHash(seatIndex, providedHash)) {
-        return jsonResponse({ error: 'Forbidden: invalid seat token' }, 403);
+        return jsonResponse({ error: 'Forbidden: invalid seat token' }, 403, NO_STORE_HEADERS);
       }
       attachment = { role: 'human', seatIndex };
     }

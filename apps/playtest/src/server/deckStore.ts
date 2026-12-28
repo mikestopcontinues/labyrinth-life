@@ -124,51 +124,59 @@ export const createSqlitePlaytestDeckRepository = (
       url: typeof dbUrlOrClient === 'string' ? dbUrlOrClient : ':memory:',
     });
     const activeClient = client;
-    readyPromise ??= (async () => {
-      if (typeof dbUrlOrClient === 'string' && dbUrlOrClient.startsWith('file:')) {
-        await activeClient.execute(`PRAGMA journal_mode = WAL`);
-        await activeClient.execute(`PRAGMA synchronous = NORMAL`);
-        await activeClient.execute(`PRAGMA busy_timeout = 5000`);
-      }
-      const info = await activeClient.execute(`PRAGMA table_info(engine_deck)`);
-      if (info.rows.length > 0) {
-        const cols = new Set(info.rows.map((row) => v.parse(pragmaColumnSchema, row).name));
-        const missing = REQUIRED_ENGINE_DECK_COLUMNS.filter((col) => !cols.has(col));
-        if (missing.length > 0) {
-          throw new Error(
-            `engine_deck schema mismatch (missing columns: ${missing.join(', ')}). Refusing to drop existing table automatically; run "pnpm reset" or remove the stale database explicitly.`,
-          );
+    if (readyPromise === null) {
+      const initPromise = (async () => {
+        if (typeof dbUrlOrClient === 'string' && dbUrlOrClient.startsWith('file:')) {
+          await activeClient.execute(`PRAGMA journal_mode = WAL`);
+          await activeClient.execute(`PRAGMA synchronous = NORMAL`);
+          await activeClient.execute(`PRAGMA busy_timeout = 5000`);
         }
-      }
-      await activeClient.execute(
-        `CREATE TABLE IF NOT EXISTS engine_deck (
-          id integer PRIMARY KEY NOT NULL,
-          seed text NOT NULL,
-          spec_hash text NOT NULL,
-          powers_json text NOT NULL,
-          max_delta integer NOT NULL,
-          span_value real NOT NULL,
-          exit_value real NOT NULL,
-          power_value_delta real NOT NULL,
-          cards_json text NOT NULL,
-          created_at text NOT NULL
-        )`,
-      );
-      await activeClient.execute(
-        `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
-      );
-      await activeClient.execute(
-        `CREATE TABLE IF NOT EXISTS game_replay (
-          id text PRIMARY KEY NOT NULL,
-          seed text NOT NULL,
-          ruleset_schema_version integer NOT NULL,
-          player_count integer NOT NULL,
-          action_count integer NOT NULL,
-          replay_json text NOT NULL,
-          created_at text NOT NULL
-        )`,
-      );
-    })();
+        const info = await activeClient.execute(`PRAGMA table_info(engine_deck)`);
+        if (info.rows.length > 0) {
+          const cols = new Set(info.rows.map((row) => v.parse(pragmaColumnSchema, row).name));
+          const missing = REQUIRED_ENGINE_DECK_COLUMNS.filter((col) => !cols.has(col));
+          if (missing.length > 0) {
+            throw new Error(
+              `engine_deck schema mismatch (missing columns: ${missing.join(', ')}). Refusing to drop existing table automatically; run "pnpm reset" or remove the stale database explicitly.`,
+            );
+          }
+        }
+        await activeClient.execute(
+          `CREATE TABLE IF NOT EXISTS engine_deck (
+            id integer PRIMARY KEY NOT NULL,
+            seed text NOT NULL,
+            spec_hash text NOT NULL,
+            powers_json text NOT NULL,
+            max_delta integer NOT NULL,
+            span_value real NOT NULL,
+            exit_value real NOT NULL,
+            power_value_delta real NOT NULL,
+            cards_json text NOT NULL,
+            created_at text NOT NULL
+          )`,
+        );
+        await activeClient.execute(
+          `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
+        );
+        await activeClient.execute(
+          `CREATE TABLE IF NOT EXISTS game_replay (
+            id text PRIMARY KEY NOT NULL,
+            seed text NOT NULL,
+            ruleset_schema_version integer NOT NULL,
+            player_count integer NOT NULL,
+            action_count integer NOT NULL,
+            replay_json text NOT NULL,
+            created_at text NOT NULL
+          )`,
+        );
+      })().catch((err: unknown) => {
+        if (readyPromise === initPromise) {
+          readyPromise = null;
+        }
+        throw err;
+      });
+      readyPromise = initPromise;
+    }
     await readyPromise;
     return activeClient;
   };

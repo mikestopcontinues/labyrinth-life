@@ -17,7 +17,7 @@ import {
 import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Play } from '@lucide/solid';
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../routes';
 import {
@@ -196,12 +196,35 @@ export function SettingsPage() {
     navigate(playHref());
   };
 
+  let copiedTimer: number | null = null;
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+    if (copiedTimer !== null) {
+      window.clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
+  });
+
   const handleCopyShareLink = () => {
     const url = new URL(playHref(), window.location.origin).toString();
-    void navigator.clipboard?.writeText(url).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    });
+    const clipboard = navigator.clipboard;
+    if (!clipboard) return;
+    void clipboard
+      .writeText(url)
+      .then(() => {
+        if (disposed) return;
+        if (copiedTimer !== null) {
+          window.clearTimeout(copiedTimer);
+        }
+        setCopied(true);
+        copiedTimer = window.setTimeout(() => {
+          copiedTimer = null;
+          setCopied(false);
+        }, 1800);
+      })
+      .catch(() => {});
   };
 
   return (

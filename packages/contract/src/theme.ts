@@ -12,9 +12,22 @@ export const HUE_PAIRED_ORDER: readonly string[] = THEME_CATALOG.huePairedOrder;
 export const EIGHT_SHOWCASE_PAIRS: readonly (readonly [string, string])[] =
   THEME_CATALOG.showcasePairs;
 
-export const CANONICAL_POWER_META: Readonly<Record<string, PowerThemeMeta>> = Object.fromEntries(
-  THEME_CATALOG.powers.map((meta) => [meta.id, meta]),
-);
+const buildPowerMetaMap = (): Readonly<Record<string, PowerThemeMeta>> => {
+  const record: Record<string, PowerThemeMeta> = {};
+  Object.setPrototypeOf(record, null);
+  for (const meta of THEME_CATALOG.powers) {
+    record[meta.id] = meta;
+  }
+  return record;
+};
+
+export const CANONICAL_POWER_META: Readonly<Record<string, PowerThemeMeta>> = buildPowerMetaMap();
+
+/** Prototype-safe lookup for a power's canonical OKLCH theme and icon metadata. */
+export function getPowerThemeMeta(power: string): PowerThemeMeta | undefined {
+  const key = power.toLowerCase();
+  return Object.hasOwn(CANONICAL_POWER_META, key) ? CANONICAL_POWER_META[key] : undefined;
+}
 
 const CORRIDOR_PATTERNS: readonly (readonly TileType[])[] = [
   ['fork', 'loop', 'west', 'east', 'wall', 'fork'],

@@ -52,13 +52,12 @@ function PlayTabletop() {
 
   const ai = useAiTurnScheduler({
     state: session.state,
+    getLatestState: session.getLatestState,
     toReplayJson: session.toReplayJson,
-    actingPlayer: session.actingPlayer,
+    interactionMode: session.interactionMode,
     aiSpeed: session.aiSpeed,
-    isReplayMode: session.isReplayMode,
-    hasPolicyViolations: () => session.policyViolations().length > 0,
     pausedByModal: showHowToPlay,
-    dispatch: session.dispatch,
+    dispatch: session.dispatchAi,
     onError: session.setErrorMsg,
     onPauseSpeed: session.persistPausedSpeed,
   });
@@ -67,9 +66,7 @@ function PlayTabletop() {
     session: session.gameSession,
     state: session.state,
     actingPlayer: session.actingPlayer,
-    isHumanTurn: session.isHumanTurn,
-    isReplayMode: session.isReplayMode,
-    hasPolicyViolations: () => session.policyViolations().length > 0,
+    interactionMode: session.interactionMode,
     legalActions: session.legalActions,
     dispatch: session.dispatch,
     dispatchSequence: session.dispatchSequence,
@@ -111,9 +108,9 @@ function PlayTabletop() {
       return;
     }
 
-    if (showHowToPlay() || inspectedCard() !== null || session.isReplayMode()) return;
-    const s = session.state();
-    if (!session.isHumanTurn()) return;
+    if (showHowToPlay() || inspectedCard() !== null) return;
+    if (session.interactionMode().kind !== 'live-human') return;
+    const s = session.getLatestState();
 
     if (e.code === 'Space' && s.phase.kind === 'move') {
       const stepMoves = session.legalActions().filter((a) => a.type === 'step-move');
@@ -142,20 +139,21 @@ function PlayTabletop() {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   });
 
+  const isLiveHuman = createMemo(() => session.interactionMode().kind === 'live-human');
+
   const goalFilter = createMemo<readonly [PowerName, PowerName] | null>(() => {
     if (!session.highlightGoalMatches()) return null;
     const s = session.displayedState();
-    const p =
-      !session.isReplayMode() && session.isHumanTurn()
-        ? session.actingPlayer()
-        : (s.players.find((pl) => pl.control === 'human') ?? s.players[0]);
+    const p = isLiveHuman()
+      ? session.actingPlayer()
+      : (s.players.find((pl) => pl.control === 'human') ?? s.players[0]);
     if (!p || p.goalCardId === null) return null;
     return s.cardsById[p.goalCardId]!.powers;
   });
 
   const dockPlayer = createMemo(() => {
     const s = session.displayedState();
-    if (!session.isReplayMode() && session.isHumanTurn() && session.actingPlayer()) {
+    if (isLiveHuman() && session.actingPlayer()) {
       return session.actingPlayer()!;
     }
     const firstHuman = s.players.find((p) => p.control === 'human');
@@ -163,7 +161,7 @@ function PlayTabletop() {
   });
 
   const isHandElevated = createMemo(() => {
-    if (session.isReplayMode() || !session.isHumanTurn()) return false;
+    if (!isLiveHuman()) return false;
     const phase = session.state().phase;
     return (
       phase.kind === 'setup-goal' ||
@@ -179,14 +177,12 @@ function PlayTabletop() {
       <main class={styles.boardCanvas}>
         <HexBoard
           state={session.displayedState()}
-          placementSlots={session.isReplayMode() ? [] : staging.placementInfo().coords}
-          previews={session.isReplayMode() ? [] : staging.placementPreviews()}
+          placementSlots={isLiveHuman() ? staging.placementInfo().coords : []}
+          previews={isLiveHuman() ? staging.placementPreviews() : []}
           onSelectSlot={staging.handleSelectSlot}
-          targetableCardKeys={
-            session.isReplayMode() ? EMPTY_COORD_KEYS : staging.targetableBoardKeys()
-          }
-          selectedCardKeys={session.isReplayMode() ? EMPTY_COORD_KEYS : staging.selectedBoardKeys()}
-          dimmedCardKeys={session.isReplayMode() ? EMPTY_COORD_KEYS : staging.dimmedBoardKeys()}
+          targetableCardKeys={isLiveHuman() ? staging.targetableBoardKeys() : EMPTY_COORD_KEYS}
+          selectedCardKeys={isLiveHuman() ? staging.selectedBoardKeys() : EMPTY_COORD_KEYS}
+          dimmedCardKeys={isLiveHuman() ? staging.dimmedBoardKeys() : EMPTY_COORD_KEYS}
           onSelectBoardCard={staging.handleSelectBoardCard}
           onInspectBoardCard={(cardId, coord) =>
             setInspectedCard({
@@ -194,9 +190,9 @@ function PlayTabletop() {
               subtitle: `Board card at (${coord.q}, ${coord.r})`,
             })
           }
-          tileHighlights={session.isReplayMode() ? [] : staging.tileHighlights()}
+          tileHighlights={isLiveHuman() ? staging.tileHighlights() : []}
           selectedExplorerStart={
-            session.isReplayMode() ? null : (staging.explorerDraft() ?? staging.stealthDraft())
+            isLiveHuman() ? (staging.explorerDraft() ?? staging.stealthDraft()) : null
           }
           stagedOverlay={staging.stagedOverlay()}
           goalPowerFilter={goalFilter()}
@@ -235,13 +231,11 @@ function PlayTabletop() {
       {/* Transient contextual turn prompt */}
       <TurnPromptPill
         state={session.displayedState()}
+        interactionMode={session.interactionMode()}
         actingPlayer={session.actingPlayer()}
-        isHumanTurn={session.isHumanTurn()}
         errorMsg={session.errorMsg()}
-        policyViolations={session.policyViolations()}
         aiSpeed={session.aiSpeed()}
         aiThinking={ai.aiThinking()}
-        replayIndex={session.replayIndex()}
         historyLength={session.history().length}
         legalActions={session.legalActions()}
         currentMoveStep={staging.currentMoveStep()}

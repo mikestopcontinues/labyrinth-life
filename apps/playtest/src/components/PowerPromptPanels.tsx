@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META } from '@lablife/contract';
+import { getPowerThemeMeta } from '@lablife/contract';
 import type {
   CardDef,
   CoordKey,
@@ -57,7 +57,7 @@ function PowerOptionButton(props: PowerOptionButtonProps) {
     <button
       type="button"
       class={styles.powerBtn}
-      style={{ background: CANONICAL_POWER_META[props.power]?.hex ?? '#dddddd' }}
+      style={{ background: getPowerThemeMeta(props.power)?.hex ?? '#dddddd' }}
       title={copy().description}
       onClick={props.onSelect}
     >
@@ -204,7 +204,10 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
   );
 
   const hasSanctuaryActions = createMemo(() => sanctuaryActions().length > 0);
+  const hasGustoAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-gusto'));
+  const hasGreedAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-greed'));
   const hasLuckAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-luck'));
+  const hasLegalActions = createMemo(() => props.legalActions.length > 0);
 
   const onlyFizzle = createMemo(() => {
     const acts = props.legalActions;
@@ -232,47 +235,47 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
         title={activePowerCopy().description}
       />
 
-      <Show
-        when={!onlyFizzle()}
-        fallback={
-          <>
-            <span>No legal targets.</span>
-            <button
-              type="button"
-              class={styles.pillBtn}
-              onClick={() => props.onDispatch({ type: 'power-fizzle' })}
-            >
-              Continue
-            </button>
-          </>
-        }
-      >
-        <Show when={props.power === 'gusto'}>
-          <button
-            type="button"
-            class={styles.pillPrimaryBtn}
-            onClick={() => props.onDispatch({ type: 'power-gusto' })}
-          >
-            Move +5
-          </button>
-        </Show>
-
-        <Show when={hasSanctuaryActions()}>
-          <For each={sanctuaryActions()}>
-            {(act) => (
+      <Show when={hasLegalActions()}>
+        <Show
+          when={!onlyFizzle()}
+          fallback={
+            <>
+              <span>No legal targets.</span>
               <button
                 type="button"
-                class={styles.pillPrimaryBtn}
-                onClick={() => props.onDispatch(act)}
+                class={styles.pillBtn}
+                onClick={() => props.onDispatch({ type: 'power-fizzle' })}
               >
-                {formatSanctuaryLabel(props.state.ruleset, act.protectPerimeter)}
+                Continue
               </button>
-            )}
-          </For>
-        </Show>
+            </>
+          }
+        >
+          <Show when={props.power === 'gusto' && hasGustoAction()}>
+            <button
+              type="button"
+              class={styles.pillPrimaryBtn}
+              onClick={() => props.onDispatch({ type: 'power-gusto' })}
+            >
+              Move +5
+            </button>
+          </Show>
 
-        <Show when={props.power === 'luck'}>
-          <Show when={hasLuckAction()}>
+          <Show when={hasSanctuaryActions()}>
+            <For each={sanctuaryActions()}>
+              {(act) => (
+                <button
+                  type="button"
+                  class={styles.pillPrimaryBtn}
+                  onClick={() => props.onDispatch(act)}
+                >
+                  {formatSanctuaryLabel(props.state.ruleset, act.protectPerimeter)}
+                </button>
+              )}
+            </For>
+          </Show>
+
+          <Show when={props.power === 'luck' && hasLuckAction()}>
             <button
               type="button"
               class={styles.pillPrimaryBtn}
@@ -281,124 +284,124 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
               {formatLuckLabel(props.state.ruleset)}
             </button>
           </Show>
-        </Show>
 
-        <Show when={props.power === 'greed'}>
-          <button
-            type="button"
-            class={styles.pillPrimaryBtn}
-            onClick={() => props.onDispatch({ type: 'power-greed' })}
-          >
-            Draw &amp; Play Another
-          </button>
-        </Show>
+          <Show when={props.power === 'greed' && hasGreedAction()}>
+            <button
+              type="button"
+              class={styles.pillPrimaryBtn}
+              onClick={() => props.onDispatch({ type: 'power-greed' })}
+            >
+              Draw &amp; Play Another
+            </button>
+          </Show>
 
-        <Show when={props.power === 'curiosity'}>
-          <For each={curiosityActions()}>
-            {(act) => (
-              <button
-                type="button"
-                class={styles.pillPrimaryBtn}
-                onClick={() => props.onDispatch(act)}
-              >
-                Face {act.facing}
-              </button>
-            )}
-          </For>
-        </Show>
-
-        <Show when={props.power === 'charm' || props.power === 'command'}>
-          <span>Choose target:</span>
-          <For each={charmOrCommandActions()}>
-            {(act) => {
-              const target = props.state.players[act.targetPlayerId]!;
-              const suffix =
-                act.type === 'power-charm' && charmHasMultipleFacings() ? ` (${act.facing})` : '';
-              return (
+          <Show when={props.power === 'curiosity'}>
+            <For each={curiosityActions()}>
+              {(act) => (
                 <button
                   type="button"
                   class={styles.pillPrimaryBtn}
                   onClick={() => props.onDispatch(act)}
                 >
-                  {target.name}
-                  {suffix}
+                  Face {act.facing}
                 </button>
-              );
-            }}
-          </For>
-        </Show>
+              )}
+            </For>
+          </Show>
 
-        <Show when={props.power === 'faith' || props.power === 'wit'}>
-          <For each={faithOrWitActions()}>
-            {(act) => (
-              <PowerOptionButton
-                power={act.power}
-                ruleset={props.state.ruleset}
-                onSelect={() => props.onDispatch(act)}
-              />
-            )}
-          </For>
-        </Show>
+          <Show when={props.power === 'charm' || props.power === 'command'}>
+            <span>Choose target:</span>
+            <For each={charmOrCommandActions()}>
+              {(act) => {
+                const target = props.state.players[act.targetPlayerId]!;
+                const suffix =
+                  act.type === 'power-charm' && charmHasMultipleFacings() ? ` (${act.facing})` : '';
+                return (
+                  <button
+                    type="button"
+                    class={styles.pillPrimaryBtn}
+                    onClick={() => props.onDispatch(act)}
+                  >
+                    {target.name}
+                    {suffix}
+                  </button>
+                );
+              }}
+            </For>
+          </Show>
 
-        <Show when={props.power === 'lust'}>
-          <span>Pick a hand card &amp; power:</span>
-          <For each={lustActions()}>
-            {(act) => (
-              <PowerOptionButton
-                power={act.power}
-                ruleset={props.state.ruleset}
-                onSelect={() => props.onDispatch(act)}
-              />
-            )}
-          </For>
-        </Show>
+          <Show when={props.power === 'faith' || props.power === 'wit'}>
+            <For each={faithOrWitActions()}>
+              {(act) => (
+                <PowerOptionButton
+                  power={act.power}
+                  ruleset={props.state.ruleset}
+                  onSelect={() => props.onDispatch(act)}
+                />
+              )}
+            </For>
+          </Show>
 
-        <Show when={props.power === 'philosophy'}>
-          <span>Click a card in your hand to make it your new Goal.</span>
-        </Show>
+          <Show when={props.power === 'lust'}>
+            <span>Pick a hand card &amp; power:</span>
+            <For each={lustActions()}>
+              {(act) => (
+                <PowerOptionButton
+                  power={act.power}
+                  ruleset={props.state.ruleset}
+                  onSelect={() => props.onDispatch(act)}
+                />
+              )}
+            </For>
+          </Show>
 
-        <Show when={props.power === 'know-how' && !hasSanctuaryActions()}>
-          <span>Click an uninhabited board card to remove it.</span>
-        </Show>
+          <Show when={props.power === 'philosophy'}>
+            <span>Click a card in your hand to make it your new Goal.</span>
+          </Show>
 
-        <Show when={props.power === 'stealth'}>
-          <span>Click a highlighted tile across white space, then confirm.</span>
-        </Show>
+          <Show when={props.power === 'know-how' && !hasSanctuaryActions()}>
+            <span>Click an uninhabited board card to remove it.</span>
+          </Show>
 
-        <Show when={props.power === 'logic'}>
-          <span>
-            {props.selectedBoardKey1
-              ? 'Rotate on the card and confirm.'
-              : 'Click an uninhabited card to rotate.'}
-          </span>
-        </Show>
+          <Show when={props.power === 'stealth'}>
+            <span>Click a highlighted tile across white space, then confirm.</span>
+          </Show>
 
-        <Show when={props.power === 'brawn'}>
-          <span>
-            {props.selectedBoardKey1
-              ? 'Click a + slot to move the card.'
-              : 'Click an uninhabited card to move.'}
-          </span>
-        </Show>
+          <Show when={props.power === 'logic'}>
+            <span>
+              {props.selectedBoardKey1
+                ? 'Rotate on the card and confirm.'
+                : 'Click an uninhabited card to rotate.'}
+            </span>
+          </Show>
 
-        <Show when={props.power === 'deviance' && !hasSanctuaryActions()}>
-          <span>
-            {props.selectedBoardKey1 && props.selectedBoardKey2
-              ? 'Adjust rotations on the board and confirm swap.'
-              : props.selectedBoardKey1
-                ? 'Click a second uninhabited card to swap.'
-                : 'Click two uninhabited cards to swap.'}
-          </span>
-        </Show>
+          <Show when={props.power === 'brawn'}>
+            <span>
+              {props.selectedBoardKey1
+                ? 'Click a + slot to move the card.'
+                : 'Click an uninhabited card to move.'}
+            </span>
+          </Show>
 
-        <Show when={props.power === 'creativity'}>
-          <span>
-            {props.selectedBoardKey1
-              ? 'Rotate on the card and confirm exchange.'
-              : props.hasCreativityMarketActions
-                ? 'Pick a hand card, then swap with a market card or an uninhabited maze card.'
-                : 'Pick a hand card, then click an uninhabited maze card.'}
-          </span>
+          <Show when={props.power === 'deviance' && !hasSanctuaryActions()}>
+            <span>
+              {props.selectedBoardKey1 && props.selectedBoardKey2
+                ? 'Adjust rotations on the board and confirm swap.'
+                : props.selectedBoardKey1
+                  ? 'Click a second uninhabited card to swap.'
+                  : 'Click two uninhabited cards to swap.'}
+            </span>
+          </Show>
+
+          <Show when={props.power === 'creativity'}>
+            <span>
+              {props.selectedBoardKey1
+                ? 'Rotate on the card and confirm exchange.'
+                : props.hasCreativityMarketActions
+                  ? 'Pick a hand card, then swap with a market card or an uninhabited maze card.'
+                  : 'Pick a hand card, then click an uninhabited maze card.'}
+            </span>
+          </Show>
         </Show>
       </Show>
     </div>

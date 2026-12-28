@@ -2,12 +2,12 @@ use crate::error::{WorkerError, WorkerResult};
 use crate::store::{DeckStore, ModelStore, ReplayStore, StoredReplayRecord};
 pub use lablife_core::MAX_REPLAY_BYTES;
 use lablife_core::{
-    canonicalize_replay_bytes, compute_spec_hash, fnv1a_64_bytes, generate_deck, DeckCard,
-    DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest, ModelPillar,
-    ModelStatus, Power, RoleCandidate, Seed, RULESET_SCHEMA_VERSION,
+    DeckCard, DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest,
+    ModelPillar, ModelStatus, Power, RULESET_SCHEMA_VERSION, RoleCandidate, Seed,
+    canonicalize_replay_bytes, compute_spec_hash, fnv1a_64_bytes, generate_deck,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -456,17 +456,22 @@ where
         } else {
             REVALIDATE_CACHE_CONTROL
         };
-        let bytes = store.get_model_bytes(&entry.path)?.ok_or_else(|| {
-            WorkerError::NotFound(format!("model weights missing for '{model_id}'"))
-        })?;
         if matches!(
             evaluate_if_none_match(req.header("if-none-match"), &etag),
             IfNoneMatch::Match | IfNoneMatch::Wildcard
         ) {
+            if !store.has_model(&entry.path)? {
+                return Err(WorkerError::NotFound(format!(
+                    "model weights missing for '{model_id}'"
+                )));
+            }
             let mut extra = BTreeMap::new();
             extra.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
             return Ok(WorkerResponse::not_modified(etag, cache_control, extra));
         }
+        let bytes = store.get_model_bytes(&entry.path)?.ok_or_else(|| {
+            WorkerError::NotFound(format!("model weights missing for '{model_id}'"))
+        })?;
         let mut headers = cache_headers(etag, cache_control);
         headers.insert("X-Model-Sha256".to_owned(), entry.sha256.clone());
         return Ok(WorkerResponse {

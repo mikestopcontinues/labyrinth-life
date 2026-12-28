@@ -1,16 +1,18 @@
 use lablife_core::{
-    canonicalize_replay_json, GameReplay, RulesetConfig, RulesetSpec, Seed, MAX_SEED_LEN,
-    RULESET_SCHEMA_VERSION,
+    GameReplay, MAX_SEED_LEN, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetSpec, Seed,
+    canonicalize_replay_json,
 };
 use lablife_worker::{
-    canonical_deck_etag_for_seed, canonical_model_manifest, canonical_spec_hash,
-    canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match, handle_request,
-    is_immutable_model_id, list_canonical_models, list_canonical_models_json, replay_etag,
-    resolve_canonical_model, resolve_canonical_model_json, validate_room_id, IfNoneMatch,
-    InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta, RoomMutation, WorkerError, WorkerRequest,
-    IMMUTABLE_CACHE_CONTROL, MAX_PLAYER_NAME_LEN, MAX_REPLAY_BYTES, REVALIDATE_CACHE_CONTROL,
+    DeckStore, IMMUTABLE_CACHE_CONTROL, IfNoneMatch, InMemoryStore, MAX_PLAYER_NAME_LEN,
+    MAX_REPLAY_BYTES, ModelStore, REVALIDATE_CACHE_CONTROL, ReplayStore, RoomActionRecord,
+    RoomEvent, RoomMeta, RoomMutation, StoredDeckSummary, StoredReplayRecord, WorkerError,
+    WorkerRequest, WorkerResult, canonical_deck_etag_for_seed, canonical_model_manifest,
+    canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match,
+    handle_request, is_immutable_model_id, list_canonical_models, list_canonical_models_json,
+    replay_etag, resolve_canonical_model, resolve_canonical_model_json, validate_room_id,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 fn req(method: &str, path: &str, body: Vec<u8>) -> WorkerRequest {
@@ -138,9 +140,11 @@ fn health_decks_models_and_replays_roundtrip() {
     let m_list = handle_request(&req("GET", "/api/models", Vec::new()), &mut store);
     assert_eq!(m_list.status, 200);
     let m_list_json: Value = serde_json::from_slice(&m_list.body).expect("models list");
-    assert!(m_list_json["models"]
-        .as_array()
-        .is_some_and(|arr| !arr.is_empty()));
+    assert!(
+        m_list_json["models"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
     assert_ne!(list_canonical_models().expect("manifest models").len(), 0);
     assert_eq!(
         resolve_canonical_model(&first_id).expect("resolve").sha256,
@@ -808,4 +812,115 @@ fn auth_error_status_codes_seed_cap_and_core_replay_parity() {
         &mut store,
     );
     assert_eq!(bad_seed_res.status, 400);
+}
+
+#[test]
+fn replay_etag_avoids_percent_encoding_collisions() {
+    assert_eq!(
+        replay_etag("rpl-0123456789abcdef"),
+        "\"rpl-0123456789abcdef\""
+    );
+    let spaced = replay_etag("a b");
+    let percent = replay_etag("a%20b");
+    assert_ne!(
+        spaced, percent,
+        "strong ETags for 'a b' and 'a%20b' must never collide"
+    );
+    assert_eq!(percent, "\"a%20b\"");
+    assert!(spaced.starts_with("\"rpl-") && spaced.ends_with('"'));
+
+    // Empty, quote, and backslash IDs are hashed into valid RFC 9110 strong ETags
+    for raw in ["", "bad\"quote", "back\\slash", "line\nbreak"] {
+        let tag = replay_etag(raw);
+        assert!(tag.starts_with("\"rpl-") && tag.ends_with('"'));
+    }
+}
+
+struct CountingModelStore {
+    inner: InMemoryStore,
+    has_calls: Cell<usize>,
+    get_bytes_calls: Cell<usize>,
+}
+
+impl DeckStore for CountingModelStore {
+    fn list_decks(&self) -> WorkerResult<Vec<StoredDeckSummary>> {
+        self.inner.list_decks()
+    }
+    fn get_deck(
+        &self,
+        seed: &str,
+        spec_hash: &str,
+    ) -> WorkerResult<Option<lablife_core::GeneratedDeck>> {
+        self.inner.get_deck(seed, spec_hash)
+    }
+    fn put_deck(
+        &mut self,
+        deck: &lablife_core::GeneratedDeck,
+        created_at: &str,
+    ) -> WorkerResult<()> {
+        self.inner.put_deck(deck, created_at)
+    }
+}
+
+impl ModelStore for CountingModelStore {
+    fn manifest(&self) -> Option<&lablife_core::ModelManifest> {
+        self.inner.manifest()
+    }
+    fn has_model(&self, r2_key: &str) -> WorkerResult<bool> {
+        self.has_calls.set(self.has_calls.get() + 1);
+        self.inner.has_model(r2_key)
+    }
+    fn get_model_bytes(&self, r2_key: &str) -> WorkerResult<Option<Vec<u8>>> {
+        self.get_bytes_calls.set(self.get_bytes_calls.get() + 1);
+        self.inner.get_model_bytes(r2_key)
+    }
+}
+
+impl ReplayStore for CountingModelStore {
+    fn get_replay(&self, id: &str) -> WorkerResult<Option<StoredReplayRecord>> {
+        self.inner.get_replay(id)
+    }
+    fn put_replay(&mut self, record: StoredReplayRecord) -> WorkerResult<()> {
+        self.inner.put_replay(record)
+    }
+}
+
+#[test]
+fn model_if_none_match_304_skips_loading_full_model_bytes() {
+    let manifest = canonical_model_manifest()
+        .expect("canonical manifest")
+        .clone();
+    let v12 = manifest
+        .get("mp.alphazero.v12")
+        .expect("mp.alphazero.v12")
+        .clone();
+    let mut inner = InMemoryStore::with_manifest(manifest);
+    inner
+        .models
+        .insert(v12.path.clone(), b"HEAVY-MODEL-BYTES".to_vec());
+
+    let mut store = CountingModelStore {
+        inner,
+        has_calls: Cell::new(0),
+        get_bytes_calls: Cell::new(0),
+    };
+    let etag = format!("\"{}\"", v12.sha256);
+
+    // 304 Not Modified must check metadata via has_model() without reading full bytes
+    let res_304 = handle_request(
+        &req_with_if_none_match("/api/models/mp.alphazero.v12", &etag),
+        &mut store,
+    );
+    assert_eq!(res_304.status, 304);
+    assert_eq!(store.has_calls.get(), 1);
+    assert_eq!(store.get_bytes_calls.get(), 0);
+
+    // 200 OK reads full model bytes once
+    let res_200 = handle_request(
+        &req("GET", "/api/models/mp.alphazero.v12", Vec::new()),
+        &mut store,
+    );
+    assert_eq!(res_200.status, 200);
+    assert_eq!(res_200.body, b"HEAVY-MODEL-BYTES");
+    assert_eq!(store.get_bytes_calls.get(), 1);
 }

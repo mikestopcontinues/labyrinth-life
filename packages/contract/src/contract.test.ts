@@ -18,6 +18,7 @@ import {
   EIGHT_SHOWCASE_PAIRS,
   encodeCompactRulesetParams,
   getAxisOption,
+  getPowerThemeMeta,
   getStaticCardCorridorPaths,
   HUE_PAIRED_ORDER,
   normalizeAxisOption,
@@ -62,11 +63,20 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     expect(CANONICAL_POWER_META['know-how']?.hueDeg).toBe(203.1);
 
     for (const id of HUE_PAIRED_ORDER) {
-      const meta = CANONICAL_POWER_META[id];
+      const meta = getPowerThemeMeta(id);
       expect(meta).toBeDefined();
+      expect(meta).toBe(CANONICAL_POWER_META[id]);
       expect(meta?.hex).toMatch(/^#[0-9a-f]{6}$/i);
       expect(meta?.iconPath.length).toBeGreaterThan(20);
     }
+
+    // Case-insensitive and prototype-safe lookups
+    expect(getPowerThemeMeta('WIT')?.hueDeg).toBe(97.2);
+    expect(getPowerThemeMeta('toString')).toBeUndefined();
+    expect(getPowerThemeMeta('constructor')).toBeUndefined();
+    expect(getPowerThemeMeta('__proto__')).toBeUndefined();
+    expect(CANONICAL_POWER_META['toString']).toBeUndefined();
+    expect(CANONICAL_POWER_META['constructor']).toBeUndefined();
 
     expect(corridorsForKey('sample-card')).toHaveLength(6);
   });

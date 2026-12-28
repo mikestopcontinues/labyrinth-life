@@ -7,6 +7,7 @@ export {
   CARD_OUTER_R,
   corridorsForKey,
   EIGHT_SHOWCASE_PAIRS,
+  getPowerThemeMeta,
   getStaticCardCorridorPaths,
   HUE_PAIRED_ORDER,
   OUTER_HEX_PATH,
@@ -24,3 +25,4 @@ export {
 } from './CardSvg';
 export { CornerPentagon, type CornerPentagonProps } from './CornerPentagon';
 export { Dialog, DialogCloseButton, DialogTitle, type DialogProps } from './Dialog';
+export { svgButtonProps, type SvgButtonAttrs, type SvgButtonPropsOptions } from './svgButtonProps';

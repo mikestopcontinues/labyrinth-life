@@ -83,12 +83,18 @@ const aiTierSchema = v.picklist(AI_TIERS);
 const playerControlSchema = v.picklist(PLAYER_CONTROLS);
 const aiSpeedSchema = v.picklist(AI_SPEEDS);
 
+const STRICT_INT_RE = /^-?\d+$/;
+
 const optionalIntInRange = (min: number, max: number) =>
   v.fallback(
     v.optional(
       v.pipe(
         v.union([v.string(), v.number()]),
-        v.transform((raw) => (typeof raw === 'number' ? raw : Number(raw))),
+        v.transform((raw) => {
+          if (typeof raw === 'number') return raw;
+          const trimmed = raw.trim();
+          return STRICT_INT_RE.test(trimmed) ? Number(trimmed) : Number.NaN;
+        }),
         v.number(),
         v.integer(),
         v.minValue(min),
@@ -405,14 +411,14 @@ export const getPlayConfigKey = (params: {
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
 }): string =>
-  [
+  JSON.stringify([
     params.seed,
     params.ruleset.id,
     encodeRulesetOverridesParam(params.ruleset, DEFAULT_RULESET) ?? 'canonical',
-    String(params.targetPoints),
-    params.players.map((p) => p.control).join(','),
+    params.targetPoints,
+    params.players.map((p) => p.control),
     encodeNamesParam(params.players) ?? '',
-  ].join('|');
+  ]);
 
 export const toEdgeIdx = (n: number): EdgeIdx => {
   const mod = ((n % 6) + 6) % 6;
