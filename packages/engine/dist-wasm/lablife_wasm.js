@@ -1041,6 +1041,19 @@ export function wasm_is_board_connectivity_valid(board_json, cards_json, touched
 }
 
 /**
+ * @returns {string | undefined}
+ */
+export function wasm_last_weight_load_error() {
+    const ret = wasm.wasm_last_weight_load_error();
+    let v1;
+    if (ret[0] !== 0) {
+        v1 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v1;
+}
+
+/**
  * @param {Uint8Array | number[]} bytes
  */
 export function wasm_load_alphazero_weights(bytes) {

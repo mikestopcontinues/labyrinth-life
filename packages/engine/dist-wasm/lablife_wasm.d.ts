@@ -67,6 +67,8 @@ export function wasm_has_model_slot(slot: string): boolean;
 
 export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
 
+export function wasm_last_weight_load_error(): string | undefined;
+
 export function wasm_load_alphazero_weights(bytes: Uint8Array | number[]): void;
 
 export function wasm_load_model_slot(slot: string, bytes: Uint8Array | number[]): void;
@@ -101,6 +103,7 @@ export interface InitOutput {
     readonly wasm_has_alphazero_weights: () => number;
     readonly wasm_has_model_slot: (a: number, b: number) => number;
     readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+    readonly wasm_last_weight_load_error: () => [number, number];
     readonly wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
     readonly wasm_load_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_run_simulation: (a: number, b: number) => [number, number, number, number];

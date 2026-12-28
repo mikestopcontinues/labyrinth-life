@@ -559,30 +559,48 @@ PowerResolveExhaust ==
   /\ phase' = "exhausted"
   /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, faceUpSupplyCount, totalCards>>
 
-\* KNOW-HOW: discard 1 board card, then draw 1 (normal) or no draw (greed/sudden-death) or exhaust
+\* KNOW-HOW: discard 1 board card, then draw 1 (normal) or refill open market (reshuffle) or no draw (greed/sudden-death) or exhaust
 PowerKnowHow ==
   /\ phase = "power"
   /\ boardCount > 0
   /\ boardCount' = boardCount - 1
-  /\ discardCount' = discardCount + 1
-  /\ \/ /\ deckCount > 0
+  /\ \/ /\ discardCount' = discardCount + 1
+        /\ \/ /\ deckCount > 0
+              /\ ~suddenDeath
+              /\ deckCount' = deckCount - 1
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+              /\ \/ /\ activePlayer' = NextP
+                    /\ phase' \in {"move", "play"}
+                 \/ /\ activePlayer' = activePlayer
+                    /\ phase' = "move"
+           \/ /\ \/ /\ activePlayer' = NextP
+                    /\ phase' \in {"move", "play"}
+                 \/ /\ activePlayer' = activePlayer
+                    /\ phase' \in {"move", "power", "done"}
+              /\ UNCHANGED <<deckCount, handCounts>>
+           \/ /\ deckCount = 0
+              /\ ~suddenDeath
+              /\ phase' = "exhausted"
+              /\ UNCHANGED <<activePlayer, deckCount, handCounts>>
+        /\ UNCHANGED faceUpSupplyCount
+     \/ \* Open-Market refill after KnowHow discards a board card: may reshuffle discard into deck and refill face-up supply up to 3.
         /\ ~suddenDeath
-        /\ deckCount' = deckCount - 1
-        /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
-        /\ \/ /\ activePlayer' = NextP
-              /\ phase' \in {"move", "play"}
-           \/ /\ activePlayer' = activePlayer
-              /\ phase' = "move"
-     \/ /\ \/ /\ activePlayer' = NextP
-              /\ phase' \in {"move", "play"}
-           \/ /\ activePlayer' = activePlayer
-              /\ phase' \in {"move", "power", "done"}
-        /\ UNCHANGED <<deckCount, handCounts>>
-     \/ /\ deckCount = 0
-        /\ ~suddenDeath
-        /\ phase' = "exhausted"
-        /\ UNCHANGED <<activePlayer, deckCount, handCounts>>
-  /\ UNCHANGED <<suddenDeath, goalPresent, faceUpSupplyCount, totalCards>>
+        /\ faceUpSupplyCount < 3
+        /\ \E refill \in 1..3 :
+             /\ faceUpSupplyCount + refill <= 3
+             /\ LET totalPool == deckCount + discardCount + 1
+                IN /\ refill <= totalPool
+                   /\ \E remDiscard \in {0, 1} :
+                        /\ remDiscard + refill <= totalPool
+                        /\ LET newDeck == totalPool - refill - remDiscard
+                           IN /\ deckCount' = newDeck
+                              /\ discardCount' = remDiscard
+                              /\ faceUpSupplyCount' = faceUpSupplyCount + refill
+                              /\ UNCHANGED <<activePlayer, handCounts>>
+                              /\ \/ phase' \in {"power", "done"}
+                                 \/ /\ newDeck = 0
+                                    /\ phase' = "exhausted"
+  /\ UNCHANGED <<suddenDeath, goalPresent, totalCards>>
 
 \* PHILOSOPHY: discard old goal (if present), move 1 hand card to goal, draw 1 (+ optional end-turn draw)
 PowerPhilosophy ==

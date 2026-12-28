@@ -19,6 +19,7 @@ export const wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: nu
 export const wasm_has_alphazero_weights: () => number;
 export const wasm_has_model_slot: (a: number, b: number) => number;
 export const wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+export const wasm_last_weight_load_error: () => [number, number];
 export const wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
 export const wasm_load_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
