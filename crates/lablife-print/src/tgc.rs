@@ -280,6 +280,10 @@ impl TgcClient {
             .await?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
+            // Idempotent DELETE: if a retry after 502/503/504 sees 404, the resource is already gone.
+            if status == 404 {
+                return Ok(());
+            }
             let detail = res.text().await.unwrap_or_default();
             return Err(PrintError::TgcApi {
                 status,

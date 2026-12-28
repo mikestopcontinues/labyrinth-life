@@ -87,7 +87,14 @@ export default function RoleRatePage() {
       }
       revalidate(getHumanRoleRaterQuery.key);
     },
-    onRollback: (compoundKey, roleKey, restoredEntry, restoredSessionRating, message) => {
+    onRollback: (
+      compoundKey,
+      roleKey,
+      restoredEntry,
+      restoredSessionRating,
+      message,
+      isCurrentSession,
+    ) => {
       setSaveError(message);
       setOptimisticMap((prev) => {
         const next = { ...prev };
@@ -98,15 +105,17 @@ export default function RoleRatePage() {
         }
         return next;
       });
-      setSessionRatedKeys((prev) => {
-        const next = { ...prev };
-        if (restoredSessionRating !== undefined) {
-          next[roleKey] = restoredSessionRating;
-        } else {
-          delete next[roleKey];
-        }
-        return next;
-      });
+      if (isCurrentSession) {
+        setSessionRatedKeys((prev) => {
+          const next = { ...prev };
+          if (restoredSessionRating !== undefined) {
+            next[roleKey] = restoredSessionRating;
+          } else {
+            delete next[roleKey];
+          }
+          return next;
+        });
+      }
     },
     onPendingDelta: (delta) => {
       setPendingWrites((n) => Math.max(0, n + delta));

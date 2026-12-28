@@ -174,10 +174,10 @@ impl WhiteVisited {
                 if list.iter().any(|&prev| prev.is_subset_of(dom_mask)) {
                     return false;
                 }
+                list.retain(|&prev| !dom_mask.is_subset_of(prev));
                 if list.len() >= MAX_ANTICHAIN_PER_NODE {
                     return false;
                 }
-                list.retain(|&prev| !dom_mask.is_subset_of(prev));
                 list.push(dom_mask);
                 true
             }

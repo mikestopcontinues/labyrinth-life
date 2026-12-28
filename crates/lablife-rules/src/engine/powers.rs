@@ -457,12 +457,12 @@ fn apply_power_action_inner(
             else {
                 return Err(EngineError::IllegalTarget("illegal or dead faith target"));
             };
-            if is_fallback {
-                state.telemetry.faith_table_fallbacks += 1;
-            }
             let child = pending.chain_child(src, power);
             if power == Power::Luck && ensure_draw_pile_for_luck(state) {
                 return Ok(false);
+            }
+            if is_fallback {
+                state.telemetry.faith_table_fallbacks += 1;
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,

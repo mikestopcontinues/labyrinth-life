@@ -514,6 +514,8 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const handleBranchFromReplay = () => {
+    const mode = getAuthoritativeInteractionMode();
+    if (mode.kind === 'policy-blocked' || mode.kind === 'config-loading') return;
     const idx = latestReplayIndex;
     if (idx === null) return;
     hooks.onCancelAi();

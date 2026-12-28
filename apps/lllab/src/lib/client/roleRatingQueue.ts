@@ -25,6 +25,7 @@ export interface RoleRatingWriteCallbacks {
     restoredEntry: HumanRoleRatingEntry | undefined,
     restoredSessionRating: number | undefined,
     errorMessage: string,
+    isCurrentSession: boolean,
   ) => void;
   readonly onPendingDelta: (delta: 1 | -1) => void;
 }
@@ -92,16 +93,17 @@ export function createRoleRatingWriteQueue(
               ? err.message
               : 'Failed to save rating to disk.';
           const restoredEntry = confirmedEntries.get(compoundKey);
-          const restoredSessionRating =
-            writeSessionEpoch === sessionEpoch
-              ? confirmedSessionRatings.get(compoundKey)
-              : undefined;
+          const isCurrentSession = writeSessionEpoch === sessionEpoch;
+          const restoredSessionRating = isCurrentSession
+            ? confirmedSessionRatings.get(compoundKey)
+            : undefined;
           callbacks.onRollback(
             compoundKey,
             entry.roleKey,
             restoredEntry,
             restoredSessionRating,
             message,
+            isCurrentSession,
           );
         }
       } finally {
