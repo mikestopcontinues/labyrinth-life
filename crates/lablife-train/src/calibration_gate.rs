@@ -611,13 +611,7 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
         rows.push(row);
     }
 
-    if let Some(parent) = out_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(
-        out_path,
-        serde_json::to_string_pretty(&rows).expect("serialize wave-b diag json"),
-    )
-    .expect("write wave-b diag json");
+    lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+        .expect("write wave-b diag json");
     println!("Wrote Wave-B 6-metric diagnostics -> {}", out_path.display());
 }

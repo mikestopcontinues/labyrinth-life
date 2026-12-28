@@ -1,5 +1,8 @@
 use crate::error::NnError;
 
+/// Maximum finite magnitude representable in IEEE-754 binary16 (`f16`).
+pub const F16_MAX_FINITE: f32 = 65_504.0;
+
 /// Pure-Rust IEEE-754 binary16 (f16) encoder for compact weight and replay serialization.
 #[inline]
 pub fn f32_to_f16(val: f32) -> u16 {
@@ -31,6 +34,18 @@ pub fn f32_to_f16(val: f32) -> u16 {
         return sign | ((bumped as u16) << 10);
     }
     sign | ((new_exp as u16) << 10) | (rounded as u16)
+}
+
+/// Saturating, finite-safe IEEE-754 binary16 (`f16`) encoder.
+/// Maps any `NaN` to exact `+0.0` (`0x0000`) and clamps all other inputs to `[-65504.0, 65504.0]`
+/// so the returned `f16` bit pattern is guaranteed finite (never `NaN` or `±Inf`).
+#[inline]
+#[must_use]
+pub fn f32_to_f16_sat(x: f32) -> u16 {
+    if x.is_nan() {
+        return 0;
+    }
+    f32_to_f16(x.clamp(-F16_MAX_FINITE, F16_MAX_FINITE))
 }
 
 /// Pure-Rust IEEE-754 binary16 (f16) decoder.

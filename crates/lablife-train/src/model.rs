@@ -265,6 +265,23 @@ impl LabyrinthNet {
         (v_probs, p_probs)
     }
 
+    /// Validates that every parameter tensor across the inference trunk and training-only
+    /// auxiliary heads is finite (zero `NaN`/`±Inf`) before persisting checkpoints.
+    pub fn validate_finite(&self) -> Result<(), String> {
+        crate::trainer_guards::validate_fast_net_finite(&self.to_fast_net())?;
+        for (name, lin) in [
+            ("aux_rank_fc1", &self.aux_rank_fc1),
+            ("aux_rank_fc2", &self.aux_rank_fc2),
+            ("aux_margin_fc1", &self.aux_margin_fc1),
+            ("aux_margin_fc2", &self.aux_margin_fc2),
+            ("aux_turns_fc1", &self.aux_turns_fc1),
+            ("aux_turns_fc2", &self.aux_turns_fc2),
+        ] {
+            crate::trainer_guards::validate_fast_linear_finite(name, &linear_to_fast(lin))?;
+        }
+        Ok(())
+    }
+
     pub fn to_fast_net(&self) -> FastNet {
         FastNet {
             rule_fc: linear_to_fast(&self.rule_fc),

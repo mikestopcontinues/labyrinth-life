@@ -24,8 +24,8 @@ pub use envelope::{
 };
 pub use error::NnError;
 pub use f16::{
-    BinaryCursor, f16_to_f32, f32_to_f16, write_f16_slice, write_f32, write_f32_slice, write_u32,
-    write_u64,
+    BinaryCursor, F16_MAX_FINITE, f16_to_f32, f32_to_f16, f32_to_f16_sat, write_f16_slice,
+    write_f32, write_f32_slice, write_u32, write_u64,
 };
 pub use features::{FeatureGroup, FeatureSchema, FeatureWriter};
 pub use layers::{FastLayerNorm, FastLinear, FastResBlock};
@@ -57,6 +57,39 @@ mod tests {
         assert!(f16_to_f32(f32_to_f16(f32::INFINITY)).is_infinite());
         assert!(f16_to_f32(f32_to_f16(f32::NEG_INFINITY)).is_infinite());
         assert!(f16_to_f32(f32_to_f16(f32::NAN)).is_nan());
+    }
+
+    #[test]
+    fn f32_to_f16_sat_maps_nan_to_zero_and_clamps_overflow_to_finite_bounds() {
+        // Every NaN variant maps to exact +0.0 (0x0000).
+        for nan in [
+            f32::NAN,
+            -f32::NAN,
+            f32::from_bits(0x7fc0_1234),
+            f32::from_bits(0xff80_0001),
+        ] {
+            assert_eq!(f32_to_f16_sat(nan), 0x0000, "NaN must map to +0.0");
+        }
+        // Values exceeding f16 range (including the 65520.0 round-to-inf boundary and ±Inf) saturate cleanly.
+        let max_bits = f32_to_f16(F16_MAX_FINITE);
+        let min_bits = f32_to_f16(-F16_MAX_FINITE);
+        assert_eq!(max_bits, 0x7bff);
+        assert_eq!(min_bits, 0xfbff);
+        for &hi in &[65_504.0f32, 65_520.0, 100_000.0, f32::MAX, f32::INFINITY] {
+            let h = f32_to_f16_sat(hi);
+            assert_eq!(h, max_bits, "overflow positive {hi} must clamp to +65504");
+            assert_eq!(f16_to_f32(h), F16_MAX_FINITE);
+        }
+        for &lo in &[-65_504.0f32, -65_520.0, -100_000.0, f32::MIN, f32::NEG_INFINITY] {
+            let h = f32_to_f16_sat(lo);
+            assert_eq!(h, min_bits, "overflow negative {lo} must clamp to -65504");
+            assert_eq!(f16_to_f32(h), -F16_MAX_FINITE);
+        }
+        // In-range finite values match f32_to_f16 bit-for-bit.
+        for &v in &[0.0f32, -0.0, 1.0, -1.0, 1e-5, -0.176_776_7, 123.456, -4096.5] {
+            assert_eq!(f32_to_f16_sat(v), f32_to_f16(v));
+            assert!(f16_to_f32(f32_to_f16_sat(v)).is_finite());
+        }
     }
 
     #[test]
