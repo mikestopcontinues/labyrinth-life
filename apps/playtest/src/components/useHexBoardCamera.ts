@@ -239,7 +239,9 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     e.preventDefault();
     const overlay = options.stagedOverlay();
     if (overlay?.kind === 'card' && overlay.canRotate && e.shiftKey) {
-      if (e.deltaY > 0) overlay.onRotateRight?.();
+      const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      if (delta > 0) overlay.onRotateRight?.();
       else overlay.onRotateLeft?.();
       return;
     }

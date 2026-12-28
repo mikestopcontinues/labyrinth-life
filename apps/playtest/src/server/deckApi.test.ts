@@ -303,6 +303,7 @@ describe('playtest Hono deck API', () => {
       writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html><body>SPA</body></html>');
       writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log("ok");');
       writeFileSync(path.join(dir, 'models', 'test.laz'), 'laz');
+      writeFileSync(path.join(dir, 'models', 'mp.alphazero.v12.llnn'), 'llnn');
 
       const repo = createSqlitePlaytestDeckRepository(':memory:');
       const app = createDeckApiApp(repo, { staticDir: dir, version: '2.0.0', commit: 'deadbeef' });
@@ -321,9 +322,17 @@ describe('playtest Hono deck API', () => {
       expect(assetRes.status).toBe(200);
       expect(assetRes.headers.get('cache-control')).toContain('immutable');
 
-      const modelRes = await app.request('/models/test.laz');
-      expect(modelRes.status).toBe(200);
-      expect(modelRes.headers.get('cache-control')).toContain('immutable');
+      const mutableModelRes = await app.request('/models/test.laz');
+      expect(mutableModelRes.status).toBe(200);
+      expect(mutableModelRes.headers.get('cache-control')).toBe(
+        'public, max-age=0, must-revalidate',
+      );
+
+      const pinnedModelRes = await app.request('/models/mp.alphazero.v12.llnn');
+      expect(pinnedModelRes.status).toBe(200);
+      expect(pinnedModelRes.headers.get('cache-control')).toBe(
+        'public, max-age=31536000, immutable',
+      );
 
       const missingApiRes = await app.request('/api/does-not-exist');
       expect(missingApiRes.status).toBe(404);
@@ -456,5 +465,43 @@ describe('playtest Hono deck API', () => {
       body: validPayload,
     });
     expect(collisionRes.status).toBe(409);
+  });
+
+  test('recovers cleanly after a transient SQLITE_BUSY error during initial ensureDb()', async () => {
+    const realClient = createClient({ url: ':memory:' });
+    let failNextExecute = true;
+
+    const flakyClient = new Proxy(realClient, {
+      get(target, prop, receiver) {
+        if (prop === 'execute') {
+          return async (...args: Parameters<typeof target.execute>) => {
+            if (failNextExecute) {
+              failNextExecute = false;
+              throw new Error('SQLITE_BUSY: database is locked');
+            }
+            return target.execute(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const repo = createSqlitePlaytestDeckRepository(flakyClient);
+    const app = createDeckApiApp(repo);
+
+    // First request hits transient SQLITE_BUSY during ensureDb() -> 500
+    const firstRes = await app.request('/api/decks/retry-recovery-seed');
+    expect(firstRes.status).toBe(500);
+    const errBody = (await firstRes.json()) as { error: string };
+    expect(errBody.error).toContain('SQLITE_BUSY');
+
+    // Subsequent request retries ensureDb() cleanly instead of re-throwing cached rejection
+    const secondRes = await app.request('/api/decks/retry-recovery-seed');
+    expect(secondRes.status).toBe(200);
+    const deck = (await secondRes.json()) as { seed: string; source: string; cards: unknown[] };
+    expect(deck.seed).toBe('retry-recovery-seed');
+    expect(deck.source).toBe('generated');
+    expect(deck.cards).toHaveLength(120);
   });
 });

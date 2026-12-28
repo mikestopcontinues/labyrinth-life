@@ -1,14 +1,15 @@
 import {
   CANONICAL_CORRIDOR_COLOR,
   CANONICAL_INK_COLOR,
-  CANONICAL_POWER_META,
   corridorsForKey,
+  getPowerThemeMeta,
   getStaticCardCorridorPaths,
   STANDARD_CARD_LAYOUT,
   type TileType,
 } from '@lablife/contract';
 import { createMemo, createUniqueId, For, Show } from 'solid-js';
 import styles from './CardSvg.module.css';
+import { svgButtonProps } from './svgButtonProps';
 
 export type CardHighlight = 'selected' | 'target' | 'goal-match' | 'accent';
 
@@ -31,6 +32,7 @@ export type CardSvgGroupProps = {
   readonly stackCount?: number;
   readonly ariaLabel?: string;
   readonly onClick?: () => void;
+  readonly shouldIgnoreClick?: () => boolean;
 };
 
 export type CardSvgProps = Omit<CardSvgGroupProps, 'sharedClipPrefix'> & {
@@ -101,18 +103,23 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
       .filter(Boolean)
       .join(' ');
 
+  const interactiveAttrs = () =>
+    props.onClick
+      ? svgButtonProps({
+          label: props.ariaLabel,
+          onActivate: () => props.onClick?.(),
+          shouldIgnoreClick: props.shouldIgnoreClick,
+        })
+      : {
+          role: undefined,
+          tabindex: undefined,
+          'aria-label': undefined,
+          onClick: undefined,
+          onKeyDown: undefined,
+        };
+
   return (
-    <g
-      class={groupClass()}
-      role={props.onClick ? 'button' : undefined}
-      aria-label={props.onClick ? props.ariaLabel : undefined}
-      onClick={(e) => {
-        if (props.onClick) {
-          e.stopPropagation();
-          props.onClick();
-        }
-      }}
-    >
+    <g class={groupClass()} {...interactiveAttrs()}>
       <Show when={!props.sharedClipPrefix}>
         <defs>
           <clipPath id={innerClipId()}>
@@ -165,7 +172,7 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
             <For each={layout.cornerVertices}>
               {(pt, idx) => {
                 const powerName = () => orderedPowers()[idx() % 2] ?? 'lust';
-                const meta = () => CANONICAL_POWER_META[powerName()];
+                const meta = () => getPowerThemeMeta(powerName());
                 const title = () =>
                   (
                     props.titleOverrides?.[powerName()] ??
@@ -273,13 +280,29 @@ export function CardSvg(props: CardSvgProps) {
     return `${props.roleText.replaceAll('\n', ' ')} (${p0}, ${p1})`;
   };
 
+  const label = () => props.ariaLabel ?? defaultAriaLabel();
+
+  const svgInteractiveAttrs = () =>
+    props.onClick
+      ? svgButtonProps({
+          label: label(),
+          onActivate: () => props.onClick?.(),
+          shouldIgnoreClick: props.shouldIgnoreClick,
+        })
+      : {
+          role: 'img' as const,
+          tabindex: undefined,
+          'aria-label': label(),
+          onClick: undefined,
+          onKeyDown: undefined,
+        };
+
   return (
     <svg
       class={`${styles.cardSvgStandalone}${props.class ? ` ${props.class}` : ''}`}
       viewBox="-106 -94 212 188"
       xmlns="http://www.w3.org/2000/svg"
-      role="img"
-      aria-label={props.ariaLabel ?? defaultAriaLabel()}
+      {...svgInteractiveAttrs()}
     >
       <CardSvgGroup
         roleText={props.roleText}
@@ -297,7 +320,6 @@ export function CardSvg(props: CardSvgProps) {
         dimmed={props.dimmed}
         highlight={props.highlight}
         stackCount={props.stackCount}
-        onClick={props.onClick}
       />
     </svg>
   );

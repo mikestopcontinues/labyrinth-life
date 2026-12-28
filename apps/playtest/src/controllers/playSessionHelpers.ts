@@ -7,6 +7,7 @@ import {
   POWER_NAMES,
   TILE_TYPES,
   type CardDef,
+  type GameState,
   type OnlinePolicyViolation,
   type PlayerConfig,
   type RulesetConfig,
@@ -22,6 +23,40 @@ import {
   type PlaySearch,
 } from '../search';
 import { isAlphaZeroDifficulty } from '../worker/protocol';
+
+export type PlayInteractionMode =
+  | { readonly kind: 'policy-blocked'; readonly violations: readonly OnlinePolicyViolation[] }
+  | { readonly kind: 'config-loading' }
+  | { readonly kind: 'replay'; readonly replayIndex: number }
+  | { readonly kind: 'game-over' }
+  | { readonly kind: 'live-ai' }
+  | { readonly kind: 'live-human' };
+
+export const derivePlayInteractionMode = (input: {
+  readonly policyViolations: readonly OnlinePolicyViolation[];
+  readonly configLoading: boolean;
+  readonly replayIndex: number | null;
+  readonly state: GameState;
+}): PlayInteractionMode => {
+  if (input.policyViolations.length > 0) {
+    return { kind: 'policy-blocked', violations: input.policyViolations };
+  }
+  if (input.configLoading) {
+    return { kind: 'config-loading' };
+  }
+  if (input.replayIndex !== null) {
+    return { kind: 'replay', replayIndex: input.replayIndex };
+  }
+  if (input.state.phase.kind === 'game-over') {
+    return { kind: 'game-over' };
+  }
+  const actorIdx = getActingPlayerIndex(input.state);
+  const actor = actorIdx >= 0 ? input.state.players[actorIdx] : null;
+  if (actor?.control === 'human') {
+    return { kind: 'live-human' };
+  }
+  return { kind: 'live-ai' };
+};
 
 export const rollRandomSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
 

@@ -6,6 +6,7 @@
 
 export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 export const REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+export const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
 export function isImmutableModelId(modelId: string): boolean {
   const idx = modelId.lastIndexOf('.v');
@@ -72,8 +73,14 @@ export function notModifiedResponse(
   });
 }
 
-export function methodNotAllowed(allow: string): Response {
-  return jsonResponse({ error: `Method not allowed; expected ${allow}` }, 405, { Allow: allow });
+export function methodNotAllowed(
+  allow: string,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return jsonResponse({ error: `Method not allowed; expected ${allow}` }, 405, {
+    Allow: allow,
+    ...extraHeaders,
+  });
 }
 
 export function checkIfNoneMatch(header: string | null, etag: string): IfNoneMatchResult {
@@ -90,16 +97,6 @@ export function checkIfNoneMatch(header: string | null, etag: string): IfNoneMat
     }
   }
   return 'no-match';
-}
-
-export function replayEtag(replayId: string): string {
-  for (let i = 0; i < replayId.length; i++) {
-    const code = replayId.charCodeAt(i);
-    if (code < 0x21 || code > 0x7e || code === 0x22 || code === 0x5c) {
-      return `"${encodeURIComponent(replayId)}"`;
-    }
-  }
-  return `"${replayId}"`;
 }
 
 export function parseWasmError(err: unknown): StructuredError {

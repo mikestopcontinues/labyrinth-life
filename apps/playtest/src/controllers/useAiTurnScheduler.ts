@@ -1,7 +1,8 @@
-import type { GameAction, GameState, PlayerState } from '@lablife/engine';
+import { getActingPlayerIndex, type GameAction, type GameState } from '@lablife/engine';
 import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
 import type { AiSpeed } from '../search';
 import { getAiWorkerClient, isAbortError } from '../worker/aiWorkerClient';
+import type { PlayInteractionMode } from './playSessionHelpers';
 
 const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   slow: 650,
@@ -9,13 +10,23 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   fast: 45,
 };
 
+type AiSchedulerPhase =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'scheduled'; readonly timerId: number }
+  | {
+      readonly kind: 'thinking';
+      readonly reqSeq: number;
+      readonly controller: AbortController;
+      readonly state: GameState;
+    }
+  | { readonly kind: 'disposed' };
+
 export interface UseAiTurnSchedulerOptions {
   readonly state: Accessor<GameState>;
+  readonly getLatestState: () => GameState;
   readonly toReplayJson: () => string;
-  readonly actingPlayer: Accessor<PlayerState | null>;
+  readonly interactionMode: Accessor<PlayInteractionMode>;
   readonly aiSpeed: Accessor<AiSpeed>;
-  readonly isReplayMode: Accessor<boolean>;
-  readonly hasPolicyViolations: Accessor<boolean>;
   readonly pausedByModal: Accessor<boolean>;
   readonly dispatch: (action: GameAction) => GameState | null;
   readonly onError: (msg: string | null) => void;
@@ -27,18 +38,31 @@ export function useAiTurnScheduler(options: UseAiTurnSchedulerOptions) {
 
   let aiTurnSeq = 0;
   let aiReqSeq = 0;
-  let activeAiController: AbortController | null = null;
-  let disposed = false;
+  let phase: AiSchedulerPhase = { kind: 'idle' };
 
-  const abortInFlightAi = () => {
-    if (activeAiController) {
-      activeAiController.abort();
-      activeAiController = null;
-    }
-  };
+  const currentPhase = (): AiSchedulerPhase => phase;
 
   const cancelInFlightAi = () => {
-    abortInFlightAi();
+    aiReqSeq += 1;
+    switch (phase.kind) {
+      case 'idle':
+        break;
+      case 'scheduled':
+        window.clearTimeout(phase.timerId);
+        phase = { kind: 'idle' };
+        break;
+      case 'thinking': {
+        const controller = phase.controller;
+        phase = { kind: 'idle' };
+        controller.abort();
+        break;
+      }
+      case 'disposed':
+        break;
+      default: {
+        phase satisfies never;
+      }
+    }
     setAiThinking(false);
   };
 
@@ -47,19 +71,32 @@ export function useAiTurnScheduler(options: UseAiTurnSchedulerOptions) {
   };
 
   onCleanup(() => {
-    disposed = true;
-    abortInFlightAi();
+    aiReqSeq += 1;
+    const prev = phase;
+    phase = { kind: 'disposed' };
+    if (prev.kind === 'scheduled') {
+      window.clearTimeout(prev.timerId);
+    } else if (prev.kind === 'thinking') {
+      prev.controller.abort();
+    }
   });
 
   const stepAiOnce = async () => {
-    if (aiThinking() || options.isReplayMode() || options.hasPolicyViolations()) return;
-    const curr = options.state();
-    const actor = options.actingPlayer();
+    if (phase.kind === 'thinking' || phase.kind === 'disposed') return;
+    if (options.interactionMode().kind !== 'live-ai') return;
+
+    const curr = options.getLatestState();
+    const actorIdx = getActingPlayerIndex(curr);
+    const actor = actorIdx >= 0 ? curr.players[actorIdx] : null;
     if (!actor || actor.control === 'human' || curr.phase.kind === 'game-over') return;
 
-    const reqId = ++aiReqSeq;
+    if (phase.kind === 'scheduled') {
+      window.clearTimeout(phase.timerId);
+    }
+
+    const reqSeq = ++aiReqSeq;
     const controller = new AbortController();
-    activeAiController = controller;
+    phase = { kind: 'thinking', reqSeq, controller, state: curr };
     setAiThinking(true);
     options.onError(null);
     const rngSeed = `ui-ai:${curr.seed}:${curr.turn}:${curr.events.length}:${aiTurnSeq++}`;
@@ -74,17 +111,29 @@ export function useAiTurnScheduler(options: UseAiTurnSchedulerOptions) {
         },
         controller.signal,
       );
-      if (disposed || controller.signal.aborted || activeAiController !== controller) return;
-      if (options.state() !== curr) return;
+      const after = currentPhase();
+      if (after.kind !== 'thinking' || after.reqSeq !== reqSeq || controller.signal.aborted) {
+        return;
+      }
+      if (options.getLatestState() !== curr) return;
+      phase = { kind: 'idle' };
+      setAiThinking(false);
       options.dispatch(res.action);
     } catch (err: unknown) {
-      if (disposed || isAbortError(err)) return;
+      const afterErr = currentPhase();
+      if (
+        afterErr.kind === 'disposed' ||
+        aiReqSeq !== reqSeq ||
+        controller.signal.aborted ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       options.onError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (activeAiController === controller) {
-        activeAiController = null;
-      }
-      if (!disposed && aiReqSeq === reqId) {
+      const afterFinally = currentPhase();
+      if (afterFinally.kind === 'thinking' && afterFinally.reqSeq === reqSeq) {
+        phase = { kind: 'idle' };
         setAiThinking(false);
       }
     }
@@ -98,32 +147,40 @@ export function useAiTurnScheduler(options: UseAiTurnSchedulerOptions) {
   createEffect(
     () => ({
       curr: options.state(),
+      mode: options.interactionMode(),
       speed: options.aiSpeed(),
-      actor: options.actingPlayer(),
-      replaying: options.isReplayMode(),
-      gated: options.hasPolicyViolations(),
       howToOpen: options.pausedByModal(),
     }),
-    ({ curr, speed, actor, replaying, gated, howToOpen }) => {
-      if (
-        gated ||
-        howToOpen ||
-        replaying ||
-        curr.phase.kind === 'game-over' ||
-        !actor ||
-        actor.control === 'human' ||
-        speed === 'paused'
-      ) {
-        if (gated || howToOpen || replaying || speed === 'paused') {
-          abortInFlightAi();
-        }
+    ({ curr, mode, speed, howToOpen }) => {
+      if (mode.kind !== 'live-ai' || howToOpen || speed === 'paused') {
+        cancelInFlightAi();
         return undefined;
       }
-      const timer = window.setTimeout(() => {
+      if (phase.kind === 'thinking') {
+        if (phase.state === curr) {
+          return undefined;
+        }
+        cancelInFlightAi();
+      }
+      if (phase.kind === 'scheduled') {
+        window.clearTimeout(phase.timerId);
+        phase = { kind: 'idle' };
+      }
+      if (phase.kind !== 'idle') {
+        return undefined;
+      }
+      const timerId = window.setTimeout(() => {
+        if (phase.kind === 'scheduled' && phase.timerId === timerId) {
+          phase = { kind: 'idle' };
+        }
         void stepAiOnce();
       }, SPEED_MS[speed]);
+      phase = { kind: 'scheduled', timerId };
       return () => {
-        window.clearTimeout(timer);
+        if (phase.kind === 'scheduled' && phase.timerId === timerId) {
+          window.clearTimeout(timerId);
+          phase = { kind: 'idle' };
+        }
       };
     },
   );

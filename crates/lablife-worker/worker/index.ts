@@ -6,7 +6,7 @@
  */
 import { initSync } from '../pkg/lablife_worker.js';
 import wasmModule from '../pkg/lablife_worker_bg.wasm';
-import { jsonResponse, parseWasmError } from './http.js';
+import { NO_STORE_HEADERS, jsonResponse, parseWasmError } from './http.js';
 import { handleApiRoute } from './routes.js';
 
 export { GameRoom } from './gameRoom.js';
@@ -42,7 +42,7 @@ export default {
           error,
         }),
       );
-      return jsonResponse({ error }, status);
+      return jsonResponse({ error }, status, path.startsWith('/api/rooms/') ? NO_STORE_HEADERS : {});
     }
   },
 } satisfies ExportedHandler<Env>;

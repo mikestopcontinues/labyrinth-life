@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META } from '@lablife/contract';
+import { getPowerThemeMeta } from '@lablife/contract';
 import {
   ALL_TUNABLE_RULESET_KEYS,
   getEffectiveRulesetValue,
@@ -127,7 +127,7 @@ const renderVariationControl = (
               <button
                 type="button"
                 class={`${styles.powerChip}${isOff() ? ` ${styles.isDisabledPower}` : ''}`}
-                style={{ '--pow-bg': CANONICAL_POWER_META[power]?.hex ?? '#dddddd' }}
+                style={{ '--pow-bg': getPowerThemeMeta(power)?.hex ?? '#dddddd' }}
                 aria-pressed={isOff() ? 'true' : 'false'}
                 onClick={() => {
                   const next = new Set(selected());
@@ -136,7 +136,7 @@ const renderVariationControl = (
                   onUpdateRuleKey(key, Array.from(next));
                 }}
               >
-                {CANONICAL_POWER_META[power]?.displayName ?? power}
+                {getPowerThemeMeta(power)?.displayName ?? power}
               </button>
             );
           }}

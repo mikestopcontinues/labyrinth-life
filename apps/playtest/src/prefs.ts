@@ -19,7 +19,7 @@ export const DEFAULT_SPLASH_PREFS: SplashPrefs = {
 };
 
 const resumeSummarySchema = v.object({
-  href: v.pipe(v.string(), v.startsWith('/play')),
+  href: v.pipe(v.string(), v.regex(/^\/play(\?|$)/)),
   turn: v.pipe(v.number(), v.integer(), v.minValue(0)),
   playerCount: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
   boardCount: v.pipe(v.number(), v.integer(), v.minValue(0)),

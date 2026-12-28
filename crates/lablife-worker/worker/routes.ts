@@ -7,6 +7,7 @@ import {
   compute_deck_etag,
   generate_canonical_deck,
   list_models_json,
+  replay_etag_wasm,
   resolve_model_entry_json,
   validate_replay,
   validate_room_id_wasm,
@@ -20,6 +21,7 @@ import {
 } from './gameRoom.js';
 import {
   IMMUTABLE_CACHE_CONTROL,
+  NO_STORE_HEADERS,
   REVALIDATE_CACHE_CONTROL,
   checkIfNoneMatch,
   decodeSegment,
@@ -29,7 +31,6 @@ import {
   notModifiedResponse,
   rawJsonResponse,
   readBoundedText,
-  replayEtag,
 } from './http.js';
 
 interface DeckRow {
@@ -61,8 +62,6 @@ interface ResolvedModelEntry {
   readonly status: string;
 }
 
-const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
-
 interface ReplayJsonRow {
   readonly replay_json: string;
 }
@@ -76,11 +75,11 @@ async function handleRoomRoute(
   const parts = subpath.split('/').filter((segment) => segment.length > 0);
   const rawRoomId = parts[0];
   if (!rawRoomId || parts.length > 2) {
-    return jsonResponse({ error: 'Invalid room route' }, 404);
+    return jsonResponse({ error: 'Invalid room route' }, 404, NO_STORE_HEADERS);
   }
   const decodedRoomId = decodeSegment(rawRoomId);
   if (decodedRoomId === null) {
-    return jsonResponse({ error: 'Malformed room id encoding' }, 400);
+    return jsonResponse({ error: 'Malformed room id encoding' }, 400, NO_STORE_HEADERS);
   }
   const roomId = validate_room_id_wasm(decodedRoomId);
   const stub = env.GAME_ROOM.getByName(roomId);
@@ -130,7 +129,7 @@ async function handleRoomRoute(
         ? jsonResponse(created.snapshot, created.status, NO_STORE_HEADERS)
         : jsonResponse({ error: created.error }, created.status, NO_STORE_HEADERS);
     }
-    return methodNotAllowed('GET, POST');
+    return methodNotAllowed('GET, POST', NO_STORE_HEADERS);
   }
 
   if (action === 'events') {
@@ -188,17 +187,17 @@ async function handleRoomRoute(
       }
       return jsonResponse(applied.snapshot, applied.status, NO_STORE_HEADERS);
     }
-    return methodNotAllowed('GET, POST');
+    return methodNotAllowed('GET, POST', NO_STORE_HEADERS);
   }
 
   if (action === 'ws') {
     if (request.method !== 'GET') {
-      return methodNotAllowed('GET');
+      return methodNotAllowed('GET', NO_STORE_HEADERS);
     }
     return stub.fetch(request);
   }
 
-  return jsonResponse({ error: `Unknown room action: ${action}` }, 404);
+  return jsonResponse({ error: `Unknown room action: ${action}` }, 404, NO_STORE_HEADERS);
 }
 
 async function handleGetDeck(request: Request, env: Env, rawSeed: string): Promise<Response> {
@@ -355,7 +354,7 @@ async function handleGetReplay(request: Request, env: Env, rawReplayId: string):
   if (replayId === null || !replayId || replayId.includes('/') || replayId.includes('..')) {
     return jsonResponse({ error: 'Invalid replay id' }, 400);
   }
-  const candidateEtag = replayEtag(replayId);
+  const candidateEtag = replay_etag_wasm(replayId);
   const inm = checkIfNoneMatch(request.headers.get('if-none-match'), candidateEtag);
   if (inm === 'match' || inm === 'wildcard') {
     const found = await env.DB.prepare('SELECT id FROM game_replay WHERE id = ? LIMIT 1')
@@ -364,7 +363,7 @@ async function handleGetReplay(request: Request, env: Env, rawReplayId: string):
     if (!found) {
       return jsonResponse({ error: `Replay not found: ${replayId}` }, 404);
     }
-    return notModifiedResponse(replayEtag(found.id), IMMUTABLE_CACHE_CONTROL);
+    return notModifiedResponse(replay_etag_wasm(found.id), IMMUTABLE_CACHE_CONTROL);
   }
 
   const row = await env.DB.prepare(
@@ -380,7 +379,7 @@ async function handleGetReplay(request: Request, env: Env, rawReplayId: string):
     `"createdAt":${JSON.stringify(row.created_at)},` +
     `"replay":${row.replay_json}}`;
   return rawJsonResponse(body, 200, {
-    ETag: replayEtag(row.id),
+    ETag: replay_etag_wasm(row.id),
     'Cache-Control': IMMUTABLE_CACHE_CONTROL,
   });
 }

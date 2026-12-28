@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META, CANONICAL_SEAT_COLORS } from '@lablife/contract';
+import { CANONICAL_SEAT_COLORS, getPowerThemeMeta } from '@lablife/contract';
 import styles from './badges.module.css';
 
 export type PowerPillProps = {
@@ -11,7 +11,7 @@ export type PowerPillProps = {
 
 export function PowerPill(props: PowerPillProps) {
   const key = () => props.power.toLowerCase();
-  const bg = () => CANONICAL_POWER_META[key()]?.hex ?? '#e5e7eb';
+  const bg = () => getPowerThemeMeta(key())?.hex ?? '#e5e7eb';
   const text = () => props.label ?? (props.size === 'sm' ? key() : key().toUpperCase());
 
   return (

@@ -101,17 +101,17 @@ export function TableMenuBar(props: TableMenuBarProps) {
               <span>How to Play</span>
             </DropdownMenu.Item>
 
-            <a href={props.settingsHref} class={styles.menuItem}>
+            <DropdownMenu.Item as="a" href={props.settingsHref} class={styles.menuItem}>
               <SlidersHorizontal size={14} />
               <span>Rules &amp; New Game</span>
-            </a>
+            </DropdownMenu.Item>
 
             <DropdownMenu.Separator class={styles.separator} />
 
-            <a href={props.homeHref} class={styles.menuItem}>
+            <DropdownMenu.Item as="a" href={props.homeHref} class={styles.menuItem}>
               <Home size={14} />
               <span>Title Screen</span>
-            </a>
+            </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu>

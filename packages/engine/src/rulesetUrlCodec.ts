@@ -6,6 +6,14 @@ import { diffRulesetFromBase } from './rulesetOnlinePolicy';
 import { POWER_NAMES, type PowerName, type RulesetConfig } from './types';
 
 const powerPicklist = v.picklist(POWER_NAMES);
+const STRICT_INT_RE = /^-?\d+$/;
+
+const parseStrictIntInRange = (raw: string, min: number, max: number): number | null => {
+  if (!STRICT_INT_RE.test(raw)) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) return null;
+  return n;
+};
 
 const serializeToken = (val: unknown): string => {
   if (val === null) return 'null';
@@ -26,14 +34,14 @@ const parseTokenForSpec = (
       if (raw === '0' || raw === 'false') return { ok: true, value: false };
       return { ok: false };
     case 'number': {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < spec.min || n > spec.max) return { ok: false };
+      const n = parseStrictIntInRange(raw, spec.min, spec.max);
+      if (n === null) return { ok: false };
       return { ok: true, value: n };
     }
     case 'nullable-number': {
-      if (raw === 'null' || raw === '') return { ok: true, value: null };
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < spec.min || n > spec.max) return { ok: false };
+      if (raw === 'null') return { ok: true, value: null };
+      const n = parseStrictIntInRange(raw, spec.min, spec.max);
+      if (n === null) return { ok: false };
       return { ok: true, value: n };
     }
     case 'select': {

@@ -1,13 +1,7 @@
-import type {
-  CoordKey,
-  GameAction,
-  GameState,
-  OnlinePolicyViolation,
-  PlayerState,
-  StepOutcome,
-} from '@lablife/engine';
+import type { CoordKey, GameAction, GameState, PlayerState, StepOutcome } from '@lablife/engine';
 import { SeatDot } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
+import type { PlayInteractionMode } from '../controllers/playSessionHelpers';
 import type { AiSpeed } from '../search';
 import {
   CardChoiceOption,
@@ -21,13 +15,11 @@ import ui from './ui.module.css';
 
 export type TurnPromptPillProps = {
   readonly state: GameState;
+  readonly interactionMode: PlayInteractionMode;
   readonly actingPlayer: PlayerState | null;
-  readonly isHumanTurn: boolean;
   readonly errorMsg: string | null;
-  readonly policyViolations: readonly OnlinePolicyViolation[];
   readonly aiSpeed: AiSpeed;
   readonly aiThinking: boolean;
-  readonly replayIndex: number | null;
   readonly historyLength: number;
   readonly legalActions: readonly GameAction[];
   readonly currentMoveStep: {
@@ -53,6 +45,14 @@ export type TurnPromptPillProps = {
 const pluralSteps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
 
 export function TurnPromptPill(props: TurnPromptPillProps) {
+  const isLiveHuman = createMemo(() => props.interactionMode.kind === 'live-human');
+  const policyViolations = createMemo(() =>
+    props.interactionMode.kind === 'policy-blocked' ? props.interactionMode.violations : [],
+  );
+  const activeReplayIndex = createMemo(() =>
+    props.interactionMode.kind === 'replay' ? props.interactionMode.replayIndex : null,
+  );
+
   const gameOverPhase = createMemo(() => {
     const phase = props.state.phase;
     return phase.kind === 'game-over' ? phase : null;
@@ -148,13 +148,35 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
     ),
   );
 
+  const showSelectSwappedGoalDialog = createMemo(
+    () =>
+      isLiveHuman() && selectSwappedGoalPhase() !== null && selectSwappedGoalActions().length > 0,
+  );
+
+  const showDraftMarketDialog = createMemo(
+    () =>
+      isLiveHuman() &&
+      draftMarketPhase() !== null &&
+      (draftMarketCardActions().length > 0 || draftMarketBlindAction() !== null),
+  );
+
+  const showCreativityMarketDialog = createMemo(
+    () =>
+      isLiveHuman() &&
+      resolvePowerPhase()?.pending.power === 'creativity' &&
+      creativityMarketActions().length > 0,
+  );
+
   return (
     <div class={styles.promptStack} aria-live="polite">
-      <Show when={props.policyViolations.length > 0}>
+      <Show when={policyViolations().length > 0}>
         <div class={styles.policyAlert} role="alert">
           <span>
             This link requested rules currently disabled online (
-            {props.policyViolations.map((v) => v.label).join(', ')}).
+            {policyViolations()
+              .map((v) => v.label)
+              .join(', ')}
+            ).
           </span>
           <button type="button" class={ui.btnSecondary} onClick={props.onResetToCanonical}>
             Use Canonical Rules
@@ -164,8 +186,14 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
 
       <Show when={props.errorMsg}>{(msg) => <div class={styles.errorToast}>{msg()}</div>}</Show>
 
+      <Show when={props.interactionMode.kind === 'config-loading'}>
+        <div class={styles.pill} role="status">
+          <span>Loading game configuration…</span>
+        </div>
+      </Show>
+
       {/* Full-card picker for v10 Draw 2 Pick 1 / Crossroads 3 Goal Swaps */}
-      <Show when={props.isHumanTurn && selectSwappedGoalPhase()}>
+      <Show when={showSelectSwappedGoalDialog()}>
         <div class={styles.cardChoicePanel} role="dialog" aria-label="Choose replacement Goal">
           <div class={styles.cardChoiceHeader}>
             <strong>Choose your new Goal card</strong>
@@ -188,7 +216,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
       </Show>
 
       {/* Open Market replacement card picker (Wave-B Open2 / Open3) */}
-      <Show when={props.isHumanTurn && draftMarketPhase()}>
+      <Show when={showDraftMarketDialog()}>
         <div class={styles.cardChoicePanel} role="dialog" aria-label="Draft from Open Market">
           <div class={styles.cardChoiceHeader}>
             <strong>Open Market — Draft a card</strong>
@@ -226,13 +254,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
       </Show>
 
       {/* Creativity Board-or-Market picker when Open Market swap is legal */}
-      <Show
-        when={
-          props.isHumanTurn &&
-          resolvePowerPhase()?.pending.power === 'creativity' &&
-          creativityMarketActions().length > 0
-        }
-      >
+      <Show when={showCreativityMarketDialog()}>
         <CreativityMarketPanel
           state={props.state}
           actions={creativityMarketActions()}
@@ -243,10 +265,10 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
       </Show>
 
       <Show
-        when={props.replayIndex !== null}
+        when={activeReplayIndex() !== null}
         fallback={
           <>
-            <Show when={gameOverPhase()}>
+            <Show when={props.interactionMode.kind === 'game-over' && gameOverPhase()}>
               {(over) => (
                 <div class={`${styles.pill} ${styles.isVictory}`}>
                   <strong>{over().reason}</strong>
@@ -264,7 +286,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
               )}
             </Show>
 
-            <Show when={props.state.phase.kind !== 'game-over' && !props.isHumanTurn}>
+            <Show when={props.interactionMode.kind === 'live-ai'}>
               <div class={styles.pill}>
                 <SeatDot color={props.actingPlayer?.color} />
                 <Show when={props.aiThinking}>
@@ -293,7 +315,14 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
               </div>
             </Show>
 
-            <Show when={props.isHumanTurn && !selectSwappedGoalPhase() && !draftMarketPhase()}>
+            <Show
+              when={
+                isLiveHuman() &&
+                props.legalActions.length > 0 &&
+                !showSelectSwappedGoalDialog() &&
+                !showDraftMarketDialog()
+              }
+            >
               <div class={styles.pill}>
                 <SeatDot color={props.actingPlayer?.color} />
 
@@ -532,7 +561,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
       >
         <div class={`${styles.pill} ${styles.isReplay}`}>
           <span>
-            <strong>Replay</strong> · Step {(props.replayIndex ?? 0) + 1} /{' '}
+            <strong>Replay</strong> · Step {(activeReplayIndex() ?? 0) + 1} /{' '}
             {props.historyLength + 1} (T{props.state.turn})
           </span>
           <div class={styles.btnRow}>

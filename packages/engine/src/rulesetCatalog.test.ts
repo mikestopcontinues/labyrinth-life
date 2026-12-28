@@ -153,6 +153,31 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     expect(empty.invalidTokens).toEqual([]);
   });
 
+  it('rejects blank, hex, scientific, and non-decimal numeric URL tokens and prototype option keys', () => {
+    const strictInvalid = decodeRulesetOverridesParam(
+      'commandSteps:,commandSteps:0x10,commandSteps:1e1,commandSteps:+3,commandSteps:3.0,boardRadiusLimit:,boardRadiusLimit:0x2,boardRadiusLimit:1e0,mismatchPoints:-2',
+      CANONICAL_ONLINE_RULESET,
+    );
+    expect(strictInvalid.ruleset.commandSteps).toBe(CANONICAL_ONLINE_RULESET.commandSteps);
+    expect(strictInvalid.ruleset.boardRadiusLimit).toBe(CANONICAL_ONLINE_RULESET.boardRadiusLimit);
+    expect(strictInvalid.ruleset.mismatchPoints).toBe(-2);
+    expect(strictInvalid.invalidTokens).toEqual([
+      'commandSteps:',
+      'commandSteps:0x10',
+      'commandSteps:1e1',
+      'commandSteps:+3',
+      'commandSteps:3.0',
+      'boardRadiusLimit:',
+      'boardRadiusLimit:0x2',
+      'boardRadiusLimit:1e0',
+    ]);
+
+    // Prototype keys on gate.disabledOptions must never masquerade as disabled options
+    expect(getOptionDisabledReason('placementOverflowMode', 'toString')).toBeUndefined();
+    expect(getOptionDisabledReason('placementOverflowMode', 'constructor')).toBeUndefined();
+    expect(getOptionDisabledReason('powerChainMode', 'valueOf')).toBeUndefined();
+  });
+
   it('covers ruleset radius/rim helpers, Result constructors, cached DeckGenerator, and simulation', () => {
     expect(ok(42)).toEqual({ ok: true, value: 42 });
     expect(err('boom')).toEqual({ ok: false, error: 'boom' });

@@ -85,10 +85,12 @@ function makeWheelEvent(
   clientY: number,
   deltaY: number,
   shiftKey = false,
+  deltaX = 0,
 ): WheelEvent {
   return {
     clientX,
     clientY,
+    deltaX,
     deltaY,
     shiftKey,
     preventDefault: vi.fn(),
@@ -400,8 +402,13 @@ describe('useHexBoardCamera', () => {
 
       cam.handleWheel(makeWheelEvent(500, 400, 100, true));
       cam.handleWheel(makeWheelEvent(500, 400, -100, true));
-      expect(onRotateRight).toHaveBeenCalledTimes(1);
-      expect(onRotateLeft).toHaveBeenCalledTimes(1);
+      // macOS Shift+wheel emits deltaY === 0 and puts scroll delta into deltaX
+      cam.handleWheel(makeWheelEvent(500, 400, 0, true, 100));
+      cam.handleWheel(makeWheelEvent(500, 400, 0, true, -100));
+      // Zero delta is ignored cleanly
+      cam.handleWheel(makeWheelEvent(500, 400, 0, true, 0));
+      expect(onRotateRight).toHaveBeenCalledTimes(2);
+      expect(onRotateLeft).toHaveBeenCalledTimes(2);
       expect(cam.zoom()).toBe(zoomBefore);
 
       const screen = cam.worldToScreen(100, -50);

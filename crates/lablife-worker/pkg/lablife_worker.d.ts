@@ -48,6 +48,8 @@ export function generate_canonical_deck(seed_raw: string): GeneratedDeckOutput;
 
 export function list_models_json(): string;
 
+export function replay_etag_wasm(replay_id: string): string;
+
 export function resolve_model_entry_json(model_id: string): string;
 
 export function validate_replay(raw_json: string): ValidatedReplayOutput;
@@ -79,6 +81,7 @@ export interface InitOutput {
     readonly generateddeckoutput_takePowersJson: (a: number) => [number, number];
     readonly generateddeckoutput_takeResponseJson: (a: number) => [number, number];
     readonly list_models_json: () => [number, number, number, number];
+    readonly replay_etag_wasm: (a: number, b: number) => [number, number];
     readonly resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];
     readonly validate_replay: (a: number, b: number) => [number, number, number];
     readonly validate_room_id_wasm: (a: number, b: number) => [number, number, number, number];

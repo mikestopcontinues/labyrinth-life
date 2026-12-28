@@ -5,7 +5,8 @@ import {
   RULESET_PRESETS,
 } from '@lablife/engine';
 import * as v from 'valibot';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { readResumeSummary, writeResumeSummary } from './prefs';
 import {
   buildPlayersForOpponentMode,
   buildPlayersFromSearch,
@@ -275,5 +276,75 @@ describe('playtest URL search schemas & helpers', () => {
       'unknownKey:abc',
       'optionalPower:maybe',
     ]);
+  });
+
+  test('prevents pipe-delimited seed collisions in getPlayConfigKey and rejects non-decimal ints in search params', () => {
+    const players = buildPlayersForOpponentMode(2, 'standard');
+    const keyPipeSeed = getPlayConfigKey({
+      seed: `a|${DEFAULT_RULESET.id}`,
+      ruleset: DEFAULT_RULESET,
+      players,
+      targetPoints: 20,
+    });
+    const keyPlainSeed = getPlayConfigKey({
+      seed: 'a',
+      ruleset: createRuleset({ ...DEFAULT_RULESET, id: `${DEFAULT_RULESET.id}|canonical` }),
+      players,
+      targetPoints: 20,
+    });
+    expect(keyPipeSeed).not.toBe(keyPlainSeed);
+
+    const badNums = v.parse(playSearchSchema, {
+      players: '0x3',
+      target: '1e1',
+    });
+    expect(badNums.players).toBeUndefined();
+    expect(badNums.target).toBeUndefined();
+
+    const blankNums = v.parse(playSearchSchema, {
+      players: '',
+      target: '   ',
+    });
+    expect(blankNums.players).toBeUndefined();
+    expect(blankNums.target).toBeUndefined();
+  });
+
+  test('resumeSummarySchema only accepts /play or /play?... hrefs', () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, val: string) => {
+          storage.set(k, val);
+        },
+        removeItem: (k: string) => {
+          storage.delete(k);
+        },
+      },
+    });
+    try {
+      const base = {
+        turn: 2,
+        playerCount: 3,
+        boardCount: 5,
+        rulesetName: 'Canonical',
+        updatedAt: 123456,
+      };
+      for (const goodHref of ['/play', '/play?seed=abc']) {
+        writeResumeSummary({ ...base, href: goodHref });
+        expect(readResumeSummary()?.href).toBe(goodHref);
+      }
+      for (const badHref of [
+        '/playevil',
+        '/play/subpath',
+        '//evil.example/play',
+        'https://x.test/play',
+      ]) {
+        storage.set('labyrinth-life.resume-game.v1', JSON.stringify({ ...base, href: badHref }));
+        expect(readResumeSummary()).toBeNull();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -18,6 +18,7 @@ export const generateddeckoutput_takeCardsJson: (a: number) => [number, number];
 export const generateddeckoutput_takePowersJson: (a: number) => [number, number];
 export const generateddeckoutput_takeResponseJson: (a: number) => [number, number];
 export const list_models_json: () => [number, number, number, number];
+export const replay_etag_wasm: (a: number, b: number) => [number, number];
 export const resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];
 export const validate_replay: (a: number, b: number) => [number, number, number];
 export const validate_room_id_wasm: (a: number, b: number) => [number, number, number, number];

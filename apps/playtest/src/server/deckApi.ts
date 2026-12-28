@@ -7,6 +7,9 @@ import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
 
 const MAX_REPLAY_BYTES = 256 * 1024;
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+const VERSION_PINNED_MODEL_PATH_RE = /^\/models\/[^/]+\.v[1-9]\d*\.[^/]+$/;
 
 const readBoundedBodyText = async (request: Request, maxBytes: number): Promise<string | null> => {
   const contentLength = request.headers.get('content-length');
@@ -147,14 +150,17 @@ export const createDeckApiApp = (
     app.use('/assets/*', async (c, next) => {
       await next();
       if (c.res.status === 200) {
-        c.header('Cache-Control', 'public, max-age=31536000, immutable');
+        c.header('Cache-Control', IMMUTABLE_CACHE_CONTROL);
       }
     });
 
     app.use('/models/*', async (c, next) => {
       await next();
       if (c.res.status === 200) {
-        c.header('Cache-Control', 'public, max-age=31536000, immutable');
+        const cacheControl = VERSION_PINNED_MODEL_PATH_RE.test(c.req.path)
+          ? IMMUTABLE_CACHE_CONTROL
+          : REVALIDATE_CACHE_CONTROL;
+        c.header('Cache-Control', cacheControl);
       }
     });
 
