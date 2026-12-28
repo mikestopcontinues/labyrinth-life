@@ -172,6 +172,16 @@ pub fn matvec(
     assert!(w_t.len() >= out_dim.saturating_mul(in_dim));
     #[cfg(target_os = "macos")]
     {
+        #[cfg(target_arch = "aarch64")]
+        if out_dim <= 8 {
+            // Empirical Apple Silicon crossover: inline NEON avoids ~75ns Accelerate FFI/AMX setup
+            // (1.4x–8.5x faster for out_dim <= 8 such as val_fc2 and act_out).
+            // SAFETY: NEON is mandatory on aarch64 and buffer lengths are validated above.
+            unsafe {
+                neon::matvec_4rows_neon(w_t, b, x, out, in_dim, out_dim);
+            }
+            return;
+        }
         out.copy_from_slice(&b[..out_dim]);
         // SAFETY: Buffer lengths checked above for `[out_dim, in_dim] * [in_dim] + [out_dim]`.
         unsafe {
@@ -265,6 +275,13 @@ pub fn sgemm_batch<const IN: usize, const OUT: usize>(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            // SAFETY: compiled with aarch64 neon and buffer lengths validated above.
+            unsafe {
+                neon::sgemm_batch_neon::<IN, OUT>(w_t, b, xs, &mut outs[..k]);
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         if avx2::has_avx2_fma() {
             // SAFETY: runtime-checked AVX2+FMA and buffer lengths validated above.
@@ -280,7 +297,10 @@ pub fn sgemm_batch<const IN: usize, const OUT: usize>(
                 wasm_simd::sgemm_4row_wasm_simd::<IN, OUT>(xs, w_t, b, &mut outs[..k]);
             }
         }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_feature = "neon"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
         for t in 0..k {
             matvec(w_t, b, &xs[t], &mut outs[t], IN, OUT);
         }

@@ -15,9 +15,9 @@ use crate::wire::{
     WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,
     WireRulesetConfig, core_state_to_wire, wire_deck_to_map_and_slice, wire_state_to_core,
 };
-use lablife_ai::fast_net::FastNet;
+use lablife_ai::fast_net::{FastNet, MpRuleCache};
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
-use lablife_ai::mcts::{AlphaZeroTier, run_mcts};
+use lablife_ai::mcts::{AlphaZeroTier, CachedFastNet, run_mcts_with_cached_net};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
     DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, Seed, canonicalize_replay_json,
@@ -37,8 +37,13 @@ use wasm_bindgen::prelude::*;
 
 pub(crate) const DEFAULT_MODEL_SLOT: &str = "default";
 
+struct LoadedModel {
+    net: FastNet,
+    rule_cache: Option<MpRuleCache>,
+}
+
 thread_local! {
-    static MODEL_SLOTS: RefCell<HashMap<String, FastNet>> = RefCell::new(HashMap::new());
+    static MODEL_SLOTS: RefCell<HashMap<String, LoadedModel>> = RefCell::new(HashMap::new());
 }
 
 #[derive(Clone, Copy)]
@@ -96,9 +101,17 @@ fn choose_action_for_parsed(
                 mcts_cfg.simulations = alphazero_sims as usize;
             }
             MODEL_SLOTS.with(|cell| {
-                let borrow = cell.borrow();
-                if let Some(net) = borrow.get(slot) {
-                    run_mcts(state, net, &mcts_cfg, rng_state).chosen_action
+                let mut borrow = cell.borrow_mut();
+                if let Some(loaded) = borrow.get_mut(slot) {
+                    let eval = CachedFastNet::with_optional_rule_cache(
+                        &loaded.net,
+                        loaded.rule_cache.take(),
+                    );
+                    let chosen =
+                        run_mcts_with_cached_net(state, &eval, &mcts_cfg, rng_state, None)
+                            .chosen_action;
+                    loaded.rule_cache = eval.into_rule_cache();
+                    chosen
                 } else {
                     choose_ai_action(state, AiDifficulty::Hard, rng_state)
                 }
@@ -462,7 +475,13 @@ pub fn wasm_validate_invariants(state_json: &str) -> Result<String, JsValue> {
 pub fn wasm_load_model_slot(slot: &str, bytes: &[u8]) -> Result<(), JsValue> {
     let net = FastNet::from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
     MODEL_SLOTS.with(|cell| {
-        cell.borrow_mut().insert(slot.to_string(), net);
+        cell.borrow_mut().insert(
+            slot.to_string(),
+            LoadedModel {
+                net,
+                rule_cache: None,
+            },
+        );
     });
     Ok(())
 }

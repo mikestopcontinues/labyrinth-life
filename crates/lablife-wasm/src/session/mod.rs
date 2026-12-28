@@ -2,7 +2,8 @@ mod graph;
 
 use crate::wire::{
     WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
-    core_state_to_wire, wire_deck_to_map_and_slice,
+    core_state_to_wire, empty_cards_map, serialize_wire_state_with_cached_events,
+    wire_deck_to_map_and_slice,
 };
 use crate::{
     CreateGameRequest, DEFAULT_MODEL_SLOT, WireResult, choose_ai_action_checked,
@@ -64,6 +65,32 @@ fn cards_and_roles_from_canonical(
     Ok((arr, by_id, role_names))
 }
 
+fn append_wire_event_to_json(buf: &mut String, ev: &WireGameEvent) -> Result<(), String> {
+    if !buf.is_empty() {
+        buf.push(',');
+    }
+    let encoded = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+    buf.push_str(&encoded);
+    Ok(())
+}
+
+fn build_wire_events_cache(
+    init_event: &WireGameEvent,
+    core_events: &[WireGameEvent],
+) -> Result<(Vec<WireGameEvent>, String), String> {
+    let mut wire_events = Vec::with_capacity(core_events.len() + 1);
+    let mut wire_events_json = String::with_capacity((core_events.len() + 1) * 120);
+    wire_events.push(init_event.clone());
+    append_wire_event_to_json(&mut wire_events_json, init_event)?;
+    for ev in core_events {
+        let mut shifted = ev.clone();
+        shifted.seq += 1;
+        append_wire_event_to_json(&mut wire_events_json, &shifted)?;
+        wire_events.push(shifted);
+    }
+    Ok((wire_events, wire_events_json))
+}
+
 /// Pure-Rust builder backing `WasmGameSession::new` (shared with native host tests).
 pub fn create_session_from_request_json(request_json: &str) -> Result<GameSession, String> {
     Ok(WasmGameSession::from_request_json_inner(request_json)?.inner)
@@ -82,6 +109,8 @@ pub struct WasmGameSession {
     prebuilt_deck: Arc<[CardDef]>,
     role_names: HashMap<u16, String>,
     init_event: WireGameEvent,
+    wire_events: Vec<WireGameEvent>,
+    wire_events_json: String,
 }
 
 impl WasmGameSession {
@@ -121,6 +150,8 @@ impl WasmGameSession {
             role_names.clone(),
         )
         .map_err(|e| e.to_string())?;
+        let (wire_events, wire_events_json) =
+            build_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             seed: seed.into_inner(),
@@ -130,6 +161,8 @@ impl WasmGameSession {
             prebuilt_deck,
             role_names,
             init_event,
+            wire_events,
+            wire_events_json,
         })
     }
 
@@ -208,6 +241,8 @@ impl WasmGameSession {
             inner.apply(action).map_err(|e| e.to_string())?;
         }
 
+        let (wire_events, wire_events_json) =
+            build_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             seed: replay.seed.into_inner(),
@@ -217,33 +252,52 @@ impl WasmGameSession {
             prebuilt_deck,
             role_names,
             init_event,
+            wire_events,
+            wire_events_json,
         })
     }
 
-    fn wire_events(&self) -> Vec<WireGameEvent> {
-        let mut out = Vec::with_capacity(self.inner.events().len() + 1);
-        out.push(self.init_event.clone());
+    fn push_core_events(&mut self, delta: &[WireGameEvent]) -> Result<(), String> {
+        for ev in delta {
+            let mut shifted = ev.clone();
+            shifted.seq += 1;
+            append_wire_event_to_json(&mut self.wire_events_json, &shifted)?;
+            self.wire_events.push(shifted);
+        }
+        Ok(())
+    }
+
+    fn sync_wire_events(&mut self) -> Result<(), String> {
+        let (wire_events, wire_events_json) =
+            build_wire_events_cache(&self.init_event, self.inner.events())?;
+        self.wire_events = wire_events;
+        self.wire_events_json = wire_events_json;
+        Ok(())
+    }
+
+    /// Borrowed view of the incrementally maintained `wire_events` log (starts with `init_event`
+    /// followed by shifted `GameSession` events).
+    pub fn cached_wire_events(&self) -> &[WireGameEvent] {
+        &self.wire_events
+    }
+
+    /// Reference full-clone builder matching the canonical `WireGameState` representation
+    /// (retained for exact parity verification in tests).
+    pub fn build_wire_state_reference(&self, include_cards: bool) -> WireGameState {
+        let mut events = Vec::with_capacity(self.inner.events().len() + 1);
+        events.push(self.init_event.clone());
         for ev in self.inner.events() {
             let mut shifted = ev.clone();
             shifted.seq += 1;
-            out.push(shifted);
+            events.push(shifted);
         }
-        out
-    }
-
-    fn build_wire_state(
-        &self,
-        state: &GameState,
-        events: Vec<WireGameEvent>,
-        include_cards: bool,
-    ) -> WireGameState {
         let cards_by_id = if include_cards {
             self.cards_by_id.clone()
         } else {
             BTreeMap::new()
         };
         core_state_to_wire(
-            state,
+            self.inner.state(),
             self.seed.clone(),
             self.wire_ruleset.clone(),
             &self.player_meta,
@@ -252,9 +306,33 @@ impl WasmGameSession {
         )
     }
 
+    fn serialize_state_for(
+        &self,
+        state: &GameState,
+        extra_events: &[WireGameEvent],
+        include_cards: bool,
+        wrap_ok: bool,
+    ) -> Result<String, String> {
+        let cards = if include_cards {
+            &self.cards_by_id
+        } else {
+            empty_cards_map()
+        };
+        serialize_wire_state_with_cached_events(
+            state,
+            &self.seed,
+            &self.wire_ruleset,
+            &self.player_meta,
+            cards,
+            &self.wire_events,
+            &self.wire_events_json,
+            extra_events,
+            wrap_ok,
+        )
+    }
+
     pub fn state_json_inner(&self, include_cards: bool) -> Result<String, String> {
-        let ws = self.build_wire_state(self.inner.state(), self.wire_events(), include_cards);
-        serde_json::to_string(&ws).map_err(|e| e.to_string())
+        self.serialize_state_for(self.inner.state(), &[], include_cards, false)
     }
 
     pub fn apply_action_and_state_inner(
@@ -271,14 +349,9 @@ impl WasmGameSession {
             Err(e) => return invalid_action_err_json(e),
         };
         match self.inner.apply(core_act) {
-            Ok(_delta) => {
-                let next_wire =
-                    self.build_wire_state(self.inner.state(), self.wire_events(), include_cards);
-                serde_json::to_string(&WireResult::Ok {
-                    ok: true,
-                    value: next_wire,
-                })
-                .map_err(|e| e.to_string())
+            Ok(delta) => {
+                self.push_core_events(&delta.events)?;
+                self.serialize_state_for(self.inner.state(), &[], include_cards, true)
             }
             Err(e) => serde_json::to_string(&WireResult::<()>::Err {
                 ok: false,
@@ -303,8 +376,7 @@ impl WasmGameSession {
         };
         match apply_action(self.inner.state(), core_act) {
             Ok(next_core) => {
-                let mut events = self.wire_events();
-                let mut next_seq = events.last().map_or(1, |e| e.seq + 1);
+                let mut next_seq = self.wire_events.last().map_or(1, |e| e.seq + 1);
                 let delta = synthesize_turn_events(
                     self.inner.state(),
                     &next_core,
@@ -313,13 +385,7 @@ impl WasmGameSession {
                     &self.role_names,
                     &mut next_seq,
                 );
-                events.extend(delta);
-                let next_wire = self.build_wire_state(&next_core, events, include_cards);
-                serde_json::to_string(&WireResult::Ok {
-                    ok: true,
-                    value: next_wire,
-                })
-                .map_err(|e| e.to_string())
+                self.serialize_state_for(&next_core, &delta, include_cards, true)
             }
             Err(e) => serde_json::to_string(&WireResult::<()>::Err {
                 ok: false,
@@ -377,8 +443,23 @@ impl WasmGameSession {
                 rebuilt.apply(act).map_err(|e| e.to_string())?;
             }
             self.inner = rebuilt;
+            self.sync_wire_events()?;
         }
         self.state_json_inner(include_cards)
+    }
+
+    pub fn apply_action_inner(&mut self, action_json: &str) -> Result<String, String> {
+        let wire_act: WireGameAction =
+            serde_json::from_str(action_json).map_err(|e| e.to_string())?;
+        let core_act = wire_act.to_core()?;
+        let delta = self.inner.apply(core_act).map_err(|e| e.to_string())?;
+        self.push_core_events(&delta.events)?;
+        serde_json::to_string(&delta).map_err(|e| e.to_string())
+    }
+
+    pub fn to_replay_json_inner(&self) -> Result<String, String> {
+        let replay = self.inner.to_replay().map_err(|e| e.to_string())?;
+        serde_json::to_string(&replay).map_err(|e| e.to_string())
     }
 
     pub fn legal_actions_json_inner(&self, max_actions: usize) -> Result<String, String> {
@@ -429,14 +510,8 @@ impl WasmGameSession {
     }
 
     pub fn apply_action_json(&mut self, action_json: &str) -> Result<String, JsValue> {
-        let wire_act: WireGameAction =
-            serde_json::from_str(action_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let core_act = wire_act.to_core().map_err(|e| JsValue::from_str(&e))?;
-        let delta = self
-            .inner
-            .apply(core_act)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        serde_json::to_string(&delta).map_err(|e| JsValue::from_str(&e.to_string()))
+        self.apply_action_inner(action_json)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     pub fn apply_action_and_state_json(
@@ -489,11 +564,8 @@ impl WasmGameSession {
     }
 
     pub fn to_replay_json(&self) -> Result<String, JsValue> {
-        let replay = self
-            .inner
-            .to_replay()
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        serde_json::to_string(&replay).map_err(|e| JsValue::from_str(&e.to_string()))
+        self.to_replay_json_inner()
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     pub fn is_game_over(&self) -> bool {

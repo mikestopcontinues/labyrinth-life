@@ -386,6 +386,52 @@ fn fast_res_block_forward_with_film_and_batch_numerical_parity() {
     assert!(cur.ensure_eof().is_ok());
     let avg = FastResBlock::average(&[&blk, &restored]).expect("swa res block");
     assert!(avg.check_dims("avg_blk", H, RH).is_ok());
+
+    // Shared-FiLM batched forward parity against forward_with_film & forward_batch
+    let shared_rule = rule_embs[0];
+    let shared_rules = [shared_rule; B];
+    let mut shared_film = [0.0f32; H2];
+    blk.film_fc.forward(&shared_rule, &mut shared_film);
+
+    let mut out_shared = [[0.0f32; H]; B];
+    let mut out_full = [[0.0f32; H]; B];
+    blk.forward_batch_with_shared_film::<H>(
+        B,
+        &xs,
+        &shared_film,
+        &mut out_shared,
+        &mut s1s,
+        &mut s2s,
+    );
+    blk.forward_batch::<H, RH, H2>(
+        B,
+        &xs,
+        &shared_rules,
+        &mut out_full,
+        &mut s1s,
+        &mut s2s,
+        &mut films,
+    );
+    for r in 0..B {
+        let mut single = [0.0f32; H];
+        let mut s1 = [0.0f32; H];
+        let mut s2 = [0.0f32; H];
+        blk.forward_with_film(&xs[r], &shared_film, &mut single, &mut s1, &mut s2);
+        for i in 0..H {
+            assert!(
+                (out_shared[r][i] - single[i]).abs() < 1e-4,
+                "shared_film batch vs forward_with_film mismatch at r={r} i={i}: {} vs {}",
+                out_shared[r][i],
+                single[i]
+            );
+            assert!(
+                (out_shared[r][i] - out_full[r][i]).abs() < 1e-4,
+                "shared_film batch vs forward_batch mismatch at r={r} i={i}: {} vs {}",
+                out_shared[r][i],
+                out_full[r][i]
+            );
+        }
+    }
 }
 
 fn check_non_mult4_case<const IN: usize, const OUT: usize>(k: usize, seed: u64) {
