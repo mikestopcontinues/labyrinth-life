@@ -1,6 +1,12 @@
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
+import {
+  isTargetCurvesActionAllowed,
+  isTargetCurvesPending,
+  resolveTargetCurvesDisplayDetail,
+  resolveTargetCurvesDisplayTargetOpt,
+} from '~/lib/client/targetCurvesState';
 import { formatSigned } from '~/lib/domain/landscape';
 import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
@@ -36,6 +42,7 @@ import styles from './TargetCurvesPanel.module.css';
 export interface TargetCurvesPanelProps {
   record: JointRecord;
   detail: JointConfigDetail | null | undefined;
+  detailPending?: boolean;
   overrides?: TargetOverrideMap;
   onChangeTarget?: (players: number, target: number) => void;
   onApplyMonotonic?: () => void;
@@ -51,22 +58,22 @@ export interface TargetCurvesPanelProps {
 }
 
 export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
-  // Keep the previous target curves mounted while a newly selected config's curves load
-  // so ECharts is never torn down and page height never collapses mid-click.
-  const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
-    if (props.detail?.targetCurves?.length) return props.detail;
-    return prev ?? null;
-  });
-  const isCurvesPending = createMemo(
-    () => Boolean(displayDetail()) && props.detail?.key !== props.record.key,
+  // Retain the previous target curves ONLY while a newly selected config's curves are
+  // actively fetching so ECharts never collapses mid-click; clear immediately once a
+  // missing/error fetch settles so stale previous-config curves never latch.
+  const displayDetail = createMemo<JointConfigDetail | null>((prev) =>
+    resolveTargetCurvesDisplayDetail(props.detail, prev, props.record.key, props.detailPending),
+  );
+  const isCurvesPending = createMemo(() =>
+    isTargetCurvesPending(displayDetail(), props.record.key, props.detailPending),
   );
   const curves = createMemo(() => displayDetail()?.targetCurves ?? []);
-  const targetOpt = createMemo(
-    () =>
-      props.detail?.targetOpt ??
-      props.record.bayes?.targetOpt ??
-      displayDetail()?.targetOpt ??
-      null,
+  const targetOpt = createMemo(() =>
+    resolveTargetCurvesDisplayTargetOpt(
+      displayDetail(),
+      props.record.key,
+      props.record.bayes?.targetOpt,
+    ),
   );
   const activeOverrides = createMemo<TargetOverrideMap>(() => props.overrides ?? {});
 
@@ -119,10 +126,17 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   );
 
   function stepPlayerTarget(p: number, delta: number) {
-    if (!props.onChangeTarget) return;
+    if (
+      !isTargetCurvesActionAllowed({
+        isPending: isCurvesPending(),
+        hasHandler: Boolean(props.onChangeTarget),
+      })
+    ) {
+      return;
+    }
     const pts = byPlayer().get(p) ?? [];
     const nextTarget = computeSteppedTarget(pts, inspectedTargetByPlayer().get(p), delta);
-    if (nextTarget !== null) props.onChangeTarget(p, nextTarget);
+    if (nextTarget !== null) props.onChangeTarget?.(p, nextTarget);
   }
 
   const chartOption = createMemo<EChartsCoreOption>(() =>
@@ -135,10 +149,17 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   );
 
   function handlePointClick(params: ECElementEvent) {
-    if (!props.onChangeTarget) return;
+    if (
+      !isTargetCurvesActionAllowed({
+        isPending: isCurvesPending(),
+        hasHandler: Boolean(props.onChangeTarget),
+      })
+    ) {
+      return;
+    }
     const clicked = extractClickedTargetPoint(params);
     if (clicked) {
-      props.onChangeTarget(clicked.players, clicked.target);
+      props.onChangeTarget?.(clicked.players, clicked.target);
     }
   }
 
@@ -176,7 +197,10 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     </span>
                     <Show when={monotonicDiffers() && props.onApplyMonotonic}>
                       <Button
-                        onClick={() => props.onApplyMonotonic?.()}
+                        disabled={isCurvesPending()}
+                        onClick={() => {
+                          if (!isCurvesPending()) props.onApplyMonotonic?.();
+                        }}
                         title="Apply the highest-scoring monotonic rulebook target schedule (either non-increasing or non-decreasing)"
                       >
                         Apply monotonic
@@ -213,7 +237,14 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     )
                   </Show>
                 </span>
-                <Button onClick={() => props.onResetOverrides?.()}>Reset to T*</Button>
+                <Button
+                  disabled={isCurvesPending()}
+                  onClick={() => {
+                    if (!isCurvesPending()) props.onResetOverrides?.();
+                  }}
+                >
+                  Reset to T*
+                </Button>
               </div>
             </Show>
           </div>
@@ -291,8 +322,24 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
               <Show when={props.onRequestAllGpuTests && gpuSummary().unqueued.length >= 2}>
                 <Button
                   class={styles.gpuBatchBtn}
-                  disabled={gpuSummary().requestingCount > 0}
-                  onClick={() => props.onRequestAllGpuTests?.(gpuSummary().unqueued)}
+                  disabled={
+                    !isTargetCurvesActionAllowed({
+                      isPending: isCurvesPending(),
+                      hasHandler: Boolean(props.onRequestAllGpuTests),
+                      isBusy: gpuSummary().requestingCount > 0,
+                    })
+                  }
+                  onClick={() => {
+                    if (
+                      isTargetCurvesActionAllowed({
+                        isPending: isCurvesPending(),
+                        hasHandler: Boolean(props.onRequestAllGpuTests),
+                        isBusy: gpuSummary().requestingCount > 0,
+                      })
+                    ) {
+                      props.onRequestAllGpuTests?.(gpuSummary().unqueued);
+                    }
+                  }}
                   title="Queue 16 real GPU games for every unqueued player count below"
                 >
                   {gpuSummary().requestingCount > 0
@@ -356,7 +403,13 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                         <button
                           type="button"
                           class={styles.stepBtn}
-                          disabled={isAtMin()}
+                          disabled={
+                            !isTargetCurvesActionAllowed({
+                              isPending: isCurvesPending(),
+                              hasHandler: Boolean(props.onChangeTarget),
+                              atEdge: isAtMin(),
+                            })
+                          }
                           onClick={() => stepPlayerTarget(p, -1)}
                           aria-label={`Decrease ${p}P target`}
                         >
@@ -366,7 +419,13 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                         <button
                           type="button"
                           class={styles.stepBtn}
-                          disabled={isAtMax()}
+                          disabled={
+                            !isTargetCurvesActionAllowed({
+                              isPending: isCurvesPending(),
+                              hasHandler: Boolean(props.onChangeTarget),
+                              atEdge: isAtMax(),
+                            })
+                          }
                           onClick={() => stepPlayerTarget(p, 1)}
                           aria-label={`Increase ${p}P target`}
                         >
@@ -455,8 +514,24 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                   fallback={
                                     <Button
                                       class={styles.gpuBtn}
-                                      disabled={isRequesting()}
-                                      onClick={() => props.onRequestGpuTest?.(p, pt().target)}
+                                      disabled={
+                                        !isTargetCurvesActionAllowed({
+                                          isPending: isCurvesPending(),
+                                          hasHandler: Boolean(props.onRequestGpuTest),
+                                          isBusy: isRequesting(),
+                                        })
+                                      }
+                                      onClick={() => {
+                                        if (
+                                          isTargetCurvesActionAllowed({
+                                            isPending: isCurvesPending(),
+                                            hasHandler: Boolean(props.onRequestGpuTest),
+                                            isBusy: isRequesting(),
+                                          })
+                                        ) {
+                                          props.onRequestGpuTest?.(p, pt().target);
+                                        }
+                                      }}
                                       title="Queue 16 real GPU games for this exact player count & point target (~15–25s)"
                                     >
                                       {isRequesting() ? 'Queueing…' : 'Test on GPU (16g)'}

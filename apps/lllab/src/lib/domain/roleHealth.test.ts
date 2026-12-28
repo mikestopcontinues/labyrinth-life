@@ -4,14 +4,24 @@ import {
   computeLiveDeckHealthObjective,
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
+  credibleBandKlDivergence,
   deriveLiveRoleTier,
   extractRoleContentStems,
   formatCardCount,
+  generalizedKlTerm,
   humanCategory,
   matchesRoleSearch,
   normalizeCredibleBandMap,
   selectVisibleRoleOptions,
 } from './roleHealth';
+
+function makeOntologyShares(voc: number, rel: number, odd: number) {
+  return {
+    human_vocational_aspirational: voc,
+    human_relational_persona: rel,
+    mythic_creature_or_oddity: odd,
+  };
+}
 
 describe('roleHealth', () => {
   it('extracts whole-word content stems without false substring or contraction collisions', () => {
@@ -283,5 +293,99 @@ describe('roleHealth', () => {
     expect(Number.isFinite(obj.totalObjective100)).toBe(true);
     expect(Number.isFinite(obj.klPenaltyTotal)).toBe(true);
     expect(obj.collisionPenaltyTotal).toBeCloseTo(0.11, 4);
+  });
+
+  it('computes generalized KL (Bregman I-divergence) with non-negativity, monotonicity, and <1e-9 Rust parity on working-baseline-v1 bands', () => {
+    // Identical working-baseline-v1 ontology bands as crates/lablife-jury/tests/jury_tests.rs
+    const ontologyBands = {
+      human_vocational_aspirational: { target: 0.65, low95: 0.594, high95: 0.706 },
+      human_relational_persona: { target: 0.279, low95: 0.226, high95: 0.332 },
+      mythic_creature_or_oddity: { target: 0.071, low95: 0.041, high95: 0.101 },
+    };
+
+    // 1. In-band and exact lower bound both yield 0
+    const inBand = credibleBandKlDivergence(makeOntologyShares(0.65, 0.28, 0.07), ontologyBands);
+    const atLo = credibleBandKlDivergence(makeOntologyShares(0.659, 0.3, 0.041), ontologyBands);
+    expect(inBand).toBe(0);
+    expect(atLo).toBe(0);
+
+    // 2. Under-represented oddities (1/120 card, 0 < p < lo): strictly positive, matches Rust within 1e-12 (< 1e-9)
+    const oneOddity = credibleBandKlDivergence(
+      makeOntologyShares(80 / 120, 39 / 120, 1 / 120),
+      ontologyBands,
+    );
+    expect(oneOddity).toBeGreaterThan(0);
+    expect(Math.abs(oneOddity - 0.01938909557913153)).toBeLessThan(1e-12);
+
+    // 3. Zero oddities (p = 0): continuous limit D_I(0 || lo) = lo = 0.041
+    const zeroOddity = credibleBandKlDivergence(
+      makeOntologyShares(81 / 120, 39 / 120, 0),
+      ontologyBands,
+    );
+    expect(Math.abs(zeroOddity - 0.041)).toBeLessThan(1e-12);
+
+    // Strict monotonicity as oddities drop: lo -> 1/120 -> 0
+    expect(atLo).toBeLessThan(oneOddity);
+    expect(oneOddity).toBeLessThan(zeroOddity);
+
+    // 4. Over-represented oddities (p > hi)
+    const overOddity = credibleBandKlDivergence(
+      makeOntologyShares(72 / 120, 28 / 120, 20 / 120),
+      ontologyBands,
+    );
+    expect(overOddity).toBeGreaterThan(0);
+    expect(Math.abs(overOddity - 0.01781254881880374)).toBeLessThan(1e-12);
+
+    // 5. Simultaneous over-rep (voc > hi) and under-rep (odd < lo): strictly additive, no negative cancellation
+    const bothOut = credibleBandKlDivergence(
+      makeOntologyShares(0.75, 1 - 0.75 - 1 / 120, 1 / 120),
+      ontologyBands,
+    );
+    expect(bothOut).toBeGreaterThan(oneOddity);
+    expect(Math.abs(bothOut - 0.02073257235696706)).toBeLessThan(1e-12);
+
+    // 6. Zero-band edge cases & non-finite clamping
+    expect(credibleBandKlDivergence({}, { forbidden: { target: 0, low95: 0, high95: 0 } })).toBe(0);
+    expect(
+      credibleBandKlDivergence(
+        { forbidden: 0.05 },
+        { forbidden: { target: 0, low95: 0, high95: 0 } },
+      ),
+    ).toBeGreaterThan(0);
+    expect(generalizedKlTerm(Number.NaN, 0.041)).toBeCloseTo(0.041, 12);
+
+    // 7. End-to-end computeLiveDeckHealthObjective reflects monotonic KL penalty as oddities drop
+    const evalObjective = (voc: number, rel: number, odd: number) =>
+      computeLiveDeckHealthObjective({
+        meanQuality100: 75,
+        distributions: {
+          shares: {
+            ontology: makeOntologyShares(voc, rel, odd),
+            worldLayer: {},
+            register: {},
+            comedicDevice: {},
+            humanDomain: {},
+          },
+          counts: {
+            ontology: {},
+            worldLayer: {},
+            register: {},
+            comedicDevice: {},
+            humanDomain: {},
+          },
+        },
+        priorBands: { ontology: ontologyBands },
+        repeatedStems: [],
+      });
+
+    const objAtLo = evalObjective(0.659, 0.3, 0.041);
+    const objOneOddity = evalObjective(80 / 120, 39 / 120, 1 / 120);
+    const objZeroOddity = evalObjective(81 / 120, 39 / 120, 0);
+
+    expect(objAtLo.klByAxis.ontology).toBe(0);
+    expect(objOneOddity.klByAxis.ontology).toBeGreaterThan(0);
+    expect(objZeroOddity.klByAxis.ontology).toBeGreaterThan(objOneOddity.klByAxis.ontology!);
+    expect(objAtLo.totalObjective100).toBeGreaterThan(objOneOddity.totalObjective100);
+    expect(objOneOddity.totalObjective100).toBeGreaterThan(objZeroOddity.totalObjective100);
   });
 });

@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict';
+import * as v from 'valibot';
+import {
+  deckListSchema,
+  deckSchema,
+  errorBodySchema,
+  healthSchema,
+  modelsListSchema,
+  pollUntil,
+  replayMetaSchema,
+  replayRecordSchema,
+} from './helpers';
+
+export async function runCoreApiChecks(args: {
+  readonly baseUrl: string;
+  readonly expectedSchemaVersion: number;
+  readonly fixtureBytes: Buffer;
+}): Promise<void> {
+  const { baseUrl, expectedSchemaVersion, fixtureBytes } = args;
+
+  // 4. Static Assets + SPA routing
+  const rootRes = await fetch(`${baseUrl}/`);
+  assert.equal(rootRes.status, 200);
+  assert.ok((await rootRes.text()).includes('<!doctype html>'));
+
+  const playSpaRes = await fetch(`${baseUrl}/play?seed=worker-test`);
+  assert.equal(playSpaRes.status, 200);
+  assert.ok((await playSpaRes.text()).includes('<!doctype html>'));
+
+  // 5. Health + Method Not Allowed
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  const health = v.parse(healthSchema, await healthRes.json());
+  assert.equal(health.rulesetSchemaVersion, expectedSchemaVersion);
+
+  const badMethod = await fetch(`${baseUrl}/api/health`, { method: 'DELETE' });
+  assert.equal(badMethod.status, 405);
+  assert.equal(badMethod.headers.get('allow'), 'GET');
+
+  // 6. Decks: Rust WASM generation + D1 cache hit + 304 Not Modified + trimmed seed parity + listing + 400 validation
+  const deck1Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`);
+  assert.equal(deck1Res.status, 200);
+  const deck1Etag = deck1Res.headers.get('etag');
+  assert.ok(deck1Etag, 'Expected ETag header on /api/decks/:seed');
+  assert.equal(deck1Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+  const deck1 = v.parse(deckSchema, await deck1Res.json());
+  assert.equal(deck1.seed, 'workerd-seed-42');
+  assert.equal(deck1.source, 'generated');
+  assert.equal(deck1.cards.length, 120);
+
+  const deck2Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`);
+  assert.equal(deck2Res.status, 200);
+  assert.equal(deck2Res.headers.get('etag'), deck1Etag);
+  const deck2 = v.parse(deckSchema, await deck2Res.json());
+  assert.equal(deck2.source, 'store');
+  assert.equal(deck2.specHash, deck1.specHash);
+  assert.deepEqual(deck2.config, deck1.config);
+  assert.equal(deck2.config.maxTries, 10);
+
+  const deck304Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`, {
+    headers: { 'If-None-Match': deck1Etag },
+  });
+  assert.equal(deck304Res.status, 304);
+  assert.equal(await deck304Res.text(), '');
+  assert.equal(deck304Res.headers.get('etag'), deck1Etag);
+  assert.equal(deck304Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+
+  const paddedDeck304Res = await fetch(`${baseUrl}/api/decks/%20workerd-seed-42%20`, {
+    headers: { 'If-None-Match': deck1Etag },
+  });
+  assert.equal(paddedDeck304Res.status, 304);
+  assert.equal(await paddedDeck304Res.text(), '');
+  assert.equal(paddedDeck304Res.headers.get('etag'), deck1Etag);
+
+  const listRes = await fetch(`${baseUrl}/api/decks`);
+  assert.equal(listRes.status, 200);
+  const listBody = v.parse(deckListSchema, await listRes.json());
+  assert.equal(listBody.decks.length, 1);
+  assert.equal(listBody.decks[0]?.seed, 'workerd-seed-42');
+
+  const blankSeed = await fetch(`${baseUrl}/api/decks/%20%20`);
+  assert.equal(blankSeed.status, 400);
+
+  const oversizeSeed = await fetch(`${baseUrl}/api/decks/${'s'.repeat(129)}`);
+  assert.equal(oversizeSeed.status, 400);
+
+  // 7. Models: embedded manifest list + R2 streaming + 304 Not Modified + missing R2 object 404
+  const modelsRes = await fetch(`${baseUrl}/api/models`);
+  assert.equal(modelsRes.status, 200);
+  const modelsBody = v.parse(modelsListSchema, await modelsRes.json());
+  const activeModel = modelsBody.models.find((m) => m.id === 'mp.alphazero.active');
+  assert.ok(activeModel, 'Expected mp.alphazero.active in /api/models');
+
+  const modelBinRes = await fetch(`${baseUrl}/api/models/mp.alphazero.active`);
+  assert.equal(modelBinRes.status, 200);
+  assert.equal(modelBinRes.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+  assert.equal(modelBinRes.headers.get('x-model-sha256'), activeModel.sha256);
+  assert.equal(modelBinRes.headers.get('etag'), `"${activeModel.sha256}"`);
+  const modelBytes = Buffer.from(await modelBinRes.arrayBuffer());
+  assert.deepEqual(modelBytes, fixtureBytes);
+
+  const model304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.active`, {
+    headers: { 'If-None-Match': `"${activeModel.sha256}"` },
+  });
+  assert.equal(model304Res.status, 304);
+  assert.equal(await model304Res.text(), '');
+  assert.equal(model304Res.headers.get('etag'), `"${activeModel.sha256}"`);
+  assert.equal(model304Res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+  assert.equal(model304Res.headers.get('x-model-sha256'), activeModel.sha256);
+
+  const missingModel = await fetch(`${baseUrl}/api/models/does-not-exist`);
+  assert.equal(missingModel.status, 404);
+
+  const missingModelWildcard = await fetch(`${baseUrl}/api/models/does-not-exist`, {
+    headers: { 'If-None-Match': '*' },
+  });
+  assert.equal(missingModelWildcard.status, 404);
+
+  // Version-pinned model returns immutable Cache-Control on both 200 and 304
+  const v12Model = modelsBody.models.find((m) => m.id === 'mp.alphazero.v12');
+  assert.ok(v12Model, 'Expected mp.alphazero.v12 in /api/models');
+  const v12Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`);
+  assert.equal(v12Res.status, 200);
+  assert.equal(v12Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(v12Res.headers.get('etag'), `"${v12Model.sha256}"`);
+  const v12304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`, {
+    headers: { 'If-None-Match': `"${v12Model.sha256}"` },
+  });
+  assert.equal(v12304Res.status, 304);
+  assert.equal(await v12304Res.text(), '');
+  assert.equal(v12304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  // Manifest-registered model absent from R2 must return 404 on BOTH exact ETag and wildcard
+  const unseededModel = modelsBody.models.find((m) => m.id === 'solo.alphazero.active');
+  assert.ok(unseededModel, 'Expected solo.alphazero.active in /api/models');
+  const unseededMatchRes = await fetch(`${baseUrl}/api/models/solo.alphazero.active`, {
+    headers: { 'If-None-Match': `"${unseededModel.sha256}"` },
+  });
+  assert.equal(unseededMatchRes.status, 404);
+  const unseededWildcardRes = await fetch(`${baseUrl}/api/models/solo.alphazero.active`, {
+    headers: { 'If-None-Match': '*' },
+  });
+  assert.equal(unseededWildcardRes.status, 404);
+
+  // 8. Replays: Playtest WireRulesetConfig normalization + 304 + duplicate INSERT OR IGNORE + Wave-B rejection + 413 cap
+  const baseWireRuleset = {
+    id: 'v8-kit1-double-crown',
+    name: 'Kit #1',
+    description: 'Playtest wire test',
+    commandSteps: 5,
+    matchPoints: 2,
+    mismatchPoints: -1,
+    deadEndPenalty: -1,
+    allowNegativeScores: false,
+    initialHandSize: 5,
+    targetPointsByPlayerCount: { '2': 20, '3': 18 },
+    connectivityMode: 'touched-only',
+    reorientMustFlip: true,
+    powerChainMode: 'no-repeat-power',
+    maxChainDepth: null,
+    commandCanWinOnOtherTurn: true,
+    stealthScoring: 'all-entered',
+    stealthAllowRevisitCard: true,
+    deckExhaustionMode: 'reshuffle-then-sudden-death',
+    voidOnEmptyDeck: 'keep-goal',
+    greedChainLimit: null,
+    deadlockMode: 'draw-tie',
+    placementOverflowMode: 'replace-to-discard',
+    infinitePlaymat: false,
+    boardRadiusLimit: null,
+    disabledPowers: [],
+    marketMode: 'open2',
+    creativityMode: 'board-or-market',
+  };
+
+  const replayPayloadBody = JSON.stringify({
+    rulesetSchemaVersion: expectedSchemaVersion,
+    seed: 'workerd-seed-42',
+    playerCount: 3,
+    targetPoints: 18,
+    ruleset: baseWireRuleset,
+    actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+  });
+
+  const replayPost = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: replayPayloadBody,
+  });
+  assert.equal(replayPost.status, 201);
+  const replayMeta = v.parse(replayMetaSchema, await replayPost.json());
+  assert.ok(replayMeta.id.startsWith('rpl-'));
+  assert.equal(replayMeta.rulesetSchemaVersion, expectedSchemaVersion);
+  assert.equal(replayMeta.actionCount, 1);
+
+  const replayGet = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`);
+  assert.equal(replayGet.status, 200);
+  const replayEtag = replayGet.headers.get('etag');
+  assert.equal(replayEtag, `"${replayMeta.id}"`);
+  assert.equal(replayGet.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const replayRecord = v.parse(replayRecordSchema, await replayGet.json());
+  assert.equal(replayRecord.id, replayMeta.id);
+  assert.equal(replayRecord.replay.ruleset.deck.market, 'open2');
+  assert.equal(replayRecord.replay.ruleset.powers.creativity, 'board-or-market');
+  const originalCreatedAt = replayRecord.createdAt;
+
+  const replay304Res = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`, {
+    headers: { 'If-None-Match': replayEtag },
+  });
+  assert.equal(replay304Res.status, 304);
+  assert.equal(await replay304Res.text(), '');
+  assert.equal(replay304Res.headers.get('etag'), replayEtag);
+  assert.equal(replay304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const missingReplayWildcard = await fetch(`${baseUrl}/api/replays/rpl-0000000000000000`, {
+    headers: { 'If-None-Match': '*' },
+  });
+  assert.equal(missingReplayWildcard.status, 404);
+
+  // Duplicate POST /api/replays returns identical ID and preserves original createdAt in D1.
+  await pollUntil(() => Date.now() > Date.parse(originalCreatedAt) + 1, {
+    timeoutMs: 5_000,
+    intervalMs: 5,
+    label: 'wall clock to advance past original replay createdAt',
+  });
+  const dupReplayPost = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: replayPayloadBody,
+  });
+  assert.equal(dupReplayPost.status, 201);
+  const dupReplayMeta = v.parse(replayMetaSchema, await dupReplayPost.json());
+  assert.equal(dupReplayMeta.id, replayMeta.id);
+
+  const dupReplayGet = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`);
+  assert.equal(dupReplayGet.status, 200);
+  const dupReplayRecord = v.parse(replayRecordSchema, await dupReplayGet.json());
+  assert.equal(dupReplayRecord.createdAt, originalCreatedAt);
+
+  // Negative replay paths: malformed JSON (400), rulesetSchemaVersion mismatch (400), illegal ruleset (400), oversize (413)
+  const malformedReplayRes = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{"rulesetSchemaVersion":',
+  });
+  assert.equal(malformedReplayRes.status, 400);
+  v.parse(errorBodySchema, await malformedReplayRes.json());
+
+  const schemaMismatchResults = await Promise.all(
+    [expectedSchemaVersion - 1, expectedSchemaVersion + 1].map(async (badVersion) => {
+      const res = await fetch(`${baseUrl}/api/replays`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rulesetSchemaVersion: badVersion,
+          seed: 'workerd-seed-42',
+          playerCount: 3,
+          targetPoints: 18,
+          ruleset: baseWireRuleset,
+          actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+        }),
+      });
+      return { badVersion, status: res.status, body: await res.json() };
+    }),
+  );
+  for (const { badVersion, status, body } of schemaMismatchResults) {
+    assert.equal(
+      status,
+      400,
+      `Expected 400 for rulesetSchemaVersion=${String(badVersion)}, got ${String(status)}`,
+    );
+    const parsedErr = v.parse(errorBodySchema, body);
+    assert.match(parsedErr.error, /schema|version/i);
+  }
+
+  const illegalReplay = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      rulesetSchemaVersion: expectedSchemaVersion,
+      seed: 'workerd-seed-42',
+      playerCount: 3,
+      targetPoints: 18,
+      ruleset: { ...baseWireRuleset, marketMode: 'blind-deck' },
+      actions: [],
+    }),
+  });
+  assert.equal(illegalReplay.status, 400);
+
+  const oversizeReplay = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: 'x'.repeat(256 * 1024 + 32),
+  });
+  assert.equal(oversizeReplay.status, 413);
+}

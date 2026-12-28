@@ -44,7 +44,11 @@ export function compute_deck_etag(seed_raw: string): string;
 
 export function create_room_meta_json(room_id: string, seed_raw: string, max_players: number): string;
 
+export function default_deck_max_tries(): number;
+
 export function generate_canonical_deck(seed_raw: string): GeneratedDeckOutput;
+
+export function is_immutable_model_id(model_id: string): boolean;
 
 export function list_models_json(): string;
 
@@ -70,6 +74,7 @@ export interface InitOutput {
     readonly compute_canonical_spec_hash: (a: number, b: number) => [number, number, number, number];
     readonly compute_deck_etag: (a: number, b: number) => [number, number, number, number];
     readonly create_room_meta_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly default_deck_max_tries: () => number;
     readonly generate_canonical_deck: (a: number, b: number) => [number, number, number];
     readonly generateddeckoutput_exitValue: (a: number) => number;
     readonly generateddeckoutput_maxDelta: (a: number) => number;
@@ -80,6 +85,7 @@ export interface InitOutput {
     readonly generateddeckoutput_takeCardsJson: (a: number) => [number, number];
     readonly generateddeckoutput_takePowersJson: (a: number) => [number, number];
     readonly generateddeckoutput_takeResponseJson: (a: number) => [number, number];
+    readonly is_immutable_model_id: (a: number, b: number) => number;
     readonly list_models_json: () => [number, number, number, number];
     readonly replay_etag_wasm: (a: number, b: number) => [number, number];
     readonly resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];

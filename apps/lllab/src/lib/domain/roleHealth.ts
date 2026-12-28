@@ -387,10 +387,64 @@ export interface LiveDeckObjectiveResult {
   readonly collisionPenaltyTotal: number;
 }
 
+const ZERO_Q_EPS = 1e-6;
+
+/**
+ * Single-category generalized KL (Bregman I-divergence) term:
+ *   `D_I(p || q) = p * ln(p / q) - p + q` for `p > 0, q > 0`,
+ *   continuous limit `D_I(0 || q) = q`, and `0` when `p === q`.
+ * Strictly non-negative and convex for both under-representation (`p < q`) and
+ * over-representation (`p > q`), matching `lablife-jury::credible_band_kl_divergence`.
+ */
+export function generalizedKlTerm(p: number, q: number): number {
+  const pClamped = Number.isFinite(p) && p > 0 ? p : 0;
+  const qClamped = Number.isFinite(q) && q > 0 ? q : 0;
+  if (Math.abs(pClamped - qClamped) <= 1e-12) return 0;
+  if (pClamped === 0) return qClamped;
+  const qSafe = qClamped > 0 ? qClamped : ZERO_Q_EPS;
+  return Math.max(0, pClamped * Math.log(pClamped / qSafe) - pClamped + qSafe);
+}
+
+/**
+ * Unrounded credible-band generalized KL (Bregman I-divergence) for one variety dimension,
+ * matching `lablife-jury::credible_band_kl_divergence` across Rust and TypeScript.
+ */
+export function credibleBandKlDivergence(
+  shares: Readonly<Record<string, number>>,
+  bands: Readonly<Record<string, CategoryCredibleBand>>,
+  prior?: Readonly<Record<string, number>>,
+): number {
+  const keys = new Set([
+    ...Object.keys(shares),
+    ...(prior ? Object.keys(prior) : []),
+    ...Object.keys(bands),
+  ]);
+
+  let axisKl = 0;
+  for (const cat of keys) {
+    const rawP = ownLookup(shares, cat) ?? 0;
+    const p = Number.isFinite(rawP) && rawP > 0 ? rawP : 0;
+    const band = ownLookup(bands, cat);
+    if (band) {
+      const lo = Number.isFinite(band.low95) && band.low95 > 0 ? band.low95 : 0;
+      const hi = Number.isFinite(band.high95) && band.high95 > lo ? band.high95 : lo;
+      const q = p < lo ? lo : p > hi ? hi : p;
+      axisKl += generalizedKlTerm(p, q);
+    } else if (prior) {
+      const q = ownLookup(prior, cat);
+      if (q !== undefined && Number.isFinite(q) && q > 0) {
+        axisKl += generalizedKlTerm(p, q);
+      }
+    }
+  }
+  return Math.max(0, axisKl);
+}
+
 /**
  * Computes live overall deck health from the user's active 120 selections:
  *   `totalObjective100 = meanQuality100 - klPenaltyTotal - collisionPenaltyTotal`
- * where per-axis KL divergence is 0 inside each category's 95% credible band.
+ * where per-axis generalized KL (Bregman I-divergence) is 0 inside each category's
+ * 95% credible band and strictly positive for both under- and over-representation.
  */
 export function computeLiveDeckHealthObjective(input: {
   readonly meanQuality100: number;
@@ -401,7 +455,6 @@ export function computeLiveDeckHealthObjective(input: {
 }): LiveDeckObjectiveResult {
   const klByAxis: Record<string, number> = {};
   let klSum = 0;
-  const eps = 1e-4;
 
   for (const dim of ROLE_DIMENSIONS) {
     const shares = input.distributions.shares[dim] ?? {};
@@ -414,24 +467,7 @@ export function computeLiveDeckHealthObjective(input: {
       }
     }
     const bands = normalizeCredibleBandMap(dim, ownLookup(input.priorBands, dim));
-    const keys = new Set([...Object.keys(shares), ...Object.keys(prior), ...Object.keys(bands)]);
-
-    let axisKl = 0;
-    for (const cat of keys) {
-      const p = ownLookup(shares, cat) ?? 0;
-      const band = ownLookup(bands, cat);
-      if (band) {
-        if (p >= band.low95 && p <= band.high95) continue;
-        const edge = p < band.low95 ? band.low95 : band.high95;
-        if (p > 0) axisKl += p * Math.log((p + eps) / (edge + eps));
-        else axisKl += edge * Math.log((edge + eps) / eps) * 0.05;
-      } else {
-        const q = ownLookup(prior, cat);
-        if (q !== undefined && q > 0 && p > 0) {
-          axisKl += p * Math.log((p + eps) / (q + eps));
-        }
-      }
-    }
+    const axisKl = credibleBandKlDivergence(shares, bands, prior);
     const clampedAxisKl = Math.max(0, Math.round(axisKl * 10000) / 10000);
     klByAxis[dim] = clampedAxisKl;
     klSum += clampedAxisKl;

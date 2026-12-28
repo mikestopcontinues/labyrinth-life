@@ -481,8 +481,31 @@ pub fn compute_ontology_agency_gate_z(
     -(0.45 * deficit + non_human_tax)
 }
 
-/// Credible-band KL divergence measuring how closely a deck's category share distribution
-/// matches target credible bands `(lo, hi)` (zero penalty anywhere inside `[lo, hi]`).
+const ZERO_Q_EPS: f64 = 1e-6;
+
+/// Single-category generalized KL (Bregman I-divergence) term:
+///   `D_I(p || q) = p * ln(p / q) - p + q` for `p > 0, q > 0`,
+///   continuous limit `D_I(0 || q) = q`, and `0` when `p == q`.
+/// Strictly non-negative and convex for both under-representation (`p < q`) and
+/// over-representation (`p > q`), matching `apps/lllab/src/lib/domain/roleHealth.ts`.
+#[inline]
+fn generalized_kl_term(p: f64, q: f64) -> f64 {
+    let p = if p.is_finite() && p > 0.0 { p } else { 0.0 };
+    let q = if q.is_finite() && q > 0.0 { q } else { 0.0 };
+    if (p - q).abs() <= 1e-12 {
+        return 0.0;
+    }
+    if p == 0.0 {
+        return q;
+    }
+    let q_safe = if q > 0.0 { q } else { ZERO_Q_EPS };
+    (p * (p / q_safe).ln() - p + q_safe).max(0.0)
+}
+
+/// Credible-band generalized KL (Bregman I-divergence) measuring how closely a deck's
+/// category share distribution matches target credible bands `(lo, hi)` (zero penalty
+/// anywhere inside `[lo, hi]`, strictly positive for both under- and over-representation,
+/// and continuous at `p == 0` where `D_I(0 || lo) = lo`).
 #[must_use]
 pub fn credible_band_kl_divergence<K, S1, S2>(
     observed_shares: &HashMap<K, f64, S1>,
@@ -494,19 +517,23 @@ where
     S2: std::hash::BuildHasher,
 {
     let mut kl = 0.0;
-    let eps = 1e-6;
     for (k, &(lo, hi)) in bands {
-        let p = observed_shares.get(k).copied().unwrap_or(0.0).max(eps);
+        let lo = if lo.is_finite() && lo > 0.0 { lo } else { 0.0 };
+        let hi = if hi.is_finite() && hi > lo { hi } else { lo };
+        let raw_p = observed_shares.get(k).copied().unwrap_or(0.0);
+        let p = if raw_p.is_finite() && raw_p > 0.0 {
+            raw_p
+        } else {
+            0.0
+        };
         let q = if p < lo {
-            lo.max(eps)
+            lo
         } else if p > hi {
-            hi.max(eps)
+            hi
         } else {
             p
         };
-        if (p - q).abs() > 1e-12 {
-            kl += p * (p / q).ln();
-        }
+        kl += generalized_kl_term(p, q);
     }
     kl.max(0.0)
 }

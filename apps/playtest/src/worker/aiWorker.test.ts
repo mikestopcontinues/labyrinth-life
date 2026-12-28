@@ -315,4 +315,107 @@ describe('playtest AI worker', () => {
     expect(initAlphaZeroWeights).toHaveBeenCalledTimes(3);
     expect(initWasm).toHaveBeenCalledTimes(1);
   });
+
+  it('recovers from initial WASM failure in createEngineReadiness and handles worker errors, warmUp, pre-aborted signals, and single-ruleset batches', async () => {
+    let wasmAttempts = 0;
+    const ensureReady = createEngineReadiness({
+      initWasm: async () => {
+        wasmAttempts += 1;
+        if (wasmAttempts === 1) throw new Error('wasm load failed');
+      },
+      initAlphaZeroWeights: async () => {},
+      hasAlphaZeroWeights: () => true,
+    });
+    await expect(ensureReady(false)).rejects.toThrow('wasm load failed');
+    await expect(ensureReady(false)).resolves.toBeUndefined();
+    expect(wasmAttempts).toBe(2);
+
+    // Pre-aborted signals reject immediately without posting
+    let messageListener: ((event: MessageEvent<AiWorkerResponse>) => void) | null = null;
+    let errorListener: ((event: ErrorEvent) => void) | null = null;
+    const posted: AiWorkerRequest[] = [];
+    let terminated = 0;
+    const client = createAiWorkerClient(() => ({
+      postMessage: (msg) => {
+        posted.push(msg);
+      },
+      terminate: () => {
+        terminated += 1;
+      },
+      addEventListener: (type, listener) => {
+        if (type === 'message') {
+          messageListener = listener as (event: MessageEvent<AiWorkerResponse>) => void;
+        } else {
+          errorListener = listener as (event: ErrorEvent) => void;
+        }
+      },
+    }));
+
+    client.warmUp();
+    expect(posted[0]).toEqual({ type: 'warm-up', requestId: 0 });
+    messageListener!({
+      data: { type: 'warm-up-ready', requestId: 0 },
+    } as MessageEvent<AiWorkerResponse>);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      client.chooseAiAction(
+        { replayJson: '{}', difficulty: 'easy', rngSeed: 's' },
+        preAborted.signal,
+      ),
+    ).rejects.toSatisfy((err: unknown) => isAbortError(err));
+    await expect(
+      client.runBalanceBatch(
+        {
+          games: 2,
+          playerCount: 2,
+          difficulty: 'easy',
+          rulesetA: RULESET_PRESETS[0]!,
+          rulesetB: null,
+          seedPrefix: 'aborted',
+        },
+        undefined,
+        preAborted.signal,
+      ),
+    ).rejects.toSatisfy((err: unknown) => isAbortError(err));
+
+    // Worker error/cancelled/unexpected response paths + worker crash reset
+    const errReq = client.chooseAiAction({ replayJson: '{}', difficulty: 'easy', rngSeed: 'e1' });
+    const req1Id = posted.at(-1)!.requestId;
+    messageListener!({
+      data: { type: 'error', requestId: req1Id, message: 'engine exploded' },
+    } as MessageEvent<AiWorkerResponse>);
+    await expect(errReq).rejects.toThrow('engine exploded');
+
+    const cancelReq = client.chooseAiAction({
+      replayJson: '{}',
+      difficulty: 'easy',
+      rngSeed: 'e2',
+    });
+    const req2Id = posted.at(-1)!.requestId;
+    messageListener!({
+      data: { type: 'cancelled', requestId: req2Id },
+    } as MessageEvent<AiWorkerResponse>);
+    await expect(cancelReq).rejects.toSatisfy((err: unknown) => isAbortError(err));
+
+    const crashReq = client.chooseAiAction({ replayJson: '{}', difficulty: 'easy', rngSeed: 'e3' });
+    errorListener!({ message: 'worker crashed' } as ErrorEvent);
+    await expect(crashReq).rejects.toThrow('worker crashed');
+    expect(terminated).toBe(1);
+
+    // Single-ruleset (rulesetB: null) real balance batch through in-process worker
+    const singleClient = createAiWorkerClient(() => createInProcessWorker().worker);
+    const singleRes = await singleClient.runBalanceBatch({
+      games: 2,
+      playerCount: 2,
+      difficulty: 'easy',
+      rulesetA: RULESET_PRESETS[0]!,
+      rulesetB: null,
+      seedPrefix: 'single-rs',
+    });
+    expect(singleRes.reportA.gamesRequested).toBe(2);
+    expect(singleRes.reportB).toBeNull();
+    singleClient.dispose();
+  });
 });

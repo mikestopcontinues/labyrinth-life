@@ -352,6 +352,14 @@ export function create_room_meta_json(room_id, seed_raw, max_players) {
 }
 
 /**
+ * @returns {number}
+ */
+export function default_deck_max_tries() {
+    const ret = wasm.default_deck_max_tries();
+    return ret >>> 0;
+}
+
+/**
  * @param {string} seed_raw
  * @returns {GeneratedDeckOutput}
  */
@@ -363,6 +371,17 @@ export function generate_canonical_deck(seed_raw) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return GeneratedDeckOutput.__wrap(ret[0]);
+}
+
+/**
+ * @param {string} model_id
+ * @returns {boolean}
+ */
+export function is_immutable_model_id(model_id) {
+    const ptr0 = passStringToWasm0(model_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.is_immutable_model_id(ptr0, len0);
+    return ret !== 0;
 }
 
 /**

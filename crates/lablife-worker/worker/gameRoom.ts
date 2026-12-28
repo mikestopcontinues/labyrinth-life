@@ -6,6 +6,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { apply_room_meta_event_json, create_room_meta_json } from '../pkg/lablife_worker.js';
 import {
+  DEFAULT_ROOM_EVENTS_LIMIT,
+  MAX_ROOM_BODY_BYTES,
+  MAX_ROOM_EVENTS_LIMIT,
   NO_STORE_HEADERS,
   jsonResponse,
   parseTrustedJson,
@@ -31,9 +34,7 @@ import {
   sendWsSnapshotOrClose,
 } from './roomWs.js';
 
-export const MAX_ROOM_BODY_BYTES = 16 * 1024;
-export const DEFAULT_ROOM_EVENTS_LIMIT = 500;
-export const MAX_ROOM_EVENTS_LIMIT = 2000;
+export { DEFAULT_ROOM_EVENTS_LIMIT, MAX_ROOM_BODY_BYTES, MAX_ROOM_EVENTS_LIMIT };
 
 export interface RoomSeat {
   seatIndex: number;

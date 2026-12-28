@@ -450,4 +450,149 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       dispose();
     }
   });
+
+  it('exercises dispatchSequence rollback, undo, replay branching, save replay, speed/goal toggles, and navigation helpers', async () => {
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: () => null,
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ id: 'rpl-saved-123' }), { status: 201 })),
+    );
+
+    const onCancelAi = vi.fn();
+    const { session, dispose } = createRoot((d) => {
+      const [searchState, setSearch] = createSignal<MockSearchState>({
+        seed: 'session-ops-seed',
+        players: 2,
+        seats: 'human,human',
+      });
+      mockSearchGetter = searchState;
+      mockSetSearch = (patch) => setSearch((prev) => ({ ...prev, ...patch }));
+
+      const s = usePlaySession({
+        onCancelAi,
+        onResetAiTurnSeq: vi.fn(),
+        onClearDrafts: vi.fn(),
+        onResetHandSelection: vi.fn(),
+      });
+      return { session: s, dispose: d };
+    });
+
+    try {
+      flush();
+      expect(session.settingsHref()).toContain('/settings');
+      expect(session.activeRulesSummary().length).toBeGreaterThan(0);
+      expect(session.cardFaceOverrides()).toBeDefined();
+      expect(session.isHumanTurn()).toBe(true);
+
+      // Empty dispatchSequence returns current state without mutating history
+      const beforeState = session.getLatestState();
+      expect(session.dispatchSequence([])).toBe(beforeState);
+
+      // Valid sequence of two setup-goal actions advances both players atomically
+      const p0Goal = beforeState.players[0]!.hand[0]!;
+      const p1Goal = beforeState.players[1]!.hand[0]!;
+      const seqResult = session.dispatchSequence([
+        { type: 'setup-goal', cardId: p0Goal },
+        { type: 'setup-goal', cardId: p1Goal },
+      ]);
+      expect(seqResult?.phase).toEqual({ kind: 'setup-place', playerIndex: 0 });
+      flush();
+      expect(session.history()).toHaveLength(2);
+
+      // Sequence where second action is illegal rolls back cleanly to pre-sequence actionCount
+      const legalSetupPlace = session.legalActions()[0]!;
+      const failedSeq = session.dispatchSequence([
+        legalSetupPlace,
+        { type: 'setup-goal', cardId: 999_999 },
+      ]);
+      flush();
+      expect(failedSeq).toBeNull();
+      expect(session.errorMsg()).toBeTruthy();
+      expect(session.history()).toHaveLength(2);
+
+      // Scrub into replay mode, inspect displayedState, then branch from replay index 0
+      session.setReplayIndex(0);
+      flush();
+      expect(session.isReplayMode()).toBe(true);
+      expect(session.displayedState().phase).toEqual({ kind: 'setup-goal', playerIndex: 0 });
+      session.handleBranchFromReplay();
+      flush();
+      expect(session.isReplayMode()).toBe(false);
+      expect(session.history()).toHaveLength(0);
+      expect(session.getLatestState().phase).toEqual({ kind: 'setup-goal', playerIndex: 0 });
+
+      // Apply 1 move then undo back to 0
+      session.dispatch({ type: 'setup-goal', cardId: p0Goal });
+      flush();
+      expect(session.history()).toHaveLength(1);
+      session.handleUndo();
+      flush();
+      expect(session.history()).toHaveLength(0);
+      expect(onCancelAi).toHaveBeenCalled();
+
+      // Speed, goal highlight toggles, replay save, and navigation triggers
+      session.changeAiSpeed('fast');
+      session.changeAiSpeed('normal');
+      session.persistPausedSpeed();
+      session.toggleHighlightGoals(false);
+      session.toggleHighlightGoals(true);
+      await session.handleSaveReplay();
+      flush();
+      expect(session.savedReplayId()).toBe('rpl-saved-123');
+
+      session.handlePlayAgain();
+      session.handleResetToCanonical();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('surfaces non-abort AI worker failures and supports handleCancelAndPauseAi', async () => {
+    pendingAiCalls.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+    const onError = vi.fn();
+    const onPauseSpeed = vi.fn();
+    const aiState = makeAiTurnState();
+
+    const { scheduler, dispose } = createRoot((d) => {
+      const s = useAiTurnScheduler({
+        state: () => aiState,
+        getLatestState: () => aiState,
+        toReplayJson: () => '{}',
+        interactionMode: () => ({ kind: 'live-ai' }),
+        aiSpeed: () => 'fast',
+        pausedByModal: () => false,
+        dispatch: vi.fn(),
+        onError,
+        onPauseSpeed,
+      });
+      return { scheduler: s, dispose: d };
+    });
+
+    try {
+      flush();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(pendingAiCalls).toHaveLength(1);
+      pendingAiCalls[0]!.reject(new Error('WASM OOM'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onError).toHaveBeenCalledWith('WASM OOM');
+
+      scheduler.resetTurnSeq();
+      scheduler.handleCancelAndPauseAi();
+      expect(onPauseSpeed).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
 });
