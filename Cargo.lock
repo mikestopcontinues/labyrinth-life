@@ -4273,6 +4273,8 @@ dependencies = [
  "clap",
  "jiff",
  "lablife-core",
+ "lablife-lab",
+ "lablife-nn",
  "lablife-rules",
  "lablife-solo",
  "lablife-solo-ai",
@@ -4283,6 +4285,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

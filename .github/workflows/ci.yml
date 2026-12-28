@@ -39,7 +39,7 @@ jobs:
           shared-key: rust-check
 
       - name: Clippy (Linux-compatible workspace crates)
-        run: cargo clippy --workspace --exclude lablife-train --exclude lablife-solo-train --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude lablife-train --all-targets -- -D warnings
 
       - name: Clippy (lablife-wasm, wasm32 + simd128)
         env:
@@ -50,7 +50,7 @@ jobs:
         run: cargo clippy -p lablife-worker --target wasm32-unknown-unknown -- -D warnings
 
       - name: Test workspace (release)
-        run: cargo test --release --workspace --exclude lablife-train --exclude lablife-solo-train
+        run: cargo test --release --workspace --exclude lablife-train
 
       - name: Verify @lablife/contract codegen parity
         run: pnpm codegen:check

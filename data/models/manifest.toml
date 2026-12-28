@@ -27,10 +27,10 @@ notes = "Calibrated 8-round SWA (R11-R18, 11,520 games) v12 FiLM 6x512 ACTION_DI
 [models."solo.alphazero.active"]
 pillar = "player"
 family = "solo-alphazero"
-format = "SLZ2"
+format = "LLNN"
 status = "active"
-path = "checkpoints/solo-v7b/best.slz"
-sha256 = "b321b616be63e518daaacb01be9366dc4486232e0acaf6ec0d86376d7e2b40b2"
+path = "checkpoints/solo-v7b/best.llnn"
+sha256 = "4d8376c0fe256079e85df5133ebf61d7d7ffc9cd8118661baf42b2fec292c37e"
 notes = "3x256 SoloNet Wave-5.5/v7b checkpoint (local artifact, not tracked in Git)."
 
 [models."audience.cqr.mp"]

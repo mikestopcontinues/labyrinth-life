@@ -1,4 +1,4 @@
-use crate::atomic_io::{atomic_write_bytes, atomic_write_json};
+use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
 use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{

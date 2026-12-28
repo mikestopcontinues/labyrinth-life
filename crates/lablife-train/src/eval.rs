@@ -1,4 +1,4 @@
-use crate::atomic_io::atomic_write_json;
+use lablife_lab::atomic_io::atomic_write_json;
 use crate::eval_dispatch::ArenaModelEvaluator;
 use crate::model::FastNet;
 use crate::selfplay::build_subset_deck;

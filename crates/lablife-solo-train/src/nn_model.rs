@@ -1,3 +1,4 @@
+use anyhow::{Result, anyhow, bail};
 use burn::config::Config;
 use burn::module::Module;
 use burn::nn::{Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
@@ -76,7 +77,7 @@ impl SoloResBlock {
 /// - 4-Head Action-Set Self-Attention (`-1e4` mask) + `Dropout(0.10)`
 /// - Direct Linear Action Residual Skip (`act_skip: 112 -> 1`)
 /// - Shared Dual 1P Value Head (`val_z = tanh`, `pwin_logit -> sigmoid`)
-/// - Training-only auxiliary heads (`aux_prog`, `aux_turns`; zero cost in `SLZ2` / WASM)
+/// - Training-only auxiliary heads (`aux_prog`, `aux_turns`; zero cost in `LLNN` / WASM)
 #[derive(Module, Debug)]
 pub struct SoloNet {
     rule_fc1: Linear,
@@ -330,76 +331,100 @@ impl SoloNet {
         (val_z, val_pwin, priors)
     }
 
-    pub fn to_fast_net(&self) -> SoloFastNet {
-        SoloFastNet {
-            rule_fc1: linear_to_fast(&self.rule_fc1),
-            rule_fc2: linear_to_fast(&self.rule_fc2),
-            in_fc: linear_to_fast(&self.in_fc),
-            in_ln: ln_to_fast(&self.in_ln),
-            res_blocks: self.res_blocks.iter().map(res_to_fast).collect(),
-            trunk_ln: ln_to_fast(&self.trunk_ln),
-            val_fc1: linear_to_fast(&self.val_fc1),
-            val_fc2: linear_to_fast(&self.val_fc2),
-            state_to_act: linear_to_fast(&self.state_to_act),
-            act_fc1: linear_to_fast(&self.act_fc1),
-            act_ln1: ln_to_fast(&self.act_ln1),
-            act_film_fc: linear_to_fast(&self.act_film_fc),
-            attn_ln: ln_to_fast(&self.attn_ln),
-            attn_qkv: linear_to_fast(&self.attn_qkv),
-            attn_out: linear_to_fast(&self.attn_out),
-            act_ffn_ln: ln_to_fast(&self.act_ffn_ln),
-            act_ffn1: linear_to_fast(&self.act_ffn1),
-            act_ffn2: linear_to_fast(&self.act_ffn2),
-            act_score: linear_to_fast(&self.act_score),
-            act_out: linear_to_fast(&self.act_out),
-            act_skip: linear_to_fast(&self.act_skip),
+    pub fn to_fast_net(&self) -> Result<SoloFastNet> {
+        let mut res_blocks = Vec::with_capacity(self.res_blocks.len());
+        for rb in &self.res_blocks {
+            res_blocks.push(res_to_fast(rb)?);
         }
+        Ok(SoloFastNet {
+            rule_fc1: linear_to_fast(&self.rule_fc1)?,
+            rule_fc2: linear_to_fast(&self.rule_fc2)?,
+            in_fc: linear_to_fast(&self.in_fc)?,
+            in_ln: ln_to_fast(&self.in_ln)?,
+            res_blocks,
+            trunk_ln: ln_to_fast(&self.trunk_ln)?,
+            val_fc1: linear_to_fast(&self.val_fc1)?,
+            val_fc2: linear_to_fast(&self.val_fc2)?,
+            state_to_act: linear_to_fast(&self.state_to_act)?,
+            act_fc1: linear_to_fast(&self.act_fc1)?,
+            act_ln1: ln_to_fast(&self.act_ln1)?,
+            act_film_fc: linear_to_fast(&self.act_film_fc)?,
+            attn_ln: ln_to_fast(&self.attn_ln)?,
+            attn_qkv: linear_to_fast(&self.attn_qkv)?,
+            attn_out: linear_to_fast(&self.attn_out)?,
+            act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
+            act_ffn1: linear_to_fast(&self.act_ffn1)?,
+            act_ffn2: linear_to_fast(&self.act_ffn2)?,
+            act_score: linear_to_fast(&self.act_score)?,
+            act_out: linear_to_fast(&self.act_out)?,
+            act_skip: linear_to_fast(&self.act_skip)?,
+        })
     }
 
-    #[must_use]
-    pub fn load_from_fast_net(mut self, src: &SoloFastNet, device: &Device) -> Self {
-        self.rule_fc1 = load_linear_from_fast(self.rule_fc1, &src.rule_fc1, device);
-        self.rule_fc2 = load_linear_from_fast(self.rule_fc2, &src.rule_fc2, device);
-        self.in_fc = load_linear_from_fast(self.in_fc, &src.in_fc, device);
+    pub fn load_from_fast_net(mut self, src: &SoloFastNet, device: &Device) -> Result<Self> {
+        if self.res_blocks.len() != src.res_blocks.len() {
+            bail!(
+                "SoloFastNet res_blocks count {} != SoloNet count {}",
+                src.res_blocks.len(),
+                self.res_blocks.len()
+            );
+        }
+        self.rule_fc1 = load_linear_from_fast(self.rule_fc1, &src.rule_fc1, device)?;
+        self.rule_fc2 = load_linear_from_fast(self.rule_fc2, &src.rule_fc2, device)?;
+        self.in_fc = load_linear_from_fast(self.in_fc, &src.in_fc, device)?;
         self.in_ln = load_ln_from_fast(self.in_ln, &src.in_ln, device);
-        assert_eq!(self.res_blocks.len(), src.res_blocks.len());
-        self.res_blocks = self
-            .res_blocks
-            .into_iter()
-            .zip(src.res_blocks.iter())
-            .map(|(rb, frb)| SoloResBlock {
+        let mut loaded_blocks = Vec::with_capacity(self.res_blocks.len());
+        for (rb, frb) in self.res_blocks.into_iter().zip(src.res_blocks.iter()) {
+            loaded_blocks.push(SoloResBlock {
                 ln1: load_ln_from_fast(rb.ln1, &frb.ln1, device),
-                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device),
+                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device)?,
                 ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device),
-                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device),
-                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device),
+                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device)?,
+                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device)?,
                 dropout: rb.dropout,
-            })
-            .collect();
+            });
+        }
+        self.res_blocks = loaded_blocks;
         self.trunk_ln = load_ln_from_fast(self.trunk_ln, &src.trunk_ln, device);
-        self.val_fc1 = load_linear_from_fast(self.val_fc1, &src.val_fc1, device);
-        self.val_fc2 = load_linear_from_fast(self.val_fc2, &src.val_fc2, device);
-        self.state_to_act = load_linear_from_fast(self.state_to_act, &src.state_to_act, device);
-        self.act_fc1 = load_linear_from_fast(self.act_fc1, &src.act_fc1, device);
+        self.val_fc1 = load_linear_from_fast(self.val_fc1, &src.val_fc1, device)?;
+        self.val_fc2 = load_linear_from_fast(self.val_fc2, &src.val_fc2, device)?;
+        self.state_to_act = load_linear_from_fast(self.state_to_act, &src.state_to_act, device)?;
+        self.act_fc1 = load_linear_from_fast(self.act_fc1, &src.act_fc1, device)?;
         self.act_ln1 = load_ln_from_fast(self.act_ln1, &src.act_ln1, device);
-        self.act_film_fc = load_linear_from_fast(self.act_film_fc, &src.act_film_fc, device);
+        self.act_film_fc = load_linear_from_fast(self.act_film_fc, &src.act_film_fc, device)?;
         self.attn_ln = load_ln_from_fast(self.attn_ln, &src.attn_ln, device);
-        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &src.attn_qkv, device);
-        self.attn_out = load_linear_from_fast(self.attn_out, &src.attn_out, device);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &src.attn_qkv, device)?;
+        self.attn_out = load_linear_from_fast(self.attn_out, &src.attn_out, device)?;
         self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &src.act_ffn_ln, device);
-        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &src.act_ffn1, device);
-        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &src.act_ffn2, device);
-        self.act_score = load_linear_from_fast(self.act_score, &src.act_score, device);
-        self.act_out = load_linear_from_fast(self.act_out, &src.act_out, device);
-        self.act_skip = load_linear_from_fast(self.act_skip, &src.act_skip, device);
-        self
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &src.act_ffn1, device)?;
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &src.act_ffn2, device)?;
+        self.act_score = load_linear_from_fast(self.act_score, &src.act_score, device)?;
+        self.act_out = load_linear_from_fast(self.act_out, &src.act_out, device)?;
+        self.act_skip = load_linear_from_fast(self.act_skip, &src.act_skip, device)?;
+        Ok(self)
     }
 }
 
-fn load_linear_from_fast(mut lin: Linear, src: &SoloFastLinear, device: &Device) -> Linear {
+fn load_linear_from_fast(
+    mut lin: Linear,
+    src: &SoloFastLinear,
+    device: &Device,
+) -> Result<Linear> {
     let in_dim = src.in_dim;
     let out_dim = src.out_dim;
-    let mut w_raw = vec![0.0f32; in_dim * out_dim];
+    let expected = in_dim.saturating_mul(out_dim);
+    if src.w_t.len() != expected {
+        bail!(
+            "SoloFastLinear w_t length {} != {}x{}",
+            src.w_t.len(),
+            in_dim,
+            out_dim
+        );
+    }
+    if src.b.len() != out_dim {
+        bail!("SoloFastLinear bias length {} != {out_dim}", src.b.len());
+    }
+    let mut w_raw = vec![0.0f32; expected];
     for o in 0..out_dim {
         for i in 0..in_dim {
             w_raw[i * out_dim + o] = src.w_t[o * in_dim + i];
@@ -417,7 +442,7 @@ fn load_linear_from_fast(mut lin: Linear, src: &SoloFastLinear, device: &Device)
             Tensor::<1>::from_floats(src.b.as_slice(), device).set_require_grad(req)
         }));
     }
-    lin
+    Ok(lin)
 }
 
 fn load_ln_from_fast(mut ln: LayerNorm, src: &SoloFastLayerNorm, device: &Device) -> LayerNorm {
@@ -434,54 +459,84 @@ fn load_ln_from_fast(mut ln: LayerNorm, src: &SoloFastLayerNorm, device: &Device
     ln
 }
 
-fn linear_to_fast(lin: &Linear) -> SoloFastLinear {
+fn linear_to_fast(lin: &Linear) -> Result<SoloFastLinear> {
     let w_val = lin.weight.val();
     let [in_dim, out_dim] = w_val.dims();
-    let raw = w_val.into_data().try_to_vec::<f32>().expect("f32 weights");
-    let mut w_t = vec![0.0f32; out_dim * in_dim];
+    let raw = w_val
+        .into_data()
+        .try_to_vec::<f32>()
+        .map_err(|e| anyhow!("extract f32 linear weights: {e:?}"))?;
+    let expected = in_dim.saturating_mul(out_dim);
+    if raw.len() != expected {
+        bail!(
+            "linear weight element count {} != {}x{}",
+            raw.len(),
+            in_dim,
+            out_dim
+        );
+    }
+    let mut w_t = vec![0.0f32; expected];
     for i in 0..in_dim {
         for o in 0..out_dim {
             w_t[o * in_dim + i] = raw[i * out_dim + o];
         }
     }
-    let b = lin.bias.as_ref().map_or_else(
-        || vec![0.0f32; out_dim],
-        |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"),
-    );
-    SoloFastLinear {
+    let b = match lin.bias.as_ref() {
+        Some(bi) => bi
+            .val()
+            .into_data()
+            .try_to_vec::<f32>()
+            .map_err(|e| anyhow!("extract f32 linear bias: {e:?}"))?,
+        None => vec![0.0f32; out_dim],
+    };
+    if b.len() != out_dim {
+        bail!("linear bias length {} != {out_dim}", b.len());
+    }
+    Ok(SoloFastLinear {
         in_dim,
         out_dim,
         w_t,
         b,
-    }
+    })
 }
 
-fn ln_to_fast(ln: &LayerNorm) -> SoloFastLayerNorm {
+fn ln_to_fast(ln: &LayerNorm) -> Result<SoloFastLayerNorm> {
     let gamma = ln
         .gamma
         .val()
         .into_data()
         .try_to_vec::<f32>()
-        .expect("gamma");
-    let beta = ln.beta.as_ref().map_or_else(
-        || vec![0.0f32; gamma.len()],
-        |b| b.val().into_data().try_to_vec::<f32>().expect("beta"),
-    );
-    SoloFastLayerNorm {
+        .map_err(|e| anyhow!("extract f32 LayerNorm gamma: {e:?}"))?;
+    let beta = match ln.beta.as_ref() {
+        Some(b) => b
+            .val()
+            .into_data()
+            .try_to_vec::<f32>()
+            .map_err(|e| anyhow!("extract f32 LayerNorm beta: {e:?}"))?,
+        None => vec![0.0f32; gamma.len()],
+    };
+    if beta.len() != gamma.len() {
+        bail!(
+            "LayerNorm beta length {} != gamma length {}",
+            beta.len(),
+            gamma.len()
+        );
+    }
+    Ok(SoloFastLayerNorm {
         gamma,
         beta,
         eps: 1e-5,
-    }
+    })
 }
 
-fn res_to_fast(rb: &SoloResBlock) -> SoloFastResBlock {
-    SoloFastResBlock {
-        ln1: ln_to_fast(&rb.ln1),
-        fc1: linear_to_fast(&rb.fc1),
-        ln2: ln_to_fast(&rb.ln2),
-        film_fc: linear_to_fast(&rb.film_fc),
-        fc2: linear_to_fast(&rb.fc2),
-    }
+fn res_to_fast(rb: &SoloResBlock) -> Result<SoloFastResBlock> {
+    Ok(SoloFastResBlock {
+        ln1: ln_to_fast(&rb.ln1)?,
+        fc1: linear_to_fast(&rb.fc1)?,
+        ln2: ln_to_fast(&rb.ln2)?,
+        film_fc: linear_to_fast(&rb.film_fc)?,
+        fc2: linear_to_fast(&rb.fc2)?,
+    })
 }
 
 #[cfg(test)]
@@ -494,13 +549,13 @@ mod tests {
 
     #[test]
     #[ignore = "uses Mac Metal GPU; run when GPU is free from 2P-6P Explorer"]
-    fn burn_f32_and_slz1_f16_parity_against_solo_fast_net() {
+    fn burn_f32_and_llnn_f16_parity_against_solo_fast_net() {
         let device = Device::default();
         let cfg = SoloNetConfig::new();
         let model = SoloNet::new(&cfg, &device);
-        let fast = model.to_fast_net();
+        let fast = model.to_fast_net().expect("to_fast_net");
         let bytes = fast.to_bytes();
-        let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ1 decode");
+        let loaded = SoloFastNet::from_bytes(&bytes).expect("LLNN decode");
 
         let (cards, _) =
             default_canonical_deck("solo-burn-parity", DeckGenerationConfig::default())
