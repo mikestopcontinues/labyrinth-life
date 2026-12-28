@@ -174,7 +174,16 @@ async fn load_single_wave_convergence_raw(
         return Ok(hit);
     }
 
-    let cached_pool = cache.pools.get_or_open(db_path, 2).await?;
+    let Some((cached_pool, wal_stamp, _, ())) = cache
+        .pools
+        .open_consistent(db_path, 2, |_| async { Ok(()) })
+        .await?
+    else {
+        return Ok(Arc::new(HashMap::new()));
+    };
+    if let Some(hit) = cache.get_solo_wave(db_path, wal_stamp) {
+        return Ok(hit);
+    }
     let pool = &cached_pool.pool;
     let run_row = sqlx::query(
         "SELECT run_id, games_per_tier FROM solo_runs ORDER BY started_at DESC LIMIT 1",
@@ -368,19 +377,31 @@ async fn load_solo_dataset_db_snap(
     db_path: &Path,
     cache: &LabdCache,
 ) -> LabdResult<Arc<SoloDatasetDbSnap>> {
-    let Some((wal_stamp, mtime_iso)) = stat_sqlite_wal(db_path) else {
-        return Ok(Arc::new(SoloDatasetDbSnap {
+    let empty = || {
+        Arc::new(SoloDatasetDbSnap {
             updated_at: None,
             run: None,
             configs: Vec::new(),
             ablations: Vec::new(),
-        }));
+        })
+    };
+    let Some((wal_stamp, _)) = stat_sqlite_wal(db_path) else {
+        return Ok(empty());
     };
     if let Some(hit) = cache.get_solo_dataset(db_path, wal_stamp) {
         return Ok(hit);
     }
 
-    let cached_pool = cache.pools.get_or_open(db_path, 2).await?;
+    let Some((cached_pool, wal_stamp, mtime_iso, ())) = cache
+        .pools
+        .open_consistent(db_path, 2, |_| async { Ok(()) })
+        .await?
+    else {
+        return Ok(empty());
+    };
+    if let Some(hit) = cache.get_solo_dataset(db_path, wal_stamp) {
+        return Ok(hit);
+    }
     let pool = &cached_pool.pool;
 
     let run_row = sqlx::query(

@@ -4,6 +4,7 @@
 
 pub mod audience_api;
 pub mod cache;
+mod cache_pool;
 pub mod config;
 pub mod error;
 pub mod icon_api;

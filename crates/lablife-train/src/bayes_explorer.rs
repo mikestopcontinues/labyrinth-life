@@ -2150,7 +2150,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         ded: round_n(de_s / n_p, 100.0),
                         vl: round_n(vl_s / n_p, 100.0),
                         avg_n,
-                        scoring_rate: Some(sr_s / n_p),
+                        scoring_rate: Some(round_n(sr_s / n_p, 1000.0)),
                     };
                     let aud_in = CqrAudienceSummaryInput {
                         loss_aversion: round_n(aud.loss_aversion, 1000.0),
@@ -2837,7 +2837,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let mut cells_json_vec = Vec::with_capacity(PRIMARY_PLAYERS.len());
                 let (mut raw_sum, mut raw246_sum, mut sk_sum, mut pc_sum) = (0.0, 0.0, 0.0, 0.0);
                 let (mut ar_sum, mut fr_sum, mut tr_sum, mut p95_max) = (0.0, 0.0, 0.0, 0.0f64);
-                let (mut sd_sum, mut ls_sum, mut ded_sum, mut vl_sum) = (0.0, 0.0, 0.0, 0.0);
+                let (mut sd_sum, mut ls_sum, mut ded_sum, mut vl_sum, mut sr_sum) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0);
                 let mut ok_all = true;
                 let mut n_sum = 0usize;
                 let mut local_meas_cells = 0usize;
@@ -2883,6 +2884,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     ls_sum += ls_v;
                     ded_sum += de_v;
                     vl_sum += vl_v;
+                    sr_sum += pc.post_mean[MetricId::ScoringRate.index()];
                     if !ok_v {
                         ok_all = false;
                     }
@@ -2953,6 +2955,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     "lossPct": loss_pct,
                     "ded": ded,
                     "vl": round_n(vl_sum / n_p, 100.0),
+                    "scoringRate": round_n(sr_sum / n_p, 1000.0),
                 });
 
                 let mut audience_summary_json = serde_json::json!({
@@ -3004,20 +3007,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
                 let topt = &target_opts[s.ci];
                 let target_opt_json = serde_json::json!({
-                    "optimal": [
-                        topt.optimal[2],
-                        topt.optimal[3],
-                        topt.optimal[4],
-                        topt.optimal[5],
-                        topt.optimal[6],
-                    ],
-                    "monotonic": [
-                        topt.monotonic[2],
-                        topt.monotonic[3],
-                        topt.monotonic[4],
-                        topt.monotonic[5],
-                        topt.monotonic[6],
-                    ],
+                    "optimal": [topt.optimal[2], topt.optimal[3], topt.optimal[4], topt.optimal[5], topt.optimal[6]],
+                    "monotonic": [topt.monotonic[2], topt.monotonic[3], topt.monotonic[4], topt.monotonic[5], topt.monotonic[6]],
                     "atBounds": topt.at_bounds,
                     "range": [t_min, t_max],
                 });

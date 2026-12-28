@@ -3568,3 +3568,68 @@ printf '{{"ok":true}}\n'
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
+    use lablife_lab::SweepSqliteWriter;
+    use lablife_labd::cache::PoolCache;
+    use sqlx::Row;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp =
+        std::env::temp_dir().join(format!("lablife-pool-consistent-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db_a = tmp.join("mp-sweep.sqlite");
+    let db_b_stage = tmp.join("mp-sweep.next.sqlite");
+
+    for (path, tag) in [(&db_a, "model-inode-A"), (&db_b_stage, "model-inode-B")] {
+        let mut writer = SweepSqliteWriter::open(path).await.unwrap();
+        writer
+            .publish_snapshot(&[("model", tag.to_owned())], &[], &[], &[], false)
+            .await
+            .unwrap();
+        writer.close(true).await;
+    }
+
+    let cache = PoolCache::new();
+    let probes = AtomicUsize::new(0);
+    let swapped = AtomicUsize::new(0);
+
+    let (pool_out, stamp_out, _, model_out) = cache
+        .open_consistent(&db_a, 2, |cp| {
+            let attempt = probes.fetch_add(1, Ordering::SeqCst);
+            let db_a_c = db_a.clone();
+            let db_b_c = db_b_stage.clone();
+            let swapped_ref = &swapped;
+            async move {
+                let row = sqlx::query("SELECT value FROM meta WHERE key = 'model'")
+                    .fetch_one(&cp.pool)
+                    .await?;
+                let val: String = row.try_get(0)?;
+                if attempt == 0 && swapped_ref.swap(1, Ordering::SeqCst) == 0 {
+                    std::fs::rename(&db_b_c, &db_a_c).expect("atomic DB replacement");
+                }
+                Ok(val)
+            }
+        })
+        .await
+        .unwrap()
+        .expect("consistent open must succeed after atomic DB swap");
+
+    assert_eq!(
+        probes.load(Ordering::SeqCst),
+        2,
+        "must retry probe once when inode changes between open and stat"
+    );
+    assert_eq!(
+        model_out, "model-inode-B",
+        "must return replacement DB's model rather than unlinked old inode's value"
+    );
+    assert_eq!(
+        stamp_out.main.inode, pool_out.inode,
+        "returned SqliteWalStamp must belong to the exact inode of the returned pool"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -353,6 +353,55 @@ pub struct JointConfigDetailRecord {
     pub extra: Map<String, Value>,
 }
 
+impl JointSummaryRecord {
+    pub(crate) fn parse_from_row(row: &sqlx::sqlite::SqliteRow) -> Option<Self> {
+        use sqlx::Row;
+
+        let key: String = row.try_get("key").ok()?;
+        let id: String = row.try_get("id").ok()?;
+        let label: String = row.try_get("label").ok()?;
+        let coherent: i64 = row.try_get("coherent").ok()?;
+        let ok_all: i64 = row.try_get("ok_all").ok()?;
+        let joint_pareto_std: i64 = row.try_get("joint_pareto_std").ok()?;
+        let joint_score: f64 = row.try_get("joint_score").ok()?;
+        let joint_score_5p: f64 = row.try_get("joint_score_5p").ok()?;
+        let tags_json: String = row.try_get("tags_json").ok()?;
+        let axes_json: String = row.try_get("axes_json").ok()?;
+        let ai_json: String = row.try_get("ai_json").ok()?;
+        let aud_json: String = row.try_get("audience_summary_json").ok()?;
+        let bayes_json: Option<String> = row.try_get("bayes_json").ok();
+
+        let tags: Vec<String> =
+            parse_json_column_warn(&key, "tags_json", &tags_json).unwrap_or_default();
+        let axes: RulesetAxes = parse_json_column_warn(&key, "axes_json", &axes_json)?;
+        let ai: AiSummaryWire = parse_json_column_warn(&key, "ai_json", &ai_json)?;
+        let audience: AudienceSummaryWire =
+            parse_json_column_warn(&key, "audience_summary_json", &aud_json)?;
+        let bayes = bayes_json
+            .filter(|s| !s.is_empty())
+            .and_then(|s| parse_json_column_warn::<BayesSummaryWire>(&key, "bayes_json", &s));
+
+        Some(Self {
+            key,
+            id,
+            label,
+            tags,
+            axes,
+            coherent: coherent != 0,
+            ok_all: ok_all != 0,
+            ai,
+            cell_count: 4,
+            cells: Vec::new(),
+            audience,
+            joint_score,
+            joint_score_5p,
+            joint_pareto_std: joint_pareto_std != 0,
+            bayes,
+            extra: Map::new(),
+        })
+    }
+}
+
 impl JointConfigDetailRecord {
     pub(crate) fn parse_from_json(key: &str, raw: &str) -> Option<Self> {
         let mut det: Self = parse_json_column_warn(key, "detail_json", raw)?;
