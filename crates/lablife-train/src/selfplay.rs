@@ -1,12 +1,13 @@
+use crate::atomic_io::atomic_write_bytes;
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 #[cfg(test)]
 use lablife_ai::encoder::encode_state;
 use lablife_ai::encoder::{
-    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal,
-    get_candidate_actions,
+    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, STATE_DIM,
+    encode_state_and_actions_legal, get_candidate_actions,
 };
-use lablife_ai::fast_net::{f16_to_f32, f32_to_f16};
+use lablife_ai::fast_net::{BinaryCursor, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16};
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{
     MctsConfig, MctsSession, abs_to_ego, run_mcts_with_session_async, terminal_outcome,
@@ -28,7 +29,7 @@ use lablife_rules::types::{
 };
 use rayon::prelude::*;
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -756,25 +757,32 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
     )
 }
 
-// --- Compact binary replay buffer persistence for resumable Round 0 -> Round N training ---
+// --- Self-describing LLRB replay buffer persistence for resumable Round 0 -> Round N training ---
 
-const REPLAY_MAGIC: &[u8; 4] = b"LRB4";
-const REPLAY_HEADER_BYTES: u64 = 16;
+const REPLAY_HEADER_BYTES: u64 = ReplayShardHeader::BYTE_LEN as u64;
 const REPLAY_SAMPLE_FIXED_BYTES: u64 = (1 + 2 + 2 + (3 * MAX_PLAYERS + STATE_DIM) * 2 + 2) as u64;
 const REPLAY_ACTION_BYTES: u64 = (2 + ACTION_DIM * 2) as u64;
 
-static REPLAY_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Fast contiguous serialization for any slice of `TrainingSample`s (used by per-round sharded
-/// replay persistence so saving a round writes only ~20k new samples in ~30ms instead of
-/// rewriting 240k samples synchronously!).
-pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Result<()> {
-    let est_bytes = 16 + samples.len() * (STATE_DIM * 2 + 12 * ACTION_DIM * 2 + 64);
+fn encode_replay_samples<'a>(
+    samples: impl ExactSizeIterator<Item = &'a TrainingSample>,
+) -> std::io::Result<Vec<u8>> {
+    let count = u32::try_from(samples.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "replay shard sample count exceeds u32::MAX",
+        )
+    })?;
+    let est_bytes =
+        ReplayShardHeader::BYTE_LEN + samples.len() * (STATE_DIM * 2 + 12 * ACTION_DIM * 2 + 64);
     let mut buf: Vec<u8> = Vec::with_capacity(est_bytes);
-    buf.extend_from_slice(REPLAY_MAGIC);
-    buf.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
-    buf.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
-    buf.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    ReplayShardHeader::new(
+        ModelFamily::MpAz,
+        STATE_DIM,
+        ACTION_DIM,
+        MP_ENCODER_HASH,
+        count,
+    )
+    .write(&mut buf);
 
     let push_f16 = |b: &mut Vec<u8>, v: f32| {
         b.extend_from_slice(&f32_to_f16(v).to_le_bytes());
@@ -806,27 +814,14 @@ pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Re
             }
         }
     }
-    let seq = REPLAY_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_name = format!(
-        ".{}.tmp.{}.{seq}",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("replay"),
-        std::process::id(),
-    );
-    let tmp = path.parent().map_or_else(
-        || std::path::PathBuf::from(&tmp_name),
-        |p| p.join(&tmp_name),
-    );
-    if let Err(e) = std::fs::write(&tmp, &buf) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    Ok(buf)
+}
+
+/// Fast contiguous atomic `LLRB` serialization for any slice of `TrainingSample`s (used by
+/// per-round sharded replay persistence with `ModelFamily::MpAz` and `MP_ENCODER_HASH`).
+pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Result<()> {
+    let buf = encode_replay_samples(samples.iter())?;
+    atomic_write_bytes(path, &buf)
 }
 
 /// Loads per-round replay shards (`replay-r*.lrb`) with `round <= max_round` in ascending round
@@ -882,40 +877,8 @@ pub fn load_replay_shards(
 }
 
 pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std::io::Result<()> {
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    file.write_all(REPLAY_MAGIC)?;
-    file.write_all(&(STATE_DIM as u32).to_le_bytes())?;
-    file.write_all(&(ACTION_DIM as u32).to_le_bytes())?;
-    file.write_all(&(replay.len() as u32).to_le_bytes())?;
-
-    for s in replay {
-        file.write_all(&(s.player_count as u8).to_le_bytes())?;
-        file.write_all(&f32_to_f16(s.policy_weight).to_le_bytes())?;
-        file.write_all(&f32_to_f16(s.rem_turns_target).to_le_bytes())?;
-        for &v in &s.ego_value_target {
-            file.write_all(&f32_to_f16(v).to_le_bytes())?;
-        }
-        for &v in &s.ego_rank_target {
-            file.write_all(&f32_to_f16(v).to_le_bytes())?;
-        }
-        for &v in &s.ego_margin_target {
-            file.write_all(&f32_to_f16(v).to_le_bytes())?;
-        }
-        for &v in &s.state_feat {
-            file.write_all(&f32_to_f16(v).to_le_bytes())?;
-        }
-        let k = s.action_feats.len() as u16;
-        file.write_all(&k.to_le_bytes())?;
-        for &p in &s.visit_policy {
-            file.write_all(&f32_to_f16(p).to_le_bytes())?;
-        }
-        for af in &s.action_feats {
-            for &v in af {
-                file.write_all(&f32_to_f16(v).to_le_bytes())?;
-            }
-        }
-    }
-    file.flush()
+    let buf = encode_replay_samples(replay.iter())?;
+    atomic_write_bytes(path, &buf)
 }
 
 pub fn load_replay_buffer(
@@ -925,23 +888,15 @@ pub fn load_replay_buffer(
     let raw_file = std::fs::File::open(path)?;
     let file_len = raw_file.metadata()?.len();
     let mut file = std::io::BufReader::new(raw_file);
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic)?;
-    if &magic != REPLAY_MAGIC {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Invalid LRB4 replay buffer header",
-        ));
-    }
-    let s_dim = read_u32_io(&mut file)? as usize;
-    let a_dim = read_u32_io(&mut file)? as usize;
-    if s_dim != STATE_DIM || a_dim != ACTION_DIM {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Replay buffer dimension mismatch",
-        ));
-    }
-    let count = read_u32_io(&mut file)? as usize;
+    let mut hdr_bytes = [0u8; ReplayShardHeader::BYTE_LEN];
+    file.read_exact(&mut hdr_bytes)?;
+    let mut hdr_cur = BinaryCursor::new(&hdr_bytes);
+    let hdr = ReplayShardHeader::read(&mut hdr_cur)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    hdr.validate(ModelFamily::MpAz, STATE_DIM, ACTION_DIM, MP_ENCODER_HASH)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+    let count = hdr.sample_count as usize;
     let mut rem_bytes = file_len.saturating_sub(REPLAY_HEADER_BYTES);
     let max_possible_samples = (rem_bytes / REPLAY_SAMPLE_FIXED_BYTES) as usize;
     if count > max_possible_samples {
@@ -972,30 +927,36 @@ pub fn load_replay_buffer(
                 format!("Corrupt replay sample: invalid player_count={player_count}"),
             ));
         }
-        let policy_weight = read_f16_io(&mut file)?;
-        let rem_turns_target = read_f16_io(&mut file)?;
+        let policy_weight = read_finite_f16_io(&mut file, "policy_weight")?;
+        if policy_weight < 0.0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Corrupt replay sample: negative policy_weight={policy_weight}"),
+            ));
+        }
+        let rem_turns_target = read_finite_f16_io(&mut file, "rem_turns_target")?;
         let mut ego_value_target = [0.0f32; MAX_PLAYERS];
         for v in &mut ego_value_target {
-            *v = read_f16_io(&mut file)?;
+            *v = read_finite_f16_io(&mut file, "ego_value_target")?;
         }
         let mut ego_rank_target = [0.0f32; MAX_PLAYERS];
         for v in &mut ego_rank_target {
-            *v = read_f16_io(&mut file)?;
+            *v = read_finite_f16_io(&mut file, "ego_rank_target")?;
         }
         let mut ego_margin_target = [0.0f32; MAX_PLAYERS];
         for v in &mut ego_margin_target {
-            *v = read_f16_io(&mut file)?;
+            *v = read_finite_f16_io(&mut file, "ego_margin_target")?;
         }
         let mut state_feat = [0.0f32; STATE_DIM];
         for v in &mut state_feat {
-            *v = read_f16_io(&mut file)?;
+            *v = read_finite_f16_io(&mut file, "state_feat")?;
         }
         let k = read_u16_io(&mut file)? as usize;
-        if k > MAX_CANDIDATE_ACTIONS {
+        if k == 0 || k > MAX_CANDIDATE_ACTIONS {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
-                    "Corrupt replay sample: action count k={k} exceeds MAX_CANDIDATE_ACTIONS={MAX_CANDIDATE_ACTIONS}"
+                    "Corrupt replay sample: action count k={k} out of range 1..={MAX_CANDIDATE_ACTIONS}"
                 ),
             ));
         }
@@ -1009,14 +970,29 @@ pub fn load_replay_buffer(
             )
         })?;
         let mut visit_policy = Vec::with_capacity(k);
+        let mut policy_sum = 0.0f32;
         for _ in 0..k {
-            visit_policy.push(read_f16_io(&mut file)?);
+            let p = read_finite_f16_io(&mut file, "visit_policy")?;
+            if p < 0.0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Corrupt replay sample: negative visit_policy={p}"),
+                ));
+            }
+            policy_sum += p;
+            visit_policy.push(p);
+        }
+        if !policy_sum.is_finite() || policy_sum <= 0.0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Corrupt replay sample: invalid visit_policy sum={policy_sum}"),
+            ));
         }
         let mut action_feats = Vec::with_capacity(k);
         for _ in 0..k {
             let mut row = [0.0f32; ACTION_DIM];
             for v in &mut row {
-                *v = read_f16_io(&mut file)?;
+                *v = read_finite_f16_io(&mut file, "action_feats")?;
             }
             action_feats.push(row);
         }
@@ -1044,14 +1020,15 @@ fn read_u16_io<R: Read>(r: &mut R) -> std::io::Result<u16> {
     Ok(u16::from_le_bytes(b))
 }
 
-fn read_u32_io<R: Read>(r: &mut R) -> std::io::Result<u32> {
-    let mut b = [0u8; 4];
-    r.read_exact(&mut b)?;
-    Ok(u32::from_le_bytes(b))
-}
-
-fn read_f16_io<R: Read>(r: &mut R) -> std::io::Result<f32> {
-    Ok(f16_to_f32(read_u16_io(r)?))
+fn read_finite_f16_io<R: Read>(r: &mut R, field: &'static str) -> std::io::Result<f32> {
+    let val = f16_to_f32(read_u16_io(r)?);
+    if !val.is_finite() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Corrupt replay sample: non-finite f16 in {field}"),
+        ));
+    }
+    Ok(val)
 }
 
 #[cfg(test)]

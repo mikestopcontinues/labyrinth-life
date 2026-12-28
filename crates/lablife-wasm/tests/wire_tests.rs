@@ -458,3 +458,156 @@ fn wasm_game_session_state_preview_rewind_and_graph_queries_match_stateless() {
     assert_eq!(session.action_count(), 0);
     assert_eq!(rewound_0, checkpoints[0]);
 }
+
+#[test]
+fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmats_and_ai() {
+    use lablife_wasm::wire::{
+        WireActiveMoveContext, WireAfterMove, WireGamePhase, parse_coord_key, wire_cards_to_slice,
+        wire_deck_to_map_and_slice,
+    };
+    use lablife_wasm::{parse_playmat_spec_inner, run_simulation_json_inner};
+
+    // 1. parse_coord_key rejects trailing segments
+    assert_eq!(parse_coord_key("1,-2").expect("valid coord").q, 1);
+    assert!(parse_coord_key("1,2,3").is_err());
+
+    // 2. WireActiveMoveContext rejects ChoosePower without after_move_card_id
+    let bad_mv = WireActiveMoveContext {
+        target_player_id: 0,
+        controller_player_id: 0,
+        steps_remaining: 3,
+        after_move: WireAfterMove::ChoosePower,
+        after_move_card_id: None,
+        after_move_is_greed: false,
+        after_move_greed_depth: 0,
+    };
+    assert!(bad_mv.to_core().is_err());
+
+    // 3. wire_state_to_core rejects unknown source_kind, missing reason_kind, luck_chain_powers
+    //    without sources, mismatched player id, invalid player count, invalid twin seats,
+    //    invalid ruleset, and invalid side_hustle_followup
+    let base = sample_wire_state(OverdriveMode::None, 0);
+
+    let mut bad_source = base.clone();
+    bad_source.phase = WireGamePhase::SelectSwappedGoal {
+        player_id: 0,
+        candidate_card_ids: vec![1, 2],
+        source_kind: "bogus".to_owned(),
+        mv: WireActiveMoveContext {
+            target_player_id: 0,
+            controller_player_id: 0,
+            steps_remaining: 1,
+            after_move: WireAfterMove::PlayCard,
+            after_move_card_id: None,
+            after_move_is_greed: false,
+            after_move_greed_depth: 0,
+        },
+    };
+    assert!(wire_state_to_core(&bad_source).is_err());
+
+    let mut bad_reason = base.clone();
+    bad_reason.phase = WireGamePhase::GameOver {
+        winner_ids: vec![0],
+        reason: "done".to_owned(),
+        reason_kind: None,
+    };
+    assert!(wire_state_to_core(&bad_reason).is_err());
+
+    let mut bad_lc = base.clone();
+    bad_lc.phase = WireGamePhase::ChoosePower {
+        played_card_id: 1,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain_sources: None,
+        luck_chain_powers: Some(vec![lablife_rules::types::Power::Luck]),
+    };
+    assert!(wire_state_to_core(&bad_lc).is_err());
+
+    let mut bad_pid = base.clone();
+    bad_pid.players[0].id = 1;
+    assert!(wire_state_to_core(&bad_pid).is_err());
+
+    let mut bad_pcount = base.clone();
+    bad_pcount.players.truncate(1);
+    assert!(wire_state_to_core(&bad_pcount).is_err());
+
+    let mut bad_twin = base.clone();
+    bad_twin.is_twin_explorers = true; // only 2 seats -> must fail!
+    assert!(wire_state_to_core(&bad_twin).is_err());
+
+    let mut bad_rs = base.clone();
+    bad_rs.ruleset.deviance_mode = lablife_rules::types::DevianceMode::Sanctuary;
+    bad_rs.ruleset.know_how_mode = lablife_rules::types::KnowHowMode::Sanctuary;
+    assert!(wire_state_to_core(&bad_rs).is_err());
+
+    let mut bad_sh = base.clone();
+    bad_sh.side_hustle_followup = Some((1, lablife_rules::types::Power::Curiosity, 0));
+    assert!(wire_state_to_core(&bad_sh).is_err());
+
+    // 4. wire_cards_to_slice / wire_deck_to_map_and_slice reject key/id mismatch, gaps, dupes, oversized IDs
+    let sample_card = base.cards_by_id["1"].clone();
+    let mut mismatch_map = BTreeMap::new();
+    mismatch_map.insert("2".to_owned(), sample_card.clone());
+    assert!(wire_cards_to_slice(&mismatch_map).is_err());
+
+    let mut sparse_map = BTreeMap::new();
+    let mut card_3 = sample_card.clone();
+    card_3.id = 3;
+    sparse_map.insert("1".to_owned(), sample_card.clone());
+    sparse_map.insert("3".to_owned(), card_3);
+    assert!(wire_cards_to_slice(&sparse_map).is_err());
+
+    let mut huge_map = BTreeMap::new();
+    let mut huge_card = sample_card.clone();
+    huge_card.id = u16::MAX;
+    huge_map.insert(u16::MAX.to_string(), huge_card);
+    assert!(wire_cards_to_slice(&huge_map).is_err());
+
+    assert!(wire_deck_to_map_and_slice(vec![sample_card.clone(), sample_card]).is_err());
+
+    // 5. parse_playmat_spec_inner validates i16 bounds, 1..=12 radius, even six-loops, and rim modes
+    assert_eq!(parse_playmat_spec_inner(-1, None).expect("open"), None);
+    assert!(parse_playmat_spec_inner(0, None).is_err());
+    assert!(parse_playmat_spec_inner(13, None).is_err());
+    assert!(parse_playmat_spec_inner(i32::MAX, None).is_err());
+    assert!(parse_playmat_spec_inner(2, Some("six-loops")).is_err());
+    assert!(parse_playmat_spec_inner(3, Some("six-loops")).is_ok());
+    assert!(parse_playmat_spec_inner(3, Some("")).is_err());
+    assert!(parse_playmat_spec_inner(3, Some("bogus-rim")).is_err());
+
+    // 6. choose_ai_action_checked & run_simulation_json_inner reject unknown/empty difficulties
+    let live_core = wire_state_to_core(&base).expect("live core");
+    let mut rng = 42u32;
+    assert!(
+        choose_ai_action_checked(&live_core, "not-a-difficulty", &mut rng, 0, "default").is_err()
+    );
+    assert!(choose_ai_action_checked(&live_core, "medium", &mut rng, 0, "default").is_ok());
+
+    let empty_sim = serde_json::json!({
+        "games": 1,
+        "difficulties": [],
+        "ruleset": base.ruleset,
+        "targetPoints": 7,
+        "seedPrefix": "sim-err",
+        "maxStepsPerGame": 50,
+        "checkInvariants": false,
+        "prebuiltDecks": null,
+        "alphazeroSims": null
+    })
+    .to_string();
+    assert!(run_simulation_json_inner(&empty_sim).is_err());
+
+    let bad_diff_sim = serde_json::json!({
+        "games": 1,
+        "difficulties": ["medium", "bogus"],
+        "ruleset": base.ruleset,
+        "targetPoints": 7,
+        "seedPrefix": "sim-err",
+        "maxStepsPerGame": 50,
+        "checkInvariants": false,
+        "prebuiltDecks": null,
+        "alphazeroSims": null
+    })
+    .to_string();
+    assert!(run_simulation_json_inner(&bad_diff_sim).is_err());
+}

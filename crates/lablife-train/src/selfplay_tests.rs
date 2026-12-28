@@ -249,10 +249,14 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     // 2. Corrupt header claiming u32::MAX samples on tiny file -> Err(InvalidData), no OOM
     let oom_count_path = tmp.join("corrupt-count.lrb");
     let mut hdr = Vec::new();
-    hdr.extend_from_slice(REPLAY_MAGIC);
-    hdr.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
-    hdr.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
-    hdr.extend_from_slice(&u32::MAX.to_le_bytes());
+    ReplayShardHeader::new(
+        ModelFamily::MpAz,
+        STATE_DIM,
+        ACTION_DIM,
+        MP_ENCODER_HASH,
+        u32::MAX,
+    )
+    .write(&mut hdr);
     std::fs::write(&oom_count_path, &hdr).expect("write corrupt count");
     let err_count = load_replay_buffer(&oom_count_path, 1024)
         .err()
@@ -280,10 +284,97 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         .expect("must reject truncated action payload");
     assert_eq!(err_trunc.kind(), std::io::ErrorKind::InvalidData);
 
-    // 5. Rename failure (target path is a directory) cleans up its unique temp sibling
+    // 5. Wrong family, wrong encoder hash, and zeroed encoder hash -> Err(InvalidData)
+    let bad_family_path = tmp.join("wrong-family.lrb");
+    let mut bad_family = valid_bytes.clone();
+    bad_family[8..12].copy_from_slice(&(ModelFamily::SoloAz as u32).to_le_bytes());
+    std::fs::write(&bad_family_path, &bad_family).expect("write wrong family");
+    assert_eq!(
+        load_replay_buffer(&bad_family_path, 16)
+            .err()
+            .expect("reject SoloAz family")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    let bad_hash_path = tmp.join("wrong-hash.lrb");
+    let mut bad_hash = valid_bytes.clone();
+    bad_hash[20..28].copy_from_slice(&(MP_ENCODER_HASH ^ 0x1).to_le_bytes());
+    std::fs::write(&bad_hash_path, &bad_hash).expect("write wrong hash");
+    assert_eq!(
+        load_replay_buffer(&bad_hash_path, 16)
+            .err()
+            .expect("reject wrong encoder_hash")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    let zero_hash_path = tmp.join("zero-hash.lrb");
+    let mut zero_hash = valid_bytes.clone();
+    zero_hash[20..28].copy_from_slice(&0u64.to_le_bytes());
+    std::fs::write(&zero_hash_path, &zero_hash).expect("write zero hash");
+    assert_eq!(
+        load_replay_buffer(&zero_hash_path, 16)
+            .err()
+            .expect("reject zero encoder_hash")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    // 6. Corrupted f16 NaN in state_feat and invalid visit_policy (negative / zero sum) -> Err(InvalidData)
+    let nan_f16: u16 = 0x7e00;
+    let nan_path = tmp.join("nan-state.lrb");
+    let mut nan_bytes = valid_bytes.clone();
+    // Offset of policy_weight (first f16 right after 32B header + 1B player_count)
+    let pw_off = (REPLAY_HEADER_BYTES + 1) as usize;
+    nan_bytes[pw_off..pw_off + 2].copy_from_slice(&nan_f16.to_le_bytes());
+    std::fs::write(&nan_path, &nan_bytes).expect("write nan f16");
+    assert_eq!(
+        load_replay_buffer(&nan_path, 16)
+            .err()
+            .expect("reject f16 NaN")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    let neg_pol_path = tmp.join("neg-policy.lrb");
+    let mut neg_pol_sample = make_sample(1.0, 2, 2);
+    neg_pol_sample.visit_policy = vec![-0.25, 1.25];
+    save_replay_slice(&[neg_pol_sample], &neg_pol_path).expect("save neg policy");
+    assert_eq!(
+        load_replay_buffer(&neg_pol_path, 16)
+            .err()
+            .expect("reject negative visit_policy")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    let zero_pol_path = tmp.join("zero-policy.lrb");
+    let mut zero_pol_sample = make_sample(1.0, 2, 2);
+    zero_pol_sample.visit_policy = vec![0.0, 0.0];
+    save_replay_slice(&[zero_pol_sample], &zero_pol_path).expect("save zero policy");
+    assert_eq!(
+        load_replay_buffer(&zero_pol_path, 16)
+            .err()
+            .expect("reject zero-sum visit_policy")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    // 7. Rename failure (target path is a directory) cleans up its unique temp sibling;
+    //    atomic_write_json round-trips cleanly with zero leftover temps
     let dir_target = tmp.join("dir-target.lrb");
     std::fs::create_dir_all(&dir_target).expect("mkdir target");
     assert!(save_replay_slice(&[], &dir_target).is_err());
+
+    let json_target = tmp.join("nested").join("atomic.json");
+    crate::atomic_io::atomic_write_json(&json_target, &serde_json::json!({"ok": true}), true)
+        .expect("atomic json write");
+    let parsed_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_target).expect("read json"))
+            .expect("parse json");
+    assert_eq!(parsed_json["ok"], true);
+
     let leftover_after_err: Vec<_> = std::fs::read_dir(&tmp)
         .expect("readdir")
         .flatten()

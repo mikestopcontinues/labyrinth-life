@@ -421,6 +421,16 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             } else {
                 creativity_mode
             };
+            let playmat_rim_mode = if playmat {
+                let eff_r = radius_limit.unwrap_or(crate::hex::INFINITE_PLAYMAT_RADIUS);
+                if rim_mode == PlaymatRimMode::SixLoops && eff_r % 2 == 0 {
+                    PlaymatRimMode::Half9Loops
+                } else {
+                    rim_mode
+                }
+            } else {
+                PlaymatRimMode::Full18Loops
+            };
             let cfg = RulesetConfig {
                 turn_order_mode: turn_order,
                 match_points: 3,
@@ -446,11 +456,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 placement_overflow_mode: overflow_mode,
                 board_radius_limit: radius_limit,
                 infinite_playmat: playmat,
-                playmat_rim_mode: if playmat {
-                    rim_mode
-                } else {
-                    PlaymatRimMode::Full18Loops
-                },
+                playmat_rim_mode,
                 overdrive_mode,
                 avatar_ability_charges: avatar_charges,
                 sabotage_cooldown_turns: sabotage_cooldown,

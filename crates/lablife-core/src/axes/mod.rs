@@ -339,6 +339,7 @@ impl AxisId {
                 "" | "reshuffle" | "reshuffle-sd" | "reshuffle-then-sudden-death" => {
                     Some("reshuffle")
                 }
+                "reshuffle-discard" => Some("reshuffle-discard"),
                 "no-reshuffle-sd" => Some("no-reshuffle-sd"),
                 "sudden-death-only" => Some("sudden-death-only"),
                 "no-reshuffle-draw" => Some("no-reshuffle-draw"),
@@ -574,7 +575,7 @@ impl AxisAssignment {
                 let _ = write!(out, "{}={val}", axis.short_key());
             }
         }
-        ConfigKey::from(out)
+        ConfigKey::from_internal(out)
     }
 
     /// Parses a self-describing `key=value|...` config key produced by `semantic_key()`.

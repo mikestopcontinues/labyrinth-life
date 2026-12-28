@@ -64,7 +64,8 @@ macro_rules! branded_string_id {
         impl<'de> Deserialize<'de> for $name {
             #[inline]
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                String::deserialize(deserializer).map(Self)
+                let raw = String::deserialize(deserializer)?;
+                Self::new(raw).map_err(serde::de::Error::custom)
             }
         }
 
@@ -77,6 +78,12 @@ macro_rules! branded_string_id {
             #[inline]
             pub fn into_inner(self) -> String {
                 self.0
+            }
+
+            #[allow(dead_code)]
+            #[inline]
+            pub(crate) const fn from_internal(s: String) -> Self {
+                Self(s)
             }
         }
 
@@ -93,15 +100,19 @@ macro_rules! branded_string_id {
             }
         }
 
-        impl From<String> for $name {
-            fn from(s: String) -> Self {
-                Self(s)
+        impl TryFrom<String> for $name {
+            type Error = &'static str;
+
+            fn try_from(s: String) -> Result<Self, Self::Error> {
+                Self::new(s)
             }
         }
 
-        impl From<&str> for $name {
-            fn from(s: &str) -> Self {
-                Self(s.to_string())
+        impl TryFrom<&str> for $name {
+            type Error = &'static str;
+
+            fn try_from(s: &str) -> Result<Self, Self::Error> {
+                Self::new(s)
             }
         }
     };

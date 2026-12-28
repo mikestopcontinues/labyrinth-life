@@ -584,7 +584,6 @@ pub(super) fn build_gumbel_root_policy(
     };
 
     let mut imp_logits = Vec::with_capacity(k);
-    let mut lmax = f32::NEG_INFINITY;
     for i in 0..k {
         let cq = if agg_q_cnt[i] > 0.0 {
             agg_q_sum[i] / agg_q_cnt[i]
@@ -592,35 +591,25 @@ pub(super) fn build_gumbel_root_policy(
             v_mix
         };
         let l = root_logits[i] + sigma_q(cq - v_mix, max_v, eff_sides_root);
-        lmax = lmax.max(l);
         imp_logits.push(l);
     }
 
-    let mut policy = Vec::with_capacity(k);
-    let mut psum = 0.0f32;
-    for &l in &imp_logits {
-        let e = (l - lmax).exp();
-        policy.push(e);
-        psum += e;
-    }
-    let inv_p = 1.0 / psum.max(1e-12);
-    for p in &mut policy {
-        *p *= inv_p;
-    }
+    let mut policy = imp_logits.clone();
+    lablife_nn::softmax_in_place(&mut policy);
 
     let chosen = if temperature <= 0.05 {
         let mut best_i = 0usize;
         let mut best_s = f32::NEG_INFINITY;
         for i in 0..k {
-            if agg_q_cnt[i] > 0.0 && imp_logits[i] > best_s {
+            if agg_q_cnt[i] > 0.0 && imp_logits[i].is_finite() && imp_logits[i] > best_s {
                 best_s = imp_logits[i];
                 best_i = i;
             }
         }
-        if best_s == f32::NEG_INFINITY {
-            select_index_from_weights(&policy, 0.0, rng_state)
-        } else {
+        if best_s.is_finite() {
             best_i
+        } else {
+            select_index_from_weights(&policy, 0.0, rng_state)
         }
     } else {
         select_index_from_weights(&policy, temperature, rng_state)

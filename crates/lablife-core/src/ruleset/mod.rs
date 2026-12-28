@@ -6,6 +6,7 @@ pub use catalog::{
     RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec, RulesetSelectOptionSpec,
     canonical_ruleset_field_catalog,
 };
+pub(crate) use spec::RawRulesetSpec;
 pub use spec::{
     AvatarRules, BoardTopology, DeckRules, DefenseSlot, HazardRules, KnowHowAction, LuckRule,
     PowerRules, RulesetSpec, ScoringRules, TurnRules,
@@ -33,6 +34,32 @@ pub enum RulesetError {
 
     #[error("illegal ruleset: initial_hand_size must be 3..=7, got {0}")]
     InvalidInitialHandSize(u8),
+
+    #[error("illegal ruleset: playmat radius must be 1..=12, got {0}")]
+    InvalidPlaymatRadius(i16),
+
+    #[error(
+        "illegal ruleset: PlaymatRimMode::SixLoops requires an odd playmat radius, got even radius {0}"
+    )]
+    EvenRadiusSixLoops(i16),
+
+    #[error("illegal ruleset: open board radius_limit must be 1..=24, got {0}")]
+    InvalidBoardRadiusLimit(i16),
+
+    #[error("illegal ruleset: command_steps must be 1..=12, got {0}")]
+    InvalidCommandSteps(u8),
+
+    #[error("illegal ruleset: {field} must be -50..=50, got {value}")]
+    InvalidScoringDelta { field: &'static str, value: i16 },
+
+    #[error("illegal ruleset: disabled_powers_mask has invalid bits outside 0xFFFF: 0x{0:04x}")]
+    InvalidDisabledPowersMask(u16),
+
+    #[error("illegal ruleset: sabotage_cooldown_turns must be <= 10, got {0}")]
+    InvalidSabotageCooldown(u8),
+
+    #[error("illegal ruleset: {0} must not be Some(0)")]
+    ZeroChainLimit(&'static str),
 
     #[error(
         "illegal ruleset: OpenMarket cannot be combined with Crossroads3 duplicate face-up river"

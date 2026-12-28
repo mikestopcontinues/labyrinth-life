@@ -1,7 +1,6 @@
 use lablife_core::{DeckGenerationConfig, Portal, TileType};
-use lablife_rules::engine::{
-    apply_action, create_game, get_legal_actions, validate_invariants,
-};
+use lablife_rules::GameSession;
+use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use lablife_rules::graph::{card_exit_mask, is_valid_tile_pos};
 use lablife_rules::hex::get_coords_within_radius;
 use lablife_rules::types::{
@@ -11,7 +10,6 @@ use lablife_rules::types::{
     PlacedCard, PlacementOverflowMode, Power, PowerSourceKey, RulesetConfig, SanctuaryMode,
     TilePos, TurnOrderMode, VoidBehavior, default_canonical_deck,
 };
-use lablife_rules::GameSession;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -177,7 +175,10 @@ fn cycle_hand_during_post_play_move_trims_before_end_turn() {
         state = apply_action(&state, act).expect("step move");
         assert_eq!(validate_invariants(&state), Vec::<String>::new());
     }
-    assert!(saw_trim, "CycleHand in post-play Move must enter TrimHand before advancing turn");
+    assert!(
+        saw_trim,
+        "CycleHand in post-play Move must enter TrimHand before advancing turn"
+    );
     while matches!(state.phase, GamePhase::TrimHand { .. }) {
         let act = get_legal_actions(&state, 1)[0];
         state = apply_action(&state, act).expect("trim card");
@@ -189,8 +190,8 @@ fn cycle_hand_during_post_play_move_trims_before_end_turn() {
 
 #[test]
 fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
-    let mut state = create_game("invalid-edges", 2, 12, RulesetConfig::canonical(), None)
-        .expect("create_game");
+    let mut state =
+        create_game("invalid-edges", 2, 12, RulesetConfig::canonical(), None).expect("create_game");
     // Advance through SetupGoal and SetupPlace so board has 2 cards and phase is SetupExplorer.
     for _ in 0..4 {
         let act = get_legal_actions(&state, 1)[0];
@@ -205,14 +206,16 @@ fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
             portal: Portal::Outer,
         };
         assert!(!is_valid_tile_pos(&state.board, &state.cards, bad_pos));
-        assert!(apply_action(
-            &state,
-            GameAction::SetupExplorer {
-                pos: bad_pos,
-                facing: Facing::In,
-            },
-        )
-        .is_err());
+        assert!(
+            apply_action(
+                &state,
+                GameAction::SetupExplorer {
+                    pos: bad_pos,
+                    facing: Facing::In,
+                },
+            )
+            .is_err()
+        );
     }
 
     // card_exit_mask must never underflow or panic even with unnormalized rotation / entry_edge.
@@ -245,7 +248,16 @@ fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
             pending: mk_pending(Power::Logic),
             is_greed_bonus: false,
         };
-        assert!(apply_action(&s, GameAction::PowerLogic { coord: ca, rotation: bad_rot }).is_err());
+        assert!(
+            apply_action(
+                &s,
+                GameAction::PowerLogic {
+                    coord: ca,
+                    rotation: bad_rot
+                }
+            )
+            .is_err()
+        );
 
         // Brawn
         let mut s = state.clone();
@@ -253,15 +265,17 @@ fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
             pending: mk_pending(Power::Brawn),
             is_greed_bonus: false,
         };
-        assert!(apply_action(
-            &s,
-            GameAction::PowerBrawn {
-                from: ca,
-                to: HexCoord::new(3, 0),
-                rotation: bad_rot,
-            },
-        )
-        .is_err());
+        assert!(
+            apply_action(
+                &s,
+                GameAction::PowerBrawn {
+                    from: ca,
+                    to: HexCoord::new(3, 0),
+                    rotation: bad_rot,
+                },
+            )
+            .is_err()
+        );
 
         // Deviance
         let mut s = state.clone();
@@ -269,26 +283,30 @@ fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
             pending: mk_pending(Power::Deviance),
             is_greed_bonus: false,
         };
-        assert!(apply_action(
-            &s,
-            GameAction::PowerDeviance {
-                coord_a: ca,
-                coord_b: cb,
-                rotation_a: bad_rot,
-                rotation_b: 0,
-            },
-        )
-        .is_err());
-        assert!(apply_action(
-            &s,
-            GameAction::PowerDeviance {
-                coord_a: ca,
-                coord_b: cb,
-                rotation_a: 0,
-                rotation_b: bad_rot,
-            },
-        )
-        .is_err());
+        assert!(
+            apply_action(
+                &s,
+                GameAction::PowerDeviance {
+                    coord_a: ca,
+                    coord_b: cb,
+                    rotation_a: bad_rot,
+                    rotation_b: 0,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            apply_action(
+                &s,
+                GameAction::PowerDeviance {
+                    coord_a: ca,
+                    coord_b: cb,
+                    rotation_a: 0,
+                    rotation_b: bad_rot,
+                },
+            )
+            .is_err()
+        );
 
         // Creativity
         let mut s = state.clone();
@@ -297,15 +315,17 @@ fn invalid_rotations_and_world_edges_are_rejected_without_panic() {
             pending: mk_pending(Power::Creativity),
             is_greed_bonus: false,
         };
-        assert!(apply_action(
-            &s,
-            GameAction::PowerCreativity {
-                hand_card_id: hcard,
-                target: ca,
-                rotation: bad_rot,
-            },
-        )
-        .is_err());
+        assert!(
+            apply_action(
+                &s,
+                GameAction::PowerCreativity {
+                    hand_card_id: hcard,
+                    target: ca,
+                    rotation: bad_rot,
+                },
+            )
+            .is_err()
+        );
     }
 }
 
@@ -317,9 +337,8 @@ fn sanctuary_perimeter_shield_blocks_skyscraper_play_card_and_brawn() {
     rs.deviance_mode = DevianceMode::Sanctuary;
     rs.sanctuary_mode = SanctuaryMode::PerimeterOnly;
 
-    let mut state = advance_past_setup(
-        create_game("sanctuary-sky", 2, 18, rs, None).expect("create_game"),
-    );
+    let mut state =
+        advance_past_setup(create_game("sanctuary-sky", 2, 18, rs, None).expect("create_game"));
 
     // Fill all 7 hexes within radius 1, moving existing cards cleanly without breaking conservation.
     let all_r1 = get_coords_within_radius(1);
@@ -349,7 +368,10 @@ fn sanctuary_perimeter_shield_blocks_skyscraper_play_card_and_brawn() {
     let shielded_uninhabited = HexCoord::new(0, 1);
     state.players[1].perimeter_shield_coord = Some(p1_coord);
     state.players[1].perimeter_shield_until_turn = state.turn + 2;
-    assert!(lablife_rules::engine::is_coord_perimeter_shielded(&state, shielded_uninhabited));
+    assert!(lablife_rules::engine::is_coord_perimeter_shielded(
+        &state,
+        shielded_uninhabited
+    ));
 
     // 1. Skyscraper PlayCard must NEVER offer or accept the shielded hex.
     state.active_player_index = 0;
@@ -384,7 +406,10 @@ fn sanctuary_perimeter_shield_blocks_skyscraper_play_card_and_brawn() {
     // 2. Power::Brawn with an under-stack at an unshielded hex (1, 0) keeps board full -> is_sky == true!
     // Destination onto shielded_uninhabited must be excluded & rejected!
     let unshielded_from = HexCoord::new(1, 0);
-    assert!(!lablife_rules::engine::is_coord_perimeter_shielded(&state, unshielded_from));
+    assert!(!lablife_rules::engine::is_coord_perimeter_shielded(
+        &state,
+        unshielded_from
+    ));
     let under_cid = state.draw_pile.remove(0);
     state
         .board
@@ -431,9 +456,8 @@ fn power_greed_empty_draw_pile_routes_first_draw_through_market_and_armageddon()
     let mut rs = RulesetConfig::canonical();
     rs.market_mode = MarketMode::Open2;
     rs.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-    let mut state = advance_past_setup(
-        create_game("greed-open-market", 2, 18, rs, None).expect("create_game"),
-    );
+    let mut state =
+        advance_past_setup(create_game("greed-open-market", 2, 18, rs, None).expect("create_game"));
     // Drain draw_pile into discard_pile while keeping 2 open market cards.
     let drained = std::mem::take(&mut state.draw_pile);
     state.discard_pile.extend(drained);
@@ -465,8 +489,13 @@ fn power_greed_empty_draw_pile_routes_first_draw_through_market_and_armageddon()
     assert_eq!(validate_invariants(&state), Vec::<String>::new());
 
     let draft1 = state.market_cards[0];
-    state = apply_action(&state, GameAction::DraftMarketCard { card_id: Some(draft1) })
-        .expect("draft 1st card");
+    state = apply_action(
+        &state,
+        GameAction::DraftMarketCard {
+            card_id: Some(draft1),
+        },
+    )
+    .expect("draft 1st card");
     assert_eq!(
         state.phase,
         GamePhase::DraftMarket {
@@ -476,8 +505,13 @@ fn power_greed_empty_draw_pile_routes_first_draw_through_market_and_armageddon()
     assert_eq!(validate_invariants(&state), Vec::<String>::new());
 
     let draft2 = state.market_cards[0];
-    state = apply_action(&state, GameAction::DraftMarketCard { card_id: Some(draft2) })
-        .expect("draft 2nd card");
+    state = apply_action(
+        &state,
+        GameAction::DraftMarketCard {
+            card_id: Some(draft2),
+        },
+    )
+    .expect("draft 2nd card");
     assert_eq!(state.players[0].hand.len(), hand_before + 2);
     assert_eq!(
         state.phase,
@@ -548,7 +582,8 @@ fn overdrive_lower_target_by_two_triggers_victory_on_reshuffle() {
         luck_chain: None,
     };
 
-    state = apply_action(&state, GameAction::DeclinePower).expect("decline triggers draw/reshuffle");
+    state =
+        apply_action(&state, GameAction::DeclinePower).expect("decline triggers draw/reshuffle");
     assert_eq!(state.telemetry.reshuffles, 1);
     assert_eq!(state.effective_target_points(), 7);
     assert_eq!(
@@ -713,8 +748,14 @@ fn session_step_move_attributes_hijack_score_to_commander() {
 
     let next = apply_action(&prev, GameAction::StepMove { branch: None }).expect("hijack step");
     let expected_delta = next.players[0].score - prev.players[0].score;
-    assert_ne!(expected_delta, 0, "commander score must change on card entry");
-    assert_eq!(next.players[1].score, prev.players[1].score, "victim score must stay unchanged");
+    assert_ne!(
+        expected_delta, 0,
+        "commander score must change on card entry"
+    );
+    assert_eq!(
+        next.players[1].score, prev.players[1].score,
+        "victim score must stay unchanged"
+    );
 
     let mut seq = 1u32;
     let events = lablife_rules::synthesize_turn_events(
@@ -729,7 +770,293 @@ fn session_step_move_attributes_hijack_score_to_commander() {
         .iter()
         .find(|e| e.kind == "enter-card")
         .expect("enter-card event emitted");
-    assert_eq!(enter_ev.player_id, 0, "HijackScore event must attribute to commander (seat 0)");
+    assert_eq!(
+        enter_ev.player_id, 0,
+        "HijackScore event must attribute to commander (seat 0)"
+    );
     assert_eq!(enter_ev.points_delta, Some(expected_delta));
     assert!(enter_ev.summary.contains("Commander"));
+}
+
+#[test]
+fn disabled_powers_never_stash_side_hustle_or_trigger_luck_reshuffle_overdrive() {
+    use lablife_rules::types::{LuckMode, OverdriveMode, SideHustleMode};
+
+    // 1. Disabled Luck / KnowHow / Greed must NOT stash side_hustle_followup or grant a free follow-up!
+    for (power, sh_mode) in [
+        (Power::Luck, SideHustleMode::LuckOnly),
+        (Power::KnowHow, SideHustleMode::KnowHowOnly),
+        (Power::Greed, SideHustleMode::GreedOnly),
+    ] {
+        let mut rs = RulesetConfig::canonical();
+        rs.side_hustle_mode = sh_mode;
+        rs.disabled_powers_mask = power.bit();
+        let mut st = create_game("disabled-sh-guard", 2, 10, rs, None).expect("game");
+        while !matches!(st.phase, GamePhase::Move(_)) {
+            let act = get_legal_actions(&st, 1)[0];
+            st = apply_action(&st, act).expect("setup");
+        }
+        // Pick a card carrying `(power, Power::Curiosity)` (Curiosity is always live on board).
+        let target_cid = st
+            .cards
+            .iter()
+            .find(|c| c.has_power(power) && c.has_power(Power::Curiosity))
+            .expect("card with target power + Curiosity")
+            .id;
+        st.phase = GamePhase::ChoosePower {
+            played_card_id: target_cid,
+            is_greed_bonus: false,
+            greed_depth: 0,
+            luck_chain: None,
+        };
+        let after_choose =
+            apply_action(&st, GameAction::ChoosePower { power }).expect("choose disabled power");
+        assert_eq!(
+            after_choose.side_hustle_followup, None,
+            "disabled {power:?} must not stash side_hustle_followup"
+        );
+        // Resolving the disabled power must fizzle and advance directly without offering Side Hustle!
+        let after_fizzle =
+            apply_action(&after_choose, GameAction::PowerFizzle).expect("fizzle disabled power");
+        assert!(
+            !matches!(after_fizzle.phase, GamePhase::ChoosePower { .. }),
+            "disabled {power:?} must not grant a Side Hustle follow-up after fizzle"
+        );
+        assert_eq!(after_fizzle.telemetry.side_hustle_triggers, 0);
+    }
+
+    // 2. Disabled Luck must NOT call ensure_draw_pile_for_luck (no reshuffle / Overdrive win!)
+    let mut rs_od = RulesetConfig::canonical();
+    rs_od.luck_mode = LuckMode::Draw3Keep3;
+    rs_od.overdrive_mode = OverdriveMode::LowerTargetByTwo;
+    rs_od.disabled_powers_mask = Power::Luck.bit();
+    let mut st_od = create_game("disabled-luck-overdrive", 2, 10, rs_od, None).expect("game");
+    while !matches!(st_od.phase, GamePhase::Move(_)) {
+        let act = get_legal_actions(&st_od, 1)[0];
+        st_od = apply_action(&st_od, act).expect("setup");
+    }
+    let luck_cid = st_od
+        .cards
+        .iter()
+        .find(|c| c.has_power(Power::Luck))
+        .expect("luck card")
+        .id;
+    // Leave only 1 card in draw_pile and move the rest to discard_pile; set P0 score = 8 (target - 2).
+    let rest: Vec<_> = st_od.draw_pile.drain(1..).collect();
+    st_od.discard_pile.extend(rest);
+    st_od.players[0].score = 8;
+    st_od.phase = GamePhase::ChoosePower {
+        played_card_id: luck_cid,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    let after_disabled_luck = apply_action(&st_od, GameAction::ChoosePower { power: Power::Luck })
+        .expect("choose disabled luck");
+    assert_eq!(
+        after_disabled_luck.telemetry.reshuffles, 0,
+        "disabled Luck must not trigger discard reshuffle"
+    );
+    assert!(
+        !matches!(after_disabled_luck.phase, GamePhase::GameOver { .. }),
+        "disabled Luck must not trigger premature Overdrive victory"
+    );
+}
+
+#[test]
+fn stealth_no_revisit_finds_alternative_path_avoiding_split_card() {
+    use lablife_rules::BoardMap;
+    use lablife_rules::graph::get_stealth_shortcuts;
+    use lablife_rules::types::CardDef;
+
+    // Concrete diamond graph where short route S -> X -> C -> B visits split card X first,
+    // blocking entry into X's separate Fork outer portal on edge 1, while longer route
+    // S -> A1 -> A2 -> A3 -> A4 -> B avoids X and legally reaches (X, 1, Outer)!
+    let cards = vec![
+        // 1: S = (0,0) — Walls on edges 0 (NN->A1) and 2 (SE->X) plus bridging edge 1
+        CardDef {
+            id: 1,
+            powers: [Power::Stealth, Power::Curiosity],
+            tiles: [
+                TileType::Wall,
+                TileType::Wall,
+                TileType::Wall,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Fork,
+            ],
+        },
+        // 2: X = (1,0) — Split card: white region on edges 5 (NW->S) & 0 (NN->C),
+        //    and separate Fork outer portal on edge 1 (NE->B)!
+        CardDef {
+            id: 2,
+            powers: [Power::Stealth, Power::Gusto],
+            tiles: [
+                TileType::Wall,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Wall,
+            ],
+        },
+        // 3: all-Wall connector card (used by C, A2, A4, B)
+        CardDef {
+            id: 3,
+            powers: [Power::Stealth, Power::Faith],
+            tiles: [TileType::Wall; 6],
+        },
+        // 4: A1 = (0,-1) — Wall on edges 3 (SS->S), 4, 5, 0 (NN->A2), Fork on edge 2 (SE->C)
+        CardDef {
+            id: 4,
+            powers: [Power::Stealth, Power::Logic],
+            tiles: [
+                TileType::Wall,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Wall,
+                TileType::Wall,
+                TileType::Wall,
+            ],
+        },
+        // 5: A3 = (1,-2) — Wall on edges 5 (NW->A2), 0, 1, 2 (SE->A4), Fork on edge 3 (SS->C)
+        CardDef {
+            id: 5,
+            powers: [Power::Stealth, Power::Brawn],
+            tiles: [
+                TileType::Wall,
+                TileType::Wall,
+                TileType::Wall,
+                TileType::Fork,
+                TileType::Fork,
+                TileType::Wall,
+            ],
+        },
+    ];
+
+    let mut board = BoardMap::new();
+    let s = HexCoord::new(0, 0);
+    let x = HexCoord::new(1, 0);
+    let c = HexCoord::new(1, -1);
+    let b = HexCoord::new(2, -1);
+    let a1 = HexCoord::new(0, -1);
+    let a2 = HexCoord::new(0, -2);
+    let a3 = HexCoord::new(1, -2);
+    let a4 = HexCoord::new(2, -2);
+    board.insert(s, PlacedCard::new(1, s, 0));
+    board.insert(x, PlacedCard::new(2, x, 0));
+    board.insert(c, PlacedCard::new(3, c, 0));
+    board.insert(b, PlacedCard::new(3, b, 0));
+    board.insert(a1, PlacedCard::new(4, a1, 0));
+    board.insert(a2, PlacedCard::new(3, a2, 0));
+    board.insert(a3, PlacedCard::new(5, a3, 0));
+    board.insert(a4, PlacedCard::new(3, a4, 0));
+
+    let start = TilePos {
+        coord: s,
+        world_edge: 2,
+        portal: Portal::Outer,
+    };
+    let shortcuts = get_stealth_shortcuts(&board, &cards, start, false);
+    let target_dest = TilePos {
+        coord: x,
+        world_edge: 1,
+        portal: Portal::Outer,
+    };
+    let found = shortcuts
+        .iter()
+        .find(|sc| sc.dest == target_dest)
+        .expect("no-revisit Stealth BFS must find X's Fork portal via X-avoiding path A1..A4->B");
+    assert!(
+        !found.entered_coords.contains(&s),
+        "no-revisit Stealth must never revisit start card"
+    );
+    assert_eq!(
+        found
+            .entered_coords
+            .iter()
+            .filter(|&&coord| coord == x)
+            .count(),
+        1,
+        "target card X must be entered only once at the end of the bypass path"
+    );
+}
+
+#[test]
+fn draw_exhausted_respects_limit_and_overdrive_abort_skips_power_usage_telemetry() {
+    use lablife_rules::types::{
+        DeckExhaustionMode, ExhaustionResume, LuckMode, OverdriveMode, PendingPowerContext,
+        PowerSourceKey,
+    };
+
+    // 1. DrawExhausted must respect `limit == 1` even when Armageddon is available.
+    let mut rs = RulesetConfig::canonical();
+    rs.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOrArmageddon;
+    let mut st = create_game("exhaust-limit", 2, 10, rs, None).expect("game");
+    while !matches!(st.phase, GamePhase::Move(_)) {
+        let act = get_legal_actions(&st, 1)[0];
+        st = apply_action(&st, act).expect("setup");
+    }
+    let moved_card = st.draw_pile.remove(0);
+    st.discard_pile.push(moved_card);
+    st.phase = GamePhase::DrawExhausted {
+        decider_player_id: 0,
+        resume: ExhaustionResume::EndTurn,
+    };
+    assert_eq!(get_legal_actions(&st, 2).len(), 2);
+    assert_eq!(get_legal_actions(&st, 1).len(), 1);
+    assert_eq!(get_legal_actions(&st, 0).len(), 0);
+
+    // 2. Overdrive win triggered inside ensure_draw_pile_for_luck during chained Faith->Luck
+    //    must NOT increment Faith's power_usage or total_powers!
+    let mut rs_od = RulesetConfig::canonical();
+    rs_od.luck_mode = LuckMode::Draw3Keep3;
+    rs_od.overdrive_mode = OverdriveMode::LowerTargetByTwo;
+    let mut st_od = create_game("faith-luck-overdrive-telem", 2, 10, rs_od, None).expect("game");
+    while !matches!(st_od.phase, GamePhase::Move(_)) {
+        let act = get_legal_actions(&st_od, 1)[0];
+        st_od = apply_action(&st_od, act).expect("setup");
+    }
+    // Give active seat 0 a Goal card with Luck, score = 8 (target - 2), 1 card in draw_pile + discard.
+    let luck_goal = st_od
+        .cards
+        .iter()
+        .find(|c| c.has_power(Power::Luck))
+        .expect("luck card")
+        .id;
+    st_od.players[0].goal_card_id = Some(luck_goal);
+    st_od.players[0].score = 8;
+    let rest: Vec<_> = st_od.draw_pile.drain(1..).collect();
+    st_od.discard_pile.extend(rest);
+    let src = PowerSourceKey::Played(luck_goal);
+    st_od.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Faith,
+            source_key: src,
+            chain_sources: vec![src],
+            chain_powers_mask: Power::Faith.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    let usage_before = st_od.telemetry.power_usage[Power::Faith.index()];
+    let total_before = st_od.telemetry.total_powers;
+    let after = apply_action(&st_od, GameAction::PowerFaith { power: Power::Luck })
+        .expect("faith->luck triggers overdrive win");
+    assert!(matches!(after.phase, GamePhase::GameOver { .. }));
+    assert_eq!(
+        after.telemetry.power_usage[Power::Faith.index()],
+        usage_before
+    );
+    assert_eq!(after.telemetry.total_powers, total_before);
+
+    // 3. Saturating/checked arithmetic on radii and extreme scores never panics.
+    assert_eq!(
+        lablife_rules::hex::get_coords_within_radius(-5),
+        Vec::<HexCoord>::new()
+    );
+    assert_eq!(
+        lablife_rules::hex::get_coords_within_radius(110).len(),
+        36_631
+    );
 }

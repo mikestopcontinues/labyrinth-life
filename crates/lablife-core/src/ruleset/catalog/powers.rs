@@ -228,7 +228,7 @@ pub(super) fn fields() -> Vec<RulesetFieldSpec> {
             AxisGroup::Powers,
             "Greed chain cap",
             "Optional maximum number of extra Greed plays allowed in a single turn.",
-            (0, 10),
+            (1, 10),
             "Unlimited",
             Some("plays"),
         ),

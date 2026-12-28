@@ -1,6 +1,8 @@
 use crate::id::Seed;
 use crate::rng::fnv1a_64_bytes;
-use crate::ruleset::{RULESET_SCHEMA_VERSION, RulesetError, RulesetSpec, WireRulesetConfig};
+use crate::ruleset::{
+    RULESET_SCHEMA_VERSION, RawRulesetSpec, RulesetError, RulesetSpec, WireRulesetConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -56,7 +58,7 @@ pub enum ReplayValidationError {
 
 /// Compact event-sourced match log (`seed + schema_version + ruleset + Vec<Action>`, ~1–2 KB).
 /// Powers 1-click reproducible bug reports, `everystate conform` traces, and human calibration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GameReplay<A> {
@@ -66,6 +68,32 @@ pub struct GameReplay<A> {
     pub target_points: i16,
     pub ruleset: RulesetSpec,
     pub actions: Vec<A>,
+}
+
+impl<'de, A: Deserialize<'de>> Deserialize<'de> for GameReplay<A> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawGameReplay<A> {
+            ruleset_schema_version: u32,
+            seed: Seed,
+            player_count: u8,
+            target_points: i16,
+            ruleset: RulesetSpec,
+            actions: Vec<A>,
+        }
+        let raw = RawGameReplay::<A>::deserialize(deserializer)?;
+        let replay = Self {
+            ruleset_schema_version: raw.ruleset_schema_version,
+            seed: raw.seed,
+            player_count: raw.player_count,
+            target_points: raw.target_points,
+            ruleset: raw.ruleset,
+            actions: raw.actions,
+        };
+        replay.validate().map_err(serde::de::Error::custom)?;
+        Ok(replay)
+    }
 }
 
 impl<A> GameReplay<A> {
@@ -137,9 +165,9 @@ fn parse_incoming_ruleset(raw: Value) -> Result<RulesetSpec, ReplayValidationErr
             || obj.contains_key("avatar")
     });
     if is_nested_spec {
-        let spec: RulesetSpec = serde_json::from_value(raw)
+        let raw_spec: RawRulesetSpec = serde_json::from_value(raw)
             .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;
-        Ok(RulesetSpec::try_from_config(&spec.to_config())?)
+        Ok(RulesetSpec::try_from(raw_spec)?)
     } else {
         let wire: WireRulesetConfig = serde_json::from_value(raw)
             .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;

@@ -6,6 +6,7 @@ use super::{
     TurnOrderMode, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use crate::id::INFINITE_PLAYMAT_RADIUS;
+use crate::power::Power;
 use serde::{Deserialize, Serialize};
 
 /// Know-How's non-Sanctuary removal behavior.
@@ -150,9 +151,38 @@ pub struct AvatarRules {
     pub charges: u8,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawRulesetSpec {
+    pub(crate) topology: BoardTopology,
+    pub(crate) turn: TurnRules,
+    pub(crate) scoring: ScoringRules,
+    pub(crate) hazards: HazardRules,
+    pub(crate) powers: PowerRules,
+    pub(crate) deck: DeckRules,
+    pub(crate) avatar: Option<AvatarRules>,
+}
+
+impl TryFrom<RawRulesetSpec> for RulesetSpec {
+    type Error = RulesetError;
+
+    fn try_from(raw: RawRulesetSpec) -> Result<Self, Self::Error> {
+        let unchecked = Self {
+            topology: raw.topology,
+            turn: raw.turn,
+            scoring: raw.scoring,
+            hazards: raw.hazards,
+            powers: raw.powers,
+            deck: raw.deck,
+            avatar: raw.avatar,
+        };
+        Self::try_from_config(&unchecked.to_config())
+    }
+}
+
 /// Nested algebraic ruleset specification where illegal flag combinations (dual Sanctuary,
 /// Playmat rim mode on an Open board, `OpenMarket` + Crossroads3, etc.) cannot be represented.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RulesetSpec {
@@ -163,6 +193,13 @@ pub struct RulesetSpec {
     pub powers: PowerRules,
     pub deck: DeckRules,
     pub avatar: Option<AvatarRules>,
+}
+
+impl<'de> Deserialize<'de> for RulesetSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawRulesetSpec::deserialize(deserializer)?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
 }
 
 impl RulesetSpec {
@@ -308,7 +345,38 @@ impl RulesetSpec {
         if !(1..=7).contains(&cfg.luck_draw_count) {
             return Err(RulesetError::InvalidLuckDrawCount(cfg.luck_draw_count));
         }
-        if cfg.market_mode != MarketMode::BlindDeck && cfg.goal_swap_mode == GoalSwapMode::Crossroads3
+        if !(1..=12).contains(&cfg.command_steps) {
+            return Err(RulesetError::InvalidCommandSteps(cfg.command_steps));
+        }
+        for (field, value) in [
+            ("match_points", cfg.match_points),
+            ("mismatch_points", cfg.mismatch_points),
+            ("dead_end_penalty", cfg.dead_end_penalty),
+            ("void_points", cfg.void_points),
+        ] {
+            if !(-50..=50).contains(&value) {
+                return Err(RulesetError::InvalidScoringDelta { field, value });
+            }
+        }
+        let valid_powers_mask = (1u32 << Power::ALL.len()) - 1;
+        if (u32::from(cfg.disabled_powers_mask) & !valid_powers_mask) != 0 {
+            return Err(RulesetError::InvalidDisabledPowersMask(
+                cfg.disabled_powers_mask,
+            ));
+        }
+        if cfg.sabotage_cooldown_turns > 10 {
+            return Err(RulesetError::InvalidSabotageCooldown(
+                cfg.sabotage_cooldown_turns,
+            ));
+        }
+        if cfg.max_chain_depth == Some(0) {
+            return Err(RulesetError::ZeroChainLimit("max_chain_depth"));
+        }
+        if cfg.greed_chain_limit == Some(0) {
+            return Err(RulesetError::ZeroChainLimit("greed_chain_limit"));
+        }
+        if cfg.market_mode != MarketMode::BlindDeck
+            && cfg.goal_swap_mode == GoalSwapMode::Crossroads3
         {
             return Err(RulesetError::MarketAndCrossroadsConflict);
         }
@@ -371,12 +439,24 @@ impl RulesetSpec {
         };
 
         let topology = if cfg.infinite_playmat {
+            let radius = cfg.board_radius_limit.unwrap_or(INFINITE_PLAYMAT_RADIUS);
+            if !(1..=12).contains(&radius) {
+                return Err(RulesetError::InvalidPlaymatRadius(radius));
+            }
+            if cfg.playmat_rim_mode == PlaymatRimMode::SixLoops && radius % 2 == 0 {
+                return Err(RulesetError::EvenRadiusSixLoops(radius));
+            }
             BoardTopology::Playmat {
-                radius: cfg.board_radius_limit.unwrap_or(INFINITE_PLAYMAT_RADIUS),
+                radius,
                 rim_mode: cfg.playmat_rim_mode,
                 overflow: cfg.placement_overflow_mode,
             }
         } else {
+            if let Some(radius) = cfg.board_radius_limit
+                && !(1..=24).contains(&radius)
+            {
+                return Err(RulesetError::InvalidBoardRadiusLimit(radius));
+            }
             BoardTopology::Open {
                 radius_limit: cfg.board_radius_limit,
                 overflow: cfg.placement_overflow_mode,

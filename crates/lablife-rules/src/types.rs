@@ -547,7 +547,7 @@ impl GameState {
     pub fn effective_match_points(&self) -> i16 {
         if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::BonusMatchPoint
         {
-            self.ruleset.match_points + 1
+            self.ruleset.match_points.saturating_add(1)
         } else {
             self.ruleset.match_points
         }
@@ -557,7 +557,7 @@ impl GameState {
     pub fn effective_target_points(&self) -> i16 {
         if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::LowerTargetByTwo
         {
-            (self.target_points - 2).max(1)
+            self.target_points.saturating_sub(2).max(1)
         } else {
             self.target_points
         }

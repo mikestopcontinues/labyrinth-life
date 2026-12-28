@@ -346,6 +346,17 @@ pub(super) fn axes() -> Vec<AxisSpec> {
                     o.aliases = vec!["reshuffle-sd", "reshuffle-then-sudden-death"];
                     o
                 },
+                {
+                    let mut o = opt(
+                        "reshuffle-discard",
+                        "Reshuffle discard (draw)",
+                        "reshuffle discard; tie if all empty",
+                        "Reshuffle discard pile; end in a draw if deck, discard, and hands all empty.",
+                        false,
+                    );
+                    o.in_sweep = false;
+                    o
+                },
                 opt(
                     "no-reshuffle-sd",
                     "Sudden Death",

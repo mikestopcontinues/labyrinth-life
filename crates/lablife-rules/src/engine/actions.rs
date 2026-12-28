@@ -2,18 +2,18 @@ use super::board_powers::{
     push_brawn_actions, push_creativity_actions, push_deviance_actions, push_know_how_actions,
     push_logic_actions,
 };
+use super::is_player_sabotage_protected;
 use super::placement::{
-    get_legal_placements_for_card_with_frontier, has_any_placement_for_hand, PlacementFrontier,
+    PlacementFrontier, get_legal_placements_for_card_with_frontier, has_any_placement_for_hand,
 };
 use super::powers::can_greed_play;
 use super::sanctuary::push_sanctuary_actions;
 use super::turn_flow::can_invoke_armageddon;
-use super::is_player_sabotage_protected;
-use crate::graph::{get_all_board_tiles, get_stealth_shortcuts, step_explorer, StepOutcome};
+use crate::graph::{StepOutcome, get_all_board_tiles, get_stealth_shortcuts, step_explorer};
 use crate::types::{
     AfterMove, AvatarAbility, DeckExhaustionMode, ExhaustionChoice, Facing, GameAction, GamePhase,
     GameState, GoalSwapSource, LuckMode, PendingPowerContext, Power, PowerChainMode,
-    PowerSourceKey, RulesetConfig, TurnOrderChoice, STEPS_PER_MOVE,
+    PowerSourceKey, RulesetConfig, STEPS_PER_MOVE, TurnOrderChoice,
 };
 
 pub(super) fn can_chain_into_power(
@@ -240,6 +240,9 @@ pub(super) fn get_legal_power_actions(
                         && power_is_live(state, &pending.chain_child(src, p))
                     {
                         actions.push(GameAction::PowerWit { power: p });
+                        if actions.len() >= limit {
+                            break;
+                        }
                     }
                 }
             }
@@ -475,8 +478,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     .contains(&PowerSourceKey::Played(*played_card_id));
                 for p in card.powers {
                     let allowed = if is_side_hustle {
-                        !state.ruleset.is_power_disabled(p)
-                            && (lc.chain_powers_mask & p.bit()) == 0
+                        !state.ruleset.is_power_disabled(p) && (lc.chain_powers_mask & p.bit()) == 0
                     } else {
                         can_chain_into_power(&state.ruleset, &pseudo_parent, src, p)
                     };
@@ -518,6 +520,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     mode: ExhaustionChoice::Armageddon,
                 });
             }
+            actions.truncate(limit);
             actions
         }
         GamePhase::GameOver { .. } => Vec::new(),

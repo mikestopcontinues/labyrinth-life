@@ -49,14 +49,15 @@ pub struct GameSession {
 
 impl GameSession {
     pub fn new(
-        seed: impl Into<Seed>,
+        seed: impl AsRef<str>,
         player_names: Vec<String>,
         target_points: i16,
         ruleset: RulesetConfig,
         prebuilt_deck: Option<Arc<[CardDef]>>,
         role_names_by_card: HashMap<u16, String>,
     ) -> Result<Self, EngineError> {
-        let seed = seed.into();
+        let seed =
+            Seed::new(seed.as_ref()).map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let state = create_game(
             seed.as_str(),
             player_names.len(),
@@ -297,8 +298,12 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                         (score_delta != 0).then_some(score_delta),
                     );
                 } else {
-                    let prev_c = prev_core.players[mid as usize].explorer.map(|e| e.pos.coord);
-                    let next_c = next_core.players[mid as usize].explorer.map(|e| e.pos.coord);
+                    let prev_c = prev_core.players[mid as usize]
+                        .explorer
+                        .map(|e| e.pos.coord);
+                    let next_c = next_core.players[mid as usize]
+                        .explorer
+                        .map(|e| e.pos.coord);
                     if let (Some(pc), Some(nc)) = (prev_c, next_c)
                         && pc != nc
                     {

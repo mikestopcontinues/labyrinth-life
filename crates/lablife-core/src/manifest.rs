@@ -51,8 +51,28 @@ pub struct ModelEntry {
     pub notes: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RawModelManifest {
+    schema_version: u32,
+    models: BTreeMap<String, ModelEntry>,
+}
+
+impl TryFrom<RawModelManifest> for ModelManifest {
+    type Error = ManifestError;
+
+    fn try_from(raw: RawModelManifest) -> Result<Self, Self::Error> {
+        let manifest = Self {
+            schema_version: raw.schema_version,
+            models: raw.models,
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+}
+
 /// Typed representation of `data/models/manifest.toml` (single source of truth for artifacts).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawModelManifest")]
 pub struct ModelManifest {
     pub schema_version: u32,
     pub models: BTreeMap<String, ModelEntry>,
@@ -84,15 +104,13 @@ impl ModelManifest {
 
     #[cfg(feature = "manifest")]
     pub fn from_toml_str(src: &str) -> Result<Self, ManifestError> {
-        let parsed: Self = toml::from_str(src)?;
-        parsed.validate()?;
-        Ok(parsed)
+        let raw: RawModelManifest = toml::from_str(src)?;
+        Self::try_from(raw)
     }
 
     pub fn from_json_str(src: &str) -> Result<Self, ManifestError> {
-        let parsed: Self = serde_json::from_str(src)?;
-        parsed.validate()?;
-        Ok(parsed)
+        let raw: RawModelManifest = serde_json::from_str(src)?;
+        Self::try_from(raw)
     }
 
     pub fn get(&self, id: &str) -> Option<&ModelEntry> {

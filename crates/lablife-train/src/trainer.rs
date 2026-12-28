@@ -1,3 +1,4 @@
+use crate::atomic_io::{atomic_write_bytes, atomic_write_json};
 use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
@@ -304,12 +305,8 @@ pub fn run_training(cfg: &TrainConfig) {
         tr_state.best_round = 0;
         tr_state.best_combined_elo = r0_eval.combined_elo;
         save_checkpoint(&model, &best_bpk);
-        std::fs::write(&best_laz, r0_fast.to_bytes()).expect("write best.laz");
-        std::fs::write(
-            &state_path,
-            serde_json::to_string_pretty(&tr_state).expect("serialize train state"),
-        )
-            .expect("write state.json");
+        atomic_write_bytes(&best_laz, &r0_fast.to_bytes()).expect("write best.laz");
+        atomic_write_json(&state_path, &tr_state, true).expect("write state.json");
 
         append_metrics_jsonl(
             &metrics_path,
@@ -505,10 +502,10 @@ pub fn run_training(cfg: &TrainConfig) {
         let new_fast = model.to_fast_net();
         let round_laz_bytes = new_fast.to_bytes();
         let round_laz = cfg.checkpoint_dir.join(format!("round-{round:02}.laz"));
-        std::fs::write(&round_laz, &round_laz_bytes).expect("write round LAZ4");
+        atomic_write_bytes(&round_laz, &round_laz_bytes).expect("write round LAZ4");
         if round == 2 {
             let gen1_laz = cfg.checkpoint_dir.join("gen1.laz");
-            std::fs::write(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
+            atomic_write_bytes(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
             println!("  >>> Exported Staged Gen-1 model -> {}", gen1_laz.display());
         }
         let (norm_ent, _max_p, v_spread) = measure_network_health(&new_fast);
@@ -526,7 +523,7 @@ pub fn run_training(cfg: &TrainConfig) {
             tr_state.best_round = round;
             tr_state.best_combined_elo = eval.combined_elo;
             save_checkpoint(&model, &best_bpk);
-            std::fs::write(&best_laz, &round_laz_bytes).expect("write best.laz");
+            atomic_write_bytes(&best_laz, &round_laz_bytes).expect("write best.laz");
         }
         if elo_gain >= cfg.plateau_min_gain_elo {
             tr_state.plateau_streak = 0;
@@ -534,11 +531,7 @@ pub fn run_training(cfg: &TrainConfig) {
             tr_state.plateau_streak += 1;
         }
         tr_state.completed_round = round;
-        std::fs::write(
-            &state_path,
-            serde_json::to_string_pretty(&tr_state).expect("serialize train state"),
-        )
-            .expect("write state.json");
+        atomic_write_json(&state_path, &tr_state, true).expect("write state.json");
 
         append_metrics_jsonl(
             &metrics_path,

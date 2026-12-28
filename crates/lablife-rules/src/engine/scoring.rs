@@ -4,7 +4,7 @@ use super::turn_flow::{finish_advance_turn, finish_or_trim_hand};
 use super::{
     is_command_penalty_shielded, is_player_warded, move_scorer_id, shares_power_with_goal,
 };
-use crate::graph::{step_explorer, HexFootprint, StepOutcome};
+use crate::graph::{HexFootprint, StepOutcome, step_explorer};
 use crate::types::{
     ActiveMoveContext, AfterMove, ExhaustionResume, ExplorerState, FreshHexMode, GameOverReason,
     GamePhase, GameState, HazardMoveMode, HexCoord, OverdriveMode, PlayerId, PlayerState,
@@ -17,9 +17,9 @@ pub(super) fn adjust_score(
     turn: u32,
     allow_negative: bool,
 ) -> i16 {
-    let raw = player.score + delta;
+    let raw = player.score.saturating_add(delta);
     let next = if allow_negative { raw } else { raw.max(0) };
-    let applied = next - player.score;
+    let applied = next.saturating_sub(player.score);
     player.score = next;
     if applied != 0 {
         player.last_score_change_turn = turn;
@@ -49,14 +49,25 @@ pub(super) fn apply_shielded_score_delta(
         state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
         if count_move_gain && delta > 0 {
             state.turn_scored_positive = true;
-            state.telemetry.self_move_gain_pts += delta as u32;
+            state.telemetry.self_move_gain_pts = state
+                .telemetry
+                .self_move_gain_pts
+                .saturating_add(u32::from(delta.unsigned_abs()));
         }
     } else if delta < 0 {
-        state.telemetry.command_damage_pts += (-delta) as u32;
+        state.telemetry.command_damage_pts = state
+            .telemetry
+            .command_damage_pts
+            .saturating_add(u32::from(delta.unsigned_abs()));
     }
     let allow_neg = state.ruleset.allow_negative_scores;
     let turn = state.turn;
-    adjust_score(&mut state.players[scorer_id as usize], delta, turn, allow_neg);
+    adjust_score(
+        &mut state.players[scorer_id as usize],
+        delta,
+        turn,
+        allow_neg,
+    );
     if count_move_gain && delta > 0 {
         super::chapters::mark_pending_chapter_pivot(state, scorer_id);
     }
@@ -75,7 +86,8 @@ pub(super) fn score_entered_card(
         return;
     };
     let entered_card_id = placed.card_id;
-    let matches = shares_power_with_goal(state, &state.players[scorer_id as usize], entered_card_id);
+    let matches =
+        shares_power_with_goal(state, &state.players[scorer_id as usize], entered_card_id);
     let raw_delta = if matches {
         if state.ruleset.fresh_hex_mode == FreshHexMode::Off {
             state.effective_match_points()
@@ -167,11 +179,7 @@ pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove
     start_move_for_active_steps(state, steps, after_move);
 }
 
-pub(super) fn start_move_for_active_steps(
-    state: &mut GameState,
-    steps: u8,
-    after_move: AfterMove,
-) {
+pub(super) fn start_move_for_active_steps(state: &mut GameState, steps: u8, after_move: AfterMove) {
     let active = state.active_player_index;
     state.telemetry.total_move_turns += 1;
     let mut init_scored = HexFootprint::new();
@@ -347,7 +355,7 @@ fn best_safe_full_path_delta(
             let mut next_scored = scored;
             let gain = step_gain(entered_coord, &mut next_scored);
             best_safe_full_path_delta(state, player_id, next, steps - 1, next_scored)
-                .map(|rem| gain + rem)
+                .map(|rem| gain.saturating_add(rem))
         }
         StepOutcome::Choice { options } => {
             let mut best: Option<i16> = None;
@@ -357,7 +365,7 @@ fn best_safe_full_path_delta(
                 if let Some(rem) =
                     best_safe_full_path_delta(state, player_id, opt.next, steps - 1, next_scored)
                 {
-                    let tot = gain + rem;
+                    let tot = gain.saturating_add(rem);
                     best = Some(best.map_or(tot, |b| b.max(tot)));
                 }
             }

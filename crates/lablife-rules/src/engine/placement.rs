@@ -1,13 +1,13 @@
 use super::{
-    get_acting_player_index, get_inhabited_coords, is_coord_in_scope, is_coord_in_scope_slice,
-    is_coord_perimeter_shielded, InhabitedCoords,
+    InhabitedCoords, get_acting_player_index, get_inhabited_coords, is_coord_in_scope,
+    is_coord_in_scope_slice, is_coord_perimeter_shielded,
 };
 use crate::graph::{
-    card_outer_portal_mask, compute_neighbor_portal_mask, get_candidate_placement_coords_unsorted,
-    get_world_tile_type, has_any_path_connection_at, is_board_connectivity_valid_with_overlay2,
-    rotate_portal_mask, BoardOverlay2,
+    BoardOverlay2, card_outer_portal_mask, compute_neighbor_portal_mask,
+    get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
+    is_board_connectivity_valid_with_overlay2, rotate_portal_mask,
 };
-use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use crate::hex::{ALL_EDGES, hex_distance, neighbor_coord};
 use crate::types::{
     BoardModifyScope, ConnectivityMode, DeadlockMode, GamePhase, GameState, HexCoord,
 };
@@ -122,8 +122,13 @@ pub(super) fn validate_single_placement(
     if !is_setup
         && scope == BoardModifyScope::AnyBoard
         && let Some(rad) = effective_radius
+        && let Ok(rad_u) = usize::try_from(rad)
     {
-        let max_hexes = 1usize + 3 * (rad as usize) * (rad as usize + 1);
+        let max_hexes = 1usize.saturating_add(
+            3usize
+                .saturating_mul(rad_u)
+                .saturating_mul(rad_u.saturating_add(1)),
+        );
         if state.board.len() >= max_hexes && state.board.contains_key(&coord) {
             let inhabited = get_inhabited_coords(state);
             if !inhabited.contains(coord)
@@ -513,8 +518,9 @@ pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
     }
     // Rare slow path (full Playmat skyscraper, scoped placement, or sealed maze): exact check
     let frontier = PlacementFrontier::compute(state);
-    hand.iter()
-        .any(|&cid| !get_legal_placements_for_card_with_frontier(state, &frontier, cid, 1).is_empty())
+    hand.iter().any(|&cid| {
+        !get_legal_placements_for_card_with_frontier(state, &frontier, cid, 1).is_empty()
+    })
 }
 
 pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {

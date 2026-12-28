@@ -1,8 +1,8 @@
 use super::{
-    coord_key, format_source_key, parse_source_key, validate_core_state, wire_board_to_core,
-    wire_cards_to_slice, WireActiveMoveContext, WireCardDef, WireExhaustionResume,
-    WireExplorerState, WireGameEvent, WireGameOverReason, WirePendingPowerContext, WirePlacedCard,
-    WirePlayerState, WireRulesetConfig,
+    WireActiveMoveContext, WireCardDef, WireExhaustionResume, WireExplorerState, WireGameEvent,
+    WireGameOverReason, WirePendingPowerContext, WirePlacedCard, WirePlayerState,
+    WireRulesetConfig, coord_key, format_source_key, parse_source_key, validate_core_state,
+    wire_board_to_core, wire_cards_to_slice,
 };
 use lablife_core::CardId;
 use lablife_rules::types::{
@@ -17,11 +17,17 @@ use std::sync::Arc;
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
-    SetupGoal { player_index: PlayerId },
+    SetupGoal {
+        player_index: PlayerId,
+    },
     #[serde(rename_all = "camelCase")]
-    SetupPlace { player_index: PlayerId },
+    SetupPlace {
+        player_index: PlayerId,
+    },
     #[serde(rename_all = "camelCase")]
-    SetupExplorer { player_index: PlayerId },
+    SetupExplorer {
+        player_index: PlayerId,
+    },
     ChooseTurnOrder,
     #[serde(rename_all = "camelCase")]
     Move {
@@ -63,7 +69,9 @@ pub enum WireGamePhase {
         is_greed_bonus: bool,
     },
     #[serde(rename_all = "camelCase")]
-    DraftMarket { resume: WireExhaustionResume },
+    DraftMarket {
+        resume: WireExhaustionResume,
+    },
     #[serde(rename_all = "camelCase")]
     TrimHand {
         max_hand: u8,
@@ -171,25 +179,30 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             player_index: *player_index,
         },
         WireGamePhase::ChooseTurnOrder => GamePhase::ChooseTurnOrder,
-        WireGamePhase::Move { mv } => GamePhase::Move(mv.to_core()),
+        WireGamePhase::Move { mv } => GamePhase::Move(mv.to_core()?),
         WireGamePhase::ChooseVoidGoal { player_id, mv } => GamePhase::ChooseVoidGoal {
             player_id: *player_id,
-            mv: mv.to_core(),
+            mv: mv.to_core()?,
         },
         WireGamePhase::SelectSwappedGoal {
             player_id,
             candidate_card_ids,
             source_kind,
             mv,
-        } => GamePhase::SelectSwappedGoal {
-            player_id: *player_id,
-            source: if source_kind == "crossroads" {
-                GoalSwapSource::Crossroads
-            } else {
-                GoalSwapSource::Drawn(candidate_card_ids.clone())
-            },
-            mv: mv.to_core(),
-        },
+        } => {
+            let source = match source_kind.as_str() {
+                "crossroads" => GoalSwapSource::Crossroads,
+                "drawn" => GoalSwapSource::Drawn(candidate_card_ids.clone()),
+                other => {
+                    return Err(format!("unknown select-swapped-goal sourceKind: {other}"));
+                }
+            };
+            GamePhase::SelectSwappedGoal {
+                player_id: *player_id,
+                source,
+                mv: mv.to_core()?,
+            }
+        }
         WireGamePhase::PlayCard {
             is_greed_bonus,
             greed_depth,
@@ -204,23 +217,29 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             luck_chain_sources,
             luck_chain_powers,
         } => {
-            let luck_chain = if let Some(srcs) = luck_chain_sources {
-                let mut chain_sources = Vec::with_capacity(srcs.len());
-                for s in srcs {
-                    chain_sources.push(parse_source_key(s)?);
-                }
-                let mut mask = 0u16;
-                if let Some(ps) = luck_chain_powers {
-                    for &p in ps {
-                        mask |= p.bit();
+            let luck_chain = match (luck_chain_sources, luck_chain_powers) {
+                (Some(srcs), powers_opt) => {
+                    let mut chain_sources = Vec::with_capacity(srcs.len());
+                    for s in srcs {
+                        chain_sources.push(parse_source_key(s)?);
                     }
+                    let mut mask = 0u16;
+                    if let Some(ps) = powers_opt {
+                        for &p in ps {
+                            mask |= p.bit();
+                        }
+                    }
+                    Some(Box::new(LuckChainState {
+                        chain_sources,
+                        chain_powers_mask: mask,
+                    }))
                 }
-                Some(Box::new(LuckChainState {
-                    chain_sources,
-                    chain_powers_mask: mask,
-                }))
-            } else {
-                None
+                (None, Some(ps)) if !ps.is_empty() => {
+                    return Err(
+                        "choose-power luckChainPowers provided without luckChainSources".to_owned(),
+                    );
+                }
+                (None, _) => None,
             };
             GamePhase::ChoosePower {
                 played_card_id: *played_card_id,
@@ -237,27 +256,32 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             is_greed_bonus: *is_greed_bonus,
         },
         WireGamePhase::DraftMarket { resume } => GamePhase::DraftMarket {
-            resume: resume.to_core(),
+            resume: resume.to_core()?,
         },
         WireGamePhase::TrimHand { max_hand, resume } => GamePhase::TrimHand {
             max_hand: *max_hand,
-            resume: resume.to_core(),
+            resume: resume.to_core()?,
         },
         WireGamePhase::DrawExhausted {
             decider_player_id,
             resume,
         } => GamePhase::DrawExhausted {
             decider_player_id: *decider_player_id,
-            resume: resume.to_core(),
+            resume: resume.to_core()?,
         },
         WireGamePhase::GameOver {
             winner_ids,
             reason_kind,
             ..
-        } => GamePhase::GameOver {
-            winner_ids: winner_ids.clone(),
-            reason: reason_kind.map_or(GameOverReason::TargetReached, WireGameOverReason::to_core),
-        },
+        } => {
+            let reason = reason_kind
+                .ok_or_else(|| "missing game-over reasonKind".to_owned())?
+                .to_core();
+            GamePhase::GameOver {
+                winner_ids: winner_ids.clone(),
+                reason,
+            }
+        }
     };
 
     let deck_power_counts = GameState::compute_deck_power_counts(&cards);
@@ -296,7 +320,11 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         is_twin_explorers: ws.is_twin_explorers,
         final_round_triggered: ws.final_round_triggered,
         side_hustle_followup: ws.side_hustle_followup,
-        paused_move: ws.paused_move.as_ref().map(WireActiveMoveContext::to_core),
+        paused_move: ws
+            .paused_move
+            .as_ref()
+            .map(WireActiveMoveContext::to_core)
+            .transpose()?,
         deferred_greed_depth: ws.deferred_greed_depth,
         phase,
         telemetry,

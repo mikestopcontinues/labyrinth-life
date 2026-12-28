@@ -6,10 +6,10 @@ use crate::encoder::{
 };
 use crate::fast_net_scratch::{ActionScratch, FastNetScratch, with_fast_net_scratch};
 pub use lablife_nn::{
-    FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily,
-    f16_to_f32, f32_to_f16, fast_gelu, gelu_in_place,
+    BinaryCursor, FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims,
+    ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16, fast_gelu, gelu_in_place,
 };
-use lablife_nn::{BinaryCursor, axpy_32, dot_f32, softmax_in_place};
+use lablife_nn::{axpy_32, dot_f32, softmax_in_place};
 
 pub const HIDDEN_DIM: usize = 512;
 pub const RULE_HIDDEN_DIM: usize = 64;
@@ -113,8 +113,9 @@ impl FastNet {
     #[inline]
     fn softmax_value(v_logits: &[f32; MAX_PLAYERS], player_count: usize) -> [f32; MAX_PLAYERS] {
         let mut v_probs = [0.0f32; MAX_PLAYERS];
-        v_probs[..player_count].copy_from_slice(&v_logits[..player_count]);
-        softmax_in_place(&mut v_probs[..player_count]);
+        let count = player_count.min(MAX_PLAYERS);
+        v_probs[..count].copy_from_slice(&v_logits[..count]);
+        softmax_in_place(&mut v_probs[..count]);
         v_probs
     }
 

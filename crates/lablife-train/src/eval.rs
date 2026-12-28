@@ -1,3 +1,4 @@
+use crate::atomic_io::atomic_write_json;
 use crate::eval_dispatch::ArenaModelEvaluator;
 use crate::model::FastNet;
 use crate::selfplay::build_subset_deck;
@@ -2024,14 +2025,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         },
     };
 
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create study out parent");
-    }
-    std::fs::write(
-        out_path,
-        serde_json::to_string_pretty(&report).expect("serialize capability study"),
-    )
-        .expect("write capability study json");
+    atomic_write_json(out_path, &report, true).expect("write capability study json");
     println!("Saved capability study JSON -> {}", out_path.display());
 }
 
@@ -2266,14 +2260,7 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
         }
     }
 
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create variants out parent");
-    }
-    std::fs::write(
-        out_path,
-        serde_json::to_string_pretty(&rows).expect("serialize variant report"),
-    )
-        .expect("write variants json");
+    atomic_write_json(out_path, &rows, true).expect("write variants json");
     println!("Saved Strategy & Fun variant report -> {}", out_path.display());
 }
 
@@ -2892,8 +2879,7 @@ pub fn run_balance_lab(
             });
         }
         if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
-            let json = serde_json::to_string(&rows).expect("serialize balance-lab json");
-            std::fs::write(out_path, json).expect("flush balance-lab json");
+            atomic_write_json(out_path, &rows, false).expect("flush balance-lab json");
         }
     }
     println!("Saved v6 Balance Exploration Lab JSON -> {}", out_path.display());

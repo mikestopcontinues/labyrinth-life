@@ -2,12 +2,13 @@ mod action;
 mod state;
 
 pub use crate::wire_validate::{
-    validate_board_cards, validate_card_id, validate_core_state, validate_nonzero_card_id,
-    validate_rotation, validate_world_edge, wire_board_to_core, wire_cards_to_slice,
+    MAX_WIRE_DECK_CARDS, validate_board_cards, validate_card_id, validate_core_state,
+    validate_nonzero_card_id, validate_rotation, validate_world_edge, wire_board_to_core,
+    wire_cards_to_slice, wire_deck_to_map_and_slice,
 };
 pub use action::{WireExhaustionModeChoice, WireGameAction};
 pub use lablife_core::WireRulesetConfig;
-pub use state::{core_state_to_wire, wire_state_to_core, WireGamePhase, WireGameState};
+pub use state::{WireGamePhase, WireGameState, core_state_to_wire, wire_state_to_core};
 
 use lablife_core::{CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop};
 use lablife_rules::types::{
@@ -64,6 +65,9 @@ pub fn parse_coord_key(key: &str) -> Result<HexCoord, String> {
         .ok_or_else(|| format!("invalid coord key: {key}"))?
         .parse()
         .map_err(|_| format!("invalid r in coord key: {key}"))?;
+    if parts.next().is_some() {
+        return Err(format!("invalid coord key (trailing segments): {key}"));
+    }
     Ok(HexCoord::new(q, r))
 }
 
@@ -311,30 +315,29 @@ pub enum WireAfterMove {
 
 impl WireActiveMoveContext {
     pub fn from_core(m: ActiveMoveContext) -> Self {
-        let (after_move, after_move_card_id, after_move_is_greed, after_move_greed_depth) =
-            match m.after_move {
-                AfterMove::PlayCard => (WireAfterMove::PlayCard, None, false, 0),
-                AfterMove::ChoosePower {
-                    played_card_id,
-                    is_greed_bonus,
-                    greed_depth,
-                } => (
-                    WireAfterMove::ChoosePower,
-                    Some(played_card_id),
-                    is_greed_bonus,
-                    greed_depth,
-                ),
-                AfterMove::FinishPower {
-                    is_greed_bonus: false,
-                } => (WireAfterMove::FinishPower, None, false, 0),
-                AfterMove::FinishPower {
-                    is_greed_bonus: true,
-                } => (WireAfterMove::FinishGreedPower, None, false, 0),
-                AfterMove::EndTurn => (WireAfterMove::EndTurn, None, false, 0),
-                AfterMove::ChapterPivotEndTurn => {
-                    (WireAfterMove::ChapterPivotEndTurn, None, false, 0)
-                }
-            };
+        let (after_move, after_move_card_id, after_move_is_greed, after_move_greed_depth) = match m
+            .after_move
+        {
+            AfterMove::PlayCard => (WireAfterMove::PlayCard, None, false, 0),
+            AfterMove::ChoosePower {
+                played_card_id,
+                is_greed_bonus,
+                greed_depth,
+            } => (
+                WireAfterMove::ChoosePower,
+                Some(played_card_id),
+                is_greed_bonus,
+                greed_depth,
+            ),
+            AfterMove::FinishPower {
+                is_greed_bonus: false,
+            } => (WireAfterMove::FinishPower, None, false, 0),
+            AfterMove::FinishPower {
+                is_greed_bonus: true,
+            } => (WireAfterMove::FinishGreedPower, None, false, 0),
+            AfterMove::EndTurn => (WireAfterMove::EndTurn, None, false, 0),
+            AfterMove::ChapterPivotEndTurn => (WireAfterMove::ChapterPivotEndTurn, None, false, 0),
+        };
         Self {
             target_player_id: m.target_player_id,
             controller_player_id: m.controller_player_id,
@@ -346,14 +349,22 @@ impl WireActiveMoveContext {
         }
     }
 
-    pub fn to_core(&self) -> ActiveMoveContext {
+    pub fn to_core(&self) -> Result<ActiveMoveContext, String> {
         let after_move = match self.after_move {
             WireAfterMove::PlayCard => AfterMove::PlayCard,
-            WireAfterMove::ChoosePower => AfterMove::ChoosePower {
-                played_card_id: self.after_move_card_id.unwrap_or(1),
-                is_greed_bonus: self.after_move_is_greed,
-                greed_depth: self.after_move_greed_depth,
-            },
+            WireAfterMove::ChoosePower => {
+                let played_card_id = self.after_move_card_id.ok_or_else(|| {
+                    "missing afterMoveCardId for choose-power afterMove".to_owned()
+                })?;
+                AfterMove::ChoosePower {
+                    played_card_id: validate_nonzero_card_id(
+                        played_card_id,
+                        "move.afterMoveCardId",
+                    )?,
+                    is_greed_bonus: self.after_move_is_greed,
+                    greed_depth: self.after_move_greed_depth,
+                }
+            }
             WireAfterMove::FinishPower => AfterMove::FinishPower {
                 is_greed_bonus: false,
             },
@@ -363,12 +374,12 @@ impl WireActiveMoveContext {
             WireAfterMove::EndTurn => AfterMove::EndTurn,
             WireAfterMove::ChapterPivotEndTurn => AfterMove::ChapterPivotEndTurn,
         };
-        ActiveMoveContext {
+        Ok(ActiveMoveContext {
             target_player_id: self.target_player_id,
             controller_player_id: self.controller_player_id,
             steps_remaining: self.steps_remaining,
             after_move,
-        }
+        })
     }
 }
 
@@ -462,9 +473,13 @@ pub enum WireExhaustionResume {
     EndTurn,
     AfterPlayMove,
     #[serde(rename_all = "camelCase")]
-    GreedFirstDraw { greed_depth: u8 },
+    GreedFirstDraw {
+        greed_depth: u8,
+    },
     #[serde(rename_all = "camelCase")]
-    GreedBonus { greed_depth: u8 },
+    GreedBonus {
+        greed_depth: u8,
+    },
     #[serde(rename_all = "camelCase")]
     VoidGoal {
         player_id: PlayerId,
@@ -477,7 +492,9 @@ pub enum WireExhaustionResume {
         is_greed_bonus: bool,
     },
     #[serde(rename_all = "camelCase")]
-    PhilosophyDraw { is_greed_bonus: bool },
+    PhilosophyDraw {
+        is_greed_bonus: bool,
+    },
 }
 
 impl WireExhaustionResume {
@@ -506,8 +523,8 @@ impl WireExhaustionResume {
         }
     }
 
-    pub fn to_core(&self) -> ExhaustionResume {
-        match self {
+    pub fn to_core(&self) -> Result<ExhaustionResume, String> {
+        Ok(match self {
             Self::EndTurn => ExhaustionResume::EndTurn,
             Self::AfterPlayMove => ExhaustionResume::AfterPlayMove,
             Self::GreedFirstDraw { greed_depth } => ExhaustionResume::GreedFirstDraw {
@@ -518,7 +535,7 @@ impl WireExhaustionResume {
             },
             Self::VoidGoal { player_id, mv } => ExhaustionResume::VoidGoal {
                 player_id: *player_id,
-                mv: mv.to_core(),
+                mv: mv.to_core()?,
             },
             Self::LuckDraw {
                 remaining,
@@ -530,6 +547,6 @@ impl WireExhaustionResume {
             Self::PhilosophyDraw { is_greed_bonus } => ExhaustionResume::PhilosophyDraw {
                 is_greed_bonus: *is_greed_bonus,
             },
-        }
+        })
     }
 }

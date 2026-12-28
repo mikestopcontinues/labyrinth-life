@@ -2,12 +2,12 @@ use super::action_ext::{
     action_kind_index, extract_action_meta, fill_extended_action_features, preview_playcard_powers,
 };
 use super::action_overlay::{
-    encode_hand_quality, try_encode_board_overlay_action, try_encode_stealth_fast_path,
-    with_encode_scratch, EncodeScratch, LeafOverlayState,
+    EncodeScratch, LeafOverlayState, encode_hand_quality, try_encode_board_overlay_action,
+    try_encode_stealth_fast_path, with_encode_scratch,
 };
 use super::{
-    is_effective_sabotage, is_power_sanctuary, power_semantic_tags_for_ruleset, EncodedContext,
-    ACTION_DIM,
+    ACTION_DIM, EncodedContext, is_effective_sabotage, is_power_sanctuary,
+    power_semantic_tags_for_ruleset,
 };
 use crate::heuristic::{
     count_board_goal_matches, count_board_matches_for_card, evaluate_hijack_command_outlook,
@@ -19,7 +19,7 @@ use lablife_rules::engine::{
     shares_power_with_goal,
 };
 use lablife_rules::graph::BoardOverlay2;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES, INFINITE_PLAYMAT_RADIUS};
+use lablife_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
 use lablife_rules::types::{
     AvatarAbility, CommandMode, ExhaustionResume, ExplorerState, Facing, GameAction, GamePhase,
     GameState, GoalSwapMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PlayerId, Power,
@@ -46,10 +46,20 @@ fn eval_facing_flip_delta(
 ) -> Option<(f32, f32)> {
     let idx = pid as usize;
     let ex = state.players[idx].explorer?;
-    let new_ex = ExplorerState { pos: ex.pos, facing };
+    let new_ex = ExplorerState {
+        pos: ex.pos,
+        facing,
+    };
     let (out_after, rw_after) = evaluate_move_outlook_and_runway_with_overlay2(
-        state, pid, new_ex, lablife_rules::STEPS_PER_MOVE, true, 2,
-        BoardOverlay2::None, Some(ctx.matches_before_u32[idx]), None,
+        state,
+        pid,
+        new_ex,
+        lablife_rules::STEPS_PER_MOVE,
+        true,
+        2,
+        BoardOverlay2::None,
+        Some(ctx.matches_before_u32[idx]),
+        None,
     );
     Some((
         ((out_after - ctx.outlook_before[idx]) / 5.0).clamp(-1.5, 1.5),
@@ -125,8 +135,10 @@ fn try_encode_non_board_fast_path(
         && !lablife_rules::engine::is_teammate(state, target_player_id, actor_id)
         && state.players[target_player_id as usize].explorer.is_some()
         && !is_player_sabotage_protected(state, target_player_id)
-        && (matches!(rs.command_mode, CommandMode::Canonical | CommandMode::HijackScore)
-            || is_player_warded(state, target_player_id)
+        && (matches!(
+            rs.command_mode,
+            CommandMode::Canonical | CommandMode::HijackScore
+        ) || is_player_warded(state, target_player_id)
             || (rs.mismatch_points >= 0 && rs.dead_end_penalty >= 0 && rs.void_points >= 0))
     {
         if rs.command_mode == CommandMode::HijackScore
@@ -155,10 +167,15 @@ fn try_encode_non_board_fast_path(
     {
         return true;
     }
-    if let GameAction::PowerLust { hand_card_id, power } = action
+    if let GameAction::PowerLust {
+        hand_card_id,
+        power,
+    } = action
         && pending.power == Power::Lust
         && !(power == Power::Luck && luck_may_flip_overdrive)
-        && state.players[actor_id as usize].hand.contains(&hand_card_id)
+        && state.players[actor_id as usize]
+            .hand
+            .contains(&hand_card_id)
         && state.card(hand_card_id).has_power(power)
     {
         return true;
@@ -194,7 +211,10 @@ fn try_encode_non_board_fast_path(
         }
         return true;
     }
-    if let GameAction::PowerCharm { target_player_id, facing } = action
+    if let GameAction::PowerCharm {
+        target_player_id,
+        facing,
+    } = action
         && pending.power == Power::Charm
         && (target_player_id as usize) < state.players.len()
         && !lablife_rules::engine::is_teammate(state, target_player_id, actor_id)
@@ -260,12 +280,14 @@ fn fill_apply_action_fallback(
     };
     let my_goal_blind = me_after.goal_card_id != expected_known_goal;
     a[49] = ((me_after.score - ctx.scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
-    let my_rw_after = me_after.explorer.map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
+    let my_rw_after = me_after
+        .explorer
+        .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
     a[51] = ((my_rw_after - ctx.runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
     if !my_goal_blind {
-        let my_out_after = me_after
-            .explorer
-            .map_or(0.0, |ex| evaluate_move_outlook(&next, actor_id, ex, steps, true, 2));
+        let my_out_after = me_after.explorer.map_or(0.0, |ex| {
+            evaluate_move_outlook(&next, actor_id, ex, steps, true, 2)
+        });
         let my_m_after = count_board_goal_matches(&next, me_after) as f32;
         a[50] = ((my_out_after - ctx.outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
         a[52] = ((my_m_after - ctx.matches_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -279,14 +301,16 @@ fn fill_apply_action_fallback(
         let pi = p_after.id as usize;
         let opp_goal_blind = p_after.goal_card_id != state.players[pi].goal_card_id;
         let sd = ((p_after.score - ctx.scores_before[pi]) as f32 / target).clamp(-1.0, 1.0);
-        let rw_after = p_after.explorer.map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
+        let rw_after = p_after
+            .explorer
+            .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
         let rd = ((rw_after - ctx.runway_before[pi]) / 5.0).clamp(-1.0, 1.0);
         let od = if opp_goal_blind {
             0.0
         } else {
-            let out_after = p_after
-                .explorer
-                .map_or(0.0, |ex| evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2));
+            let out_after = p_after.explorer.map_or(0.0, |ex| {
+                evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2)
+            });
             ((out_after - ctx.outlook_before[pi]) / 5.0).clamp(-1.5, 1.5)
         };
         let w = ctx.opp_weights[pi];
@@ -301,7 +325,11 @@ fn fill_apply_action_fallback(
                 ((count_board_goal_matches(&next, p_after) as f32 - ctx.matches_before[pi]) / 5.0)
                     .clamp(-1.0, 1.0)
             };
-            let base = if Some(p_after.id) == ctx.t1_opt { 53 } else { 57 };
+            let base = if Some(p_after.id) == ctx.t1_opt {
+                53
+            } else {
+                57
+            };
             a[base] = sd;
             a[base + 1] = od;
             a[base + 2] = rd;
@@ -314,7 +342,12 @@ fn fill_apply_action_fallback(
 
     if let GameAction::PlayCard { card_id, .. } = action {
         let pv = preview_playcard_powers(
-            &next, actor_id, card_id, ctx.t1_opt, me_after.hand.len(), next.board.len(),
+            &next,
+            actor_id,
+            card_id,
+            ctx.t1_opt,
+            me_after.hand.len(),
+            next.board.len(),
         );
         a[64..68].copy_from_slice(&pv);
     } else if matches!(action, GameAction::PowerFizzle) {
@@ -360,13 +393,21 @@ fn encode_actions_with_ctx_inner(
     };
 
     let my_adj_board_frac = my_coord.map_or(0.0, |mc| {
-        ALL_EDGES.iter().filter(|&&e| state.board.contains_key(&neighbor_coord(mc, e))).count() as f32 / 6.0
+        ALL_EDGES
+            .iter()
+            .filter(|&&e| state.board.contains_key(&neighbor_coord(mc, e)))
+            .count() as f32
+            / 6.0
     });
     let my_goal_match_frac = ctx.matches_before[actor_id as usize] / board_denom;
-    let opp_cnt = if state.is_twin_explorers { 2.0f32 } else { (n.saturating_sub(1)).max(1) as f32 };
+    let opp_cnt = if state.is_twin_explorers {
+        2.0f32
+    } else {
+        (n.saturating_sub(1)).max(1) as f32
+    };
     let can_overlay_playcard_stack =
         !state.sudden_death && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
-    let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
+    let luck_may_flip_overdrive = rs.overdrive_mode != OverdriveMode::None
         && state.telemetry.reshuffles == 0
         && !matches!(rs.luck_mode, LuckMode::DiscardAndDraw | LuckMode::Sanctuary)
         && state.draw_pile.len() < 3
@@ -385,14 +426,27 @@ fn encode_actions_with_ctx_inner(
         // 2. Card & Power features (28..38) + Semantic tags (68..80) + 16-Power ID (96..112)
         if let Some(p) = power_opt {
             a[28] = if is_power_sanctuary(p, rs) { 1.0 } else { 0.0 };
-            a[29] = if is_effective_sabotage(p, rs) { 1.0 } else { 0.0 };
+            a[29] = if is_effective_sabotage(p, rs) {
+                1.0
+            } else {
+                0.0
+            };
             a[68..80].copy_from_slice(&power_semantic_tags_for_ruleset(p, rs));
             a[96 + p.index()] = 1.0;
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
-            a[28] = (if is_power_sanctuary(c.powers[0], rs) { 0.5 } else { 0.0 })
-                + (if is_power_sanctuary(c.powers[1], rs) { 0.5 } else { 0.0 });
-            a[29] = if is_effective_sabotage(c.powers[0], rs) || is_effective_sabotage(c.powers[1], rs) {
+            a[28] = (if is_power_sanctuary(c.powers[0], rs) {
+                0.5
+            } else {
+                0.0
+            }) + (if is_power_sanctuary(c.powers[1], rs) {
+                0.5
+            } else {
+                0.0
+            });
+            a[29] = if is_effective_sabotage(c.powers[0], rs)
+                || is_effective_sabotage(c.powers[1], rs)
+            {
                 1.0
             } else {
                 0.0
@@ -421,8 +475,20 @@ fn encode_actions_with_ctx_inner(
         if let Some(cid) = card_opt {
             let c = state.card(cid);
             a[30] = f32::from(shares_power_with_goal(state, me, cid));
-            a[31] = t1_opt.map_or(0.0, |tid| f32::from(shares_power_with_goal(state, &state.players[tid as usize], cid)));
-            a[32] = t2_opt.map_or(0.0, |tid| f32::from(shares_power_with_goal(state, &state.players[tid as usize], cid)));
+            a[31] = t1_opt.map_or(0.0, |tid| {
+                f32::from(shares_power_with_goal(
+                    state,
+                    &state.players[tid as usize],
+                    cid,
+                ))
+            });
+            a[32] = t2_opt.map_or(0.0, |tid| {
+                f32::from(shares_power_with_goal(
+                    state,
+                    &state.players[tid as usize],
+                    cid,
+                ))
+            });
             let matching_opps = state
                 .players
                 .iter()
@@ -460,7 +526,11 @@ fn encode_actions_with_ctx_inner(
                     a[base + 1] = if d <= 1 { 1.0 } else { 0.0 };
                 }
             }
-            a[44] = if hex_distance(HexCoord::ORIGIN, sc) >= INFINITE_PLAYMAT_RADIUS { 1.0 } else { 0.0 };
+            a[44] = if hex_distance(HexCoord::ORIGIN, sc) >= INFINITE_PLAYMAT_RADIUS {
+                1.0
+            } else {
+                0.0
+            };
         }
         a[45] = rot_or_face;
 
@@ -472,9 +542,22 @@ fn encode_actions_with_ctx_inner(
                 | GameAction::DraftMarketCard { card_id: None }
         );
         let fast_handled = try_encode_board_overlay_action(
-            state, action, ctx, actions_known_legal, can_overlay_playcard_stack, &mut leaf, scratch, &mut a,
+            state,
+            action,
+            ctx,
+            actions_known_legal,
+            can_overlay_playcard_stack,
+            &mut leaf,
+            scratch,
+            &mut a,
         ) || try_encode_non_board_fast_path(
-            state, action, ctx, luck_may_flip_overdrive, target, &mut leaf, &mut a,
+            state,
+            action,
+            ctx,
+            luck_may_flip_overdrive,
+            target,
+            &mut leaf,
+            &mut a,
         );
         if !fast_handled && !is_blind_draw {
             fill_apply_action_fallback(state, action, ctx, target, &mut a);
@@ -499,7 +582,12 @@ fn encode_actions_with_ctx_inner(
             a[85] = if Some(tid) == t1_opt { 1.0 } else { 0.0 };
             a[86] = if Some(tid) == t2_opt { 1.0 } else { 0.0 };
         }
-        if matches!(action, GameAction::ChooseTurnOrder { order: TurnOrderChoice::PlayFirst }) {
+        if matches!(
+            action,
+            GameAction::ChooseTurnOrder {
+                order: TurnOrderChoice::PlayFirst
+            }
+        ) {
             a[87] = 1.0;
         }
         if let GameAction::PowerSanctuary { protect_perimeter } = action {
@@ -527,7 +615,11 @@ fn encode_actions_with_ctx_inner(
             } else {
                 1.0 - my_goal_match_frac
             };
-            a[95] = if swap_goal { swap_target_frac } else { my_goal_match_frac };
+            a[95] = if swap_goal {
+                swap_target_frac
+            } else {
+                my_goal_match_frac
+            };
         }
 
         fill_extended_action_features(state, action, actor_id, ctx, &mut a);

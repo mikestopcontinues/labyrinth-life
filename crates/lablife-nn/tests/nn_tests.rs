@@ -83,6 +83,16 @@ fn replay_shard_header_roundtrip_and_corrupt_rejection() {
         valid.validate(ModelFamily::MpAz, 384, 128, 0xdead_beef),
         Err(NnError::EncoderHashMismatch { .. })
     ));
+    // Zeroed encoder_hash MUST be rejected on both header and expected side
+    let zero_shard = ReplayShardHeader::new(ModelFamily::MpAz, 384, 128, 0, 10);
+    assert!(matches!(
+        zero_shard.validate(ModelFamily::MpAz, 384, 128, 0x1122_3344_5566_7788),
+        Err(NnError::EncoderHashMismatch { found: 0, .. })
+    ));
+    assert!(matches!(
+        valid.validate(ModelFamily::MpAz, 384, 128, 0),
+        Err(NnError::EncoderHashMismatch { expected: 0, .. })
+    ));
 }
 
 #[test]
@@ -164,6 +174,33 @@ fn llnn_header_read_and_validate_negative_cases() {
     assert!(matches!(
         hdr.validate_with_action_dims(ModelFamily::MpAz, dims, &[112], 0x1234),
         Err(NnError::EncoderHashMismatch { .. })
+    ));
+
+    // Zeroed encoder_hash MUST be rejected in both validate_exact and validate_with_action_dims
+    let zero_hdr = LlnnHeader::new(ModelFamily::MpAz, dims, 0);
+    assert!(matches!(
+        zero_hdr.validate_exact(ModelFamily::MpAz, dims, hdr.encoder_hash),
+        Err(NnError::EncoderHashMismatch { found: 0, .. })
+    ));
+    assert!(matches!(
+        zero_hdr.validate_with_action_dims(ModelFamily::MpAz, dims, &[112], hdr.encoder_hash),
+        Err(NnError::EncoderHashMismatch { found: 0, .. })
+    ));
+    let widened_zero = LlnnHeader::new(
+        ModelFamily::MpAz,
+        ModelDims {
+            action_dim: 112,
+            ..dims
+        },
+        0,
+    );
+    assert!(matches!(
+        widened_zero.validate_with_action_dims(ModelFamily::MpAz, dims, &[112], hdr.encoder_hash),
+        Err(NnError::EncoderHashMismatch { found: 0, .. })
+    ));
+    assert!(matches!(
+        hdr.validate_exact(ModelFamily::MpAz, dims, 0),
+        Err(NnError::EncoderHashMismatch { expected: 0, .. })
     ));
 }
 

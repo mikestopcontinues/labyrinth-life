@@ -11,12 +11,12 @@ use super::turn_flow::{
     replace_player_goal, reshuffle_discard_if_needed, start_active_turn,
 };
 use super::{move_scorer_id, place_card_in_board, shares_power_with_goal, update_max_board};
-use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
+use crate::graph::{StepOutcome, is_valid_tile_pos, step_explorer};
 use crate::types::{
     ActiveMoveContext, AfterMove, DeadlockMode, EngineError, ExhaustionChoice, ExhaustionResume,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, GoalSwapMode, GoalSwapSource,
-    HexCoord, LuckChainState, PendingPowerContext, PlayerId, Power, PowerSourceKey, SideHustleMode,
-    TurnOrderChoice, VoidBehavior, STEPS_PER_MOVE,
+    HexCoord, LuckChainState, PendingPowerContext, PlayerId, Power, PowerSourceKey, STEPS_PER_MOVE,
+    SideHustleMode, TurnOrderChoice, VoidBehavior,
 };
 use lablife_core::{CardId, EdgeIdx};
 
@@ -506,7 +506,8 @@ pub(super) fn apply_choose_power_phase(
     state.telemetry.power_offered[card_powers[0].index()] += 1;
     state.telemetry.power_offered[card_powers[1].index()] += 1;
     state.telemetry.power_chosen[power.index()] += 1;
-    if !is_greed_bonus && state.side_hustle_followup.is_none() {
+    let power_enabled = !state.ruleset.is_power_disabled(power);
+    if power_enabled && !is_greed_bonus && state.side_hustle_followup.is_none() {
         let side_ok = match state.ruleset.side_hustle_mode {
             SideHustleMode::Off => false,
             SideHustleMode::LuckOnly => power == Power::Luck,
@@ -522,7 +523,7 @@ pub(super) fn apply_choose_power_phase(
             state.side_hustle_followup = Some((played_card_id, other, power.bit()));
         }
     }
-    if power == Power::Luck && ensure_draw_pile_for_luck(state) {
+    if power_enabled && power == Power::Luck && ensure_draw_pile_for_luck(state) {
         return Ok(());
     }
     let src = PowerSourceKey::Played(played_card_id);

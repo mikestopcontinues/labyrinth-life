@@ -6,12 +6,12 @@ pub const ALL_EDGES: [EdgeIdx; 6] = [0, 1, 2, 3, 4, 5];
 
 /// Axial deltas for flat-top hexagons matching TS `EDGE_DELTAS = [nn, ne, se, ss, sw, nw]`.
 pub const EDGE_DELTAS: [HexCoord; 6] = [
-    HexCoord::new(0, -1),  // 0: nn
-    HexCoord::new(1, -1),  // 1: ne
-    HexCoord::new(1, 0),   // 2: se
-    HexCoord::new(0, 1),   // 3: ss
-    HexCoord::new(-1, 1),  // 4: sw
-    HexCoord::new(-1, 0),  // 5: nw
+    HexCoord::new(0, -1), // 0: nn
+    HexCoord::new(1, -1), // 1: ne
+    HexCoord::new(1, 0),  // 2: se
+    HexCoord::new(0, 1),  // 3: ss
+    HexCoord::new(-1, 1), // 4: sw
+    HexCoord::new(-1, 0), // 5: nw
 ];
 
 #[inline]
@@ -47,20 +47,37 @@ pub const fn local_to_world_edge(local_edge: EdgeIdx, rotation: EdgeIdx) -> Edge
 
 #[inline]
 pub const fn hex_distance(a: HexCoord, b: HexCoord) -> i16 {
-    let dq = (a.q - b.q).abs();
-    let dr = (a.r - b.r).abs();
-    let ds = ((-a.q - a.r) - (-b.q - b.r)).abs();
+    let aq = a.q as i32;
+    let ar = a.r as i32;
+    let bq = b.q as i32;
+    let br = b.r as i32;
+    let dq = (aq - bq).abs();
+    let dr = (ar - br).abs();
+    let ds = ((-aq - ar) - (-bq - br)).abs();
     let m = if dq > dr { dq } else { dr };
-    if m > ds { m } else { ds }
+    let dist = if m > ds { m } else { ds };
+    if dist > i16::MAX as i32 {
+        i16::MAX
+    } else {
+        dist as i16
+    }
 }
 
 pub fn get_coords_within_radius(max_radius: i16) -> Vec<HexCoord> {
-    let mut coords = Vec::with_capacity((3 * max_radius * (max_radius + 1) + 1) as usize);
-    for q in -max_radius..=max_radius {
-        let r_min = (-max_radius).max(-q - max_radius);
-        let r_max = max_radius.min(-q + max_radius);
+    if max_radius < 0 {
+        return Vec::new();
+    }
+    let radius = i32::from(max_radius);
+    let cap = (3usize)
+        .saturating_mul(radius as usize)
+        .saturating_mul((radius as usize).saturating_add(1))
+        .saturating_add(1);
+    let mut coords = Vec::with_capacity(cap);
+    for q in -radius..=radius {
+        let r_min = (-radius).max(-q - radius);
+        let r_max = radius.min(-q + radius);
         for r in r_min..=r_max {
-            coords.push(HexCoord::new(q, r));
+            coords.push(HexCoord::new(q as i16, r as i16));
         }
     }
     coords
@@ -92,9 +109,8 @@ pub fn get_playmat_rim_exit_with_spec(
         PlaymatRimMode::SixLoops => {
             // Centered slot on each side of the hex ring has two cube coords with |c| == ring / 2
             let half = ring / 2;
-            let count_half = (o.q.abs() == half) as u8
-                + (o.r.abs() == half) as u8
-                + (s.abs() == half) as u8;
+            let count_half =
+                (o.q.abs() == half) as u8 + (o.r.abs() == half) as u8 + (s.abs() == half) as u8;
             if count_half >= 2 { Some(exit) } else { None }
         }
         PlaymatRimMode::Half9Loops => {
@@ -129,11 +145,7 @@ pub fn get_playmat_rim_exit_with_spec(
 /// - Side boundary hexes (18 for radius 3) loop smoothly onto their adjacent rim hex.
 /// - Corner-tip boundary hexes (6 tips) return `None`, leaving open corner voids!
 #[inline]
-pub fn get_playmat_rim_exit(
-    coord: HexCoord,
-    edge: EdgeIdx,
-    radius: i16,
-) -> Option<PlaymatRimExit> {
+pub fn get_playmat_rim_exit(coord: HexCoord, edge: EdgeIdx, radius: i16) -> Option<PlaymatRimExit> {
     let out_coord = neighbor_coord(coord, edge);
     if hex_distance(HexCoord::ORIGIN, out_coord) <= radius {
         return None;

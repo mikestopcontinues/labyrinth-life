@@ -160,9 +160,9 @@ impl LlnnHeader {
                 found: self.dims.format_tuple(),
             });
         }
-        if expected_encoder_hash != 0
-            && self.encoder_hash != 0
-            && self.encoder_hash != expected_encoder_hash
+        if self.encoder_hash == 0
+            || expected_encoder_hash == 0
+            || self.encoder_hash != expected_encoder_hash
         {
             return Err(NnError::EncoderHashMismatch {
                 expected: expected_encoder_hash,
@@ -202,11 +202,11 @@ impl LlnnHeader {
                 found: self.dims.format_tuple(),
             });
         }
-        // Only enforce exact encoder_hash when action_dim matches exactly (widening upgrades have a new hash).
-        if self.dims.action_dim == expected_dims.action_dim
-            && expected_encoder_hash != 0
-            && self.encoder_hash != 0
-            && self.encoder_hash != expected_encoder_hash
+        // Reject zeroed header hashes unconditionally; enforce exact encoder_hash when action_dim
+        // matches (widening upgrades intentionally carry a different schema hash).
+        if self.encoder_hash == 0
+            || (self.dims.action_dim == expected_dims.action_dim
+                && (expected_encoder_hash == 0 || self.encoder_hash != expected_encoder_hash))
         {
             return Err(NnError::EncoderHashMismatch {
                 expected: expected_encoder_hash,
@@ -309,9 +309,9 @@ impl ReplayShardHeader {
                 found: format!("({}, {})", self.state_dim, self.action_dim),
             });
         }
-        if expected_encoder_hash != 0
-            && self.encoder_hash != 0
-            && self.encoder_hash != expected_encoder_hash
+        if self.encoder_hash == 0
+            || expected_encoder_hash == 0
+            || self.encoder_hash != expected_encoder_hash
         {
             return Err(NnError::EncoderHashMismatch {
                 expected: expected_encoder_hash,

@@ -2,7 +2,7 @@ mod graph;
 
 use crate::wire::{
     WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
-    core_state_to_wire, wire_cards_to_slice,
+    core_state_to_wire, wire_deck_to_map_and_slice,
 };
 use crate::{
     CreateGameRequest, DEFAULT_MODEL_SLOT, WireResult, choose_ai_action_checked,
@@ -39,13 +39,11 @@ fn make_init_event(player_count: usize, target_points: i16, ruleset_id: &str) ->
 }
 
 fn cards_and_roles_from_wire(raw_deck: Vec<WireCardDef>) -> Result<DeckCardsAndRoles, String> {
-    let mut by_id = BTreeMap::new();
-    let mut role_names = HashMap::with_capacity(raw_deck.len());
-    for c in raw_deck {
-        role_names.insert(c.id, c.role_name.clone());
-        by_id.insert(c.id.to_string(), c);
-    }
-    let arr = wire_cards_to_slice(&by_id)?;
+    let (arr, by_id) = wire_deck_to_map_and_slice(raw_deck)?;
+    let role_names: HashMap<u16, String> = by_id
+        .values()
+        .map(|c| (c.id, c.role_name.clone()))
+        .collect();
     Ok((arr, by_id, role_names))
 }
 

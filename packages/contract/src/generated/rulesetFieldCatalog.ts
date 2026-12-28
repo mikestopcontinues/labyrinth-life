@@ -650,7 +650,7 @@ export const RULESET_FIELD_CATALOG: RulesetFieldCatalog = {
       "description": "Optional maximum number of extra Greed plays allowed in a single turn.",
       "control": {
         "control": "nullable-number",
-        "min": 0,
+        "min": 1,
         "max": 10,
         "nullLabel": "Unlimited",
         "unit": "plays"
@@ -1427,7 +1427,7 @@ export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetTunableDefaults,
     "description": "Optional maximum number of extra Greed plays allowed in a single turn.",
     "control": {
       "control": "nullable-number",
-      "min": 0,
+      "min": 1,
       "max": 10,
       "nullLabel": "Unlimited",
       "unit": "plays"
@@ -2174,7 +2174,7 @@ export const RULESET_NUMERIC_BOUNDS = {
   },
   "greedChainLimit": {
     "max": 10,
-    "min": 0
+    "min": 1
   },
   "initialHandSize": {
     "max": 7,

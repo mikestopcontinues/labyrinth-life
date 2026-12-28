@@ -1,11 +1,14 @@
-use crate::wire::{parse_coord_key, WireCardDef, WirePlacedCard};
-use lablife_core::{CardDef, CardId, EdgeIdx, PlayerId, Power, TileType};
+use crate::wire::{WireCardDef, WirePlacedCard, parse_coord_key};
+use lablife_core::{CardDef, CardId, EdgeIdx, PlayerId, Power, RulesetSpec};
 use lablife_rules::types::{
     ActiveMoveContext, AfterMove, ExhaustionResume, GamePhase, GameState, GoalSwapSource,
     PowerSourceKey,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Maximum accepted deck size across WASM wire boundaries (canonical 16-power deck is 120 cards).
+pub const MAX_WIRE_DECK_CARDS: usize = 256;
 
 #[inline]
 pub fn validate_rotation(rotation: EdgeIdx, label: &str) -> Result<EdgeIdx, String> {
@@ -42,7 +45,11 @@ pub fn validate_card_id(id: CardId, total_cards: usize, label: &str) -> Result<C
 }
 
 #[inline]
-pub fn validate_player_id(id: PlayerId, player_count: usize, label: &str) -> Result<PlayerId, String> {
+pub fn validate_player_id(
+    id: PlayerId,
+    player_count: usize,
+    label: &str,
+) -> Result<PlayerId, String> {
     if (id as usize) >= player_count {
         return Err(format!(
             "{label} playerId {id} out of valid range 0..{player_count}"
@@ -54,32 +61,65 @@ pub fn validate_player_id(id: PlayerId, player_count: usize, label: &str) -> Res
 pub fn wire_cards_to_slice(
     cards_by_id: &BTreeMap<String, WireCardDef>,
 ) -> Result<Arc<[CardDef]>, String> {
-    for wc in cards_by_id.values() {
-        validate_nonzero_card_id(wc.id, "cardsById.id")?;
+    let count = cards_by_id.len();
+    if count > MAX_WIRE_DECK_CARDS {
+        return Err(format!(
+            "cardsById has {count} cards, exceeding maximum {MAX_WIRE_DECK_CARDS}"
+        ));
     }
-    let max_id = cards_by_id.values().map(|c| c.id).max().unwrap_or(0);
-    let mut vec = Vec::with_capacity(max_id as usize);
-    for id in 1u16..=max_id {
-        let key = id.to_string();
-        if let Some(wc) = cards_by_id.get(&key) {
-            let p0 = Power::from_id(&wc.powers[0])
-                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
-            let p1 = Power::from_id(&wc.powers[1])
-                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
-            vec.push(CardDef {
-                id: wc.id,
-                powers: [p0, p1],
-                tiles: wc.tiles,
-            });
-        } else {
-            vec.push(CardDef {
-                id,
-                powers: [Power::Deviance, Power::Charm],
-                tiles: [TileType::Wall; 6],
-            });
+    for (key, wc) in cards_by_id {
+        validate_nonzero_card_id(wc.id, "cardsById.id")?;
+        if key != &wc.id.to_string() {
+            return Err(format!(
+                "cardsById key '{key}' does not match card.id {}",
+                wc.id
+            ));
+        }
+        if (wc.id as usize) > count {
+            return Err(format!(
+                "cardsById has sparse or out-of-range card id {} for deck size {count} (expected contiguous 1..={count})",
+                wc.id
+            ));
         }
     }
+    let mut vec = Vec::with_capacity(count);
+    for id in 1u16..=(count as u16) {
+        let key = id.to_string();
+        let wc = cards_by_id.get(&key).ok_or_else(|| {
+            format!("cardsById is missing card id {id} (expected contiguous 1..={count})")
+        })?;
+        let p0 = Power::from_id(&wc.powers[0])
+            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
+        let p1 = Power::from_id(&wc.powers[1])
+            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
+        vec.push(CardDef {
+            id: wc.id,
+            powers: [p0, p1],
+            tiles: wc.tiles,
+        });
+    }
     Ok(Arc::from(vec))
+}
+
+pub type WireDeckParts = (Arc<[CardDef]>, BTreeMap<String, WireCardDef>);
+
+pub fn wire_deck_to_map_and_slice(deck: Vec<WireCardDef>) -> Result<WireDeckParts, String> {
+    if deck.len() > MAX_WIRE_DECK_CARDS {
+        return Err(format!(
+            "deck has {} cards, exceeding maximum {MAX_WIRE_DECK_CARDS}",
+            deck.len()
+        ));
+    }
+    let mut by_id = BTreeMap::new();
+    for card in deck {
+        validate_nonzero_card_id(card.id, "deck.cardId")?;
+        let key = card.id.to_string();
+        if by_id.insert(key, card).is_some() {
+            return Err("deck contains duplicate card id".to_owned());
+        }
+    }
+    let arr = wire_cards_to_slice(&by_id)?;
+    Ok((arr, by_id))
 }
 
 pub fn wire_board_to_core(
@@ -149,9 +189,15 @@ fn validate_source_key(src: PowerSourceKey, total_cards: usize, label: &str) -> 
 pub fn validate_core_state(state: &GameState) -> Result<(), String> {
     let total_cards = state.cards.len();
     let player_count = state.players.len();
-    if player_count == 0 {
-        return Err("players must not be empty".to_owned());
+    if !(2..=6).contains(&player_count) {
+        return Err(format!("players count must be 2..=6, got {player_count}"));
     }
+    if state.is_twin_explorers && player_count != 4 {
+        return Err(format!(
+            "isTwinExplorers requires exactly 4 seats, got {player_count}"
+        ));
+    }
+    RulesetSpec::try_from_config(&state.ruleset).map_err(|e| format!("invalid ruleset: {e}"))?;
     validate_player_id(state.active_player_index, player_count, "activePlayerIndex")?;
     validate_board_cards(&state.board, total_cards)?;
 
@@ -167,7 +213,13 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
     for &id in &state.market_cards {
         validate_card_id(id, total_cards, "marketCards")?;
     }
-    for p in &state.players {
+    for (seat_idx, p) in state.players.iter().enumerate() {
+        if usize::from(p.id) != seat_idx {
+            return Err(format!(
+                "player at seat index {seat_idx} has mismatched id {}",
+                p.id
+            ));
+        }
         if let Some(gid) = p.goal_card_id {
             validate_card_id(gid, total_cards, "player.goalCardId")?;
         }
@@ -178,8 +230,24 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
             validate_world_edge(ex.pos.world_edge, "player.explorer.worldEdge")?;
         }
     }
-    if let Some((cid, _, _)) = state.side_hustle_followup {
+    if let Some((cid, other_power, first_mask)) = state.side_hustle_followup {
         validate_card_id(cid, total_cards, "sideHustleFollowup")?;
+        let card = state.card(cid);
+        if !card.has_power(other_power) {
+            return Err(format!(
+                "sideHustleFollowup power {other_power:?} is not on card {cid}"
+            ));
+        }
+        let first_power = if card.powers[0] == other_power {
+            card.powers[1]
+        } else {
+            card.powers[0]
+        };
+        if first_mask != first_power.bit() {
+            return Err(format!(
+                "sideHustleFollowup mask 0x{first_mask:04x} does not match paired power {first_power:?} on card {cid}"
+            ));
+        }
     }
     for &(pid, _) in &state.turn_scored_coords {
         validate_player_id(pid, player_count, "turnScoredCoords")?;
@@ -207,7 +275,12 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
             mv,
         } => {
             validate_player_id(*player_id, player_count, "phase.selectSwappedGoal.playerId")?;
-            validate_move_context(*mv, player_count, total_cards, "phase.selectSwappedGoal.move")?;
+            validate_move_context(
+                *mv,
+                player_count,
+                total_cards,
+                "phase.selectSwappedGoal.move",
+            )?;
             if let GoalSwapSource::Drawn(cands) = source {
                 for &cid in cands {
                     validate_card_id(cid, total_cards, "phase.selectSwappedGoal.candidateCardId")?;
@@ -219,7 +292,11 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
             luck_chain,
             ..
         } => {
-            validate_card_id(*played_card_id, total_cards, "phase.choosePower.playedCardId")?;
+            validate_card_id(
+                *played_card_id,
+                total_cards,
+                "phase.choosePower.playedCardId",
+            )?;
             if let Some(lc) = luck_chain {
                 for &src in &lc.chain_sources {
                     validate_source_key(src, total_cards, "phase.choosePower.luckChainSource")?;
@@ -227,7 +304,11 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
             }
         }
         GamePhase::ResolvePower { pending, .. } => {
-            validate_source_key(pending.source_key, total_cards, "phase.resolvePower.sourceKey")?;
+            validate_source_key(
+                pending.source_key,
+                total_cards,
+                "phase.resolvePower.sourceKey",
+            )?;
             for &src in &pending.chain_sources {
                 validate_source_key(src, total_cards, "phase.resolvePower.chainSource")?;
             }

@@ -1,4 +1,5 @@
 pub mod ablation_spec;
+pub mod atomic_io;
 pub mod bayes_explorer;
 pub mod bayes_worker;
 pub mod calibration_gate;

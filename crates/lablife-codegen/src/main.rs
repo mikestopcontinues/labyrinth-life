@@ -20,7 +20,7 @@ use lablife_core::{
     generate_tokens_css,
 };
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
@@ -158,7 +158,12 @@ fn owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] 
         AxisId::VoidRule => &["voidBehavior"],
         AxisId::HazardMove => &["hazardMoveMode"],
         AxisId::Luck => &["luckMode"],
-        AxisId::SanctuarySlot => &["devianceMode", "knowHowMode", "luckMode"],
+        AxisId::SanctuarySlot => match option_value {
+            "deviance" | "none" => &["devianceMode"],
+            "know-how" => &["devianceMode", "knowHowMode"],
+            "luck" => &["devianceMode", "luckMode"],
+            _ => &[],
+        },
         AxisId::SanctuaryMode => {
             if option_value == "none" {
                 &[]
@@ -166,7 +171,13 @@ fn owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] 
                 &["sanctuaryMode"]
             }
         }
-        AxisId::KnowHowOverride => &["knowHowMode"],
+        AxisId::KnowHowOverride => {
+            if option_value == "default" {
+                &[]
+            } else {
+                &["knowHowMode"]
+            }
+        }
         AxisId::Command => &["commandMode", "commandSteps"],
         AxisId::DeckExhaustion => &["deckExhaustionMode"],
         AxisId::PowerUse => &["optionalPower"],
@@ -191,6 +202,13 @@ fn render_axis_catalog_ts() -> Result<String> {
     let mut sweep_option_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut alias_map: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
     let mut wire_patches: BTreeMap<&str, BTreeMap<&str, Map<String, Value>>> = BTreeMap::new();
+
+    let base_wire = serde_json::to_value(RulesetTunableDefaults::from_core(
+        &RulesetConfig::canonical(),
+    ))?;
+    let base_obj = base_wire
+        .as_object()
+        .context("canonical RulesetTunableDefaults must serialize as object")?;
 
     for axis in &catalog.axes {
         let all_vals: Vec<&str> = axis.options.iter().map(|o| o.value).collect();
@@ -218,12 +236,25 @@ fn render_axis_catalog_ts() -> Result<String> {
             let wire_obj = wire_val
                 .as_object()
                 .context("RulesetTunableDefaults must serialize as object")?;
+            let owned = owned_wire_keys(axis.id, opt.value);
             let mut patch = Map::new();
-            for &key in owned_wire_keys(axis.id, opt.value) {
+            for &key in owned {
                 let v = wire_obj
                     .get(key)
                     .with_context(|| format!("missing wire key {key} in RulesetTunableDefaults"))?;
                 patch.insert(key.to_owned(), v.clone());
+            }
+            for (k, v) in wire_obj {
+                if base_obj.get(k) != Some(v) && !patch.contains_key(k) {
+                    bail!(
+                        "codegen invariant violation: apply_axis_value({:?}, {:?}) mutated wire key '{}' ({:?} -> {:?}) which is missing from owned_wire_keys",
+                        axis.id,
+                        opt.value,
+                        k,
+                        base_obj.get(k),
+                        v
+                    );
+                }
             }
             axis_patches.insert(opt.value, patch);
         }
@@ -344,6 +375,19 @@ fn write_or_check(path: &Path, expected: &str, check: bool) -> Result<bool> {
     Ok(true)
 }
 
+fn find_unexpected_files(dir: &Path, expected: &BTreeSet<&str>) -> Result<Vec<String>> {
+    let mut unexpected = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read dir {}", dir.display()))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !expected.contains(name.as_str()) {
+            unexpected.push(name);
+        }
+    }
+    unexpected.sort();
+    Ok(unexpected)
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
 
@@ -392,6 +436,15 @@ fn main() -> Result<()> {
     }
 
     if args.check {
+        let expected: BTreeSet<&str> = outputs.iter().map(|(name, _)| *name).collect();
+        let orphans = find_unexpected_files(&args.out, &expected)?;
+        if !orphans.is_empty() {
+            bail!(
+                "unexpected orphaned file(s) in {}: {}",
+                args.out.display(),
+                orphans.join(", ")
+            );
+        }
         println!(
             "lablife-codegen --check OK: all {} contract artifacts match lablife-core.",
             outputs.len()
@@ -404,4 +457,52 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_wire_patches_omit_clobbering_sanctuary_resets_and_default_know_how() {
+        let rendered = render_axis_catalog_ts().expect("render axisCatalog.ts");
+        assert!(rendered.contains("reshuffle-discard"));
+        assert_eq!(
+            owned_wire_keys(AxisId::KnowHowOverride, "default"),
+            &[] as &[&str]
+        );
+        assert_eq!(
+            owned_wire_keys(AxisId::SanctuarySlot, "deviance"),
+            &["devianceMode"]
+        );
+        assert_eq!(
+            owned_wire_keys(AxisId::SanctuarySlot, "know-how"),
+            &["devianceMode", "knowHowMode"]
+        );
+        assert_eq!(
+            owned_wire_keys(AxisId::SanctuarySlot, "luck"),
+            &["devianceMode", "luckMode"]
+        );
+        assert_eq!(
+            owned_wire_keys(AxisId::SanctuarySlot, "none"),
+            &["devianceMode"]
+        );
+    }
+
+    #[test]
+    fn find_unexpected_files_detects_orphaned_generated_artifacts() {
+        let tmp = std::env::temp_dir().join(format!(
+            "lablife-codegen-orphan-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        std::fs::write(tmp.join("types.ts"), "").expect("write types.ts");
+        std::fs::write(tmp.join("stale.ts"), "").expect("write stale.ts");
+
+        let expected: BTreeSet<&str> = ["types.ts"].into_iter().collect();
+        let orphans = find_unexpected_files(&tmp, &expected).expect("scan orphans");
+        assert_eq!(orphans, vec!["stale.ts".to_owned()]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

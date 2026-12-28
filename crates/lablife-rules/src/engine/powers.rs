@@ -4,6 +4,7 @@ use super::actions::{
 use super::board_powers::{
     apply_brawn, apply_creativity, apply_deviance, apply_know_how, apply_logic,
 };
+use super::is_player_sabotage_protected;
 use super::placement::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::sanctuary::apply_sanctuary_action;
 use super::scoring::{
@@ -13,13 +14,12 @@ use super::turn_flow::{
     can_invoke_armageddon, draw_card_for_active_or_exhaust, ensure_draw_pile_for_luck,
     finish_or_trim_hand, reshuffle_discard_if_needed,
 };
-use super::is_player_sabotage_protected;
 use crate::graph::get_stealth_shortcuts;
 use crate::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, DeckExhaustionMode, EngineError, ExhaustionResume,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord, LuckChainState,
-    LuckMode, MarketMode, PendingPowerContext, Power, PowerSourceKey, SideHustleMode,
-    StealthScoring, TurnOrderMode, STEPS_PER_MOVE,
+    LuckMode, MarketMode, PendingPowerContext, Power, PowerSourceKey, STEPS_PER_MOVE,
+    SideHustleMode, StealthScoring, TurnOrderMode,
 };
 
 pub(super) fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
@@ -171,9 +171,9 @@ pub(super) fn apply_power_action(
     }
 
     let fizzles_before = state.telemetry.power_fizzles[pending.power.index()];
-    apply_power_action_inner(state, pending, is_greed_bonus, action)?;
+    let resolved = apply_power_action_inner(state, pending, is_greed_bonus, action)?;
 
-    if state.telemetry.power_fizzles[pending.power.index()] == fizzles_before {
+    if resolved && state.telemetry.power_fizzles[pending.power.index()] == fizzles_before {
         state.telemetry.total_powers += 1;
         state.telemetry.power_usage[pending.power.index()] += 1;
         if pending.power.is_sabotage() {
@@ -188,7 +188,7 @@ fn apply_power_action_inner(
     pending: &PendingPowerContext,
     is_greed_bonus: bool,
     action: GameAction,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     let a_idx = state.active_player_index as usize;
 
     match pending.power {
@@ -202,9 +202,12 @@ fn apply_power_action_inner(
             if state.ruleset.reorient_must_flip && facing == ex.facing {
                 return Err(EngineError::IllegalTarget("must flip facing"));
             }
-            state.players[a_idx].explorer = Some(ExplorerState { pos: ex.pos, facing });
+            state.players[a_idx].explorer = Some(ExplorerState {
+                pos: ex.pos,
+                facing,
+            });
             finish_after_power(state, is_greed_bonus);
-            Ok(())
+            Ok(true)
         }
         Power::Charm => {
             let GameAction::PowerCharm {
@@ -228,14 +231,17 @@ fn apply_power_action_inner(
             if state.ruleset.reorient_must_flip && facing == ex.facing {
                 return Err(EngineError::IllegalTarget("charm must flip facing"));
             }
-            state.players[t_idx].explorer = Some(ExplorerState { pos: ex.pos, facing });
+            state.players[t_idx].explorer = Some(ExplorerState {
+                pos: ex.pos,
+                facing,
+            });
             let cd = state.ruleset.sabotage_cooldown_turns as u32;
             if cd > 0 {
                 let n = state.players.len() as u32;
                 state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
             }
             finish_after_power(state, is_greed_bonus);
-            Ok(())
+            Ok(true)
         }
         Power::Gusto => {
             if !matches!(action, GameAction::PowerGusto) {
@@ -249,7 +255,7 @@ fn apply_power_action_inner(
                 STEPS_PER_MOVE,
                 AfterMove::FinishPower { is_greed_bonus },
             );
-            Ok(())
+            Ok(true)
         }
         Power::Command => {
             let GameAction::PowerCommand { target_player_id } = action else {
@@ -275,7 +281,7 @@ fn apply_power_action_inner(
                 steps_remaining: state.ruleset.command_steps,
                 after_move: AfterMove::FinishPower { is_greed_bonus },
             });
-            Ok(())
+            Ok(true)
         }
         Power::Stealth => {
             let GameAction::PowerStealth { dest, facing } = action else {
@@ -311,15 +317,17 @@ fn apply_power_action_inner(
             if !check_victory_after_score(state, active) {
                 finish_after_power(state, is_greed_bonus);
             }
-            Ok(())
+            Ok(true)
         }
-        Power::Logic => apply_logic(state, is_greed_bonus, action),
-        Power::Brawn => apply_brawn(state, is_greed_bonus, action),
-        Power::Deviance => apply_deviance(state, a_idx, is_greed_bonus, action),
-        Power::Creativity => apply_creativity(state, a_idx, is_greed_bonus, action),
-        Power::KnowHow => apply_know_how(state, a_idx, is_greed_bonus, action),
+        Power::Logic => apply_logic(state, is_greed_bonus, action).map(|()| true),
+        Power::Brawn => apply_brawn(state, is_greed_bonus, action).map(|()| true),
+        Power::Deviance => apply_deviance(state, a_idx, is_greed_bonus, action).map(|()| true),
+        Power::Creativity => apply_creativity(state, a_idx, is_greed_bonus, action).map(|()| true),
+        Power::KnowHow => apply_know_how(state, a_idx, is_greed_bonus, action).map(|()| true),
         Power::Luck => match state.ruleset.luck_mode {
-            LuckMode::Sanctuary => apply_sanctuary_action(state, a_idx, is_greed_bonus, action),
+            LuckMode::Sanctuary => {
+                apply_sanctuary_action(state, a_idx, is_greed_bonus, action).map(|()| true)
+            }
             LuckMode::DiscardAndDraw => {
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
@@ -343,14 +351,14 @@ fn apply_power_action_inner(
                         is_greed_bonus,
                     },
                 );
-                Ok(())
+                Ok(true)
             }
             LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
                 if ensure_draw_pile_for_luck(state) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 {
                     2
@@ -366,14 +374,14 @@ fn apply_power_action_inner(
                 state.pending_hand_trim = true;
                 // Keep-3 trims hand back to 3 via GamePhase::TrimHand (no duplicate end-of-turn draw!).
                 finish_after_power_no_draw(state);
-                Ok(())
+                Ok(true)
             }
             LuckMode::TopDeckPower => {
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
                 if reshuffle_discard_if_needed(state) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 if state.draw_pile.is_empty() {
                     return Err(EngineError::IllegalTarget(
@@ -400,7 +408,7 @@ fn apply_power_action_inner(
                 if !has_live_power {
                     state.telemetry.power_fizzles[Power::Luck.index()] += 1;
                     finish_after_power(state, is_greed_bonus);
-                    return Ok(());
+                    return Ok(true);
                 }
                 state.phase = GamePhase::ChoosePower {
                     played_card_id: top_id,
@@ -411,7 +419,7 @@ fn apply_power_action_inner(
                         chain_powers_mask: next_mask,
                     })),
                 };
-                Ok(())
+                Ok(true)
             }
         },
         Power::Philosophy => {
@@ -438,7 +446,7 @@ fn apply_power_action_inner(
                 state,
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus },
             );
-            Ok(())
+            Ok(true)
         }
         Power::Faith => {
             let GameAction::PowerFaith { power } = action else {
@@ -454,13 +462,13 @@ fn apply_power_action_inner(
             }
             let child = pending.chain_child(src, power);
             if power == Power::Luck && ensure_draw_pile_for_luck(state) {
-                return Ok(());
+                return Ok(false);
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,
                 is_greed_bonus,
             };
-            Ok(())
+            Ok(true)
         }
         Power::Wit => {
             let GameAction::PowerWit { power } = action else {
@@ -483,13 +491,13 @@ fn apply_power_action_inner(
                 return Err(EngineError::IllegalTarget("wit target power is dead"));
             }
             if power == Power::Luck && ensure_draw_pile_for_luck(state) {
-                return Ok(());
+                return Ok(false);
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,
                 is_greed_bonus,
             };
-            Ok(())
+            Ok(true)
         }
         Power::Greed => {
             if !matches!(action, GameAction::PowerGreed) {
@@ -507,7 +515,7 @@ fn apply_power_action_inner(
             if state.paused_move.is_some() {
                 state.deferred_greed_depth = Some(next_depth);
                 finish_after_power(state, is_greed_bonus);
-                return Ok(());
+                return Ok(true);
             }
             if is_greed_bonus {
                 super::market::enter_draft_market_or_draw(
@@ -516,10 +524,10 @@ fn apply_power_action_inner(
                         greed_depth: next_depth,
                     },
                 );
-                return Ok(());
+                return Ok(true);
             }
             if reshuffle_discard_if_needed(state) {
-                return Ok(());
+                return Ok(false);
             }
             if state.draw_pile.is_empty() {
                 super::market::enter_draft_market_or_draw(
@@ -538,7 +546,7 @@ fn apply_power_action_inner(
                     },
                 );
             }
-            Ok(())
+            Ok(true)
         }
         Power::Lust => {
             let GameAction::PowerLust {
@@ -561,15 +569,15 @@ fn apply_power_action_inner(
             if !power_is_live(state, &child) {
                 return Err(EngineError::IllegalTarget("lust target power is dead"));
             }
-            state.telemetry.hand_cards_played[power.index()] += 1;
             if power == Power::Luck && ensure_draw_pile_for_luck(state) {
-                return Ok(());
+                return Ok(false);
             }
+            state.telemetry.hand_cards_played[power.index()] += 1;
             state.phase = GamePhase::ResolvePower {
                 pending: child,
                 is_greed_bonus,
             };
-            Ok(())
+            Ok(true)
         }
     }
 }

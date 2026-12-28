@@ -93,27 +93,43 @@ fn parse_validated_board_and_cards(
     Ok((board, cards))
 }
 
+pub fn parse_playmat_spec_inner(
+    playmat_radius: i32,
+    playmat_rim_mode: Option<&str>,
+) -> Result<Option<PlaymatSpec>, String> {
+    if playmat_radius < 0 {
+        return Ok(None);
+    }
+    let radius = i16::try_from(playmat_radius)
+        .map_err(|_| format!("playmatRadius out of i16 range: {playmat_radius}"))?;
+    if !(1..=12).contains(&radius) {
+        return Err(format!(
+            "playmatRadius must be in 1..=12 (or < 0 for open table), got {radius}"
+        ));
+    }
+    let rim_mode = match playmat_rim_mode {
+        None | Some("full18-loops") => PlaymatRimMode::Full18Loops,
+        Some("half9-loops") => PlaymatRimMode::Half9Loops,
+        Some("six-loops") => {
+            if radius % 2 == 0 {
+                return Err(format!(
+                    "playmatRimMode 'six-loops' requires an odd playmatRadius, got {radius}"
+                ));
+            }
+            PlaymatRimMode::SixLoops
+        }
+        Some(other) => {
+            return Err(format!("unknown playmatRimMode: {other}"));
+        }
+    };
+    Ok(Some(PlaymatSpec { radius, rim_mode }))
+}
+
 fn parse_playmat_spec(
     playmat_radius: i32,
     playmat_rim_mode: Option<&str>,
 ) -> Result<Option<PlaymatSpec>, JsValue> {
-    if playmat_radius < 0 {
-        return Ok(None);
-    }
-    let rim_mode = match playmat_rim_mode {
-        None | Some("" | "full18-loops") => PlaymatRimMode::Full18Loops,
-        Some("half9-loops") => PlaymatRimMode::Half9Loops,
-        Some("six-loops") => PlaymatRimMode::SixLoops,
-        Some(other) => {
-            return Err(JsValue::from_str(&format!(
-                "unknown playmatRimMode: {other}"
-            )));
-        }
-    };
-    Ok(Some(PlaymatSpec {
-        radius: playmat_radius as i16,
-        rim_mode,
-    }))
+    parse_playmat_spec_inner(playmat_radius, playmat_rim_mode).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]

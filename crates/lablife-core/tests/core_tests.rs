@@ -248,7 +248,8 @@ fn card_geometry_and_theme_catalog_match_canonical_invariants() {
 #[test]
 fn replay_validates_schema_version_and_manifest_parses_live_toml() {
     let spec = RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("spec");
-    let mut replay: GameReplay<String> = GameReplay::new(Seed::from("seed-1"), 4, 18, spec, vec![]);
+    let mut replay: GameReplay<String> =
+        GameReplay::new(Seed::new("seed-1").expect("seed"), 4, 18, spec, vec![]);
     assert!(replay.validate().is_ok());
 
     replay.ruleset_schema_version = RULESET_SCHEMA_VERSION + 99;
@@ -592,4 +593,174 @@ fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs()
         canonicalize_replay_json(&huge),
         Err(ReplayValidationError::PayloadTooLarge { .. })
     ));
+}
+
+#[test]
+fn branded_ids_ruleset_spec_replay_and_manifest_enforce_parse_dont_validate_on_deserialize() {
+    use lablife_core::{
+        BoardTopology, ConfigKey, DeckExhaustionMode, ModelId, PlaymatRimMode, SpecHash,
+        apply_axis_value,
+    };
+
+    // 1. Branded string IDs validate on Deserialize and TryFrom
+    assert!(serde_json::from_str::<Seed>(r#""""#).is_err());
+    assert!(serde_json::from_str::<Seed>(r#""   \t ""#).is_err());
+    assert!(
+        serde_json::from_str::<Seed>(&format!(r#""{}""#, "x".repeat(MAX_SEED_LEN + 1))).is_err()
+    );
+    let parsed_seed: Seed = serde_json::from_str(r#""  trim-me  ""#).expect("valid seed");
+    assert_eq!(parsed_seed.as_str(), "trim-me");
+    assert!(Seed::try_from("  ").is_err());
+    assert!(ConfigKey::try_from("").is_err());
+    assert!(SpecHash::try_from("   ").is_err());
+    assert!(ModelId::try_from("").is_err());
+    assert!(serde_json::from_str::<ConfigKey>(r#""  ""#).is_err());
+    assert!(serde_json::from_str::<SpecHash>(r#""""#).is_err());
+    assert!(serde_json::from_str::<ModelId>(r#""\n""#).is_err());
+
+    // 2. RulesetSpec enforces all numeric and structural bounds in try_from_config AND Deserialize
+    let base_spec = RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("canon spec");
+
+    let mut bad_pm_zero = RulesetConfig::infinite_playmat();
+    bad_pm_zero.board_radius_limit = Some(0);
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_pm_zero),
+        Err(RulesetError::InvalidPlaymatRadius(0))
+    ));
+
+    let mut bad_pm_big = RulesetConfig::infinite_playmat();
+    bad_pm_big.board_radius_limit = Some(13);
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_pm_big),
+        Err(RulesetError::InvalidPlaymatRadius(13))
+    ));
+
+    let mut bad_six_even = RulesetConfig::infinite_playmat();
+    bad_six_even.board_radius_limit = Some(2);
+    bad_six_even.playmat_rim_mode = PlaymatRimMode::SixLoops;
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_six_even),
+        Err(RulesetError::EvenRadiusSixLoops(2))
+    ));
+    bad_six_even.board_radius_limit = Some(3);
+    assert!(RulesetSpec::try_from_config(&bad_six_even).is_ok());
+
+    for bad_open_r in [-1i16, 0, 25, 105] {
+        let mut bad_open = RulesetConfig::canonical();
+        bad_open.board_radius_limit = Some(bad_open_r);
+        assert!(matches!(
+            RulesetSpec::try_from_config(&bad_open),
+            Err(RulesetError::InvalidBoardRadiusLimit(r)) if r == bad_open_r
+        ));
+    }
+
+    for bad_steps in [0u8, 13] {
+        let mut bad = RulesetConfig::canonical();
+        bad.command_steps = bad_steps;
+        assert!(matches!(
+            RulesetSpec::try_from_config(&bad),
+            Err(RulesetError::InvalidCommandSteps(s)) if s == bad_steps
+        ));
+    }
+
+    for bad_pts in [-51i16, 51] {
+        let mut bad = RulesetConfig::canonical();
+        bad.match_points = bad_pts;
+        assert!(matches!(
+            RulesetSpec::try_from_config(&bad),
+            Err(RulesetError::InvalidScoringDelta {
+                field: "match_points",
+                value,
+            }) if value == bad_pts
+        ));
+    }
+
+    let mut bad_cd = RulesetConfig::canonical();
+    bad_cd.sabotage_cooldown_turns = 11;
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_cd),
+        Err(RulesetError::InvalidSabotageCooldown(11))
+    ));
+
+    let mut bad_chain = RulesetConfig::canonical();
+    bad_chain.max_chain_depth = Some(0);
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_chain),
+        Err(RulesetError::ZeroChainLimit("max_chain_depth"))
+    ));
+
+    let mut bad_greed = RulesetConfig::canonical();
+    bad_greed.greed_chain_limit = Some(0);
+    assert!(matches!(
+        RulesetSpec::try_from_config(&bad_greed),
+        Err(RulesetError::ZeroChainLimit("greed_chain_limit"))
+    ));
+
+    // Direct serde_json::from_value into RulesetSpec rejects illegal specs
+    let mut bad_spec_json = serde_json::to_value(&base_spec).expect("serialize spec");
+    bad_spec_json["topology"] = serde_json::to_value(BoardTopology::Playmat {
+        radius: 4,
+        rim_mode: PlaymatRimMode::SixLoops,
+        overflow: lablife_core::PlacementOverflowMode::ReplaceToDiscard,
+    })
+    .expect("topology");
+    assert!(serde_json::from_value::<RulesetSpec>(bad_spec_json).is_err());
+
+    let mut bad_steps_json = serde_json::to_value(&base_spec).expect("serialize spec");
+    bad_steps_json["powers"]["commandSteps"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<RulesetSpec>(bad_steps_json).is_err());
+
+    // 3. GameReplay direct Deserialize enforces validate(), Seed, and RulesetSpec
+    let bad_replay_version = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION + 1,
+        "seed": "valid-seed",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": base_spec,
+        "actions": []
+    });
+    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_version).is_err());
+
+    let bad_replay_players = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "valid-seed",
+        "playerCount": 1,
+        "targetPoints": 10,
+        "ruleset": base_spec,
+        "actions": []
+    });
+    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_players).is_err());
+
+    let bad_replay_seed = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "   ",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": base_spec,
+        "actions": []
+    });
+    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_seed).is_err());
+
+    // 4. ModelManifest direct Deserialize enforces validate() without calling from_json_str
+    let bad_manifest_json = r#"{"schema_version":1,"models":{"mp.test":{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"short"}}}"#;
+    assert!(serde_json::from_str::<ModelManifest>(bad_manifest_json).is_err());
+    let bad_manifest_ver = format!(
+        r#"{{"schema_version":99,"models":{{"mp.test":{{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"{}"}}}}}}"#,
+        "a".repeat(64)
+    );
+    assert!(serde_json::from_str::<ModelManifest>(&bad_manifest_ver).is_err());
+
+    // 5. AxisId::DeckExhaustion registers "reshuffle-discard" cleanly as non-sweep option
+    assert_eq!(
+        AxisId::DeckExhaustion.normalize_option("reshuffle-discard"),
+        Some("reshuffle-discard")
+    );
+    assert!(!AxisId::DeckExhaustion.is_sweep_option("reshuffle-discard"));
+    let mut cfg = RulesetConfig::canonical();
+    apply_axis_value(&mut cfg, AxisId::DeckExhaustion, "reshuffle-discard")
+        .expect("apply reshuffle-discard");
+    assert_eq!(
+        cfg.deck_exhaustion_mode,
+        DeckExhaustionMode::ReshuffleDiscard
+    );
 }

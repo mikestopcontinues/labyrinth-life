@@ -225,3 +225,32 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         "lead_s must remain the strict argmax winner with 0.00% adversarial flip"
     );
 }
+
+#[test]
+fn build_gumbel_root_policy_handles_all_neg_inf_logits_without_nan() {
+    let visits = [1.0f32, 1.0, 1.0];
+    let q_sum = [0.5f32, 0.4, 0.3];
+    let q_cnt = [1.0f32, 1.0, 1.0];
+    let priors = [1.0 / 3.0; 3];
+    let neg_inf_logits = [f32::NEG_INFINITY; 3];
+    let ego_v = [0.5f32; MAX_PLAYERS];
+    let mut rng = 77u32;
+
+    let (policy, chosen) = build_gumbel_root_policy(
+        &visits,
+        &q_sum,
+        &q_cnt,
+        &priors,
+        &neg_inf_logits,
+        &ego_v,
+        false,
+        2,
+        0.0,
+        &mut rng,
+    );
+    assert_eq!(policy.len(), 3);
+    assert!(policy.iter().all(|p| p.is_finite() && *p > 0.0));
+    let sum: f32 = policy.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-5, "policy must sum to 1, got {sum}");
+    assert!(chosen < 3);
+}

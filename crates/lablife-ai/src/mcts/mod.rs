@@ -7,12 +7,12 @@ pub use config::{
     AlphaZeroTier, AsyncLeafEvaluator, EvalOutput, MctsConfig, SearchResult, SearchStrategy,
 };
 pub use session::{
-    abs_to_ego, determinize_hidden_info, terminal_outcome, MctsSession, SessionPrevMeta,
+    MctsSession, SessionPrevMeta, abs_to_ego, determinize_hidden_info, terminal_outcome,
 };
 pub use tree::hash_encoded_leaf_128;
 
 use crate::encoder::{
-    encode_state_and_actions_legal, get_candidate_actions, MAX_PLAYERS, STATE_DIM,
+    MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
 };
 use crate::fast_net::FastNet;
 use config::{poll_ready_once, uniform_eval_output};
@@ -23,9 +23,9 @@ use gumbel::{
 };
 use lablife_rules::engine::get_acting_player_index;
 use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapMode, PlayerId};
-use session::{actor_val_sum, ego_team_val, ego_to_abs, CachedTree, MctsNode};
+use session::{CachedTree, MctsNode, actor_val_sum, ego_team_val, ego_to_abs};
 use std::collections::HashMap;
-use tree::{descend_and_eval_batch_async, DecisionTransTable, RootSlotPlan};
+use tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
 
 /// Runs one determinized tree (reusing `existing_tree` if present) and returns:
 /// `(visit_counts, q_sums, q_counts, updated_tree)`.
@@ -245,14 +245,39 @@ fn build_puct_root_policy(
     (policy, chosen)
 }
 
+fn empty_actions_result(root_state: &GameState, n: usize, root_actor: PlayerId) -> SearchResult {
+    let root_value = if let Some(abs) = terminal_outcome(root_state) {
+        abs_to_ego(&abs, root_actor, n)
+    } else {
+        let mut eq = [0.0f32; MAX_PLAYERS];
+        let count = n.clamp(1, MAX_PLAYERS);
+        for v in eq.iter_mut().take(count) {
+            *v = 1.0 / (count as f32);
+        }
+        eq
+    };
+    SearchResult {
+        chosen_action: GameAction::PowerFizzle,
+        state_feat: [0.0f32; STATE_DIM],
+        action_feats: Vec::new(),
+        visit_policy: Vec::new(),
+        root_value,
+        root_actor,
+        kl_policy_prior: 0.0,
+        prior_top1_overthrown: false,
+        q_spread: 0.0,
+    }
+}
+
 fn forced_single_action_result(
     chosen_action: GameAction,
     n: usize,
     root_actor: PlayerId,
 ) -> SearchResult {
     let mut eq = [0.0f32; MAX_PLAYERS];
-    for v in eq.iter_mut().take(n) {
-        *v = 1.0 / (n as f32);
+    let count = n.clamp(1, MAX_PLAYERS);
+    for v in eq.iter_mut().take(count) {
+        *v = 1.0 / (count as f32);
     }
     SearchResult {
         chosen_action,
@@ -303,12 +328,18 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
 
     let (root_actions, root_state_feat, root_action_feats, ego_v, root_logits, root_priors) =
         if let Some((acts, ev, logits, priors)) = cached_root_eval {
+            if acts.is_empty() {
+                return empty_actions_result(root_state, n, root_actor);
+            }
             if acts.len() == 1 {
                 return forced_single_action_result(acts[0], n, root_actor);
             }
             (acts, [0.0f32; STATE_DIM], Vec::new(), ev, logits, priors)
         } else {
             let root_actions = get_candidate_actions(root_state, rng_state);
+            if root_actions.is_empty() {
+                return empty_actions_result(root_state, n, root_actor);
+            }
             if root_actions.len() == 1 {
                 return forced_single_action_result(root_actions[0], n, root_actor);
             }
@@ -480,8 +511,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             search_top = i;
         }
         if visit_policy[i] > 1e-6 {
-            kl_policy_prior +=
-                visit_policy[i] * (visit_policy[i] / root_priors[i].max(1e-6)).ln();
+            kl_policy_prior += visit_policy[i] * (visit_policy[i] / root_priors[i].max(1e-6)).ln();
         }
         if agg_q_cnt[i] > 0.0 {
             visited_qs.push(agg_q_sum[i] / agg_q_cnt[i]);
@@ -541,9 +571,18 @@ mod weight_selection_tests {
     #[test]
     fn select_index_from_weights_guards_non_finite_and_large_counts() {
         let mut rng = 99u32;
-        assert_eq!(select_index_from_weights(&[f32::NAN, f32::NAN], 1.0, &mut rng), 0);
-        assert_eq!(select_index_from_weights(&[f32::INFINITY, f32::NEG_INFINITY], 1.0, &mut rng), 0);
-        assert_eq!(select_index_from_weights(&[0.0, 0.0, 0.0], 1.0, &mut rng), 0);
+        assert_eq!(
+            select_index_from_weights(&[f32::NAN, f32::NAN], 1.0, &mut rng),
+            0
+        );
+        assert_eq!(
+            select_index_from_weights(&[f32::INFINITY, f32::NEG_INFINITY], 1.0, &mut rng),
+            0
+        );
+        assert_eq!(
+            select_index_from_weights(&[0.0, 0.0, 0.0], 1.0, &mut rng),
+            0
+        );
         assert_eq!(select_index_from_weights(&[1.0, 500.0], 0.06, &mut rng), 1);
     }
 }

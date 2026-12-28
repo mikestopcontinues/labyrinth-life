@@ -427,6 +427,15 @@ export const AXIS_CATALOG: AxisCatalog = {
           ]
         },
         {
+          "value": "reshuffle-discard",
+          "label": "Reshuffle discard (draw)",
+          "hint": "reshuffle discard; tie if all empty",
+          "description": "Reshuffle discard pile; end in a draw if deck, discard, and hands all empty.",
+          "sweepCore": false,
+          "inSweep": false,
+          "aliases": []
+        },
+        {
           "value": "no-reshuffle-sd",
           "label": "Sudden Death",
           "hint": "empty deck triggers endgame",
@@ -1180,6 +1189,7 @@ export const AXIS_OPTION_VALUES = {
   ],
   "deck_exhaustion": [
     "reshuffle",
+    "reshuffle-discard",
     "no-reshuffle-sd",
     "sudden-death-only",
     "no-reshuffle-draw"
@@ -1434,6 +1444,7 @@ export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string
     "no-reshuffle-draw": "no-reshuffle-draw",
     "no-reshuffle-sd": "no-reshuffle-sd",
     "reshuffle": "reshuffle",
+    "reshuffle-discard": "reshuffle-discard",
     "reshuffle-sd": "reshuffle",
     "reshuffle-then-sudden-death": "reshuffle",
     "sudden-death-only": "sudden-death-only"
@@ -1630,6 +1641,9 @@ export const AXIS_OPTION_WIRE_PATCHES: Readonly<
     "reshuffle": {
       "deckExhaustionMode": "reshuffle-then-sudden-death"
     },
+    "reshuffle-discard": {
+      "deckExhaustionMode": "reshuffle-discard"
+    },
     "sudden-death-only": {
       "deckExhaustionMode": "sudden-death-only"
     }
@@ -1706,9 +1720,7 @@ export const AXIS_OPTION_WIRE_PATCHES: Readonly<
     }
   },
   "know_how_override": {
-    "default": {
-      "knowHowMode": "remove-only"
-    },
+    "default": {},
     "remove-and-draw": {
       "knowHowMode": "remove-and-draw"
     },
@@ -1788,24 +1800,18 @@ export const AXIS_OPTION_WIRE_PATCHES: Readonly<
   },
   "sanctuary_slot": {
     "deviance": {
-      "devianceMode": "sanctuary",
-      "knowHowMode": "remove-only",
-      "luckMode": "discard-and-draw"
+      "devianceMode": "sanctuary"
     },
     "know-how": {
       "devianceMode": "swap-cards",
-      "knowHowMode": "sanctuary",
-      "luckMode": "discard-and-draw"
+      "knowHowMode": "sanctuary"
     },
     "luck": {
       "devianceMode": "swap-cards",
-      "knowHowMode": "remove-only",
       "luckMode": "sanctuary"
     },
     "none": {
-      "devianceMode": "swap-cards",
-      "knowHowMode": "remove-only",
-      "luckMode": "discard-and-draw"
+      "devianceMode": "swap-cards"
     }
   },
   "side_hustle_mode": {

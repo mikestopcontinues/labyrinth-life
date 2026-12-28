@@ -22,10 +22,6 @@ pub fn hazard_channels(raw: &str) -> Option<(u8, u8, u8)> {
 /// Applies a single `(AxisId, value)` assignment onto a `RulesetConfig`, accepting both canonical
 /// sweep spellings and registered aliases via [`AxisId::normalize_option`].
 pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> Result<(), String> {
-    if axis == AxisId::DeckExhaustion && value == "reshuffle-discard" {
-        cfg.deck_exhaustion_mode = DeckExhaustionMode::ReshuffleDiscard;
-        return Ok(());
-    }
     let norm = axis
         .normalize_option(value)
         .ok_or_else(|| format!("unknown {} value '{value}'", axis.id()))?;
@@ -190,6 +186,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
         AxisId::DeckExhaustion => {
             cfg.deck_exhaustion_mode = match norm {
                 "reshuffle" => DeckExhaustionMode::ReshuffleThenSuddenDeath,
+                "reshuffle-discard" => DeckExhaustionMode::ReshuffleDiscard,
                 "no-reshuffle-sd" | "sudden-death-only" => DeckExhaustionMode::SuddenDeathOnly,
                 "no-reshuffle-draw" => DeckExhaustionMode::NoReshuffleDraw,
                 _ => return Err(format!("unknown deck-exhaustion value '{value}'")),

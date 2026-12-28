@@ -13,7 +13,7 @@ pub use session::{WasmGameSession, create_session_from_request_json};
 
 use crate::wire::{
     WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,
-    WireRulesetConfig, core_state_to_wire, wire_cards_to_slice, wire_state_to_core,
+    WireRulesetConfig, core_state_to_wire, wire_deck_to_map_and_slice, wire_state_to_core,
 };
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
@@ -41,6 +41,24 @@ thread_local! {
     static MODEL_SLOTS: RefCell<HashMap<String, FastNet>> = RefCell::new(HashMap::new());
 }
 
+#[derive(Clone, Copy)]
+enum ParsedDifficulty {
+    AlphaZero(AlphaZeroTier),
+    Heuristic(AiDifficulty),
+}
+
+fn parse_difficulty(difficulty: &str) -> Result<ParsedDifficulty, &'static str> {
+    if let Some(tier) = AlphaZeroTier::from_difficulty_str(difficulty) {
+        return Ok(ParsedDifficulty::AlphaZero(tier));
+    }
+    match difficulty {
+        "easy" => Ok(ParsedDifficulty::Heuristic(AiDifficulty::Easy)),
+        "medium" => Ok(ParsedDifficulty::Heuristic(AiDifficulty::Medium)),
+        "hard" => Ok(ParsedDifficulty::Heuristic(AiDifficulty::Hard)),
+        _ => Err("Unknown AI difficulty."),
+    }
+}
+
 pub fn choose_ai_action_checked(
     state: &GameState,
     difficulty: &str,
@@ -48,48 +66,45 @@ pub fn choose_ai_action_checked(
     alphazero_sims: u32,
     slot: &str,
 ) -> Result<GameAction, &'static str> {
+    let parsed = parse_difficulty(difficulty)?;
     if matches!(state.phase, GamePhase::GameOver { .. }) {
         return Err("Cannot choose AI action: game is already over.");
     }
     if get_legal_actions(state, 1).is_empty() {
         return Err("Cannot choose AI action: no legal actions available.");
     }
-    Ok(choose_action_for_state(
+    Ok(choose_action_for_parsed(
         state,
-        difficulty,
+        parsed,
         rng_state,
         alphazero_sims,
         slot,
     ))
 }
 
-fn choose_action_for_state(
+fn choose_action_for_parsed(
     state: &GameState,
-    difficulty: &str,
+    difficulty: ParsedDifficulty,
     rng_state: &mut u32,
     alphazero_sims: u32,
     slot: &str,
 ) -> GameAction {
-    if let Some(tier) = AlphaZeroTier::from_difficulty_str(difficulty) {
-        let mut mcts_cfg = tier.mcts_config();
-        if alphazero_sims > 0 {
-            mcts_cfg.simulations = alphazero_sims as usize;
-        }
-        MODEL_SLOTS.with(|cell| {
-            let borrow = cell.borrow();
-            if let Some(net) = borrow.get(slot) {
-                run_mcts(state, net, &mcts_cfg, rng_state).chosen_action
-            } else {
-                choose_ai_action(state, AiDifficulty::Hard, rng_state)
+    match difficulty {
+        ParsedDifficulty::AlphaZero(tier) => {
+            let mut mcts_cfg = tier.mcts_config();
+            if alphazero_sims > 0 {
+                mcts_cfg.simulations = alphazero_sims as usize;
             }
-        })
-    } else {
-        let diff = match difficulty {
-            "easy" => AiDifficulty::Easy,
-            "hard" => AiDifficulty::Hard,
-            _ => AiDifficulty::Medium,
-        };
-        choose_ai_action(state, diff, rng_state)
+            MODEL_SLOTS.with(|cell| {
+                let borrow = cell.borrow();
+                if let Some(net) = borrow.get(slot) {
+                    run_mcts(state, net, &mcts_cfg, rng_state).chosen_action
+                } else {
+                    choose_ai_action(state, AiDifficulty::Hard, rng_state)
+                }
+            })
+        }
+        ParsedDifficulty::Heuristic(diff) => choose_ai_action(state, diff, rng_state),
     }
 }
 
@@ -301,12 +316,7 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
     }
 
     let (cards_arr, cards_by_id) = if let Some(deck_vec) = req.deck {
-        let mut by_id = BTreeMap::new();
-        for c in deck_vec {
-            by_id.insert(c.id.to_string(), c);
-        }
-        let arr = wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?;
-        (arr, by_id)
+        wire_deck_to_map_and_slice(deck_vec).map_err(|e| JsValue::from_str(&e))?
     } else {
         let cfg = req
             .deck_config
@@ -505,19 +515,22 @@ struct SimulationRequest {
     alphazero_sims: Option<u32>,
 }
 
-#[wasm_bindgen]
-pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
-    let req: SimulationRequest =
-        serde_json::from_str(options_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+pub fn run_simulation_json_inner(options_json: &str) -> Result<String, String> {
+    let req: SimulationRequest = serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+    if req.difficulties.is_empty() {
+        return Err("Simulation difficulties must not be empty.".to_owned());
+    }
+    let diffs: Vec<ParsedDifficulty> = req
+        .difficulties
+        .iter()
+        .map(|d| parse_difficulty(d.as_str()).map_err(str::to_owned))
+        .collect::<Result<_, _>>()?;
     let core_rs = req.ruleset.to_core();
     let decks_vec: Option<Vec<Arc<[CardDef]>>> = if let Some(raw_decks) = req.prebuilt_decks {
         let mut out = Vec::with_capacity(raw_decks.len());
         for d in raw_decks {
-            let mut by_id = BTreeMap::new();
-            for c in d {
-                by_id.insert(c.id.to_string(), c);
-            }
-            out.push(wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?);
+            let (arr, _) = wire_deck_to_map_and_slice(d)?;
+            out.push(arr);
         }
         Some(out)
     } else {
@@ -525,7 +538,6 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
     };
 
     let sims = req.alphazero_sims.unwrap_or(48) as usize;
-    let diffs = req.difficulties;
 
     let report = run_simulation_with_policy(
         &req.ruleset.id,
@@ -538,14 +550,18 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.max_steps_per_game,
         req.check_invariants,
         |state, actor, rng| {
-            let d = diffs
-                [lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()]
-            .as_str();
+            let d =
+                diffs[lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()];
             let override_sims = req.alphazero_sims.map_or(0, |_| sims as u32);
-            choose_action_for_state(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
+            choose_action_for_parsed(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
         },
     )
-    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    .map_err(|e| e.to_string())?;
 
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
+    run_simulation_json_inner(options_json).map_err(|e| JsValue::from_str(&e))
 }

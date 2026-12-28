@@ -1,9 +1,9 @@
-use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
-use lablife_core::{generate_deck, hash_seed, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
+use lablife_core::{DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck, hash_seed};
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_acting_player_index, validate_invariants,
 };
-use lablife_rules::{resolve_deck_cards, DeckExhaustionMode, GamePhase, Power, RulesetConfig};
+use lablife_rules::{DeckExhaustionMode, GamePhase, Power, RulesetConfig, resolve_deck_cards};
 
 #[test]
 fn full_games_preserve_invariants_across_modes_and_subset_decks() {
@@ -43,7 +43,10 @@ fn full_games_preserve_invariants_across_modes_and_subset_decks() {
             "{seed} did not finish within 12000 steps"
         );
         let final_v = validate_invariants(&state);
-        assert!(final_v.is_empty(), "final violations in {seed}: {final_v:?}");
+        assert!(
+            final_v.is_empty(),
+            "final violations in {seed}: {final_v:?}"
+        );
     }
 
     // Play a complete 3-player game on a 12-power (66-card) subset deck!
@@ -71,14 +74,22 @@ fn full_games_preserve_invariants_across_modes_and_subset_decks() {
     })
     .expect("generate subset deck");
     let cards = resolve_deck_cards(&deck).expect("resolve subset deck");
-    let mut state =
-        create_game("subset-game-12", 3, 7, RulesetConfig::canonical(), Some(cards))
-            .expect("valid subset game");
+    let mut state = create_game(
+        "subset-game-12",
+        3,
+        7,
+        RulesetConfig::canonical(),
+        Some(cards),
+    )
+    .expect("valid subset game");
     let mut ai_rng = hash_seed("ai:subset-game-12");
     let mut steps = 0usize;
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 12000 {
         let violations = validate_invariants(&state);
-        assert!(violations.is_empty(), "subset-12 violations: {violations:?}");
+        assert!(
+            violations.is_empty(),
+            "subset-12 violations: {violations:?}"
+        );
         let act = choose_ai_action(&state, AiDifficulty::Medium, &mut ai_rng);
         apply_action_mut(&mut state, act).expect("apply subset action");
         steps += 1;
@@ -153,14 +164,26 @@ fn encoder_never_peeks_at_hidden_draw_pile_and_gates_film_features() {
     ];
     let f1 = encode_actions(&s1, &acts);
     let f2 = encode_actions(&s2, &acts);
-    assert_eq!(f1, f2, "ChooseVoidGoal encoding must be 100% invariant to hidden draw_pile order");
+    assert_eq!(
+        f1, f2,
+        "ChooseVoidGoal encoding must be 100% invariant to hidden draw_pile order"
+    );
 
     // Verify Open Table strictly gates PlaymatRimMode (f[62..64] == 0.0) and inactive SanctuaryMode (f[48..53] == 0.0)
     let st = encode_state(&s1);
-    assert_eq!(st[62], 0.0, "Open Table must not leak playmat_rim_mode into f[62]");
-    assert_eq!(st[63], 0.0, "Open Table must not leak playmat NoLoops flag into f[63]");
+    assert_eq!(
+        st[62], 0.0,
+        "Open Table must not leak playmat_rim_mode into f[62]"
+    );
+    assert_eq!(
+        st[63], 0.0,
+        "Open Table must not leak playmat NoLoops flag into f[63]"
+    );
     for (i, &val) in st.iter().enumerate().take(53).skip(48) {
-        assert_eq!(val, 0.0, "Inactive Sanctuary must zero gated SanctuaryMode dim f[{i}]");
+        assert_eq!(
+            val, 0.0,
+            "Inactive Sanctuary must zero gated SanctuaryMode dim f[{i}]"
+        );
     }
 
     // P0-3: StepMove into a ReplaceGoal Void must ALSO be 100% invariant to hidden draw_pile order!
@@ -292,23 +315,55 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
     // 2. ChoosePower action encodings for colliding pairs must be strictly distinct
     //    and Sanctuary (KnowHow) must carry shield tag a[28]=1.0, sabotage a[29]=0.0!
     let acts = vec![
-        GameAction::ChoosePower { power: Power::Faith },
+        GameAction::ChoosePower {
+            power: Power::Faith,
+        },
         GameAction::ChoosePower { power: Power::Wit },
         GameAction::ChoosePower { power: Power::Lust },
-        GameAction::ChoosePower { power: Power::Philosophy },
+        GameAction::ChoosePower {
+            power: Power::Philosophy,
+        },
         GameAction::ChoosePower { power: Power::Luck },
-        GameAction::ChoosePower { power: Power::Brawn },
-        GameAction::ChoosePower { power: Power::Logic },
-        GameAction::ChoosePower { power: Power::KnowHow },
+        GameAction::ChoosePower {
+            power: Power::Brawn,
+        },
+        GameAction::ChoosePower {
+            power: Power::Logic,
+        },
+        GameAction::ChoosePower {
+            power: Power::KnowHow,
+        },
     ];
     let af = encode_actions(&state, &acts);
-    assert_ne!(af[0], af[1], "Faith and Wit must have distinct action encodings");
-    assert_ne!(af[1], af[2], "Wit and Lust must have distinct action encodings");
-    assert_ne!(af[3], af[4], "Philosophy and Luck must have distinct action encodings");
-    assert_ne!(af[5], af[6], "Brawn and Logic must have distinct action encodings");
-    assert_eq!(af[7][28], 1.0, "Active Sanctuary power must set shield flag a[28]=1.0");
-    assert_eq!(af[7][29], 0.0, "Active Sanctuary power must NOT set sabotage flag a[29]");
-    assert_eq!(af[7][96 + Power::KnowHow.index()], 1.0, "a[96..112] must set power identity one-hot");
+    assert_ne!(
+        af[0], af[1],
+        "Faith and Wit must have distinct action encodings"
+    );
+    assert_ne!(
+        af[1], af[2],
+        "Wit and Lust must have distinct action encodings"
+    );
+    assert_ne!(
+        af[3], af[4],
+        "Philosophy and Luck must have distinct action encodings"
+    );
+    assert_ne!(
+        af[5], af[6],
+        "Brawn and Logic must have distinct action encodings"
+    );
+    assert_eq!(
+        af[7][28], 1.0,
+        "Active Sanctuary power must set shield flag a[28]=1.0"
+    );
+    assert_eq!(
+        af[7][29], 0.0,
+        "Active Sanctuary power must NOT set sabotage flag a[29]"
+    );
+    assert_eq!(
+        af[7][96 + Power::KnowHow.index()],
+        1.0,
+        "a[96..112] must set power identity one-hot"
+    );
 
     // 3. C2 regression: PowerCreativityMarket must produce distinct 128-float action vectors
     //    for different outgoing hand cards swapped with the same market card!
@@ -414,7 +469,8 @@ fn hijack_command_heuristic_maximizes_caster_score_and_encoder_exposes_mover() {
                 });
                 // Advance deterministic single-step segments until we hit an actual Hijack fork
                 for _ in 0..3 {
-                    if !matches!(probe.phase, GamePhase::Move(mv) if mv.target_player_id == 1 && mv.controller_player_id == 0) {
+                    if !matches!(probe.phase, GamePhase::Move(mv) if mv.target_player_id == 1 && mv.controller_player_id == 0)
+                    {
                         break;
                     }
                     let la = get_legal_actions(&probe, 8);
@@ -433,7 +489,10 @@ fn hijack_command_heuristic_maximizes_caster_score_and_encoder_exposes_mover() {
                 {
                     let sf = encode_state(&probe);
                     assert_eq!(sf[224], 1.0, "Hijack active flag f[224] must be 1.0");
-                    assert_eq!(sf[226], 1.0, "Ego-relative mover one-hot f[225+1] must be 1.0");
+                    assert_eq!(
+                        sf[226], 1.0,
+                        "Ego-relative mover one-hot f[225+1] must be 1.0"
+                    );
                     assert_eq!(sf[231], 1.0, "Opponent-mover flag f[231] must be 1.0");
 
                     let base_s0 = probe.players[0].score;
@@ -569,8 +628,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                 let enc_fast = encode_actions(&state, &cands);
 
                 // Verify PlayCard (empty hex) and PowerLogic fast-paths match unpruned board-clone reference bit-for-bit!
-                let actor_id =
-                    get_acting_player_index(&state).unwrap_or(state.active_player_index);
+                let actor_id = get_acting_player_index(&state).unwrap_or(state.active_player_index);
                 let steps = lablife_rules::types::STEPS_PER_MOVE;
                 let mut out_before = [0.0f32; 6];
                 let mut rw_before = [0.0f32; 6];
@@ -589,7 +647,11 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         opp_w_sum += w;
                     }
                 }
-                let inv_opp_w = if opp_w_sum > 1e-6 { 1.0 / opp_w_sum } else { 0.0 };
+                let inv_opp_w = if opp_w_sum > 1e-6 {
+                    1.0 / opp_w_sum
+                } else {
+                    0.0
+                };
 
                 for (ai_idx, &act) in cands.iter().enumerate() {
                     match act {
@@ -600,10 +662,9 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         } if !state.board.contains_key(&coord) => {
                             checked_playcard_actions += 1;
                             let mut ref_state = state.clone();
-                            ref_state.board.insert(
-                                coord,
-                                PlacedCard::new(card_id, coord, rotation),
-                            );
+                            ref_state
+                                .board
+                                .insert(coord, PlacedCard::new(card_id, coord, rotation));
                             let mut w_od = 0.0f32;
                             let mut w_rd = 0.0f32;
                             for p in &state.players {
@@ -643,12 +704,16 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                                 (w_rd * inv_opp_w).clamp(-1.0, 1.0),
                                 "PlayCard weighted opp runway mismatch"
                             );
-                            let _ = count_board_goal_matches(&ref_state, &ref_state.players[actor_id as usize]);
+                            let _ = count_board_goal_matches(
+                                &ref_state,
+                                &ref_state.players[actor_id as usize],
+                            );
                         }
                         GameAction::PowerLogic { coord, rotation }
                             if state.board.contains_key(&coord)
                                 && !state.sudden_death
-                                && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
+                                && (!state.draw_pile.is_empty()
+                                    || !state.discard_pile.is_empty()) =>
                         {
                             checked_logic_actions += 1;
                             let mut ref_state = state.clone();
@@ -743,14 +808,26 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                 let pick = legal
                     .iter()
                     .copied()
-                    .find(|a| matches!(a, GameAction::ChoosePower { power: Power::Logic }))
-                    .unwrap_or_else(|| cands[((r * cands.len() as f64) as usize).min(cands.len() - 1)]);
+                    .find(|a| {
+                        matches!(
+                            a,
+                            GameAction::ChoosePower {
+                                power: Power::Logic
+                            }
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        cands[((r * cands.len() as f64) as usize).min(cands.len() - 1)]
+                    });
                 state = apply_action(&state, pick).expect("valid action");
             }
         }
     }
 
-    assert!(checked_states >= 1000, "checked only {checked_states} states");
+    assert!(
+        checked_states >= 1000,
+        "checked only {checked_states} states"
+    );
     assert!(
         checked_playcard_actions >= 2000,
         "checked only {checked_playcard_actions} PlayCard actions"
@@ -770,7 +847,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
     use lablife_ai::heuristic::{
         evaluate_move_outlook, measure_safe_runway, opponent_threat_weight,
     };
-    use lablife_ai::mcts::{run_mcts_with_session, MctsConfig, MctsSession, SessionPrevMeta};
+    use lablife_ai::mcts::{MctsConfig, MctsSession, SessionPrevMeta, run_mcts_with_session};
     use lablife_rules::engine::{
         apply_action, create_game, get_acting_player_index, get_legal_actions,
     };
@@ -850,8 +927,14 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                 let (sf_fused, af_fused) = encode_state_and_actions(&state, &cands);
                 let sf_ref = encode_state(&state);
                 let af_ref = encode_actions(&state, &cands);
-                assert_eq!(sf_fused, sf_ref, "fused state_feat diverged from encode_state");
-                assert_eq!(af_fused, af_ref, "fused action_feats diverged from encode_actions");
+                assert_eq!(
+                    sf_fused, sf_ref,
+                    "fused state_feat diverged from encode_state"
+                );
+                assert_eq!(
+                    af_fused, af_ref,
+                    "fused action_feats diverged from encode_actions"
+                );
 
                 // 2. 6-bit PlacementFrontier check: every emitted empty-hex PlayCard under TouchedOnly
                 //    must satisfy brute-force `has_any_path_connection_at`!
@@ -888,8 +971,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
 
                 // 3. BoardOverlay2 fast paths (`Brawn`, `Deviance`, `KnowHow`, `Creativity`) must match
                 //    full `apply_action` clone reference within < 1e-6 on `a[50..64]`!
-                let actor_id =
-                    get_acting_player_index(&state).unwrap_or(state.active_player_index);
+                let actor_id = get_acting_player_index(&state).unwrap_or(state.active_player_index);
                 let steps = lablife_rules::types::STEPS_PER_MOVE;
                 let my_score = state.players[actor_id as usize].score;
                 let mut out_before = [0.0f32; 6];
@@ -908,7 +990,11 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                         opp_w_sum += w;
                     }
                 }
-                let inv_opp_w = if opp_w_sum > 1e-6 { 1.0 / opp_w_sum } else { 0.0 };
+                let inv_opp_w = if opp_w_sum > 1e-6 {
+                    1.0 / opp_w_sum
+                } else {
+                    0.0
+                };
 
                 for (ai_idx, &act) in cands.iter().enumerate() {
                     match act {
@@ -1045,13 +1131,17 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
         }
     }
 
-    assert!(checked_states >= 500, "checked only {checked_states} states");
+    assert!(
+        checked_states >= 500,
+        "checked only {checked_states} states"
+    );
     assert!(
         checked_playcard_legal >= 500,
         "checked only {checked_playcard_legal} PlayCard placements"
     );
     assert!(
-        checked_logic + checked_brawn + checked_deviance + checked_know_how + checked_creativity >= 80,
+        checked_logic + checked_brawn + checked_deviance + checked_know_how + checked_creativity
+            >= 80,
         "checked too few overlay2 power actions: logic={checked_logic} brawn={checked_brawn} dev={checked_deviance} kh={checked_know_how} cr={checked_creativity}"
     );
 
@@ -1152,9 +1242,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
 #[test]
 fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
     use lablife_ai::fast_net::FastNet;
-    use lablife_ai::mcts::{
-        MctsConfig, MctsSession, SessionPrevMeta, run_mcts_with_session,
-    };
+    use lablife_ai::mcts::{MctsConfig, MctsSession, SessionPrevMeta, run_mcts_with_session};
     use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
     use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
 
@@ -1235,16 +1323,29 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
 
         // Advance with persistent session to exercise per-candidate water-filling reuse!
         let mut rsess = rng_drive;
-        let sess_res =
-            run_mcts_with_session(&state, &net, &base_cfg, &mut rsess, Some(&mut sessions[actor]));
+        let sess_res = run_mcts_with_session(
+            &state,
+            &net,
+            &base_cfg,
+            &mut rsess,
+            Some(&mut sessions[actor]),
+        );
         let pm = SessionPrevMeta::capture(&state);
         apply_action_mut(&mut state, sess_res.chosen_action).expect("apply");
         sessions[actor].advance_after_action_meta(pm, sess_res.chosen_action, &state);
-        rng_drive = rng_drive.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        rng_drive = rng_drive
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
     }
 
-    assert!(total_decisions >= 30, "too few decisions checked: {total_decisions}");
-    assert!(det2_checked >= 2, "too few det=2 guards checked: {det2_checked}");
+    assert!(
+        total_decisions >= 30,
+        "too few decisions checked: {total_decisions}"
+    );
+    assert!(
+        det2_checked >= 2,
+        "too few det=2 guards checked: {det2_checked}"
+    );
     let match_rate = (exact_matches as f64) / (total_decisions as f64);
     assert!(
         match_rate >= 0.96,
@@ -1359,7 +1460,10 @@ fn probe_mcts_transposition_and_clinch() {
     rs.command_steps = 3;
     rs.fresh_hex_mode = FreshHexMode::OncePerTurn;
 
-    for (label, sims, clinch) in [("exp112-clinch", 112usize, true), ("club32-sym", 32usize, false)] {
+    for (label, sims, clinch) in [
+        ("exp112-clinch", 112usize, true),
+        ("club32-sym", 32usize, false),
+    ] {
         let cfg = MctsConfig {
             simulations: sims,
             determinizations: 1,
@@ -1573,9 +1677,8 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
 
     for (ci, (np, rs)) in configs.into_iter().enumerate() {
         for gi in 0..4 {
-            let mut state =
-                create_game(&format!("w3-oracle-{ci}-{gi}"), np, 14, rs.clone(), None)
-                    .expect("valid game");
+            let mut state = create_game(&format!("w3-oracle-{ci}-{gi}"), np, 14, rs.clone(), None)
+                .expect("valid game");
             for _step in 0..160 {
                 if matches!(state.phase, GamePhase::GameOver { .. }) {
                     break;
@@ -1591,9 +1694,7 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                     .explorer
                     .map_or(lablife_rules::types::HexCoord::ORIGIN, |e| e.pos.coord);
                 actions.push(GameAction::DiscardHandCard { card_id: 1 });
-                actions.push(GameAction::PowerCuriosity {
-                    facing: Facing::In,
-                });
+                actions.push(GameAction::PowerCuriosity { facing: Facing::In });
                 actions.push(GameAction::PowerCharm {
                     target_player_id: ((ai + 1) % np) as u8,
                     facing: Facing::Out,
@@ -1716,7 +1817,8 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                         let my_rw_after = me_after
                             .explorer
                             .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
-                        expected_46_68[5] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                        expected_46_68[5] =
+                            ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                         if !my_goal_blind {
                             let my_out_after = me_after.explorer.map_or(0.0, |ex| {
                                 evaluate_move_outlook(&next, actor_id, ex, steps, true, 2)
@@ -1958,7 +2060,10 @@ fn encoded_leaf_hash_zero_collisions_and_determinization_invariant() {
         apply_action_mut(&mut state, cand[pick]).expect("apply");
         rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     }
-    assert!(det_matches >= 60, "expected >=60 verified steps, got {det_matches}");
+    assert!(
+        det_matches >= 60,
+        "expected >=60 verified steps, got {det_matches}"
+    );
 }
 
 #[test]
@@ -1967,8 +2072,8 @@ fn hard_beam_is_deterministic_and_choose_power_picks_winning_decline() {
     use lablife_rules::types::GameAction;
 
     // 1. Determinism: identical PlayCard states + identical RNG seeds produce identical Hard moves.
-    let mut state = create_game("hard-det-beam", 3, 14, RulesetConfig::canonical(), None)
-        .expect("create_game");
+    let mut state =
+        create_game("hard-det-beam", 3, 14, RulesetConfig::canonical(), None).expect("create_game");
     let mut setup_rng = hash_seed("hard-det-setup");
     while !matches!(state.phase, GamePhase::PlayCard { .. })
         && !matches!(state.phase, GamePhase::GameOver { .. })
@@ -1983,8 +2088,14 @@ fn hard_beam_is_deterministic_and_choose_power_picks_winning_decline() {
     for _ in 0..16 {
         let mut r = hash_seed("beam-fixed-seed");
         let got = choose_ai_action(&state, AiDifficulty::Hard, &mut r);
-        assert_eq!(got, expected, "Hard PlayCard beam search must be 100% deterministic");
-        assert_eq!(r, r0, "Hard PlayCard beam RNG consumption must be 100% deterministic");
+        assert_eq!(
+            got, expected,
+            "Hard PlayCard beam search must be 100% deterministic"
+        );
+        assert_eq!(
+            r, r0,
+            "Hard PlayCard beam RNG consumption must be 100% deterministic"
+        );
     }
 
     // 2. ChoosePower lookahead: winning DeclinePower (LastLap final seat) must NOT score -Inf!
@@ -2175,7 +2286,13 @@ fn fast_net_from_bytes_rejects_malformed_llnn_and_laz4_envelopes() {
     assert!(FastNet::from_bytes(&wrong_magic).is_err());
 
     // 2. Truncated LLNN and LAZ4 headers & payloads
-    for trunc in [12usize, 31, LlnnHeader::BYTE_LEN, 1024, valid_llnn.len() - 1] {
+    for trunc in [
+        12usize,
+        31,
+        LlnnHeader::BYTE_LEN,
+        1024,
+        valid_llnn.len() - 1,
+    ] {
         assert!(
             FastNet::from_bytes(&valid_llnn[..trunc]).is_err(),
             "truncated LLNN at {trunc} must fail"
@@ -2345,10 +2462,11 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         }
 
         fn saw_state(&self, sf: &[f32; STATE_DIM]) -> bool {
-            self.seen_states
-                .borrow()
-                .iter()
-                .any(|s| s.iter().zip(sf.iter()).all(|(a, b)| a.to_bits() == b.to_bits()))
+            self.seen_states.borrow().iter().any(|s| {
+                s.iter()
+                    .zip(sf.iter())
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            })
         }
 
         fn total_leaves(&self) -> usize {
@@ -2440,82 +2558,83 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
 
     // Helper: prime a fresh session on `play_state`, assert positive cache HIT on identical state,
     // then run on `mutated` and assert full cache MISS (root re-evaluated!).
-    let assert_mutated_invalidates = |label: &str, mutate: &dyn Fn(&mut lablife_rules::GameState)| {
-        let mut sess_hit = MctsSession::new();
-        let mut rng_prime = 0x1111_2222u32;
-        spy.reset();
-        let _ = block_on_ready(run_mcts_with_session_async(
-            &play_state,
-            &spy,
-            &cfg,
-            &mut rng_prime,
-            Some(&mut sess_hit),
-        ));
-        let base_sf = encode_state(&play_state);
-        assert!(
-            spy.saw_state(&base_sf),
-            "{label}: priming search must evaluate root"
-        );
+    let assert_mutated_invalidates =
+        |label: &str, mutate: &dyn Fn(&mut lablife_rules::GameState)| {
+            let mut sess_hit = MctsSession::new();
+            let mut rng_prime = 0x1111_2222u32;
+            spy.reset();
+            let _ = block_on_ready(run_mcts_with_session_async(
+                &play_state,
+                &spy,
+                &cfg,
+                &mut rng_prime,
+                Some(&mut sess_hit),
+            ));
+            let base_sf = encode_state(&play_state);
+            assert!(
+                spy.saw_state(&base_sf),
+                "{label}: priming search must evaluate root"
+            );
 
-        // Positive control: unmutated state skips root eval cleanly (cache HIT).
-        spy.reset();
-        let mut rng_hit = 0x3333_4444u32;
-        let _ = block_on_ready(run_mcts_with_session_async(
-            &play_state,
-            &spy,
-            &cfg,
-            &mut rng_hit,
-            Some(&mut sess_hit),
-        ));
-        assert!(
-            !spy.saw_state(&base_sf),
-            "{label}: positive control must reuse cached root without re-evaluating it"
-        );
+            // Positive control: unmutated state skips root eval cleanly (cache HIT).
+            spy.reset();
+            let mut rng_hit = 0x3333_4444u32;
+            let _ = block_on_ready(run_mcts_with_session_async(
+                &play_state,
+                &spy,
+                &cfg,
+                &mut rng_hit,
+                Some(&mut sess_hit),
+            ));
+            assert!(
+                !spy.saw_state(&base_sf),
+                "{label}: positive control must reuse cached root without re-evaluating it"
+            );
 
-        // Negative test: fresh primed session queried with mutated state MUST reset subtree & re-eval root!
-        let mut sess_miss = MctsSession::new();
-        let mut rng_p2 = 0x1111_2222u32;
-        let _ = block_on_ready(run_mcts_with_session_async(
-            &play_state,
-            &spy,
-            &cfg,
-            &mut rng_p2,
-            Some(&mut sess_miss),
-        ));
+            // Negative test: fresh primed session queried with mutated state MUST reset subtree & re-eval root!
+            let mut sess_miss = MctsSession::new();
+            let mut rng_p2 = 0x1111_2222u32;
+            let _ = block_on_ready(run_mcts_with_session_async(
+                &play_state,
+                &spy,
+                &cfg,
+                &mut rng_p2,
+                Some(&mut sess_miss),
+            ));
 
-        let mut mutated = play_state.clone();
-        mutate(&mut mutated);
-        assert_eq!(
-            mutated.draw_pile.len(),
-            play_state.draw_pile.len(),
-            "{label}: draw_pile.len() must stay unchanged"
-        );
-        assert_eq!(
-            mutated.discard_pile.len(),
-            play_state.discard_pile.len(),
-            "{label}: discard_pile.len() must stay unchanged"
-        );
+            let mut mutated = play_state.clone();
+            mutate(&mut mutated);
+            assert_eq!(
+                mutated.draw_pile.len(),
+                play_state.draw_pile.len(),
+                "{label}: draw_pile.len() must stay unchanged"
+            );
+            assert_eq!(
+                mutated.discard_pile.len(),
+                play_state.discard_pile.len(),
+                "{label}: discard_pile.len() must stay unchanged"
+            );
 
-        let mut_sf = encode_state(&mutated);
-        spy.reset();
-        let mut rng_miss = 0x5555_6666u32;
-        let _ = block_on_ready(run_mcts_with_session_async(
-            &mutated,
-            &spy,
-            &cfg,
-            &mut rng_miss,
-            Some(&mut sess_miss),
-        ));
-        assert!(
-            spy.saw_state(&mut_sf),
-            "{label}: mutated state MUST invalidate cached subtree and re-evaluate root"
-        );
-        assert!(
-            spy.total_leaves() >= 2,
-            "{label}: invalidated session must run fresh search (saw {} leaves)",
-            spy.total_leaves()
-        );
-    };
+            let mut_sf = encode_state(&mutated);
+            spy.reset();
+            let mut rng_miss = 0x5555_6666u32;
+            let _ = block_on_ready(run_mcts_with_session_async(
+                &mutated,
+                &spy,
+                &cfg,
+                &mut rng_miss,
+                Some(&mut sess_miss),
+            ));
+            assert!(
+                spy.saw_state(&mut_sf),
+                "{label}: mutated state MUST invalidate cached subtree and re-evaluate root"
+            );
+            assert!(
+                spy.total_leaves() >= 2,
+                "{label}: invalidated session must run fresh search (saw {} leaves)",
+                spy.total_leaves()
+            );
+        };
 
     // (b) Opponent goal swap (matching draw_len/discard_len) invalidates cached subtree
     assert_mutated_invalidates("opponent-goal-swap", &|st| {
@@ -2599,11 +2718,10 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         &s_keep_bias,
         s_keep_bias.players[actor].goal_card_id.expect("actor goal"),
     ) < best_cr_matches
-        && let Some((pos, &better_cid)) = s_keep_bias
-            .draw_pile
-            .iter()
-            .enumerate()
-            .find(|&(_, &cid)| count_board_matches_for_card(&s_keep_bias, cid) >= best_cr_matches)
+        && let Some((pos, &better_cid)) =
+            s_keep_bias.draw_pile.iter().enumerate().find(|&(_, &cid)| {
+                count_board_matches_for_card(&s_keep_bias, cid) >= best_cr_matches
+            })
     {
         let prev_goal = s_keep_bias.players[actor].goal_card_id.expect("actor goal");
         s_keep_bias.players[actor].goal_card_id = Some(better_cid);
@@ -2647,8 +2765,8 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
     sess_a1_div.advance_after_action(&s1_move, forced_step[0], &s2_void);
 
     // Agreeing path (`swap_goal: false` -> PlayCard): pending_auto_steps hits 0 with matching PlayCard -> CACHE HIT!
-    let s3_keep = apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: false })
-        .expect("keep goal");
+    let s3_keep =
+        apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: false }).expect("keep goal");
     assert!(matches!(s3_keep.phase, GamePhase::PlayCard { .. }));
     sess_a1_hit.advance_after_action(
         &s2_void,
@@ -2669,8 +2787,8 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
     );
 
     // Diverging path (`swap_goal: true` -> SelectSwappedGoal): phase mismatches PlayCard -> CACHE MISS!
-    let s3_swap = apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: true })
-        .expect("swap goal");
+    let s3_swap =
+        apply_action(&s2_void, GameAction::ChooseVoidGoal { swap_goal: true }).expect("swap goal");
     assert!(matches!(s3_swap.phase, GamePhase::SelectSwappedGoal { .. }));
     sess_a1_div.advance_after_action(
         &s2_void,
@@ -2700,11 +2818,10 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         .iter()
         .enumerate()
         .find(|&(_, &cid)| count_board_matches_for_card(&s_swap_bias, cid) == 0)
-        && let Some((cr_pos, &match_cid)) = s_swap_bias
-            .draw_pile
-            .iter()
-            .enumerate()
-            .find(|&(_, &cid)| count_board_matches_for_card(&s_swap_bias, cid) > 0 && cid != zero_cid)
+        && let Some((cr_pos, &match_cid)) =
+            s_swap_bias.draw_pile.iter().enumerate().find(|&(_, &cid)| {
+                count_board_matches_for_card(&s_swap_bias, cid) > 0 && cid != zero_cid
+            })
     {
         let prev_goal = s_swap_bias.players[actor].goal_card_id.expect("actor goal");
         s_swap_bias.players[actor].goal_card_id = Some(zero_cid);
@@ -2806,4 +2923,80 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         bias_spy.saw_state(&encode_state(&s4_play)),
         "SelectSwappedGoal transition altering goal must reset subtree"
     );
+}
+
+#[test]
+fn luck_overdrive_fast_path_matches_fallback_across_both_overdrive_modes_and_empty_mcts_safe() {
+    use lablife_ai::encoder::{MAX_PLAYERS, encode_actions};
+    use lablife_ai::fast_net::FastNet;
+    use lablife_ai::mcts::{MctsConfig, run_mcts};
+    use lablife_rules::engine::{apply_action, create_game, get_legal_actions};
+    use lablife_rules::types::{
+        GameAction, GameOverReason, GamePhase, LuckMode, OverdriveMode, Power, RulesetConfig,
+    };
+
+    // 1. OverdriveMode::BonusMatchPoint AND OverdriveMode::LowerTargetByTwo parity for ChoosePower::Luck
+    for od_mode in [
+        OverdriveMode::BonusMatchPoint,
+        OverdriveMode::LowerTargetByTwo,
+    ] {
+        let mut rs = RulesetConfig::canonical();
+        rs.luck_mode = LuckMode::Draw3Keep3;
+        rs.overdrive_mode = od_mode;
+        let mut st = create_game("od-enc-parity", 2, 10, rs, None).expect("game");
+        while !matches!(st.phase, GamePhase::Move(_)) {
+            let a = get_legal_actions(&st, 1)[0];
+            st = apply_action(&st, a).expect("setup");
+        }
+        let luck_cid = st
+            .cards
+            .iter()
+            .find(|c| c.has_power(Power::Luck))
+            .expect("luck card")
+            .id;
+        // 1 card in draw pile + discards + active score 8 -> choosing Luck triggers reshuffle,
+        // and under LowerTargetByTwo immediately wins the game (a[46] == 1.0)!
+        let rest: Vec<_> = st.draw_pile.drain(1..).collect();
+        st.discard_pile.extend(rest);
+        st.players[0].score = 8;
+        st.phase = GamePhase::ChoosePower {
+            played_card_id: luck_cid,
+            is_greed_bonus: false,
+            greed_depth: 0,
+            luck_chain: None,
+        };
+        let act = GameAction::ChoosePower { power: Power::Luck };
+        let feats = encode_actions(&st, &[act]);
+        let next = apply_action(&st, act).expect("apply choose luck");
+        if od_mode == OverdriveMode::LowerTargetByTwo {
+            assert!(
+                matches!(next.phase, GamePhase::GameOver { ref winner_ids, .. } if winner_ids.contains(&0)),
+                "LowerTargetByTwo should trigger immediate seat-0 win"
+            );
+            assert_eq!(
+                feats[0][46], 1.0,
+                "encode_actions must encode immediate Overdrive LowerTargetByTwo win at a[46]"
+            );
+        } else {
+            assert_eq!(feats[0][46], 0.0);
+        }
+    }
+
+    // 2. run_mcts handles empty legal actions (GameOver) cleanly without panicking
+    let net = FastNet::deterministic_random(123);
+    let mut over = create_game("mcts-empty", 2, 7, RulesetConfig::canonical(), None).expect("game");
+    over.phase = GamePhase::GameOver {
+        winner_ids: vec![0],
+        reason: GameOverReason::TargetReached,
+    };
+    let mut rng = 7u32;
+    let res = run_mcts(&over, &net, &MctsConfig::default(), &mut rng);
+    assert_eq!(res.visit_policy, [] as [f32; 0]);
+    assert!((res.root_value[0] - 1.0).abs() < 1e-6);
+
+    // 3. FastNet::evaluate_with_logits clamps player_count > MAX_PLAYERS safely without panic
+    let sf = [0.0f32; lablife_ai::encoder::STATE_DIM];
+    let (v_probs, _, _) = net.evaluate_with_logits(&sf, &[], MAX_PLAYERS + 4);
+    let v_sum: f32 = v_probs.iter().sum();
+    assert!((v_sum - 1.0).abs() < 1e-5);
 }
