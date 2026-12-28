@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
 
 const HARDCODED_PATH_PATTERNS = [
@@ -5,6 +6,19 @@ const HARDCODED_PATH_PATTERNS = [
   { re: /\.gemini\/antigravity\/brain/, label: 'agent brain directory path' },
   { re: /\.\.\/labyrinth-life-/, label: 'sibling worktree path' },
 ];
+
+function extractStaticModuleSpecifier(node) {
+  if (!node) return null;
+  if (typeof node.value === 'string') return node.value;
+  if (
+    node.type === 'TemplateLiteral' &&
+    (node.expressions?.length ?? 0) === 0 &&
+    node.quasis?.length === 1
+  ) {
+    return node.quasis[0]?.value?.cooked ?? node.quasis[0]?.value?.raw ?? null;
+  }
+  return null;
+}
 
 const noThrowInPure = defineRule({
   meta: {
@@ -68,28 +82,53 @@ const enforceWorkspaceDag = defineRule({
         '@lablife/contract is a strict leaf contract package and cannot import "{{source}}".',
       uiBoundary:
         '@lablife/ui can only depend on @lablife/contract (not "{{source}}") to stay zero-WASM and portable.',
+      nodeBuiltin:
+        '@lablife/{{pkg}} must stay browser/WASM-portable and cannot import Node built-in "{{source}}".',
     },
   },
   create(context) {
-    const filename = (context.filename ?? '').replaceAll('\\', '/');
+    const rawFilename = (context.filename ?? '').replaceAll('\\', '/');
+    const filename = rawFilename.startsWith('/') ? rawFilename : `/${rawFilename}`;
     const isPlaytest = filename.includes('/apps/playtest/');
     const isLllab = filename.includes('/apps/lllab/');
     const pkgMatch = filename.match(/\/packages\/([^/]+)\//);
     const pkgName = pkgMatch?.[1] ?? null;
+    const isTestFile =
+      filename.endsWith('.test.ts') ||
+      filename.endsWith('.test.tsx') ||
+      filename.endsWith('.mock.ts');
 
     if (!isPlaytest && !isLllab && !pkgName) return {};
 
-    const checkSource = (node) => {
-      if (!node || typeof node.value !== 'string') return;
-      const source = node.value;
+    const fileDir = path.posix.dirname(filename);
 
-      if (isPlaytest && (source.includes('/apps/lllab') || source.startsWith('@lablife/lllab'))) {
+    const checkSource = (node) => {
+      const source = extractStaticModuleSpecifier(node);
+      if (source === null) return;
+
+      const resolved =
+        source.startsWith('./') || source.startsWith('../')
+          ? path.posix.normalize(`${fileDir}/${source}`)
+          : null;
+      const targetPkgMatch = resolved?.match(/\/packages\/([^/]+)(?:\/|$)/);
+      const targetPkg = targetPkgMatch?.[1] ?? null;
+
+      if (
+        isPlaytest &&
+        (source.includes('/apps/lllab') ||
+          source.startsWith('@lablife/lllab') ||
+          resolved?.includes('/apps/lllab/') ||
+          resolved?.endsWith('/apps/lllab'))
+      ) {
         context.report({ node, messageId: 'crossApp', data: { app: 'playtest', source } });
         return;
       }
       if (
         isLllab &&
-        (source.includes('/apps/playtest') || source.startsWith('@lablife/playtest'))
+        (source.includes('/apps/playtest') ||
+          source.startsWith('@lablife/playtest') ||
+          resolved?.includes('/apps/playtest/') ||
+          resolved?.endsWith('/apps/playtest'))
       ) {
         context.report({ node, messageId: 'crossApp', data: { app: 'lllab', source } });
         return;
@@ -98,18 +137,34 @@ const enforceWorkspaceDag = defineRule({
         if (
           source.includes('/apps/') ||
           source.startsWith('@lablife/playtest') ||
-          source.startsWith('@lablife/lllab')
+          source.startsWith('@lablife/lllab') ||
+          resolved?.includes('/apps/')
         ) {
           context.report({ node, messageId: 'pkgToApp', data: { pkg: pkgName, source } });
           return;
         }
-        if (pkgName === 'contract' && source.startsWith('@lablife/')) {
+        if (
+          (pkgName === 'contract' || pkgName === 'ui') &&
+          filename.includes(`/packages/${pkgName}/src/`) &&
+          !isTestFile &&
+          source.startsWith('node:')
+        ) {
+          context.report({ node, messageId: 'nodeBuiltin', data: { pkg: pkgName, source } });
+          return;
+        }
+        if (
+          pkgName === 'contract' &&
+          (source.startsWith('@lablife/') || (targetPkg !== null && targetPkg !== 'contract'))
+        ) {
           context.report({ node, messageId: 'contractLeaf', data: { source } });
           return;
         }
         if (
           pkgName === 'ui' &&
-          (source === '@lablife/engine' || source.startsWith('@lablife/engine/'))
+          ((source.startsWith('@lablife/') &&
+            source !== '@lablife/contract' &&
+            !source.startsWith('@lablife/contract/')) ||
+            (targetPkg !== null && targetPkg !== 'ui' && targetPkg !== 'contract'))
         ) {
           context.report({ node, messageId: 'uiBoundary', data: { source } });
         }
@@ -125,6 +180,18 @@ const enforceWorkspaceDag = defineRule({
       },
       ExportNamedDeclaration(node) {
         checkSource(node.source);
+      },
+      ImportExpression(node) {
+        checkSource(node.source);
+      },
+      CallExpression(node) {
+        if (
+          node.callee?.type === 'Identifier' &&
+          node.callee.name === 'require' &&
+          (node.arguments?.length ?? 0) > 0
+        ) {
+          checkSource(node.arguments[0]);
+        }
       },
     };
   },

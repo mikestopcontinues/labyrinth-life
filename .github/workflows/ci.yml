@@ -114,8 +114,21 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Playtest assets and Worker WASM
-        run: pnpm worker:build
+      - name: Build Playtest WASM & verify JS/TS binding freshness
+        run: |
+          pnpm wasm:build
+          git diff --exit-code \
+            packages/engine/dist-wasm/lablife_wasm.js \
+            packages/engine/dist-wasm/lablife_wasm.d.ts \
+            packages/engine/dist-wasm/lablife_wasm_bg.wasm.d.ts
+
+      - name: Build Playtest assets, Worker WASM & verify JS/TS binding freshness
+        run: |
+          pnpm worker:build
+          git diff --exit-code \
+            crates/lablife-worker/pkg/lablife_worker.js \
+            crates/lablife-worker/pkg/lablife_worker.d.ts \
+            crates/lablife-worker/pkg/lablife_worker_bg.wasm.d.ts
 
       - name: Verify generated Wrangler worker types
         run: pnpm worker:types:check

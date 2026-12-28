@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
 
 const REACTIVE_PRIMITIVES = new Set([
@@ -8,6 +9,8 @@ const REACTIVE_PRIMITIVES = new Set([
   'createProjection',
   'createDeferred',
 ]);
+
+const REMOVED_SOLID1_IMPORTS = new Set(['solid-js/store', 'solid-js/web']);
 
 const REMOVED_SOLID1_APIS = new Set([
   'onMount',
@@ -29,28 +32,7 @@ const REMOVED_SOLID1_APIS = new Set([
   'createMutable',
 ]);
 
-const LOWERCASE_JSX_EVENTS = new Set([
-  'onclick',
-  'ondblclick',
-  'oninput',
-  'onchange',
-  'onkeydown',
-  'onkeyup',
-  'onkeypress',
-  'onsubmit',
-  'onfocus',
-  'onblur',
-  'onmousedown',
-  'onmouseup',
-  'onmouseenter',
-  'onmouseleave',
-  'onmousemove',
-  'onpointerdown',
-  'onpointerup',
-  'onpointermove',
-  'onscroll',
-  'onwheel',
-]);
+const LOWERCASE_JSX_EVENT_RE = /^on[a-z]{3,}$/;
 
 function isFunctionNode(node) {
   return (
@@ -58,6 +40,104 @@ function isFunctionNode(node) {
     node.type === 'FunctionExpression' ||
     node.type === 'ArrowFunctionExpression'
   );
+}
+
+function extractStaticModuleSpecifier(node) {
+  if (!node) return null;
+  if (typeof node.value === 'string') return node.value;
+  if (
+    node.type === 'TemplateLiteral' &&
+    (node.expressions?.length ?? 0) === 0 &&
+    node.quasis?.length === 1
+  ) {
+    return node.quasis[0]?.value?.cooked ?? node.quasis[0]?.value?.raw ?? null;
+  }
+  return null;
+}
+
+function unwrapParens(node) {
+  let cur = node;
+  while (cur?.type === 'ParenthesizedExpression') {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function isConstantDummyExpr(rawNode) {
+  if (rawNode === null) return true;
+  const node = unwrapParens(rawNode);
+  if (!node) return false;
+  if (node.type === 'Literal') return true;
+  if (node.type === 'Identifier' && node.name === 'undefined') return true;
+  if (node.type === 'UnaryExpression' && node.operator === 'void') {
+    return isConstantDummyExpr(node.argument);
+  }
+  if (node.type === 'ArrayExpression' && (node.elements?.length ?? 0) === 0) return true;
+  if (node.type === 'ObjectExpression' && (node.properties?.length ?? 0) === 0) return true;
+  return false;
+}
+
+function isConstantDummyCompute(fnNode) {
+  if (
+    !fnNode ||
+    (fnNode.type !== 'ArrowFunctionExpression' && fnNode.type !== 'FunctionExpression') ||
+    (fnNode.params?.length ?? 0) !== 0
+  ) {
+    return false;
+  }
+  if (fnNode.body?.type === 'BlockStatement') {
+    const stmts = fnNode.body.body ?? [];
+    if (stmts.length === 1 && stmts[0]?.type === 'ReturnStatement') {
+      return isConstantDummyExpr(stmts[0].argument ?? null);
+    }
+    return false;
+  }
+  return isConstantDummyExpr(fnNode.body);
+}
+
+function isExplicitUndefinedExpr(rawNode) {
+  const node = unwrapParens(rawNode);
+  if (!node) return false;
+  if (node.type === 'Identifier' && node.name === 'undefined') return true;
+  if (node.type === 'UnaryExpression' && node.operator === 'void') return true;
+  if (
+    node.type === 'LogicalExpression' &&
+    (node.operator === '??' || node.operator === '||' || node.operator === '&&') &&
+    isExplicitUndefinedExpr(node.right)
+  ) {
+    return true;
+  }
+  if (
+    node.type === 'ConditionalExpression' &&
+    (isExplicitUndefinedExpr(node.consequent) || isExplicitUndefinedExpr(node.alternate))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDestructuredPropsParam(param) {
+  if (!param) return false;
+  if (param.type === 'ObjectPattern') return true;
+  if (param.type === 'AssignmentPattern' && param.left?.type === 'ObjectPattern') return true;
+  return false;
+}
+
+function isClientApiModule(src, filename) {
+  const noExt = src.replace(/\.(?:[cm]?[jt]sx?)$/, '');
+  if (
+    noExt === '~/lib/client/api' ||
+    noExt.endsWith('/lib/client/api') ||
+    noExt.endsWith('/client/api')
+  ) {
+    return true;
+  }
+  if (noExt.startsWith('./') || noExt.startsWith('../')) {
+    const normalizedFile = filename.startsWith('/') ? filename : `/${filename}`;
+    const resolved = path.posix.normalize(`${path.posix.dirname(normalizedFile)}/${noExt}`);
+    return resolved.endsWith('/lib/client/api') || resolved.endsWith('/client/api');
+  }
+  return false;
 }
 
 const noModuleScopeSignal = defineRule({
@@ -111,22 +191,29 @@ const noRemovedV1Api = defineRule({
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow importing removed Solid 1.x APIs or solid-js/store in Solid 2.0 code.',
+      description:
+        'Disallow importing removed Solid 1.x APIs or solid-js/store and solid-js/web in Solid 2.0 code.',
     },
     messages: {
       removedImport:
-        'Do not import "{{source}}"; in Solid 2.0 store APIs live on "solid-js" directly.',
+        'Do not import "{{source}}"; in Solid 2.0 store APIs live on "solid-js" and web APIs live on "@solidjs/web".',
       removedApi: 'Removed Solid 1.x API "{{name}}" cannot be used in Solid 2.0.',
     },
   },
   create(context) {
+    const checkRemovedSubpath = (sourceNode) => {
+      const source = extractStaticModuleSpecifier(sourceNode);
+      if (source !== null && REMOVED_SOLID1_IMPORTS.has(source)) {
+        context.report({ node: sourceNode, messageId: 'removedImport', data: { source } });
+        return true;
+      }
+      return false;
+    };
+
     return {
       ImportDeclaration(node) {
-        const source = node.source?.value;
-        if (source === 'solid-js/store') {
-          context.report({ node: node.source, messageId: 'removedImport', data: { source } });
-          return;
-        }
+        if (checkRemovedSubpath(node.source)) return;
+        const source = extractStaticModuleSpecifier(node.source);
         if (source !== 'solid-js' && source !== '@solidjs/web') return;
         for (const spec of node.specifiers ?? []) {
           if (
@@ -140,6 +227,40 @@ const noRemovedV1Api = defineRule({
               data: { name: spec.imported.name },
             });
           }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (!node.source) return;
+        if (checkRemovedSubpath(node.source)) return;
+        const source = extractStaticModuleSpecifier(node.source);
+        if (source !== 'solid-js' && source !== '@solidjs/web') return;
+        for (const spec of node.specifiers ?? []) {
+          if (
+            spec.type === 'ExportSpecifier' &&
+            spec.local?.type === 'Identifier' &&
+            REMOVED_SOLID1_APIS.has(spec.local.name)
+          ) {
+            context.report({
+              node: spec,
+              messageId: 'removedApi',
+              data: { name: spec.local.name },
+            });
+          }
+        }
+      },
+      ExportAllDeclaration(node) {
+        checkRemovedSubpath(node.source);
+      },
+      ImportExpression(node) {
+        checkRemovedSubpath(node.source);
+      },
+      CallExpression(node) {
+        if (
+          node.callee?.type === 'Identifier' &&
+          node.callee.name === 'require' &&
+          (node.arguments?.length ?? 0) > 0
+        ) {
+          checkRemovedSubpath(node.arguments[0]);
         }
       },
     };
@@ -157,7 +278,7 @@ const splitCreateEffect = defineRule({
       requireSplit:
         'Use Solid 2.0 split createEffect(compute, apply) with two functions instead of a single callback.',
       useOnSettled:
-        'Constant compute in createEffect(() => literal, apply) should be onSettled(() => { ...; return cleanup; }) instead.',
+        'Constant compute in createEffect(() => constant, apply) should be onSettled(() => { ...; return cleanup; }) instead.',
     },
   },
   create(context) {
@@ -170,11 +291,7 @@ const splitCreateEffect = defineRule({
           return;
         }
         const first = args[0];
-        if (
-          first?.type === 'ArrowFunctionExpression' &&
-          first.params.length === 0 &&
-          first.body?.type === 'Literal'
-        ) {
+        if (isConstantDummyCompute(first)) {
           context.report({ node: first, messageId: 'useOnSettled' });
         }
       },
@@ -187,7 +304,7 @@ const noUndefinedServerArg = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Disallow passing explicit undefined (or x ?? undefined / x || undefined) as an argument to Solid 2 server functions.',
+        'Disallow passing explicit undefined (or void 0 / fallback / ternary undefined) as an argument to Solid 2 server functions.',
     },
     messages: {
       undefinedArg:
@@ -195,33 +312,44 @@ const noUndefinedServerArg = defineRule({
     },
   },
   create(context) {
+    const filename = (context.filename ?? '').replaceAll('\\', '/');
     const rpcImports = new Set();
+    const rpcNamespaces = new Set();
     return {
       ImportDeclaration(node) {
-        const src = node.source?.value;
-        if (typeof src !== 'string') return;
-        if (src === '~/lib/client/api' || src.endsWith('/lib/client/api')) {
+        const src = extractStaticModuleSpecifier(node.source);
+        if (src === null) return;
+        if (isClientApiModule(src, filename)) {
           for (const spec of node.specifiers ?? []) {
             if (spec.type === 'ImportSpecifier' && spec.local?.name) {
               rpcImports.add(spec.local.name);
+            } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.name) {
+              rpcNamespaces.add(spec.local.name);
             }
           }
         }
       },
       CallExpression(node) {
-        if (node.callee?.type !== 'Identifier' || !rpcImports.has(node.callee.name)) return;
+        let calledName = null;
+        if (node.callee?.type === 'Identifier' && rpcImports.has(node.callee.name)) {
+          calledName = node.callee.name;
+        } else if (
+          node.callee?.type === 'MemberExpression' &&
+          !node.callee.computed &&
+          node.callee.object?.type === 'Identifier' &&
+          rpcNamespaces.has(node.callee.object.name) &&
+          node.callee.property?.type === 'Identifier'
+        ) {
+          calledName = `${node.callee.object.name}.${node.callee.property.name}`;
+        }
+        if (calledName === null) return;
+
         for (const arg of node.arguments ?? []) {
-          const isLiteralUndefined = arg.type === 'Identifier' && arg.name === 'undefined';
-          const isFallbackUndefined =
-            arg.type === 'LogicalExpression' &&
-            (arg.operator === '??' || arg.operator === '||') &&
-            arg.right?.type === 'Identifier' &&
-            arg.right.name === 'undefined';
-          if (isLiteralUndefined || isFallbackUndefined) {
+          if (isExplicitUndefinedExpr(arg)) {
             context.report({
               node: arg,
               messageId: 'undefinedArg',
-              data: { name: node.callee.name },
+              data: { name: calledName },
             });
           }
         }
@@ -245,7 +373,7 @@ const noLowercaseJsxEvents = defineRule({
   create(context) {
     return {
       JSXAttribute(node) {
-        if (node.name?.type === 'JSXIdentifier' && LOWERCASE_JSX_EVENTS.has(node.name.name)) {
+        if (node.name?.type === 'JSXIdentifier' && LOWERCASE_JSX_EVENT_RE.test(node.name.name)) {
           context.report({
             node: node.name,
             messageId: 'lowercaseEvent',
@@ -262,7 +390,7 @@ const noPropsDestructure = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Disallow destructuring the props parameter in PascalCase Solid components (breaks reactive getter tracking).',
+        'Disallow destructuring the props parameter in PascalCase or default-exported Solid components (breaks reactive getter tracking).',
     },
     messages: {
       noDestructure:
@@ -273,10 +401,9 @@ const noPropsDestructure = defineRule({
     const filename = (context.filename ?? '').replaceAll('\\', '/');
     if (!filename.endsWith('.tsx')) return {};
 
-    function checkComponent(name, fnNode) {
-      if (!name || !/^[A-Z]/.test(name)) return;
+    function checkParams(name, fnNode) {
       const firstParam = fnNode.params?.[0];
-      if (firstParam?.type === 'ObjectPattern') {
+      if (isDestructuredPropsParam(firstParam)) {
         context.report({
           node: firstParam,
           messageId: 'noDestructure',
@@ -285,9 +412,20 @@ const noPropsDestructure = defineRule({
       }
     }
 
+    function checkComponent(name, fnNode) {
+      if (!name || !/^[A-Z]/.test(name)) return;
+      checkParams(name, fnNode);
+    }
+
     return {
       FunctionDeclaration(node) {
         if (node.id?.name) checkComponent(node.id.name, node);
+      },
+      ExportDefaultDeclaration(node) {
+        const decl = node.declaration;
+        if (decl && isFunctionNode(decl) && !decl.id?.name) {
+          checkParams('default export', decl);
+        }
       },
       VariableDeclarator(node) {
         if (node.id?.type === 'Identifier' && node.init && isFunctionNode(node.init)) {

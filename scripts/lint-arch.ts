@@ -103,6 +103,19 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-print': new Set(['lablife-core']),
   'lablife-labd': new Set(['lablife-core', 'lablife-audience', 'lablife-lab', 'lablife-jury']),
   'lablife-worker': new Set(['lablife-core']),
+  'lablife-train': new Set([
+    'lablife-core',
+    'lablife-rules',
+    'lablife-ai',
+    'lablife-audience',
+    'lablife-lab',
+  ]),
+  'lablife-solo-train': new Set([
+    'lablife-core',
+    'lablife-rules',
+    'lablife-solo',
+    'lablife-solo-ai',
+  ]),
 };
 
 const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
@@ -111,22 +124,27 @@ const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: s
   { re: /\.\.\/labyrinth-life-/, label: 'sibling worktree path' },
 ];
 
+const ALWAYS_EXCLUDED_DIR_NAMES = new Set(['node_modules', 'target', '.git', '.wrangler']);
+
+const EXCLUDED_REPO_RELATIVE_DIRS = new Set([
+  'packages/contract/src/generated',
+  'packages/engine/dist-wasm',
+  'crates/lablife-worker/pkg',
+  'apps/playtest/dist',
+  'apps/lllab/dist',
+]);
+
+export function isExcludedWalkDir(rel: string, dirName: string): boolean {
+  return ALWAYS_EXCLUDED_DIR_NAMES.has(dirName) || EXCLUDED_REPO_RELATIVE_DIRS.has(rel);
+}
+
 function walkFiles(dir: string, predicate: (rel: string) => boolean, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
     if (entry.isDirectory()) {
-      if (
-        entry.name === 'node_modules' ||
-        entry.name === 'target' ||
-        entry.name === 'dist' ||
-        entry.name === 'dist-wasm' ||
-        entry.name === 'pkg' ||
-        entry.name === '.wrangler' ||
-        entry.name === 'generated' ||
-        entry.name === '.git'
-      ) {
+      if (isExcludedWalkDir(rel, entry.name)) {
         continue;
       }
       walkFiles(full, predicate, out);
@@ -144,73 +162,219 @@ function countLines(filePath: string): number {
   return content.endsWith('\n') ? parts.length - 1 : parts.length;
 }
 
-function unquoteTomlKey(raw: string): string {
+function stripTomlComment(rawLine: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '#') {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
+function unquoteTomlString(raw: string): string | null {
   const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    let out = '';
+    for (let i = 1; i < trimmed.length - 1; i += 1) {
+      const ch = trimmed[i];
+      if (ch === '\\' && i + 1 < trimmed.length - 1) {
+        i += 1;
+        out += trimmed[i] ?? '';
+      } else {
+        out += ch ?? '';
+      }
+    }
+    return out;
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
     return trimmed.slice(1, -1);
   }
-  return trimmed;
+  return null;
+}
+
+function parseTomlKeySegments(raw: string): string[] | null {
+  const segments: string[] = [];
+  let current = '';
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+
+  const pushCurrent = (): boolean => {
+    const trimmed = current.trim();
+    current = '';
+    if (trimmed.length === 0) return false;
+    const unquoted = unquoteTomlString(trimmed);
+    if (unquoted !== null) {
+      segments.push(unquoted);
+      return true;
+    }
+    if (/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+      segments.push(trimmed);
+      return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inDouble) {
+      current += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      current += ch;
+      if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      current += ch;
+    } else if (ch === "'") {
+      inSingle = true;
+      current += ch;
+    } else if (ch === '.') {
+      if (!pushCurrent()) return null;
+    } else {
+      current += ch;
+    }
+  }
+
+  if (inDouble || inSingle || !pushCurrent()) return null;
+  return segments;
+}
+
+function findTomlEqualsIndex(line: string): number {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '=') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function extractInlineTablePackage(rhs: string): string | null {
+  const trimmed = rhs.trim();
+  if (!trimmed.startsWith('{')) return null;
+  const match =
+    /(?:^|[{,\s])(?:package|"package"|'package')\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')/.exec(trimmed);
+  return match?.[1] ? unquoteTomlString(match[1]) : null;
+}
+
+function resolveNormalDepPath(
+  segments: readonly string[],
+): { readonly depName: string; readonly rest: readonly string[] } | null {
+  if (segments[0] === 'dependencies' && segments[1]) {
+    return { depName: segments[1], rest: segments.slice(2) };
+  }
+  if (segments[0] === 'target' && segments[1] && segments[2] === 'dependencies' && segments[3]) {
+    return { depName: segments[3], rest: segments.slice(4) };
+  }
+  return null;
 }
 
 export function parseCargoNormalDepsText(text: string): string[] {
   const deps = new Set<string>();
-  let inDepsTable = false;
-  let inDepSubtable = false;
+  let currentTablePath: string[] = [];
 
   for (const rawLine of text.split('\n')) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = stripTomlComment(rawLine).trim();
     if (line.length === 0) continue;
 
     if (line.startsWith('[')) {
       if (line.startsWith('[[')) {
-        inDepsTable = false;
-        inDepSubtable = false;
+        currentTablePath = ['__array__'];
         continue;
       }
       const closeIdx = line.lastIndexOf(']');
       if (closeIdx === -1) continue;
-      const section = line.slice(1, closeIdx).trim();
-
-      if (section === 'dependencies' || /^target\..+\.dependencies$/.test(section)) {
-        inDepsTable = true;
-        inDepSubtable = false;
-        continue;
-      }
-
-      const subtableMatch =
-        /^(?:target\..+\.)?dependencies\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)$/.exec(section);
-      if (subtableMatch?.[1]) {
-        deps.add(unquoteTomlKey(subtableMatch[1]));
-        inDepsTable = false;
-        inDepSubtable = true;
-        continue;
-      }
-
-      inDepsTable = false;
-      inDepSubtable = false;
-      continue;
-    }
-
-    if (inDepsTable) {
-      const match = /^("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*=(.*)$/.exec(line);
-      if (match?.[1]) {
-        deps.add(unquoteTomlKey(match[1]));
-        const rhs = match[2] ?? '';
-        const pkgMatch = /\bpackage\s*=\s*["']([A-Za-z0-9_-]+)["']/.exec(rhs);
-        if (pkgMatch?.[1]) {
-          deps.add(pkgMatch[1]);
-        }
+      const parsedHeader = parseTomlKeySegments(line.slice(1, closeIdx));
+      currentTablePath = parsedHeader ?? ['__invalid__'];
+      const depInfo = resolveNormalDepPath(currentTablePath);
+      if (depInfo) {
+        deps.add(depInfo.depName);
       }
       continue;
     }
 
-    if (inDepSubtable) {
-      const pkgMatch = /^package\s*=\s*["']([A-Za-z0-9_-]+)["']/.exec(line);
-      if (pkgMatch?.[1]) {
-        deps.add(pkgMatch[1]);
+    const eqIdx = findTomlEqualsIndex(line);
+    if (eqIdx === -1) continue;
+    const keySegments = parseTomlKeySegments(line.slice(0, eqIdx));
+    if (!keySegments) continue;
+    const rhs = line.slice(eqIdx + 1).trim();
+
+    const fullPath = [...currentTablePath, ...keySegments];
+    const depInfo = resolveNormalDepPath(fullPath);
+    if (!depInfo) continue;
+
+    deps.add(depInfo.depName);
+    if (depInfo.rest.length === 0) {
+      const inlinePkg = extractInlineTablePackage(rhs);
+      if (inlinePkg) {
+        deps.add(inlinePkg);
+      }
+    } else if (depInfo.rest.length === 1 && depInfo.rest[0] === 'package') {
+      const explicitPkg = unquoteTomlString(rhs);
+      if (explicitPkg) {
+        deps.add(explicitPkg);
       }
     }
   }
@@ -220,6 +384,43 @@ export function parseCargoNormalDepsText(text: string): string[] {
 
 function parseCargoNormalDeps(cargoTomlPath: string): string[] {
   return parseCargoNormalDepsText(fs.readFileSync(cargoTomlPath, 'utf8'));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function tryLoadCargoMetadataDeps(): Map<string, string[]> | null {
+  try {
+    const raw = execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !Array.isArray(parsed.packages)) {
+      return null;
+    }
+    const result = new Map<string, string[]>();
+    for (const pkg of parsed.packages) {
+      if (!isRecord(pkg) || typeof pkg.name !== 'string' || !Array.isArray(pkg.dependencies)) {
+        continue;
+      }
+      const depNames = new Set<string>();
+      for (const dep of pkg.dependencies) {
+        if (!isRecord(dep)) continue;
+        // Normal dependencies (including target-specific normal deps) have kind === null.
+        if (dep.kind !== null && dep.kind !== undefined) continue;
+        if (typeof dep.name === 'string') depNames.add(dep.name);
+        if (typeof dep.rename === 'string') depNames.add(dep.rename);
+      }
+      result.set(pkg.name, [...depNames]);
+    }
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 type ManifestEntry = {
@@ -276,7 +477,8 @@ function sha256File(absPath: string): string {
 function main() {
   const violations: string[] = [];
 
-  // 1. Rust crate layer DAG
+  // 1. Rust crate layer DAG (Cargo-authoritative via `cargo metadata`, with TOML 1.0 fallback)
+  const metadataDeps = tryLoadCargoMetadataDeps();
   const cratesDir = path.join(repoRoot, 'crates');
   for (const entry of fs.readdirSync(cratesDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -284,7 +486,14 @@ function main() {
     const cargoToml = path.join(cratesDir, crateName, 'Cargo.toml');
     if (!fs.existsSync(cargoToml)) continue;
 
-    const deps = parseCargoNormalDeps(cargoToml);
+    const allowedInternal = ALLOWED_INTERNAL_DEPS[crateName];
+    if (!allowedInternal) {
+      violations.push(
+        `[crate-dag] Unregistered crate "${crateName}" is missing from ALLOWED_INTERNAL_DEPS in scripts/lint-arch.ts.`,
+      );
+    }
+
+    const deps = metadataDeps?.get(crateName) ?? parseCargoNormalDeps(cargoToml);
     for (const dep of deps) {
       if (PURE_WASM_CRATES.has(crateName) && FORBIDDEN_IN_PURE_CRATES.has(dep)) {
         violations.push(
@@ -296,7 +505,6 @@ function main() {
           `[crate-dag] Zero-Burn pipeline crate "${crateName}" must not depend on "${dep}" (${path.relative(repoRoot, cargoToml)}).`,
         );
       }
-      const allowedInternal = ALLOWED_INTERNAL_DEPS[crateName];
       if (allowedInternal && dep.startsWith('lablife-') && !allowedInternal.has(dep)) {
         violations.push(
           `[crate-dag] Crate "${crateName}" cannot depend on internal crate "${dep}" (allowed: ${[...allowedInternal].join(', ') || 'none'}).`,
@@ -382,6 +590,9 @@ function main() {
   // 4. No hardcoded developer/worktree/brain paths in production source
   const sourceFiles = [
     ...rustFiles,
+    ...walkFiles(path.join(repoRoot, 'crates/lablife-worker/worker'), (rel) => {
+      return rel.endsWith('.ts') && !rel.endsWith('/worker-configuration.d.ts');
+    }),
     ...walkFiles(path.join(repoRoot, 'packages'), (rel) => {
       if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
       return !rel.includes('/scripts/');
@@ -476,6 +687,23 @@ function main() {
         if (!trackedSet.has(copiedRel)) {
           violations.push(
             `[dockerfile] Dockerfile copies retired/untracked manifest "${copiedRel}" before \`RUN pnpm install --frozen-lockfile\`.`,
+          );
+        }
+      }
+    }
+
+    const rootPkgJsonPath = path.join(repoRoot, 'package.json');
+    if (fs.existsSync(rootPkgJsonPath)) {
+      const rootPkg: unknown = JSON.parse(fs.readFileSync(rootPkgJsonPath, 'utf8'));
+      const pkgMgr =
+        isRecord(rootPkg) && typeof rootPkg.packageManager === 'string'
+          ? rootPkg.packageManager
+          : null;
+      if (pkgMgr && pkgMgr.startsWith('pnpm@')) {
+        const dockerPnpmMatch = /\bpnpm@([0-9]+(?:\.[0-9]+)*)\b/.exec(dockerfileText);
+        if (!dockerPnpmMatch || `pnpm@${dockerPnpmMatch[1]}` !== pkgMgr) {
+          violations.push(
+            `[dockerfile] Dockerfile pnpm version (${dockerPnpmMatch ? `pnpm@${dockerPnpmMatch[1]}` : 'missing'}) does not match package.json packageManager (${pkgMgr}).`,
           );
         }
       }
