@@ -1,5 +1,6 @@
-use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
-use crate::fast_net::FastNet;
+use crate::encoder::{ACTION_DIM, MAX_PLAYERS, RULE_DIM, STATE_DIM};
+use crate::fast_net::{FastNet, MpRuleCache};
+use core::cell::{Cell, RefCell};
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -44,6 +45,77 @@ impl AsyncLeafEvaluator for FastNet {
         player_count: usize,
     ) -> impl Future<Output = Vec<EvalOutput>> + 'a {
         core::future::ready(self.evaluate_batch(states, actions, player_count))
+    }
+}
+
+/// `AsyncLeafEvaluator` wrapper around `&FastNet` that lazily builds and reuses an `MpRuleCache`
+/// across all single-leaf and batched evaluations sharing the same `rule_feat` during an MCTS
+/// search (or across an entire match via `reset_search_root` / `with_optional_rule_cache`).
+pub struct CachedFastNet<'a> {
+    net: &'a FastNet,
+    cache: RefCell<Option<MpRuleCache>>,
+    root_checked: Cell<bool>,
+}
+
+impl<'a> CachedFastNet<'a> {
+    #[inline]
+    pub fn new(net: &'a FastNet) -> Self {
+        Self {
+            net,
+            cache: RefCell::new(None),
+            root_checked: Cell::new(false),
+        }
+    }
+
+    #[inline]
+    pub fn with_optional_rule_cache(net: &'a FastNet, rule_cache: Option<MpRuleCache>) -> Self {
+        Self {
+            net,
+            cache: RefCell::new(rule_cache),
+            root_checked: Cell::new(false),
+        }
+    }
+
+    /// Marks the next `eval_batch` call as a fresh search root so a permanent mid-game ruleset
+    /// transition (e.g., Overdrive or Sudden Death) refreshes the cached `MpRuleCache` once.
+    #[inline]
+    pub fn reset_search_root(&self) {
+        self.root_checked.set(false);
+    }
+
+    #[inline]
+    pub fn into_rule_cache(self) -> Option<MpRuleCache> {
+        self.cache.into_inner()
+    }
+}
+
+impl AsyncLeafEvaluator for CachedFastNet<'_> {
+    #[inline]
+    fn eval_batch<'a>(
+        &'a self,
+        states: &'a [[f32; STATE_DIM]],
+        actions: &'a [&'a [[f32; ACTION_DIM]]],
+        player_count: usize,
+    ) -> impl Future<Output = Vec<EvalOutput>> + 'a {
+        if let Some(first) = states.first()
+            && !self.root_checked.replace(true)
+        {
+            let mut slot = self.cache.borrow_mut();
+            let first_rule = &first[0..RULE_DIM];
+            if !slot
+                .as_ref()
+                .is_some_and(|c| c.matches_rule_feat(first_rule))
+            {
+                let mut rf = [0.0f32; RULE_DIM];
+                rf.copy_from_slice(first_rule);
+                *slot = Some(self.net.prepare_rule_cache(&rf));
+            }
+        }
+        let cache_ref = self.cache.borrow();
+        let out = self
+            .net
+            .evaluate_batch_with_rule_cache(states, actions, player_count, cache_ref.as_ref());
+        core::future::ready(out)
     }
 }
 

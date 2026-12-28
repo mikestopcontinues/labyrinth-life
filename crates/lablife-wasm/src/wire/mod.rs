@@ -1,5 +1,6 @@
 mod action;
 mod state;
+mod view;
 
 pub use crate::wire_validate::{
     MAX_WIRE_DECK_CARDS, validate_board_cards, validate_card_id, validate_core_state,
@@ -9,6 +10,10 @@ pub use crate::wire_validate::{
 pub use action::{WireExhaustionModeChoice, WireGameAction};
 pub use lablife_core::WireRulesetConfig;
 pub use state::{WireGamePhase, WireGameState, core_state_to_wire, wire_state_to_core};
+pub use view::{
+    WireGameStateView, core_state_to_wire_view, empty_cards_map,
+    serialize_wire_state_with_cached_events,
+};
 
 use lablife_core::{CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop};
 use lablife_rules::types::{

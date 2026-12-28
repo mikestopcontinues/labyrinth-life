@@ -315,6 +315,38 @@ impl FastResBlock {
         self.forward_with_film(x, film, out, s1, s2);
     }
 
+    /// Batched forward pass across `b` states sharing a single precomputed `[gamma, beta]` `FiLM`
+    /// modulation vector of length `2 * H` (skips `film_fc` GEMM across same-ruleset batches).
+    #[inline]
+    pub fn forward_batch_with_shared_film<const H: usize>(
+        &self,
+        b: usize,
+        xs: &[[f32; H]],
+        film: &[f32],
+        outs: &mut [[f32; H]],
+        s1s: &mut [[f32; H]],
+        s2s: &mut [[f32; H]],
+    ) {
+        debug_assert_eq!(film.len(), H * 2);
+        for r in 0..b {
+            self.ln1.forward_to(&xs[r], &mut s1s[r]);
+        }
+        self.fc1.forward_batch::<H, H>(&s1s[..b], &mut s2s[..b]);
+        for r in 0..b {
+            self.ln2.forward_in_place(&mut s2s[r]);
+            let s2 = &mut s2s[r];
+            for i in 0..H {
+                s2[i] = fast_gelu(s2[i] * (1.0 + film[i]) + film[H + i]);
+            }
+        }
+        self.fc2.forward_batch::<H, H>(&s2s[..b], &mut outs[..b]);
+        for r in 0..b {
+            for i in 0..H {
+                outs[r][i] += xs[r][i];
+            }
+        }
+    }
+
     /// Batched forward pass across `b` states (`H2` must equal `2 * H`).
     #[inline]
     pub fn forward_batch<const H: usize, const RH: usize, const H2: usize>(

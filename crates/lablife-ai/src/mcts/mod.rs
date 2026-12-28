@@ -4,7 +4,8 @@ mod session;
 mod tree;
 
 pub use config::{
-    AlphaZeroTier, AsyncLeafEvaluator, EvalOutput, MctsConfig, SearchResult, SearchStrategy,
+    AlphaZeroTier, AsyncLeafEvaluator, CachedFastNet, EvalOutput, MctsConfig, SearchResult,
+    SearchStrategy,
 };
 pub use session::{
     MctsSession, SessionPrevMeta, abs_to_ego, determinize_hidden_info, terminal_outcome,
@@ -539,7 +540,24 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     }
 }
 
-/// Runs fair Information-Set Determinized Multiplayer MCTS (with optional within-turn subtree reuse).
+/// Runs fair Information-Set Determinized Multiplayer MCTS reusing a caller-owned `CachedFastNet`
+/// (amortizing `MpRuleCache` across an entire game as well as all simulations within a search).
+#[inline]
+pub fn run_mcts_with_cached_net(
+    root_state: &GameState,
+    eval: &CachedFastNet<'_>,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+    session: Option<&mut MctsSession>,
+) -> SearchResult {
+    eval.reset_search_root();
+    poll_ready_once(run_mcts_with_session_async(
+        root_state, eval, cfg, rng_state, session,
+    ))
+}
+
+/// Runs fair Information-Set Determinized Multiplayer MCTS (with optional within-turn subtree reuse),
+/// caching `MpRuleCache` once per search root across all determinizations and leaf batches.
 #[inline]
 pub fn run_mcts_with_session(
     root_state: &GameState,
@@ -548,9 +566,8 @@ pub fn run_mcts_with_session(
     rng_state: &mut u32,
     session: Option<&mut MctsSession>,
 ) -> SearchResult {
-    poll_ready_once(run_mcts_with_session_async(
-        root_state, net, cfg, rng_state, session,
-    ))
+    let cached = CachedFastNet::new(net);
+    run_mcts_with_cached_net(root_state, &cached, cfg, rng_state, session)
 }
 
 /// Stateless convenience entrypoint (no cross-turn session reuse).

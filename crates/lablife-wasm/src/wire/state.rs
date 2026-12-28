@@ -333,68 +333,11 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
     Ok(state)
 }
 
-pub fn core_state_to_wire(
+pub(super) fn core_phase_to_wire<'a>(
     core: &GameState,
-    seed: String,
-    ruleset: WireRulesetConfig,
-    player_meta: &[(String, String, String)],
-    cards_by_id: BTreeMap<String, WireCardDef>,
-    events: Vec<WireGameEvent>,
-) -> WireGameState {
-    let mut board = BTreeMap::new();
-    for (&coord, placed) in &core.board {
-        board.insert(coord_key(coord), WirePlacedCard::from_core(placed));
-    }
-
-    let players: Vec<WirePlayerState> = core
-        .players
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let (name, control, color) = if let Some((n, ctrl, col)) = player_meta.get(i) {
-                if core.is_twin_explorers && player_meta.len() == 2 {
-                    (format!("{n} · A"), ctrl.clone(), col.clone())
-                } else {
-                    (n.clone(), ctrl.clone(), col.clone())
-                }
-            } else if !player_meta.is_empty() {
-                let (n, ctrl, col) = &player_meta[i % player_meta.len()];
-                let twin_name = if core.is_twin_explorers {
-                    format!("{n} · B")
-                } else {
-                    n.clone()
-                };
-                (twin_name, ctrl.clone(), col.clone())
-            } else {
-                (
-                    format!("P{}", i + 1),
-                    "human".to_owned(),
-                    "#888888".to_owned(),
-                )
-            };
-            WirePlayerState {
-                id: p.id,
-                name,
-                control,
-                color,
-                score: p.score,
-                goal_card_id: p.goal_card_id,
-                hand: p.hand.clone(),
-                explorer: p.explorer.map(WireExplorerState::from_core),
-                last_score_change_turn: p.last_score_change_turn,
-                avatar_ability: p.avatar_ability,
-                avatar_charges: p.avatar_charges,
-                ward_until_turn: p.ward_until_turn,
-                sabotage_immune_until_turn: p.sabotage_immune_until_turn,
-                perimeter_shield_coord: p.perimeter_shield_coord,
-                perimeter_shield_until_turn: p.perimeter_shield_until_turn,
-                perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
-                chapters_completed: p.chapters_completed,
-            }
-        })
-        .collect();
-
-    let phase = match &core.phase {
+    player_name: impl Fn(usize) -> &'a str,
+) -> WireGamePhase {
+    match &core.phase {
         GamePhase::SetupGoal { player_index } => WireGamePhase::SetupGoal {
             player_index: *player_index,
         },
@@ -491,12 +434,11 @@ pub fn core_state_to_wire(
             let reason_str = match reason {
                 GameOverReason::TargetReached => {
                     if let Some(&wid) = winner_ids.first() {
-                        let p = &players[wid as usize];
+                        let name = player_name(wid as usize);
                         let eff_score = lablife_rules::engine::effective_team_score(core, wid);
                         let eff_target = core.effective_target_points();
                         format!(
-                            "{} reached {} points (target {}).",
-                            p.name, eff_score, eff_target
+                            "{name} reached {eff_score} points (target {eff_target})."
                         )
                     } else {
                         "Target reached.".to_string()
@@ -519,7 +461,71 @@ pub fn core_state_to_wire(
                 reason_kind: Some(WireGameOverReason::from_core(*reason)),
             }
         }
-    };
+    }
+}
+
+pub fn core_state_to_wire(
+    core: &GameState,
+    seed: String,
+    ruleset: WireRulesetConfig,
+    player_meta: &[(String, String, String)],
+    cards_by_id: BTreeMap<String, WireCardDef>,
+    events: Vec<WireGameEvent>,
+) -> WireGameState {
+    let mut board = BTreeMap::new();
+    for (&coord, placed) in &core.board {
+        board.insert(coord_key(coord), WirePlacedCard::from_core(placed));
+    }
+
+    let players: Vec<WirePlayerState> = core
+        .players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (name, control, color) = if let Some((n, ctrl, col)) = player_meta.get(i) {
+                if core.is_twin_explorers && player_meta.len() == 2 {
+                    (format!("{n} · A"), ctrl.clone(), col.clone())
+                } else {
+                    (n.clone(), ctrl.clone(), col.clone())
+                }
+            } else if !player_meta.is_empty() {
+                let (n, ctrl, col) = &player_meta[i % player_meta.len()];
+                let twin_name = if core.is_twin_explorers {
+                    format!("{n} · B")
+                } else {
+                    n.clone()
+                };
+                (twin_name, ctrl.clone(), col.clone())
+            } else {
+                (
+                    format!("P{}", i + 1),
+                    "human".to_owned(),
+                    "#888888".to_owned(),
+                )
+            };
+            WirePlayerState {
+                id: p.id,
+                name,
+                control,
+                color,
+                score: p.score,
+                goal_card_id: p.goal_card_id,
+                hand: p.hand.clone(),
+                explorer: p.explorer.map(WireExplorerState::from_core),
+                last_score_change_turn: p.last_score_change_turn,
+                avatar_ability: p.avatar_ability,
+                avatar_charges: p.avatar_charges,
+                ward_until_turn: p.ward_until_turn,
+                sabotage_immune_until_turn: p.sabotage_immune_until_turn,
+                perimeter_shield_coord: p.perimeter_shield_coord,
+                perimeter_shield_until_turn: p.perimeter_shield_until_turn,
+                perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
+                chapters_completed: p.chapters_completed,
+            }
+        })
+        .collect();
+
+    let phase = core_phase_to_wire(core, |idx| players[idx].name.as_str());
 
     WireGameState {
         seed,

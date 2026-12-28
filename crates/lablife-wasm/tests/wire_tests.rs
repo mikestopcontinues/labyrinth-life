@@ -692,3 +692,287 @@ fn wasm_create_game_and_session_validate_and_trim_seed_consistently() {
     assert_eq!(session_wire.draw_pile, clean_wire.draw_pile);
     assert_eq!(session_wire.players[0].hand, clean_wire.players[0].hand);
 }
+
+#[test]
+#[ignore = "m3-mp perf benchmark: WasmGameSession apply_action_and_state latency across 80-turn match"]
+fn bench_m3_wasm_session_80_turn_latency() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut ws = sample_wire_state(OverdriveMode::None, 0);
+    // High target so a 2P match easily exceeds 80 turns with realistic board & event growth.
+    ws.ruleset.target_points_by_player_count.insert("2".to_owned(), 60);
+    let req_json = serde_json::json!({
+        "seed": "m3-wasm-80-turn-bench",
+        "players": [
+            { "name": "Alice", "control": "human", "color": "#e05347" },
+            { "name": "Bob", "control": "human", "color": "#0f9aa8" }
+        ],
+        "targetPoints": 60,
+        "ruleset": ws.ruleset,
+        "deck": null,
+        "deckConfig": null
+    })
+    .to_string();
+
+    // First precompute the deterministic action JSON sequence across an 80+ turn match
+    // so timing measures ONLY WasmGameSession::apply_action_and_state_inner (excluding AI/legal lookup).
+    let mut driver = WasmGameSession::from_request_json_inner(&req_json).expect("driver session");
+    let mut action_log: Vec<(u32, String)> = Vec::new();
+    let mut step_rng = 0x5EED_1234u32;
+    loop {
+        if driver.is_game_over() {
+            break;
+        }
+        let state_snapshot: WireGameState =
+            serde_json::from_str(&driver.state_json_inner(false).expect("snap")).expect("parse");
+        let cur_turn = state_snapshot.turn;
+        if cur_turn > 85 {
+            break;
+        }
+        let legal_raw = driver.legal_actions_json_inner(0).expect("legal");
+        let legal: Vec<WireGameAction> = serde_json::from_str(&legal_raw).expect("parse legal");
+        if legal.is_empty() {
+            break;
+        }
+        step_rng = step_rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let pick = &legal[(step_rng as usize) % legal.len()];
+        let act_json = serde_json::to_string(pick).expect("ser act");
+        let res = driver
+            .apply_action_and_state_inner(&act_json, false)
+            .expect("apply");
+        assert!(res.contains("\"ok\":true"), "action failed at turn {cur_turn}");
+        action_log.push((cur_turn, act_json));
+    }
+
+    let final_snap: WireGameState =
+        serde_json::from_str(&driver.state_json_inner(false).expect("final")).expect("parse final");
+    eprintln!(
+        "[bench] Recorded {} actions reaching turn={} with {} events",
+        action_log.len(),
+        final_snap.turn,
+        final_snap.events.len()
+    );
+    assert!(
+        final_snap.turn >= 80,
+        "expected >= 80 turns, reached {}",
+        final_snap.turn
+    );
+
+    // Replay the exact recorded action_log 5 times to average out jitter, measuring
+    // apply_action_and_state_inner per action bucketed by turn (turn 5, turn 30, turn 80, and full match).
+    let reps = 5usize;
+    let mut sum_total_ns = 0u128;
+    let mut bucket_t5 = (0u128, 0usize);
+    let mut bucket_t30 = (0u128, 0usize);
+    let mut bucket_t80 = (0u128, 0usize);
+    let mut state_probe_t5 = 0.0f64;
+    let mut state_probe_t30 = 0.0f64;
+    let mut state_probe_t80 = 0.0f64;
+    let mut events_t5 = 0usize;
+    let mut events_t30 = 0usize;
+    let mut events_t80 = 0usize;
+
+    for rep in 0..reps {
+        let mut sess = WasmGameSession::from_request_json_inner(&req_json).expect("sess");
+        let mut probed_5 = false;
+        let mut probed_30 = false;
+        let mut probed_80 = false;
+        for (turn, act_json) in &action_log {
+            let t0 = Instant::now();
+            let out = sess
+                .apply_action_and_state_inner(black_box(act_json), false)
+                .expect("apply");
+            let dt = t0.elapsed().as_nanos();
+            black_box(out);
+            sum_total_ns += dt;
+            if *turn == 5 {
+                bucket_t5.0 += dt;
+                bucket_t5.1 += 1;
+            } else if *turn == 30 {
+                bucket_t30.0 += dt;
+                bucket_t30.1 += 1;
+            } else if *turn == 80 {
+                bucket_t80.0 += dt;
+                bucket_t80.1 += 1;
+            }
+            if rep == reps - 1 {
+                let probe = |s: &WasmGameSession| -> (f64, usize) {
+                    let parsed: WireGameState =
+                        serde_json::from_str(&s.state_json_inner(false).expect("s")).expect("p");
+                    let ev_cnt = parsed.events.len();
+                    for _ in 0..20 {
+                        black_box(s.state_json_inner(false).expect("w"));
+                    }
+                    let pt = Instant::now();
+                    for _ in 0..200 {
+                        black_box(s.state_json_inner(false).expect("p"));
+                    }
+                    (pt.elapsed().as_secs_f64() * 1e6 / 200.0, ev_cnt)
+                };
+                if *turn == 5 && !probed_5 {
+                    probed_5 = true;
+                    (state_probe_t5, events_t5) = probe(&sess);
+                } else if *turn == 30 && !probed_30 {
+                    probed_30 = true;
+                    (state_probe_t30, events_t30) = probe(&sess);
+                } else if *turn == 80 && !probed_80 {
+                    probed_80 = true;
+                    (state_probe_t80, events_t80) = probe(&sess);
+                }
+            }
+        }
+    }
+
+    let avg_us = |b: (u128, usize)| b.0 as f64 / (b.1.max(1) as f64) / 1000.0;
+    let total_ms = sum_total_ns as f64 / (reps as f64) / 1e6;
+    let avg_all_us = sum_total_ns as f64 / ((action_log.len() * reps) as f64) / 1000.0;
+    eprintln!(
+        "[bench] WasmGameSession::apply_action_and_state_inner ({} actions, {reps} reps):",
+        action_log.len()
+    );
+    eprintln!(
+        "  turn  5 ({events_t5:3} events): apply={:6.1} us/act | state_json={state_probe_t5:6.1} us",
+        avg_us(bucket_t5)
+    );
+    eprintln!(
+        "  turn 30 ({events_t30:3} events): apply={:6.1} us/act | state_json={state_probe_t30:6.1} us",
+        avg_us(bucket_t30)
+    );
+    eprintln!(
+        "  turn 80 ({events_t80:3} events): apply={:6.1} us/act | state_json={state_probe_t80:6.1} us",
+        avg_us(bucket_t80)
+    );
+    eprintln!("  full match: {total_ms:6.2} ms total ({avg_all_us:6.1} us/act avg)");
+}
+
+#[test]
+fn wasm_game_session_incremental_wire_events_matches_reference_verbatim() {
+    let mut ws = sample_wire_state(OverdriveMode::None, 0);
+    ws.ruleset.turn_order_mode = lablife_rules::types::TurnOrderMode::ChoicePerTurn;
+    let players_json = serde_json::json!([
+        { "name": "Alice", "control": "human", "color": "#e05347" },
+        { "name": "Bob", "control": "medium", "color": "#0f9aa8" }
+    ]);
+    let req_json = serde_json::json!({
+        "seed": "wire-events-cache-parity",
+        "players": players_json,
+        "targetPoints": 15,
+        "ruleset": ws.ruleset,
+        "deck": null,
+        "deckConfig": null
+    })
+    .to_string();
+
+    let assert_matches_reference = |sess: &WasmGameSession, label: &str| {
+        let ref_slim = sess.build_wire_state_reference(false);
+        let ref_full = sess.build_wire_state_reference(true);
+        assert_eq!(
+            sess.cached_wire_events(),
+            ref_slim.events.as_slice(),
+            "cached_wire_events mismatch at {label}"
+        );
+        let expected_slim_json = serde_json::to_string(&ref_slim).expect("ser ref slim");
+        let expected_full_json = serde_json::to_string(&ref_full).expect("ser ref full");
+        assert_eq!(
+            sess.state_json_inner(false).expect("slim json"),
+            expected_slim_json,
+            "slim state_json byte mismatch at {label}"
+        );
+        assert_eq!(
+            sess.state_json_inner(true).expect("full json"),
+            expected_full_json,
+            "full state_json byte mismatch at {label}"
+        );
+    };
+
+    let mut session = WasmGameSession::from_request_json_inner(&req_json).expect("create session");
+    // 1. Initial state
+    assert_matches_reference(&session, "initial");
+
+    // 2. Multi-turn play mixing apply_action_and_state_inner, apply_action_inner, and preview_action_inner
+    let mut rng = 0x1357_9BDFu32;
+    for step in 0..45 {
+        if session.is_game_over() {
+            break;
+        }
+        let legal_raw = session.legal_actions_json_inner(0).expect("legal");
+        let legal: Vec<WireGameAction> = serde_json::from_str(&legal_raw).expect("parse legal");
+        assert!(!legal.is_empty());
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let pick = &legal[(rng as usize) % legal.len()];
+        let act_json = serde_json::to_string(pick).expect("ser act");
+
+        // Preview before applying must match post-apply state verbatim without mutating session
+        let preview_raw = session
+            .preview_action_inner(&act_json, false)
+            .expect("preview");
+        assert_matches_reference(&session, &format!("after-preview-{step}"));
+
+        if step % 5 == 4 {
+            let _ = session.apply_action_inner(&act_json).expect("apply delta");
+            let post_wrap = format!(
+                "{{\"ok\":true,\"value\":{}}}",
+                serde_json::to_string(&session.build_wire_state_reference(false)).expect("ser")
+            );
+            assert_eq!(
+                preview_raw, post_wrap,
+                "preview_action_inner mismatch vs post-apply reference at step {step}"
+            );
+        } else {
+            let applied_raw = session
+                .apply_action_and_state_inner(&act_json, false)
+                .expect("apply_and_state");
+            let ref_wrap = format!(
+                "{{\"ok\":true,\"value\":{}}}",
+                serde_json::to_string(&session.build_wire_state_reference(false)).expect("ser")
+            );
+            assert_eq!(
+                applied_raw, ref_wrap,
+                "apply_action_and_state_inner byte mismatch at step {step}"
+            );
+            assert_eq!(
+                preview_raw, applied_raw,
+                "preview_action_inner mismatch vs apply_action_and_state_inner at step {step}"
+            );
+        }
+        assert_matches_reference(&session, &format!("after-step-{step}"));
+    }
+
+    assert!(
+        session.cached_wire_events().len() > 10,
+        "expected >10 accumulated events, got {}",
+        session.cached_wire_events().len()
+    );
+
+    // 3. from_replay_with_options_inner preserves exact wire_events cache parity
+    let replay_json = session.to_replay_json_inner().expect("to_replay");
+    let players_str = players_json.to_string();
+    let replayed =
+        WasmGameSession::from_replay_with_options_inner(&replay_json, Some(&players_str), None)
+            .expect("from_replay");
+    assert_matches_reference(&replayed, "from-replay");
+    assert_eq!(
+        replayed.cached_wire_events().len(),
+        session.cached_wire_events().len()
+    );
+    // All non-init events (seq >= 2) must match the live session verbatim
+    assert_eq!(
+        &replayed.cached_wire_events()[1..],
+        &session.cached_wire_events()[1..]
+    );
+
+    // 4. rewind_to_inner syncs wire_events & wire_events_json verbatim across multiple points
+    let total_actions = session.action_count();
+    for target in [total_actions / 2, 6, 1, 0] {
+        let rewound_json = session.rewind_to_inner(target, false).expect("rewind");
+        let ref_json =
+            serde_json::to_string(&session.build_wire_state_reference(false)).expect("ser");
+        assert_eq!(
+            rewound_json, ref_json,
+            "rewind_to({target}) json byte mismatch"
+        );
+        assert_matches_reference(&session, &format!("rewind-{target}"));
+    }
+    assert_eq!(session.cached_wire_events().len(), 1);
+}

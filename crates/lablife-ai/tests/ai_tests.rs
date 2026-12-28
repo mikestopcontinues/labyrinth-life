@@ -3000,3 +3000,535 @@ fn luck_overdrive_fast_path_matches_fallback_across_both_overdrive_modes_and_emp
     let v_sum: f32 = v_probs.iter().sum();
     assert!((v_sum - 1.0).abs() < 1e-5);
 }
+
+#[test]
+#[ignore = "m3-mp perf benchmark: FastNet single/batch and 16-sim CPU MCTS"]
+fn bench_m3_fast_net_and_cpu_mcts() {
+    use lablife_ai::encoder::{
+        ACTION_DIM, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
+    };
+    use lablife_ai::fast_net::FastNet;
+    use lablife_ai::mcts::{
+        MctsConfig, MctsSession, SearchStrategy, SessionPrevMeta, run_mcts, run_mcts_with_session,
+    };
+    use lablife_ai::simulate::run_single_game_with_policy;
+    use lablife_rules::engine::create_game;
+    use lablife_rules::types::RulesetConfig;
+    use std::hint::black_box;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/playtest/public/models/alphazero-generalist-v11.laz");
+    let bytes = std::fs::read(&model_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", model_path.display()));
+    let net = FastNet::from_bytes(&bytes).expect("decode alphazero-generalist-v11.laz");
+
+    // Generate realistic encoded state & action features from a live board.
+    let rs = RulesetConfig::canonical();
+    let st = create_game("m3-bench-state", 3, 12, rs.clone(), None).expect("create_game");
+    let mut rng_gen = 0x1234_5678u32;
+    let cands = get_candidate_actions(&st, &mut rng_gen);
+    let (base_sf, _) = encode_state_and_actions_legal(&st, &cands);
+
+    let make_actions = |k: usize| -> Vec<[f32; ACTION_DIM]> {
+        (0..k)
+            .map(|i| {
+                core::array::from_fn(|j| (((i * 31 + j * 7 + 3) as f32) * 0.037).sin())
+            })
+            .collect()
+    };
+    let make_states = |b: usize| -> Vec<[f32; STATE_DIM]> {
+        (0..b)
+            .map(|row| {
+                let mut sf = base_sf;
+                // Keep rule_feat [0..64] identical across the batch (same game/ruleset),
+                // vary board/player state features [64..STATE_DIM].
+                for (j, slot) in sf.iter_mut().enumerate().skip(64) {
+                    *slot += (((row * 17 + j * 3) as f32) * 0.011).cos() * 0.1;
+                }
+                sf
+            })
+            .collect()
+    };
+
+    // 1. Single leaf evaluate_with_logits (k=16, k=48) + evaluate_with_rule_cache_ws (k=16, k=48)
+    let mut rule_feat = [0.0f32; lablife_ai::encoder::RULE_DIM];
+    rule_feat.copy_from_slice(&base_sf[0..lablife_ai::encoder::RULE_DIM]);
+    let rule_cache = net.prepare_rule_cache(&rule_feat);
+    let mut ws = lablife_ai::MpFastWorkspace::new();
+    for k in [16usize, 48usize] {
+        let af = make_actions(k);
+        for _ in 0..20 {
+            black_box(net.evaluate_with_logits(black_box(&base_sf), black_box(&af), 3));
+        }
+        let iters = 300usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            black_box(net.evaluate_with_logits(black_box(&base_sf), black_box(&af), 3));
+        }
+        let us = t0.elapsed().as_secs_f64() * 1e6 / (iters as f64);
+        eprintln!("[bench] FastNet::evaluate_with_logits (k={k:2}): {us:7.1} us/eval");
+
+        for _ in 0..20 {
+            black_box(net.evaluate_with_rule_cache_ws(
+                black_box(&base_sf),
+                black_box(&af),
+                3,
+                &rule_cache,
+                &mut ws,
+            ));
+        }
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            black_box(net.evaluate_with_rule_cache_ws(
+                black_box(&base_sf),
+                black_box(&af),
+                3,
+                &rule_cache,
+                &mut ws,
+            ));
+        }
+        let us_rc = t1.elapsed().as_secs_f64() * 1e6 / (iters as f64);
+        eprintln!("[bench] FastNet::evaluate_with_rule_cache_ws (k={k:2}): {us_rc:7.1} us/eval");
+    }
+
+    // 2. Batched evaluate_batch (B=4 and B=8, k=16 and k=48, identical rule_feat)
+    for b in [4usize, 8usize] {
+        let sfs = make_states(b);
+        for k in [16usize, 48usize] {
+            let afs: Vec<Vec<[f32; ACTION_DIM]>> = (0..b).map(|_| make_actions(k)).collect();
+            let slices: Vec<&[[f32; ACTION_DIM]]> = afs.iter().map(Vec::as_slice).collect();
+            for _ in 0..10 {
+                black_box(net.evaluate_batch(black_box(&sfs), black_box(&slices), 3));
+            }
+            let iters = 100usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                black_box(net.evaluate_batch(black_box(&sfs), black_box(&slices), 3));
+            }
+            let us_batch = t0.elapsed().as_secs_f64() * 1e6 / (iters as f64);
+            let us_leaf = us_batch / (b as f64);
+            eprintln!(
+                "[bench] FastNet::evaluate_batch (B={b}, k={k:2}): {us_batch:7.1} us/batch ({us_leaf:6.1} us/leaf)"
+            );
+
+            for _ in 0..10 {
+                black_box(net.evaluate_batch_with_rule_cache(
+                    black_box(&sfs),
+                    black_box(&slices),
+                    3,
+                    Some(&rule_cache),
+                ));
+            }
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                black_box(net.evaluate_batch_with_rule_cache(
+                    black_box(&sfs),
+                    black_box(&slices),
+                    3,
+                    Some(&rule_cache),
+                ));
+            }
+            let us_rc_batch = t1.elapsed().as_secs_f64() * 1e6 / (iters as f64);
+            let us_rc_leaf = us_rc_batch / (b as f64);
+            eprintln!(
+                "[bench] FastNet::evaluate_batch_with_rule_cache (B={b}, k={k:2}): {us_rc_batch:7.1} us/batch ({us_rc_leaf:6.1} us/leaf)"
+            );
+        }
+    }
+
+    // 3. 16-sim CPU MCTS match (Gumbel 16-sim with MctsSession, plus PUCT 16-sim stateless)
+    let gumbel_cfg = MctsConfig::from_strategy(
+        SearchStrategy::Gumbel {
+            simulations: 16,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: false,
+        },
+        false,
+    );
+    let mut sessions: Vec<MctsSession> = (0..3).map(|_| MctsSession::new()).collect();
+    let mut prev_meta: Option<(usize, SessionPrevMeta, lablife_rules::types::GameAction)> = None;
+    let mut moves = 0usize;
+    let t0 = Instant::now();
+    let (final_st, violations, _) = run_single_game_with_policy(
+        "m3-mcts-gumbel-16",
+        3,
+        10,
+        &rs,
+        None,
+        240,
+        false,
+        |state, actor, rng| {
+            if let Some((prev_actor, meta, prev_act)) = prev_meta.take() {
+                sessions[prev_actor].advance_after_action_meta(meta, prev_act, state);
+            }
+            let meta = SessionPrevMeta::capture(state);
+            let res = run_mcts_with_session(state, &net, &gumbel_cfg, rng, Some(&mut sessions[actor]));
+            moves += 1;
+            prev_meta = Some((actor, meta, res.chosen_action));
+            res.chosen_action
+        },
+    )
+    .expect("gumbel 16-sim game");
+    let gumbel_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let scores: Vec<i16> = final_st.players.iter().map(|p| p.score).collect();
+    eprintln!(
+        "[bench] MCTS Gumbel-16 (session, 3P, target=10): {gumbel_ms:7.1} ms total | {moves} moves | {:.2} ms/move | turn={} scores={scores:?} violations={violations}",
+        gumbel_ms / (moves.max(1) as f64),
+        final_st.turn
+    );
+
+    let puct_cfg = MctsConfig::from_strategy(
+        SearchStrategy::Puct {
+            simulations: 16,
+            determinizations: 1,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.0,
+            prune_policy_target: false,
+        },
+        false,
+    );
+    let mut puct_moves = 0usize;
+    let t1 = Instant::now();
+    let (final_puct, _, _) = run_single_game_with_policy(
+        "m3-mcts-puct-16",
+        3,
+        10,
+        &rs,
+        None,
+        240,
+        false,
+        |state, _actor, rng| {
+            let res = run_mcts(state, &net, &puct_cfg, rng);
+            puct_moves += 1;
+            res.chosen_action
+        },
+    )
+    .expect("puct 16-sim game");
+    let puct_ms = t1.elapsed().as_secs_f64() * 1e3;
+    let puct_scores: Vec<i16> = final_puct.players.iter().map(|p| p.score).collect();
+    eprintln!(
+        "[bench] MCTS PUCT-16 (stateless, 3P, target=10): {puct_ms:7.1} ms total | {puct_moves} moves | {:.2} ms/move | turn={} scores={puct_scores:?}",
+        puct_ms / (puct_moves.max(1) as f64),
+        final_puct.turn
+    );
+
+    // 4. Match-scoped CachedFastNet (amortizing MpRuleCache across the entire game)
+    let cached_eval = lablife_ai::CachedFastNet::new(&net);
+    let mut cached_sessions: Vec<MctsSession> = (0..3).map(|_| MctsSession::new()).collect();
+    let mut c_prev: Option<(usize, SessionPrevMeta, lablife_rules::types::GameAction)> = None;
+    let mut c_moves = 0usize;
+    let t2 = Instant::now();
+    let (final_cached, _, _) = run_single_game_with_policy(
+        "m3-mcts-gumbel-16",
+        3,
+        10,
+        &rs,
+        None,
+        240,
+        false,
+        |state, actor, rng| {
+            if let Some((prev_actor, meta, prev_act)) = c_prev.take() {
+                cached_sessions[prev_actor].advance_after_action_meta(meta, prev_act, state);
+            }
+            let meta = SessionPrevMeta::capture(state);
+            let res = lablife_ai::run_mcts_with_cached_net(
+                state,
+                &cached_eval,
+                &gumbel_cfg,
+                rng,
+                Some(&mut cached_sessions[actor]),
+            );
+            c_moves += 1;
+            c_prev = Some((actor, meta, res.chosen_action));
+            res.chosen_action
+        },
+    )
+    .expect("cached gumbel 16-sim game");
+    let c_ms = t2.elapsed().as_secs_f64() * 1e3;
+    let c_scores: Vec<i16> = final_cached.players.iter().map(|p| p.score).collect();
+    eprintln!(
+        "[bench] MCTS Gumbel-16 (CachedFastNet + session, 3P): {c_ms:7.1} ms total | {c_moves} moves | {:.2} ms/move | turn={} scores={c_scores:?}",
+        c_ms / (c_moves.max(1) as f64),
+        final_cached.turn
+    );
+}
+
+#[test]
+fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
+    use lablife_ai::encoder::{
+        ACTION_DIM, RULE_DIM, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
+    };
+    use lablife_ai::fast_net::{FastNet, MpFastWorkspace};
+    use lablife_ai::mcts::{
+        CachedFastNet, MctsConfig, SearchStrategy, run_mcts_with_cached_net,
+        run_mcts_with_session_async,
+    };
+    use lablife_rules::engine::create_game;
+    use lablife_rules::types::{
+        MarketMode, OverdriveMode, RulesetConfig, TurnOrderMode, TwoPlayerMode,
+    };
+    use std::path::PathBuf;
+
+    let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/playtest/public/models/alphazero-generalist-v11.laz");
+    let net = if let Ok(bytes) = std::fs::read(&model_path) {
+        FastNet::from_bytes(&bytes).expect("decode v11.laz")
+    } else {
+        FastNet::deterministic_random(2026)
+    };
+
+    let argmax = |xs: &[f32]| -> usize {
+        xs.iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(0, |(i, _)| i)
+    };
+
+    // Build 4 distinct live rulesets (including Overdrive + TwinExplorers + Open3 + SuddenDeath)
+    let rs_a = RulesetConfig::canonical();
+    let mut rs_b = RulesetConfig::canonical();
+    rs_b.overdrive_mode = OverdriveMode::BonusMatchPoint;
+    rs_b.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    let mut rs_c = RulesetConfig::canonical();
+    rs_c.two_player_mode = TwoPlayerMode::TwinExplorersSum;
+    let mut rs_d = RulesetConfig::canonical();
+    rs_d.market_mode = MarketMode::Open3;
+    rs_d.overdrive_mode = OverdriveMode::LowerTargetByTwo;
+
+    let mut rule_states: Vec<([f32; STATE_DIM], usize)> = Vec::new();
+    for (idx, (rs, np, sd, resh)) in [
+        (rs_a, 3usize, false, 0u32),
+        (rs_b, 4, false, 1),
+        (rs_c, 2, false, 0),
+        (rs_d, 3, true, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut st = create_game(&format!("rc-parity-{idx}"), np, 12, rs, None).expect("game");
+        st.sudden_death = sd;
+        st.telemetry.reshuffles = resh;
+        let mut rng = 100 + idx as u32;
+        let cands = get_candidate_actions(&st, &mut rng);
+        let (sf, _) = encode_state_and_actions_legal(&st, &cands);
+        rule_states.push((sf, st.players.len()));
+    }
+
+    let mut ws = MpFastWorkspace::new();
+
+    // 1. Exhaustive k = 1..=64 single-leaf parity across all 4 rulesets
+    for (r_idx, (sf, np)) in rule_states.iter().enumerate() {
+        let mut rf = [0.0f32; RULE_DIM];
+        rf.copy_from_slice(&sf[0..RULE_DIM]);
+        let cache = net.prepare_rule_cache(&rf);
+        assert!(cache.matches_rule_feat(&sf[0..RULE_DIM]));
+        assert_eq!(cache.films.len(), net.res_blocks.len());
+        let (g, b) = cache.block_gamma_beta(0);
+        assert_eq!(g.len(), lablife_ai::fast_net::HIDDEN_DIM);
+        assert_eq!(b.len(), lablife_ai::fast_net::HIDDEN_DIM);
+
+        for k in 1usize..=64 {
+            let af: Vec<[f32; ACTION_DIM]> = (0..k)
+                .map(|a| {
+                    core::array::from_fn(|j| {
+                        (((r_idx * 97 + k * 31 + a * 17 + j * 7) as f32) * 0.041).sin()
+                    })
+                })
+                .collect();
+            let (v_ref, l_ref, p_ref) = net.evaluate_with_logits(sf, &af, *np);
+            let (v_ws, l_ws, p_ws) = net.evaluate_with_rule_cache_ws(sf, &af, *np, &cache, &mut ws);
+            let (v_ev, p_ev) = net.evaluate(sf, &af, *np);
+
+            for p in 0..*np {
+                assert!(
+                    (v_ws[p] - v_ref[p]).abs() <= 1e-5,
+                    "value drift ruleset={r_idx} k={k} p={p}: {} vs {}",
+                    v_ws[p],
+                    v_ref[p]
+                );
+                assert_eq!(v_ev[p].to_bits(), v_ref[p].to_bits(), "evaluate value must match");
+            }
+            assert_eq!(l_ws.len(), k);
+            assert_eq!(p_ws.len(), k);
+            assert_eq!(argmax(&l_ws), argmax(&l_ref), "logit argmax drift r={r_idx} k={k}");
+            assert_eq!(argmax(&p_ws), argmax(&p_ref), "prior argmax drift r={r_idx} k={k}");
+            for i in 0..k {
+                assert!(
+                    (l_ws[i] - l_ref[i]).abs() <= 1e-5,
+                    "logit drift r={r_idx} k={k} i={i}: {} vs {}",
+                    l_ws[i],
+                    l_ref[i]
+                );
+                assert!(
+                    (p_ws[i] - p_ref[i]).abs() <= 1e-5,
+                    "prior drift r={r_idx} k={k} i={i}: {} vs {}",
+                    p_ws[i],
+                    p_ref[i]
+                );
+                assert_eq!(
+                    p_ev[i].to_bits(),
+                    p_ref[i].to_bits(),
+                    "evaluate() priors-only path must match bit-for-bit r={r_idx} k={k} i={i}"
+                );
+            }
+        }
+    }
+
+    // 2. Mismatched rule_cache fallback (simulating mid-tree Overdrive / SuddenDeath flip)
+    let mut rf0 = [0.0f32; RULE_DIM];
+    rf0.copy_from_slice(&rule_states[0].0[0..RULE_DIM]);
+    let cache0 = net.prepare_rule_cache(&rf0);
+    assert!(!cache0.matches_rule_feat(&rule_states[3].0[0..RULE_DIM]));
+    let af_test: Vec<[f32; ACTION_DIM]> = (0..12)
+        .map(|a| core::array::from_fn(|j| (((a * 19 + j * 5) as f32) * 0.06).cos()))
+        .collect();
+    let expected_d = net.evaluate_with_logits(&rule_states[3].0, &af_test, 3);
+    let fallback_d =
+        net.evaluate_with_rule_cache_ws(&rule_states[3].0, &af_test, 3, &cache0, &mut ws);
+    assert_eq!(fallback_d, expected_d, "mismatched MpRuleCache must fall back bit-identically");
+
+    // 3. Batched shared-FiLM parity across: all-same, two runs, outlier+run, and alternating
+    let vary_board = |base: &[f32; STATE_DIM], tag: usize| -> [f32; STATE_DIM] {
+        let mut s = *base;
+        for (j, slot) in s.iter_mut().enumerate().skip(RULE_DIM) {
+            *slot += (((tag * 23 + j * 3) as f32) * 0.017).sin() * 0.15;
+        }
+        s
+    };
+    let patterns: Vec<Vec<[f32; STATE_DIM]>> = vec![
+        // All-same crossing MAX_LEAF_BATCH (10 rows)
+        (0..10).map(|t| vary_board(&rule_states[0].0, t)).collect(),
+        // Consecutive runs [A*3, B*4, D*2]
+        vec![
+            vary_board(&rule_states[0].0, 1),
+            vary_board(&rule_states[0].0, 2),
+            vary_board(&rule_states[0].0, 3),
+            vary_board(&rule_states[1].0, 4),
+            vary_board(&rule_states[1].0, 5),
+            vary_board(&rule_states[1].0, 6),
+            vary_board(&rule_states[1].0, 7),
+            vary_board(&rule_states[3].0, 8),
+            vary_board(&rule_states[3].0, 9),
+        ],
+        // Outlier + same run [D, A, A, A, A]
+        vec![
+            vary_board(&rule_states[3].0, 10),
+            vary_board(&rule_states[0].0, 11),
+            vary_board(&rule_states[0].0, 12),
+            vary_board(&rule_states[0].0, 13),
+            vary_board(&rule_states[0].0, 14),
+        ],
+        // Strictly alternating heterogeneous [A, B, D, A, B, D]
+        vec![
+            vary_board(&rule_states[0].0, 20),
+            vary_board(&rule_states[1].0, 21),
+            vary_board(&rule_states[3].0, 22),
+            vary_board(&rule_states[0].0, 23),
+            vary_board(&rule_states[1].0, 24),
+            vary_board(&rule_states[3].0, 25),
+        ],
+    ];
+    for (p_idx, batch_sfs) in patterns.iter().enumerate() {
+        let afs: Vec<Vec<[f32; ACTION_DIM]>> = batch_sfs
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let k = [7usize, 16, 1, 0, 29, 48, 12, 5, 3, 21][i % 10];
+                (0..k)
+                    .map(|a| core::array::from_fn(|j| (((i * 11 + a * 7 + j) as f32) * 0.05).sin()))
+                    .collect()
+            })
+            .collect();
+        let slices: Vec<&[[f32; ACTION_DIM]]> = afs.iter().map(Vec::as_slice).collect();
+        let out_plain = net.evaluate_batch(batch_sfs, &slices, 3);
+        let out_ext = net.evaluate_batch_with_rule_cache(batch_sfs, &slices, 3, Some(&cache0));
+        assert_eq!(out_plain.len(), batch_sfs.len());
+        assert_eq!(out_ext.len(), batch_sfs.len());
+        for (i, sf) in batch_sfs.iter().enumerate() {
+            let single = net.evaluate_with_logits(sf, &afs[i], 3);
+            for (label, got) in [("plain", &out_plain[i]), ("ext", &out_ext[i])] {
+                for p in 0..3 {
+                    assert!(
+                        (got.0[p] - single.0[p]).abs() <= 1e-5,
+                        "batch({label}) pattern={p_idx} row={i} val p={p}: {} vs {}",
+                        got.0[p],
+                        single.0[p]
+                    );
+                }
+                if !single.1.is_empty() {
+                    assert_eq!(argmax(&got.1), argmax(&single.1));
+                    assert_eq!(argmax(&got.2), argmax(&single.2));
+                }
+                for a in 0..single.1.len() {
+                    let dl = (got.1[a] - single.1[a]).abs();
+                    let dp = (got.2[a] - single.2[a]).abs();
+                    let logit_tol = 1e-5 * (1.0 + single.1[a].abs());
+                    assert!(
+                        dl <= logit_tol,
+                        "batch({label}) pattern={p_idx} row={i} logit a={a}: {} vs {} (diff={dl:e}, tol={logit_tol:e})",
+                        got.1[a],
+                        single.1[a]
+                    );
+                    assert!(
+                        dp <= 1e-5,
+                        "batch({label}) pattern={p_idx} row={i} prior a={a}: {} vs {} (diff={dp:e})",
+                        got.2[a],
+                        single.2[a]
+                    );
+                }
+            }
+            // Shared external cache vs on-demand local cache must be bit-identical
+            assert_eq!(out_plain[i], out_ext[i], "plain vs ext batch mismatch pattern={p_idx} row={i}");
+        }
+    }
+
+    // 4. CachedFastNet MCTS parity vs direct FastNet AsyncLeafEvaluator
+    let st = create_game("rc-mcts-parity", 3, 10, RulesetConfig::canonical(), None).expect("game");
+    let cfg = MctsConfig::from_strategy(
+        SearchStrategy::Gumbel {
+            simulations: 16,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: false,
+        },
+        false,
+    );
+    let mut r1 = 0xCAFE_BABEu32;
+    let mut r2 = 0xCAFE_BABEu32;
+    let cached = CachedFastNet::new(&net);
+    let res_cached = run_mcts_with_cached_net(&st, &cached, &cfg, &mut r1, None);
+    let res_direct = {
+        use core::pin::pin;
+        use core::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = pin!(run_mcts_with_session_async(&st, &net, &cfg, &mut r2, None));
+        loop {
+            if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                break out;
+            }
+        }
+    };
+    assert_eq!(res_cached.chosen_action, res_direct.chosen_action);
+    assert_eq!(res_cached.visit_policy.len(), res_direct.visit_policy.len());
+    for (a, b) in res_cached
+        .visit_policy
+        .iter()
+        .zip(res_direct.visit_policy.iter())
+    {
+        assert!((a - b).abs() <= 1e-5, "MCTS policy drift: {a} vs {b}");
+    }
+}
