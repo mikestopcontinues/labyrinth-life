@@ -1,4 +1,4 @@
-import { createRoot, flush } from 'solid-js';
+import { createRoot, createSignal, flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigAxes, PriorityRequest } from '~/lib/domain/schemas';
 import { semanticPriorityCellKey } from '~/lib/domain/targetOverrides';
@@ -261,6 +261,190 @@ describe('usePriorityGpuQueue', () => {
       expect(queue.pendingRequests()).toHaveLength(MAX_PENDING_PRIORITY);
       expect(queue.pendingRequests()[0]?.target).toBe(12);
       expect(queue.pendingRequests()[MAX_PENDING_PRIORITY - 1]?.target).toBe(35);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('handles ready=false, SSR (no window), non-array responses, rejected polls, and overlapping poll sequencing', async () => {
+    // 1. SSR guard when window is undefined skips polling altogether
+    vi.stubGlobal('window', undefined);
+    const ssr = createRoot((d) => ({
+      queue: usePriorityGpuQueue(() => ({ ready: true, genAt: 't0' })),
+      dispose: d,
+    }));
+    try {
+      flush();
+      expect(fetchPriorityRequestsMock).not.toHaveBeenCalled();
+    } finally {
+      ssr.dispose();
+    }
+
+    // 2. Restore window & test ready=false -> ready=true, overlapping poll seq drop, non-array & rejected poll
+    const intervals: { readonly cb: () => void; readonly id: number }[] = [];
+    const clearIntervalSpy = vi.fn();
+    vi.stubGlobal('window', {
+      setInterval: vi.fn((cb: () => void) => {
+        const id = intervals.length + 1;
+        intervals.push({ cb, id });
+        return id;
+      }),
+      clearInterval: clearIntervalSpy,
+    });
+
+    let resolvePoll1!: (reqs: unknown) => void;
+    let resolvePoll2!: (reqs: unknown) => void;
+    fetchPriorityRequestsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePoll1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePoll2 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce('not-an-array')
+      .mockRejectedValueOnce(new Error('transient offline'));
+
+    const { queue, setTrigger, dispose } = createRoot((d) => {
+      const [trigger, setT] = createSignal<{
+        readonly ready: boolean;
+        readonly genAt: string | null;
+      }>({ ready: false, genAt: null });
+      return {
+        queue: usePriorityGpuQueue(trigger),
+        setTrigger: setT,
+        dispose: d,
+      };
+    });
+
+    try {
+      flush();
+      expect(fetchPriorityRequestsMock).not.toHaveBeenCalled();
+
+      // Transition to ready -> triggers poll #1
+      setTrigger({ ready: true, genAt: 'g1' });
+      flush();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(1);
+
+      // New genAt triggers poll #2 while poll #1 is still in flight
+      setTrigger({ ready: true, genAt: 'g2' });
+      flush();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(2);
+
+      // Poll #2 resolves first with a real request -> sets pending & registers polling interval
+      const liveReq: PriorityRequest = {
+        id: 'srv-1',
+        axes: UNMEASURED_V10_AXES,
+        players: 4,
+        target: 22,
+        minGames: 16,
+        requestedAt: '2026-12-28T00:00:00Z',
+      };
+      resolvePoll2([liveReq]);
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(queue.pendingRequests()).toHaveLength(1);
+      expect(intervals).toHaveLength(1);
+
+      // Poll #1 (stale seq) resolves with [] -> MUST be ignored!
+      resolvePoll1([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(queue.pendingRequests()).toHaveLength(1);
+
+      // Interval tick when document.hidden=true skips syncFromServer
+      vi.stubGlobal('document', { hidden: true });
+      intervals[0]!.cb();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(2);
+
+      // Interval tick when document.hidden=false calls syncFromServer (returns non-array -> ignored)
+      vi.stubGlobal('document', { hidden: false });
+      intervals[0]!.cb();
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(3);
+      expect(queue.pendingRequests()).toHaveLength(1);
+
+      // Next interval tick rejects -> swallowed cleanly without corrupting state
+      intervals[0]!.cb();
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(4);
+      expect(queue.pendingRequests()).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+    expect(clearIntervalSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('handles empty batch, batch/single error fallback messages, and deduplication of re-queued cells', async () => {
+    const { queue, dispose } = createRoot((d) => ({
+      queue: usePriorityGpuQueue(() => ({ ready: true, genAt: 't1' })),
+      dispose: d,
+    }));
+
+    try {
+      flush();
+
+      // Empty batch is a no-op
+      await queue.requestGpuTestsBatch(UNMEASURED_V10_AXES, []);
+      expect(submitBatchMock).not.toHaveBeenCalled();
+
+      // Whitespace-only Error message falls back to default message
+      submitSingleMock.mockRejectedValueOnce(new Error('   '));
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
+      flush();
+      expect(queue.queueError()).toBe('Could not queue GPU test. Please try again.');
+      expect(queue.requestingCellKeys().size).toBe(0);
+
+      // Non-Error rejection in batch falls back to default message
+      submitBatchMock.mockRejectedValueOnce('network dropped');
+      await queue.requestGpuTestsBatch(UNMEASURED_V10_AXES, [{ players: 3, target: 20 }]);
+      flush();
+      expect(queue.queueError()).toBe('Could not queue GPU test. Please try again.');
+      expect(queue.requestingCellKeys().size).toBe(0);
+
+      // Re-queuing the exact same cell replaces previous entry instead of duplicating
+      submitSingleMock
+        .mockResolvedValueOnce({
+          request: {
+            id: 'dup-1',
+            axes: UNMEASURED_V10_AXES,
+            players: 2,
+            target: 24,
+            minGames: 16,
+            requestedAt: '2026-12-28T00:00:00Z',
+          } satisfies PriorityRequest,
+          deduplicated: false,
+          pendingCount: 1,
+        })
+        .mockResolvedValueOnce({
+          request: {
+            id: 'dup-2',
+            axes: UNMEASURED_V10_AXES,
+            players: 2,
+            target: 24,
+            minGames: 16,
+            requestedAt: '2026-12-28T00:05:00Z',
+          } satisfies PriorityRequest,
+          deduplicated: true,
+          pendingCount: 1,
+        });
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
+      flush();
+      expect(queue.pendingRequests()).toHaveLength(1);
+      expect(queue.pendingRequests()[0]?.id).toBe('dup-2');
+      expect(queue.queueError()).toBeNull();
     } finally {
       dispose();
     }

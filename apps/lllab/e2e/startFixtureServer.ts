@@ -6,7 +6,9 @@ import { buildE2eFixture, E2E_APP_DIR, E2E_DATA_DIR } from './fixtureBuilder';
 const dataDir = buildE2eFixture(E2E_DATA_DIR);
 const repoRoot = path.resolve(E2E_APP_DIR, '../..');
 const staticDir = path.join(E2E_APP_DIR, 'dist');
-const labdBin = path.join(repoRoot, 'target', 'release', 'lablife-labd');
+const labdBin =
+  process.env.LABD_BIN?.trim() || path.join(repoRoot, 'target', 'release', 'lablife-labd');
+const port = String(Number(process.env.LLLAB_E2E_PORT || 4184));
 
 function assertSyncStepOk(label: string, res: ReturnType<typeof spawnSync>): void {
   if (res.error) {
@@ -47,7 +49,7 @@ if (!existsSync(labdBin)) {
 
 const child = spawn(
   labdBin,
-  ['serve', '--port', '4184', '--data-dir', dataDir, '--static-dir', staticDir],
+  ['serve', '--port', port, '--data-dir', dataDir, '--static-dir', staticDir],
   {
     cwd: repoRoot,
     stdio: 'inherit',
