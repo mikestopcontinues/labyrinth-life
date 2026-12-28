@@ -139,10 +139,13 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
   let total = 0;
   try {
     while (true) {
+      // Sequential stream chunks must be read iteratively to avoid recursion amplification.
+      // oxlint-disable-next-line no-await-in-loop
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
+        // oxlint-disable-next-line no-await-in-loop
         await reader.cancel();
         return null;
       }
@@ -166,4 +169,13 @@ export function decodeSegment(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Parses trusted JSON produced by our Rust WASM / persisted DO SQLite boundaries.
+ */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- typed boundary cast helper
+export function parseTrustedJson<T>(raw: string): T {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- trusted Rust/DO boundary payload
+  return JSON.parse(raw) as T;
 }

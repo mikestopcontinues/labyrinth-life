@@ -129,6 +129,10 @@ export function isValidSeatIndex(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255;
 }
 
+function readObjectProp(obj: object, key: string): unknown {
+  return Object.hasOwn(obj, key) ? Reflect.get(obj, key) : undefined;
+}
+
 /**
  * Validates and normalizes a deserialized DO WebSocket attachment (hibernation-safe).
  */
@@ -136,9 +140,10 @@ export function parseWsAttachment(raw: unknown): WsAttachment {
   if (typeof raw !== 'object' || raw === null) {
     return SPECTATOR_ATTACHMENT;
   }
-  const obj = raw as Record<string, unknown>;
-  if (obj.role === 'human' && isValidSeatIndex(obj.seatIndex)) {
-    return { role: 'human', seatIndex: obj.seatIndex };
+  const role = readObjectProp(raw, 'role');
+  const seatIndex = readObjectProp(raw, 'seatIndex');
+  if (role === 'human' && isValidSeatIndex(seatIndex)) {
+    return { role: 'human', seatIndex };
   }
   return SPECTATOR_ATTACHMENT;
 }
@@ -157,23 +162,25 @@ export function parseIncomingRoomFrame(rawJson: string): ParsedIncomingRoomFrame
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return { kind: 'invalid', error: 'Room event must be a JSON object' };
   }
-  const obj = parsed as Record<string, unknown>;
-  const eventType = obj.type;
+  const eventType = readObjectProp(parsed, 'type');
   if (eventType === 'join') {
     return { kind: 'join' };
   }
   if (eventType === 'submit-action' || eventType === 'leave' || eventType === 'reconnect') {
+    const seatIndex = readObjectProp(parsed, 'seatIndex');
     return {
       kind: 'seat-event',
       eventType,
-      seatIndex: isValidSeatIndex(obj.seatIndex) ? obj.seatIndex : null,
+      seatIndex: isValidSeatIndex(seatIndex) ? seatIndex : null,
     };
   }
   if (eventType === 'auth') {
+    const seatIndex = readObjectProp(parsed, 'seatIndex');
+    const seatToken = readObjectProp(parsed, 'seatToken');
     return {
       kind: 'ws-auth',
-      seatIndex: isValidSeatIndex(obj.seatIndex) ? obj.seatIndex : null,
-      seatToken: typeof obj.seatToken === 'string' ? obj.seatToken : null,
+      seatIndex: isValidSeatIndex(seatIndex) ? seatIndex : null,
+      seatToken: typeof seatToken === 'string' ? seatToken : null,
     };
   }
   return { kind: 'invalid', error: 'Unknown or missing room event type' };

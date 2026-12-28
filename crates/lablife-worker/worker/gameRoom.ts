@@ -9,6 +9,7 @@ import {
   NO_STORE_HEADERS,
   isSendableWebSocketCloseCode,
   jsonResponse,
+  parseTrustedJson,
   parseWasmError,
 } from './http.js';
 import {
@@ -144,7 +145,7 @@ export class GameRoom extends DurableObject<Env> {
       roomId: meta.room_id,
       seed: meta.seed,
       maxPlayers: meta.max_players,
-      seats: JSON.parse(meta.seats_json) as RoomSeat[],
+      seats: parseTrustedJson<RoomSeat[]>(meta.seats_json),
       actionSeq: meta.action_seq,
     };
   }
@@ -221,7 +222,7 @@ export class GameRoom extends DurableObject<Env> {
       }
     }
     try {
-      const mutation = JSON.parse(
+      const mutation = parseTrustedJson<RoomMutation>(
         apply_room_meta_event_json(
           meta.room_id,
           meta.seed,
@@ -230,7 +231,7 @@ export class GameRoom extends DurableObject<Env> {
           BigInt(meta.action_seq),
           eventJson,
         ),
-      ) as RoomMutation;
+      );
       if (mutation.kind !== 'seats-updated') {
         return { ok: false, status: 500, error: 'Unexpected room mutation for join' };
       }
@@ -276,7 +277,7 @@ export class GameRoom extends DurableObject<Env> {
 
   private applyAuthorizedMutation(meta: RoomMetaRow, eventJson: string): RoomRpcResult {
     try {
-      const mutation = JSON.parse(
+      const mutation = parseTrustedJson<RoomMutation>(
         apply_room_meta_event_json(
           meta.room_id,
           meta.seed,
@@ -285,7 +286,7 @@ export class GameRoom extends DurableObject<Env> {
           BigInt(meta.action_seq),
           eventJson,
         ),
-      ) as RoomMutation;
+      );
 
       // Persist atomically to SQLite FIRST before broadcasting to connected clients.
       this.ctx.storage.transactionSync(() => {
@@ -321,9 +322,9 @@ export class GameRoom extends DurableObject<Env> {
       return { ok: false, status: 409, error: `Room '${roomId}' is already initialized` };
     }
     try {
-      const snapshot = JSON.parse(
+      const snapshot = parseTrustedJson<RoomSnapshot>(
         create_room_meta_json(roomId, seed, maxPlayers),
-      ) as RoomSnapshot;
+      );
       this.ctx.storage.sql.exec(
         'INSERT INTO room_meta (id, room_id, seed, max_players, seats_json, action_seq) VALUES (1, ?, ?, ?, ?, ?)',
         snapshot.roomId,

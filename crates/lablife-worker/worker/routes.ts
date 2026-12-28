@@ -29,6 +29,7 @@ import {
   jsonResponse,
   methodNotAllowed,
   notModifiedResponse,
+  parseTrustedJson,
   rawJsonResponse,
   readBoundedText,
 } from './http.js';
@@ -273,7 +274,7 @@ async function handleGetModel(request: Request, env: Env, rawModelId: string): P
   if (modelId === null) {
     return jsonResponse({ error: 'Malformed model id encoding' }, 400);
   }
-  const entry = JSON.parse(resolve_model_entry_json(modelId)) as ResolvedModelEntry;
+  const entry = parseTrustedJson<ResolvedModelEntry>(resolve_model_entry_json(modelId));
   const etag = `"${entry.sha256}"`;
   const cacheControl = isImmutableModelId(modelId)
     ? IMMUTABLE_CACHE_CONTROL
