@@ -2,9 +2,29 @@
 //! human-vs-model pairwise concordance powered by `lablife_audience::compute_ppi_estimate`.
 
 use crate::error::{JuryError, JuryResult};
+use crate::role_eval::All120Audit;
 use lablife_audience::{PpiEstimate, compute_ppi_estimate};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+pub const CALIBRATION_POOL_FILENAME: &str = "human-role-calibration-pool.json";
+const MAX_DROPPED_ROLE_KEY_SAMPLE: usize = 25;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanRoleCalibrationPoolEntry {
+    pub role_key: String,
+    pub model_composite100: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanRoleCalibrationPool {
+    #[serde(default)]
+    pub pool_id: String,
+    pub roles: Vec<HumanRoleCalibrationPoolEntry>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +76,8 @@ pub struct HumanPpiCalibrationSummary {
     pub total_ratings_count: usize,
     pub distinct_raters_count: usize,
     pub distinct_roles_rated_count: usize,
+    pub dropped_rating_count: usize,
+    pub dropped_role_keys: Vec<String>,
     pub overall_human_model_pairwise_concordance_pct: Option<f64>,
     pub ppi_mean_human_rating_1_to_5: Option<PpiEstimate>,
     pub mean_residual_human_minus_model: f64,
@@ -190,10 +212,21 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
     store: &HumanRoleRatingsStore,
     model_composite100_by_role_key: &HashMap<String, f64, S>,
 ) -> HumanPpiCalibrationSummary {
-    let valid: Vec<&HumanRoleRatingEntry> = store
-        .ratings
-        .iter()
-        .filter(|r| model_composite100_by_role_key.contains_key(&r.role_key))
+    let mut valid: Vec<&HumanRoleRatingEntry> = Vec::with_capacity(store.ratings.len());
+    let mut dropped_rating_count = 0usize;
+    let mut dropped_key_set: BTreeSet<&str> = BTreeSet::new();
+    for r in &store.ratings {
+        if model_composite100_by_role_key.contains_key(&r.role_key) {
+            valid.push(r);
+        } else {
+            dropped_rating_count += 1;
+            dropped_key_set.insert(r.role_key.as_str());
+        }
+    }
+    let dropped_role_keys: Vec<String> = dropped_key_set
+        .into_iter()
+        .take(MAX_DROPPED_ROLE_KEY_SAMPLE)
+        .map(ToOwned::to_owned)
         .collect();
 
     if valid.is_empty() {
@@ -201,6 +234,8 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
             total_ratings_count: 0,
             distinct_raters_count: 0,
             distinct_roles_rated_count: 0,
+            dropped_rating_count,
+            dropped_role_keys,
             overall_human_model_pairwise_concordance_pct: None,
             ppi_mean_human_rating_1_to_5: None,
             mean_residual_human_minus_model: 0.0,
@@ -317,10 +352,108 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
         total_ratings_count: valid.len(),
         distinct_raters_count: by_rater.len(),
         distinct_roles_rated_count: aligned_by_role.len(),
+        dropped_rating_count,
+        dropped_role_keys,
         overall_human_model_pairwise_concordance_pct: (total_pairs > 0)
             .then(|| round2((wins as f64) * 100.0 / (total_pairs as f64))),
         ppi_mean_human_rating_1_to_5: ppi,
         mean_residual_human_minus_model: round2(mean_slice(&residuals)),
         raters,
     }
+}
+
+/// Resolves the calibration pool path, preferring an explicit `--pool` path or auto-discovering
+/// a sibling `human-role-calibration-pool.json` next to `--ratings` when present.
+#[must_use]
+pub fn resolve_calibration_pool_path(
+    ratings_path: &Path,
+    explicit_pool: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit_pool {
+        return Some(p.to_path_buf());
+    }
+    let sibling = ratings_path.parent()?.join(CALIBRATION_POOL_FILENAME);
+    sibling.is_file().then_some(sibling)
+}
+
+/// Merges `All120Audit::ranked120` canonical roles and `HumanRoleCalibrationPool::roles`
+/// (including non-canonical AI / Writers'-Room candidates) into a single `role_key -> composite100`
+/// lookup map. Pool scores take precedence for overlapping roles so calibration aligns with the
+/// active `human-role-calibration-pool.json` scale.
+#[must_use]
+pub fn build_calibration_model_map(
+    all120: Option<&All120Audit>,
+    pool: Option<&HumanRoleCalibrationPool>,
+) -> HashMap<String, f64> {
+    let cap = all120.map_or(0, |a| a.ranked120.len()) + pool.map_or(0, |p| p.roles.len());
+    let mut model_map = HashMap::with_capacity(cap);
+    if let Some(audit) = all120 {
+        for r in &audit.ranked120 {
+            model_map.insert(format!("{}::{}", r.id, r.flat_name), r.deck_composite100);
+        }
+    }
+    if let Some(cal_pool) = pool {
+        for entry in &cal_pool.roles {
+            model_map.insert(entry.role_key.clone(), entry.model_composite100);
+        }
+    }
+    model_map
+}
+
+fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> JuryResult<T> {
+    let raw = std::fs::read_to_string(path).map_err(|source| JuryError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+/// Runs end-to-end human calibration from disk, merging auto-discovered/explicit calibration pool
+/// entries with optional `all120` audit entries and failing loud on unmatched ratings unless
+/// `allow_unmatched` is `true`.
+pub fn run_calibrate_files(
+    ratings_path: &Path,
+    audit_path: Option<&Path>,
+    explicit_pool_path: Option<&Path>,
+    allow_unmatched: bool,
+) -> JuryResult<HumanPpiCalibrationSummary> {
+    let store: HumanRoleRatingsStore = read_json_file(ratings_path)?;
+    let all120: Option<All120Audit> = match audit_path {
+        Some(p) => Some(read_json_file(p)?),
+        None => None,
+    };
+    let resolved_pool = resolve_calibration_pool_path(ratings_path, explicit_pool_path);
+    let pool: Option<HumanRoleCalibrationPool> = match resolved_pool.as_deref() {
+        Some(p) => Some(read_json_file(p)?),
+        None => None,
+    };
+
+    if all120.is_none() && pool.is_none() {
+        return Err(JuryError::InvalidInput(format!(
+            "provide --pool <path> or --audit/--all120 <path> (no sibling `{CALIBRATION_POOL_FILENAME}` found next to `{}`)",
+            ratings_path.display()
+        )));
+    }
+
+    let model_map = build_calibration_model_map(all120.as_ref(), pool.as_ref());
+    let summary = compute_human_ppi_calibration_summary(&store, &model_map);
+
+    if summary.dropped_rating_count > 0 {
+        if !allow_unmatched {
+            return Err(JuryError::InvalidInput(format!(
+                "dropped {} of {} human ratings unmatched by model map (sample keys: [{}]); pass --pool <path> with `{CALIBRATION_POOL_FILENAME}` or --allow-unmatched to proceed",
+                summary.dropped_rating_count,
+                store.ratings.len(),
+                summary.dropped_role_keys.join(", ")
+            )));
+        }
+        tracing::warn!(
+            dropped_rating_count = summary.dropped_rating_count,
+            total_input_ratings = store.ratings.len(),
+            dropped_role_keys = ?summary.dropped_role_keys,
+            "proceeding with unmatched human ratings because --allow-unmatched was set"
+        );
+    }
+
+    Ok(summary)
 }

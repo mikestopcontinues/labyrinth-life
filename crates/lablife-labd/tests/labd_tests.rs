@@ -3576,8 +3576,10 @@ async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
     use sqlx::Row;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let tmp =
-        std::env::temp_dir().join(format!("lablife-pool-consistent-swap-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!(
+        "lablife-pool-consistent-swap-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let db_a = tmp.join("mp-sweep.sqlite");
@@ -3631,5 +3633,895 @@ async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
         "returned SqliteWalStamp must belong to the exact inode of the returned pool"
     );
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn pool_cache_refreshes_schema_caps_on_in_place_target_curves_migration() {
+    use lablife_labd::cache::{PoolCache, stat_file};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "lablife-pool-schema-migrate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db_path = tmp.join("mp-sweep.sqlite");
+
+    // 1. Create legacy DB with target_curves lacking p95 and bgg_delta (and no solo_ablations).
+    let opts = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .create_if_missing(true);
+    let writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA journal_mode = WAL;")
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE target_curves (
+            config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER,
+            pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL,
+            sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL,
+            loss_pct REAL, p_ok REAL, joint_p REAL
+        )",
+    )
+    .execute(&writer)
+    .await
+    .unwrap();
+
+    let cache = PoolCache::new();
+    let (pool1, _, _, ()) = cache
+        .open_consistent(&db_path, 2, |_| async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pool1.caps.has_target_curves());
+    assert!(!pool1.caps.has_p95());
+    assert!(!pool1.caps.has_bgg_delta());
+    assert!(!pool1.caps.has_solo_ablations());
+    let initial_inode = pool1.inode;
+    let initial_schema_ver = pool1.schema_version;
+
+    // 2. Migrate target_curves IN PLACE on the exact same Unix inode!
+    sqlx::query("DROP TABLE target_curves")
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE target_curves (
+            config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER,
+            pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL, p95 REAL,
+            sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL,
+            loss_pct REAL, p_ok REAL, bgg_delta REAL, joint_p REAL
+        )",
+    )
+    .execute(&writer)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE solo_ablations (run_id TEXT)")
+        .execute(&writer)
+        .await
+        .unwrap();
+
+    let post_inode = stat_file(&db_path).unwrap().0.inode;
+    assert_eq!(
+        post_inode, initial_inode,
+        "in-place migration must keep the same Unix inode"
+    );
+
+    // 3. Reusing the exact same PoolCache refreshes SqliteSchemaCaps via PRAGMA schema_version!
+    let (pool2, _, _, ()) = cache
+        .open_consistent(&db_path, 2, |_| async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool2.inode, initial_inode);
+    assert!(
+        pool2.schema_version > initial_schema_ver,
+        "PRAGMA schema_version must advance after DDL migration"
+    );
+    assert!(pool2.caps.has_target_curves());
+    assert!(pool2.caps.has_p95(), "caps.has_p95() must refresh live");
+    assert!(
+        pool2.caps.has_bgg_delta(),
+        "caps.has_bgg_delta() must refresh live"
+    );
+    assert!(
+        pool2.caps.has_solo_ablations(),
+        "caps.has_solo_ablations() must refresh live"
+    );
+
+    writer.close().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn solo_loaders_propagate_sqlite_errors_and_tolerate_missing_solo_ablations() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::solo::load_solo_dataset_cached;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-solo-err-prop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Legacy Phase-0/1 solo DB legitimately lacking `solo_ablations` loads cleanly.
+    let db_path = tmp.join("solo-phase1.sqlite");
+    let opts = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .create_if_missing(true);
+    let writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    for ddl in [
+        "PRAGMA journal_mode = WAL;",
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+        "CREATE TABLE solo_evaluations (run_id TEXT, config_id TEXT, agent_tier TEXT, num_games INTEGER, win_rate REAL, avg_turns REAL, avg_progress_norm REAL, zero_exit_rate REAL, unique_coord_ratio REAL, charm_cmd_pick_rate REAL, charm_cmd_offer_rate REAL, sanctuary_use_rate REAL, clutch_rate REAL, walking_dead_frac REAL, avg_q_gap REAL, avg_max_no_progress REAL, min_power_pick_rate REAL, defeat_reasons_json TEXT, power_offered_json TEXT, power_picked_json TEXT, mode_metrics_json TEXT)",
+    ] {
+        sqlx::query(ddl).execute(&writer).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO solo_runs VALUES ('r1', '2026-12-28T00:00:00Z', 'abc', 'local', 64, 'legacy')",
+    )
+    .execute(&writer)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO solo_configs VALUES ('c1', 'patron-tour', 'Tour A', 0, '{}')")
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO solo_scores VALUES ('r1', 'c1', 81.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 1, 'ok')")
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO solo_evaluations VALUES ('r1', 'c1', 'az', 64, 0.62, 28.0, 0.85, 0.01, 0.9, 0.4, 0.5, 0.3, 0.2, 0.05, 0.1, 2.0, 0.2, '{}', '[]', '[]', '{}')")
+        .execute(&writer)
+        .await
+        .unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    let ok_val = load_solo_dataset_cached(&cfg, &cache, Some("phase1"))
+        .await
+        .unwrap();
+    assert_eq!(ok_val["ready"], true);
+    assert_eq!(ok_val["configs"].as_array().unwrap().len(), 1);
+    assert_eq!(ok_val["ablations"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        ok_val["convergenceByArchetype"]["patron-tour"][0]["evalFamily"],
+        "neural"
+    );
+
+    // 2. Corrupt `solo_ablations` schema (table exists, missing required columns) must propagate
+    //    SQLite error rather than swallowing it via `.unwrap_or_default()` and caching empty ablations!
+    sqlx::query("CREATE TABLE solo_ablations (broken_col TEXT)")
+        .execute(&writer)
+        .await
+        .unwrap();
+    let err = load_solo_dataset_cached(&cfg, &cache, Some("phase1")).await;
+    assert!(
+        err.is_err(),
+        "corrupt solo_ablations query must propagate SQLite error, not swallow into empty Vec"
+    );
+
+    // 3. Dropping `solo_evaluations` must fail convergence + dataset load loudly (no cached empty tiers).
+    sqlx::query("DROP TABLE solo_ablations")
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE solo_evaluations")
+        .execute(&writer)
+        .await
+        .unwrap();
+    let eval_err = load_solo_dataset_cached(&cfg, &cache, Some("phase1")).await;
+    assert!(
+        eval_err.is_err(),
+        "missing solo_evaluations must propagate SQLite error"
+    );
+
+    writer.close().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn synthesize_unmaterialized_computes_nonzero_cqr_bgg_delta_and_omits_without_cqr() {
+    use lablife_audience::load_cqr_model_v3;
+    use lablife_lab::OnDemandSurrogateEngine;
+    use lablife_lab::store::LoadedSurrogateModel;
+    use lablife_lab::surrogate::{
+        FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, MetricId, RidgeFit, TargetRangeConfig,
+        build_feature_plan_spec,
+    };
+    use lablife_labd::rules_synth::synthesize_unmaterialized_config;
+
+    let cqr_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/audience/bgg-cqr-runtime-model.json");
+    let cqr_model = load_cqr_model_v3(&cqr_path).expect("load repo CQR v3 runtime model");
+
+    let fp = build_feature_plan_spec(
+        &FeaturePlanDomains::default(),
+        TargetRangeConfig {
+            min: 10,
+            max: 28,
+            coarse_step: 1,
+        },
+    );
+    let dim = fp.dim;
+    let t_col = usize::from(
+        lablife_lab::surrogate::precompute_rule_base(
+            &fp,
+            &lablife_audience::RulesetAxes::default(),
+        )
+        .z_col,
+    );
+    let make_linear_fit = |intercept: f64, target_slope: f64, var: f64| -> RidgeFit {
+        let mut beta = vec![0.0; dim];
+        beta[0] = intercept;
+        beta[t_col] = target_slope;
+        let mut cov_beta = vec![0.0; dim * dim];
+        cov_beta[0] = var;
+        RidgeFit {
+            beta,
+            cov_beta,
+            dim,
+            n_obs: 64,
+            tau2: 0.0,
+        }
+    };
+
+    let mut models = Vec::new();
+    for &p in &[2i32, 3, 4, 5] {
+        for (mi, &name) in METRIC_NAMES.iter().enumerate() {
+            // Make turns, p95, and sd_plus_draw vary realistically with target_z so moving
+            // targets away from optimal measurably shifts play time and CQR BGG!
+            let (intercept, slope, var) = if mi == MetricId::Turns.index() {
+                (38.0, 14.0, 1.0)
+            } else if mi == MetricId::P95.index() {
+                (54.0, 20.0, 2.0)
+            } else if mi == MetricId::SdPlusDraw.index() {
+                (0.04, 0.03, 0.0005)
+            } else if mi == MetricId::UnclampLoss.index() {
+                (0.08, 0.025, 0.0005)
+            } else if mi == MetricId::ExpMinusClb.index() {
+                (0.45, 0.05, 0.002)
+            } else {
+                (METRIC_DEFAULTS[mi], 0.0, 0.001)
+            };
+            models.push(LoadedSurrogateModel {
+                players: p,
+                metric: name.to_owned(),
+                fit: make_linear_fit(intercept, slope, var),
+                grand_mean: intercept,
+            });
+        }
+    }
+    models.push(LoadedSurrogateModel {
+        players: 0,
+        metric: "aud:lossAversion".to_owned(),
+        fit: make_linear_fit(0.09, 0.0, 0.0001),
+        grand_mean: 0.09,
+    });
+
+    let engine = OnDemandSurrogateEngine::try_from_parts(fp, models).unwrap();
+    let ax = lablife_audience::RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        know_how_override: "remove-and-draw".to_owned(),
+        deck_exhaustion: "reshuffle".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "blind-top".to_owned(),
+        ..Default::default()
+    };
+    let key = lablife_lab::surrogate::format_opt_config_key(&ax);
+
+    // 1. With CQR v3 model -> optimal points have bggDelta == 0.0, off-optimal points have real non-zero bggDelta!
+    let (_, detail_with_cqr) =
+        synthesize_unmaterialized_config(&key, &engine, Some(&cqr_model)).unwrap();
+    let curves = detail_with_cqr["targetCurves"].as_array().unwrap();
+    assert_ne!(curves.len(), 0);
+    let mut nonzero_count = 0usize;
+    let mut opt_count = 0usize;
+    for pt in curves {
+        let delta = pt["bggDelta"]
+            .as_f64()
+            .expect("bggDelta must be present when CQR model is loaded");
+        if pt["isOpt"].as_bool() == Some(true) {
+            opt_count += 1;
+            assert!(
+                delta.abs() < 1e-9,
+                "optimal curve point must have bggDelta == 0.0, got {delta}"
+            );
+        } else if delta.abs() > 1e-4 {
+            nonzero_count += 1;
+        }
+    }
+    assert_eq!(opt_count, 4, "expected one optimal point per 2P..=5P");
+    assert!(
+        nonzero_count > 10,
+        "expected non-zero CQR bggDelta across off-optimal target curve points, got only {nonzero_count}"
+    );
+
+    // 2. Without CQR model -> bggDelta must be omitted (`None`), never hardcoded `Some(0.0)`.
+    let (_, detail_no_cqr) = synthesize_unmaterialized_config(&key, &engine, None).unwrap();
+    for pt in detail_no_cqr["targetCurves"].as_array().unwrap() {
+        assert!(
+            pt.get("bggDelta").is_none(),
+            "bggDelta must be None when cqr_model is None, got {:?}",
+            pt.get("bggDelta")
+        );
+    }
+}
+
+#[test]
+fn build_fair_tuner_wanted_keys_round_robins_across_four_focus_configs() {
+    use lablife_labd::rules_keys::{build_fair_tuner_wanted_keys, enumerate_active_one_edit_keys};
+    use std::collections::HashSet;
+
+    let make_key = |board: &str,
+                    turn_order: &str,
+                    hazards: &str,
+                    void_rule: &str,
+                    hazard_move: &str,
+                    luck: &str,
+                    command: &str,
+                    chapters_mode: &str,
+                    side_hustle_mode: &str| {
+        let ax = lablife_audience::RulesetAxes {
+            board: board.to_owned(),
+            turn_order: turn_order.to_owned(),
+            hazards: hazards.to_owned(),
+            void_rule: void_rule.to_owned(),
+            hazard_move: hazard_move.to_owned(),
+            luck: luck.to_owned(),
+            sanctuary_slot: "deviance".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            command: command.to_owned(),
+            know_how_override: "remove-and-draw".to_owned(),
+            deck_exhaustion: "reshuffle".to_owned(),
+            move_steps: "5".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "blind-top".to_owned(),
+            chapters_mode: chapters_mode.to_owned(),
+            side_hustle_mode: side_hustle_mode.to_owned(),
+            ..Default::default()
+        };
+        lablife_lab::surrogate::format_opt_config_key(&ax)
+    };
+
+    // 4 valid, coherent, mutually distant focus configs (Hamming distance >= 5 so 1-edit
+    // neighborhoods are completely disjoint and total neighbors exceed the 160-key budget!).
+    let focus = vec![
+        make_key(
+            "open",
+            "choice",
+            "physical-only",
+            "optional-swap",
+            "stop",
+            "draw2-keep3",
+            "hijack3",
+            "off",
+            "off",
+        ),
+        make_key(
+            "pm9",
+            "move-first",
+            "canonical",
+            "auto-replace",
+            "ricochet",
+            "draw3-keep3",
+            "canon5",
+            "midlife-50",
+            "luck-only",
+        ),
+        make_key(
+            "open",
+            "move-first",
+            "all-three",
+            "optional-swap",
+            "ricochet",
+            "top-deck-power",
+            "canon3",
+            "three-act-33-66",
+            "know-how-only",
+        ),
+        make_key(
+            "pm9",
+            "choice",
+            "physical-only",
+            "auto-replace",
+            "stop",
+            "replace-hand",
+            "canon3",
+            "three-act-33-66",
+            "greed-only",
+        ),
+    ];
+    for fk in &focus {
+        let nbr_count = enumerate_active_one_edit_keys(fk, None).len();
+        assert!(
+            nbr_count >= 42,
+            "focus key `{fk}` expected >= 42 active 1-edit neighbors, got {nbr_count}"
+        );
+    }
+    let wanted = build_fair_tuner_wanted_keys(&focus, None, 160);
+    assert_eq!(wanted.len(), 160);
+    let unique: HashSet<&String> = wanted.iter().collect();
+    assert_eq!(unique.len(), 160, "wanted keys must be deduplicated");
+
+    // All 4 focus keys must be guaranteed first!
+    for fk in &focus {
+        assert!(
+            unique.contains(fk),
+            "focus key `{fk}` must never be starved out"
+        );
+    }
+
+    let neighbor_counts: Vec<usize> = focus
+        .iter()
+        .map(|fk| {
+            let nbrs: HashSet<String> = enumerate_active_one_edit_keys(fk, None)
+                .into_iter()
+                .collect();
+            wanted.iter().filter(|k| nbrs.contains(*k)).count()
+        })
+        .collect();
+    let min_c = *neighbor_counts.iter().min().unwrap();
+    let max_c = *neighbor_counts.iter().max().unwrap();
+    assert!(
+        min_c >= 30,
+        "every one of the 4 focus configs must receive balanced neighbor coverage, got {neighbor_counts:?}"
+    );
+    assert!(
+        max_c - min_c <= 3,
+        "round-robin neighbor allocation across 4 disjoint focus configs must stay balanced, got {neighbor_counts:?}"
+    );
+}
+
+#[test]
+fn solo_fingerprint_advances_when_fallback_calibration_edited_under_corrupt_v3() {
+    use lablife_labd::solo::get_solo_fingerprint;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-solo-fp-corrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let aud = tmp.join("audience");
+    std::fs::create_dir_all(&aud).unwrap();
+
+    // Higher-priority v3 file exists but is corrupt; fallback v2 file is valid.
+    let v3_path = aud.join("solo-cqr-v3-calibration.json");
+    let v2_path = aud.join("solo-cqr-v2-calibration.json");
+    std::fs::write(&v3_path, "{corrupt json").unwrap();
+    lablife_labd::config::write_json_atomic(&v2_path, &json!({ "version": "v2-a" })).unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: aud,
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+
+    let fp1 = get_solo_fingerprint(&cfg);
+    // Edit fallback v2 file while corrupt v3 remains untouched!
+    lablife_labd::config::write_json_atomic(
+        &v2_path,
+        &json!({ "version": "v2-b", "extra": "updated payload" }),
+    )
+    .unwrap();
+    let fp2 = get_solo_fingerprint(&cfg);
+
+    assert_ne!(
+        fp1, fp2,
+        "editing fallback calibration file must advance solo fingerprint even when higher-priority v3 is corrupt"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn role_job_cancel_and_timeout_kill_entire_process_group_including_grandchildren() {
+    use lablife_labd::jobs::RoleJobManager;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-job-pgid-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let fake_dir = tmp.join("target/release");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+
+    let cancel_pid_file = tmp.join("cancel-grandchild.pid");
+    let timeout_pid_file = tmp.join("timeout-grandchild.pid");
+    let fake_bin = fake_dir.join("lablife-jury");
+    let script = format!(
+        r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --text=cancel-me)
+      sleep 30 &
+      echo $! > "{}"
+      sleep 30
+      exit 0
+      ;;
+    --text=timeout-me)
+      sleep 30 &
+      echo $! > "{}"
+      sleep 30
+      exit 0
+      ;;
+  esac
+done
+sleep 30
+"#,
+        cancel_pid_file.display(),
+        timeout_pid_file.display()
+    );
+    std::fs::write(&fake_bin, script).unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wait_pid = |path: &std::path::Path| {
+        let p = path.to_path_buf();
+        async move {
+            for _ in 0..80 {
+                if let Ok(s) = std::fs::read_to_string(&p)
+                    && let Ok(pid) = s.trim().parse::<i32>()
+                {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("timed out waiting for grandchild pid file {}", p.display());
+        }
+    };
+    let assert_pid_dead = |pid: i32, label: &'static str| async move {
+        let mut alive = true;
+        for _ in 0..40 {
+            let st = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .unwrap();
+            if !st.success() {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if alive {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(!alive, "grandchild process {pid} must be killed on {label}");
+    };
+
+    // Case A: Cancel kills child + grandchild sleep 30.
+    let cfg_cancel = LabdConfig {
+        data_dir: tmp.join("cancel-data"),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let mgr_cancel = RoleJobManager::open_with_timeout(cfg_cancel, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let enq = mgr_cancel
+        .enqueue_eval(&json!({ "cardId": "base-001", "customText": "cancel-me" }))
+        .await
+        .unwrap();
+    let cancel_job_id = enq["job"]["id"].as_str().unwrap().to_owned();
+    let cancel_gc_pid = wait_pid(&cancel_pid_file).await;
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-0", &cancel_gc_pid.to_string()])
+            .status()
+            .unwrap()
+            .success(),
+        "grandchild must be alive before cancel"
+    );
+    let cancelled = mgr_cancel.cancel_job(&cancel_job_id).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_pid_dead(cancel_gc_pid, "job cancellation").await;
+
+    // Case B: Timeout kills child + grandchild sleep 30.
+    let cfg_timeout = LabdConfig {
+        data_dir: tmp.join("timeout-data"),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let mgr_timeout = RoleJobManager::open_with_timeout(cfg_timeout, Duration::from_millis(600))
+        .await
+        .unwrap();
+    let enq_t = mgr_timeout
+        .enqueue_eval(&json!({ "cardId": "base-002", "customText": "timeout-me" }))
+        .await
+        .unwrap();
+    let timeout_job_id = enq_t["job"]["id"].as_str().unwrap().to_owned();
+    let timeout_gc_pid = wait_pid(&timeout_pid_file).await;
+    let mut timed_out_job = None;
+    for _ in 0..80 {
+        let snap = mgr_timeout.list_snapshot(10).await.unwrap();
+        if let Some(j) = snap["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == timeout_job_id && j["status"] == "failed")
+        {
+            timed_out_job = Some(j.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let tj = timed_out_job.expect("job must transition to failed on timeout");
+    assert!(
+        tj["error"].as_str().unwrap_or("").contains("timed out"),
+        "expected timeout error message, got: {tj}"
+    );
+    assert_pid_dead(timeout_gc_pid, "job timeout").await;
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::rules::{load_rules_snapshot_cached, load_tuner_neighborhood_cached};
+    use lablife_labd::solo::load_solo_dataset_cached;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-tx-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Multiplayer WAL DB: writer atomically updates meta.model + configs.label + target_curves.turns to the same generation `gen`.
+    let mp_db = tmp.join("mp-sweep.sqlite");
+    let mp_writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&mp_db)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    let ax = lablife_audience::RulesetAxes::default();
+    let cfg_key = lablife_lab::surrogate::format_opt_config_key(&ax);
+    let axes_json = serde_json::to_string(&ax).unwrap();
+    let ai_json = json!({ "eb5": 84.0, "eb246": 84.0, "raw": 84.0, "avgN": 32 }).to_string();
+    let aud_json = json!({ "coalition": 7.4, "cqrBgg": 7.4, "bggNorm100": 88.0 }).to_string();
+    let bayes_json = json!({ "source": "measured" }).to_string();
+    let detail_json = json!({ "key": cfg_key, "cells": [] }).to_string();
+
+    for ddl in [
+        "PRAGMA journal_mode = WAL;",
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+        "CREATE TABLE target_curves (config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER, pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL, p95 REAL, sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL, loss_pct REAL, p_ok REAL, bgg_delta REAL, joint_p REAL)",
+    ] {
+        sqlx::query(ddl).execute(&mp_writer).await.unwrap();
+    }
+
+    let cfg_key_w = cfg_key.clone();
+    let write_mp_gen = move |pool: &sqlx::SqlitePool, rev: i64| {
+        let k = cfg_key_w.clone();
+        let ax_j = axes_json.clone();
+        let ai_j = ai_json.clone();
+        let aud_j = aud_json.clone();
+        let b_j = bayes_json.clone();
+        let d_j = detail_json.clone();
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let tag = format!("gen-{rev}");
+            sqlx::query(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('publishSeq', ?), ('model', ?)",
+            )
+            .bind(rev.to_string())
+            .bind(&tag)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM configs")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO configs VALUES (?, ?, ?, 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)")
+                .bind(&k)
+                .bind(&tag)
+                .bind(&tag)
+                .bind(&ax_j)
+                .bind(&ai_j)
+                .bind(&aud_j)
+                .bind(&b_j)
+                .bind(&d_j)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM target_curves")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO target_curves VALUES (?, 2, 20, 32, 1, 84.0, 1.0, 82.0, 86.0, ?, 50.0, 1.0, 80.0, 85.0, 80.0, 84.0, 5.0, 0.95, 0.0, 85.0)")
+                .bind(&k)
+                .bind(rev as f64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    write_mp_gen(&mp_writer, 1).await;
+
+    // 2. Solo WAL DB: writer atomically updates solo_runs.run_id + solo_scores.run_id + solo_evaluations.run_id + win_rate.
+    let solo_db = tmp.join("solo-phase2.sqlite");
+    let solo_writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&solo_db)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    for ddl in [
+        "PRAGMA journal_mode = WAL;",
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+        "CREATE TABLE solo_evaluations (run_id TEXT, config_id TEXT, agent_tier TEXT, num_games INTEGER, win_rate REAL, avg_turns REAL, avg_progress_norm REAL, zero_exit_rate REAL, pure_rotary_rate REAL, stall_rotary_rate REAL, unique_coord_ratio REAL, charm_cmd_pick_rate REAL, charm_cmd_offer_rate REAL, sanctuary_use_rate REAL, clutch_rate REAL, walking_dead_frac REAL, avg_q_gap REAL, avg_max_no_progress REAL, min_power_pick_rate REAL, defeat_reasons_json TEXT, power_offered_json TEXT, power_picked_json TEXT, mode_metrics_json TEXT)",
+        "CREATE TABLE solo_ablations (run_id TEXT, base_config_id TEXT, ablation_config_id TEXT, ablation_kind TEXT, win_rate_delta REAL, progress_delta REAL, policy_jsd REAL, num_seeds INTEGER)",
+    ] {
+        sqlx::query(ddl).execute(&solo_writer).await.unwrap();
+    }
+    let write_solo_gen = |pool: &sqlx::SqlitePool, rev: i64| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let rid = format!("run-{rev}");
+            for tbl in [
+                "solo_runs",
+                "solo_configs",
+                "solo_scores",
+                "solo_evaluations",
+            ] {
+                sqlx::query(&format!("DELETE FROM {tbl}"))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO solo_runs VALUES (?, '2026-12-28T00:00:00Z', 'sha', 'h', ?, 'n')",
+            )
+            .bind(&rid)
+            .bind(rev)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO solo_configs VALUES ('c1', 'patron-tour', ?, 0, '{}')")
+                .bind(&rid)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO solo_scores VALUES (?, 'c1', 82.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 1, 'ok')")
+                .bind(&rid)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO solo_evaluations VALUES (?, 'c1', 'az', 64, 0.5, ?, 0.8, 0.01, 0.0, 0.0, 0.9, 0.4, 0.5, 0.3, 0.2, 0.05, 0.1, 2.0, 0.2, '{}', '[]', '[]', '{}')")
+                .bind(&rid)
+                .bind(rev as f64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    write_solo_gen(&solo_writer, 1).await;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_w = Arc::clone(&stop);
+    let mp_w = mp_writer.clone();
+    let solo_w = solo_writer.clone();
+    let writer_task = tokio::spawn(async move {
+        let mut rev = 2i64;
+        while !stop_w.load(Ordering::Relaxed) && rev < 120 {
+            write_mp_gen(&mp_w, rev).await;
+            write_solo_gen(&solo_w, rev).await;
+            rev += 1;
+        }
+    });
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: tmp.join("audience"),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+    for _ in 0..40 {
+        let snap = load_rules_snapshot_cached(&cfg, &cache, None)
+            .await
+            .unwrap();
+        let val: Value = serde_json::from_slice(&snap.raw_json).unwrap();
+        let model = val["model"].as_str().unwrap();
+        let rec_label = val["records"][0]["label"].as_str().unwrap();
+        let curve_turns = val["initialDetails"][&cfg_key]["targetCurves"][0]["turns"]
+            .as_f64()
+            .unwrap() as i64;
+        assert_eq!(
+            rec_label, model,
+            "meta.model ({model}) and configs.label ({rec_label}) must never tear"
+        );
+        assert_eq!(
+            format!("gen-{curve_turns}"),
+            model,
+            "meta.model ({model}) and target_curves.turns ({curve_turns}) must never tear"
+        );
+
+        let tuner =
+            load_tuner_neighborhood_cached(&cfg, &cache, std::slice::from_ref(&cfg_key), None)
+                .await
+                .unwrap();
+        let t_label = tuner["records"][0]["label"].as_str().unwrap();
+        let t_turns = tuner["details"][&cfg_key]["targetCurves"][0]["turns"]
+            .as_f64()
+            .unwrap() as i64;
+        assert_eq!(
+            format!("gen-{t_turns}"),
+            t_label,
+            "tuner configs.label ({t_label}) and target_curves.turns ({t_turns}) must never tear"
+        );
+
+        let solo = load_solo_dataset_cached(&cfg, &cache, Some("phase2"))
+            .await
+            .unwrap();
+        let run_id = solo["run"]["runId"].as_str().unwrap();
+        let cfg_label = solo["configs"][0]["label"].as_str().unwrap();
+        let eval_turns = solo["configs"][0]["tiers"][0]["avgTurns"].as_f64().unwrap() as i64;
+        assert_eq!(
+            cfg_label, run_id,
+            "solo_runs.run_id ({run_id}) and solo_configs.label ({cfg_label}) must never tear"
+        );
+        assert_eq!(
+            format!("run-{eval_turns}"),
+            run_id,
+            "solo_runs.run_id ({run_id}) and solo_evaluations.avg_turns ({eval_turns}) must never tear"
+        );
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = writer_task.await;
+    mp_writer.close().await;
+    solo_writer.close().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

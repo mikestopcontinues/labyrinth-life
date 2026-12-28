@@ -4,12 +4,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
-    All120Audit, AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput,
-    HumanRoleRatingsStore, compute_human_ppi_calibration_summary, evaluate_canonical_icon_system,
-    load_queued_gen_request, resolve_custom_role_formatting, run_eval_role_workflow,
-    run_gen_roles_workflow, write_json_atomically,
+    AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput,
+    evaluate_canonical_icon_system, load_queued_gen_request, resolve_custom_role_formatting,
+    run_calibrate_files, run_eval_role_workflow, run_gen_roles_workflow, write_json_atomically,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -69,12 +67,18 @@ enum Command {
         #[arg(long)]
         text: String,
     },
-    /// Compute human-vs-model PPI++ calibration summary from a ratings store and audit JSON.
+    /// Compute human-vs-model PPI++ calibration summary from a ratings store, calibration pool, and/or audit JSON.
     Calibrate {
         #[arg(long)]
         ratings: PathBuf,
+        #[arg(long, alias = "all120")]
+        audit: Option<PathBuf>,
         #[arg(long)]
-        audit: PathBuf,
+        pool: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_unmatched: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -140,16 +144,25 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&formatted)?);
             Ok(())
         }
-        Command::Calibrate { ratings, audit } => {
-            let store: HumanRoleRatingsStore =
-                serde_json::from_str(&std::fs::read_to_string(&ratings)?)?;
-            let all120: All120Audit = serde_json::from_str(&std::fs::read_to_string(&audit)?)?;
-            let model_map: HashMap<String, f64> = all120
-                .ranked120
-                .iter()
-                .map(|r| (format!("{}::{}", r.id, r.flat_name), r.deck_composite100))
-                .collect();
-            let summary = compute_human_ppi_calibration_summary(&store, &model_map);
+        Command::Calibrate {
+            ratings,
+            audit,
+            pool,
+            allow_unmatched,
+            out,
+        } => {
+            let summary =
+                run_calibrate_files(&ratings, audit.as_deref(), pool.as_deref(), allow_unmatched)?;
+            if summary.dropped_rating_count > 0 {
+                eprintln!(
+                    "warning: dropped {} unmatched human ratings (--allow-unmatched set); sample role keys: [{}]",
+                    summary.dropped_rating_count,
+                    summary.dropped_role_keys.join(", ")
+                );
+            }
+            if let Some(path) = out {
+                write_json_atomically(&path, &summary)?;
+            }
             println!("{}", serde_json::to_string_pretty(&summary)?);
             Ok(())
         }

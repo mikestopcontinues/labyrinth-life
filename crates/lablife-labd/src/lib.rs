@@ -15,12 +15,14 @@ pub mod overview;
 pub mod rater_api;
 pub mod router;
 pub mod rules;
+mod rules_db;
 pub mod rules_keys;
 pub mod rules_model;
 pub mod rules_synth;
 pub mod solo;
 pub mod solo_overlay;
 mod solo_overlay_types;
+mod solo_queries;
 
 pub use config::LabdConfig;
 pub use error::{LabdError, LabdResult};

@@ -370,7 +370,8 @@ export function applyTargetOverrides(
       arc: round2(avg(nextCells.map((c) => c.ar))),
       fairness: round2(avg(nextCells.map((c) => c.fr))),
       turns: round2(curTurnsAvg),
-      p95: Math.round(avg(nextCells.map((c) => c.p95))),
+      p95:
+        nextCells.length > 0 ? Math.round(Math.max(...nextCells.map((c) => c.p95))) : record.ai.p95,
       sdPct: round2(avg(nextCells.map((c) => c.sd))),
       lossPct: round2(avg(nextCells.map((c) => c.ls))),
       vl: round2(avg(nextCells.map((c) => c.vl))),
