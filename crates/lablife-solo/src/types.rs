@@ -23,7 +23,6 @@ pub enum MoveKind {
     Gusto,
     Command {
         ignore_hazards: bool,
-        split_pivot_available: bool,
     },
     /// Deterministic CW-first forward push for `CursedSelf` control (no screen chirality!).
     CursedMarch,
@@ -55,10 +54,6 @@ pub enum SoloDefeatReason {
     ClockExpired,
     OutOfLives,
     OutOfTorches,
-    OutOfEscapes,
-    OutOfAllowance,
-    OverpaymentPoison,
-    TabooStrike,
     HunterCapture,
     RivalBeatTarget,
     MazeSealed,
@@ -73,7 +68,6 @@ pub enum SoloOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SoloPhase {
-    SetupAssignTributes,
     /// Wave-2 `TheOtherYou` `choose_lead`: pick which Twin leads this turn (2 actions).
     ChooseLead,
     ChooseTurnOrder,
@@ -109,14 +103,6 @@ pub enum SoloPhase {
         discard_remaining: u8,
         is_greed_bonus: bool,
         greed_depth: u8,
-        is_ouroboros_reward: bool,
-    },
-    ChooseOuroborosRewardRotate,
-    ChooseCasingTheft {
-        options: [CardId; 2],
-    },
-    ChoosePeekOrder {
-        top_two: [CardId; 2],
     },
     GameOver {
         outcome: SoloOutcome,
@@ -124,16 +110,7 @@ pub enum SoloPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum MarketTarget {
-    Passenger,
-    Destination,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SoloAction {
-    AssignTributes {
-        counts: [u8; 3],
-    },
     ChooseLead {
         primary: bool,
     },
@@ -154,10 +131,6 @@ pub enum SoloAction {
     StepMove {
         branch: Option<Portal>,
     },
-    /// For `Command` split-move (Devil's Arithmetic): flip facing and continue remaining steps.
-    SplitPivot {
-        facing: Facing,
-    },
     ChooseSwapGoal {
         swap: bool,
         card_id: Option<CardId>,
@@ -165,17 +138,6 @@ pub enum SoloAction {
     DiscardLuckCard {
         card_id: CardId,
     },
-    ChooseCasingTheft {
-        keep_index: u8,
-    },
-    ChoosePeekOrder {
-        swap_top_two: bool,
-    },
-    OuroborosFreeRotate {
-        coord: HexCoord,
-        rotation: EdgeIdx,
-    },
-    OuroborosSkipRotate,
     // ---- Power resolutions ----
     PowerCuriosity {
         facing: Facing,
@@ -184,69 +146,21 @@ pub enum SoloAction {
         target: SoloActor,
         facing: Facing,
     },
-    /// For 1-hex stalker Hunters (`WallPhaseHalfPerTurn` / `LoudTriggeredOneHex`): redirects the
-    /// Hunter's next 1-hex slide toward the occupied neighbor across `edge` (`CHARM: reorient other`).
+    /// For 1-hex stalker Hunters (`WallPhaseHalfPerTurn` / `LoudTriggeredOneHex` / `TheGaze`),
+    /// Patron (`PatronTour`), or on-maze Rival (`UsurpersWake`): steers/locks pawn facing along `edge`.
     PowerCharmHunterDir {
         hunter_idx: u8,
         edge: EdgeIdx,
     },
-    PowerCharmSwapTributes {
-        slot_a: u8,
-        slot_b: u8,
-    },
-    /// Wave-2 `DevilsArithmetic` (`MuteAndSwapContracts`): mute Contract `slot` until end of turn.
-    PowerCharmMuteContract {
-        slot: u8,
-    },
-    /// Wave-2 `DevilsArithmetic` (`LockPowerAndTransferTribute`): rotate/lock Contract `slot` to `power`.
-    PowerCharmLockContractPower {
-        slot: u8,
-        power: Power,
-    },
-    PowerCharmRotateContracts {
-        delta: i8,
-    },
-    PowerCharmConcealPower {
-        power: Power,
-    },
     PowerCharmRivalBounce,
-    PowerCharmFerryMove {
-        target: MarketTarget,
-        coord: HexCoord,
-    },
-    PowerCharmRotateGate {
-        gate_idx: u8,
-        delta: i8,
-    },
-    PowerCharmPeekTop2,
     PowerGusto,
     PowerCommandPawn {
         target: SoloActor,
     },
-    PowerCommandSplitMove,
-    /// Wave-2 `DevilsArithmetic` (`MuteAndSwapContracts`): swap two Contract cards keeping tribute stacks.
-    PowerCommandSwapContracts {
-        slot_a: u8,
-        slot_b: u8,
-    },
-    /// Wave-2 `DevilsArithmetic` (`LockPowerAndTransferTribute`): move 1 Tribute card between Contracts.
-    PowerCommandTransferTribute {
-        from_slot: u8,
-        to_slot: u8,
-    },
-    PowerCommandSwapGateTaboo,
     PowerCommandSprint,
     PowerCommandRivalPlace {
         slot: u8,
         swap_others: bool,
-    },
-    PowerCommandFerryMove2 {
-        target: MarketTarget,
-        coord: HexCoord,
-    },
-    PowerCommandTeleportGate {
-        gate_idx: u8,
-        portal_edge: EdgeIdx,
     },
     PowerStealth {
         dest: TilePos,
@@ -280,10 +194,6 @@ pub enum SoloAction {
     PowerPhilosophy {
         hand_card_id: CardId,
         slot: u8,
-    },
-    PowerPhilosophyPermute {
-        slot_a: u8,
-        slot_b: u8,
     },
     PowerFaith {
         power: Power,
@@ -369,53 +279,6 @@ pub struct ShadowHuntState {
     pub blood_scent_strikes: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DevilsArithmeticState {
-    pub contracts: [CardId; 3],
-    pub tribute_counts: [u8; 3],
-    pub tribute_piles: [Vec<CardId>; 3],
-    pub contradiction_scores: [u8; 3],
-    /// `Seek = role_offset`, `Gate = (role_offset + 1) % 3`, `Taboo = (role_offset + 2) % 3`.
-    pub role_offset: u8,
-    pub lives: u8,
-    pub overpay_events: u32,
-    /// Wave-2 `FinePrint`: persistent 60°-rotated active sealing Power when `tribute_counts[i] == 1`.
-    pub locked_power: [Option<Power>; 3],
-    /// Wave-2 `LockPowerAndTransferTribute`: turn-scoped `CHARM` Power lock (payment & poison).
-    pub turn_locked_power: [Option<Power>; 3],
-    /// Wave-2 `MuteAndSwapContracts`: turn-scoped muted Contract slot (`0..3`).
-    pub muted_slot: Option<u8>,
-    /// Wave-2 `seal_dividend`: max 1 free Power dividend per Contract slot per game.
-    pub dividend_used: [bool; 3],
-    pub pending_dividend_cards: Vec<CardId>,
-}
-
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoHonorState {
-    pub goal: Option<CardId>,
-    pub haul: Vec<CardId>,
-    pub bank: Vec<CardId>,
-    pub delve: u8,
-    pub bank_points: u8,
-    pub escapes_remaining: u8,
-    pub lives: u8,
-    pub cased_this_turn: bool,
-    pub escaped_this_turn: bool,
-    pub concealed_power: Option<Power>,
-    pub busts: u32,
-    pub max_haul_seen: u8,
-    pub cash_out_sizes: Vec<u8>,
-    /// Wave-4 Wildcard A (`WatchmanSpotlight`): 3 face-up Vault cards & Clockwork Watchman pawn.
-    pub vault_slots: Vec<Option<CardId>>,
-    pub watchman: Option<ExplorerState>,
-    pub watchman_edge: EdgeIdx,
-    pub watchman_locked_this_turn: bool,
-    pub watchman_command_moved_this_turn: bool,
-    pub watchman_confiscations: u32,
-    pub stashed_this_turn: bool,
-}
-
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsurpersWakeState {
@@ -471,41 +334,10 @@ pub struct PatronTourState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FerrymanState {
-    pub goal: Option<CardId>,
-    pub passenger_coord: HexCoord,
-    pub dest_coord: HexCoord,
-    pub carrying: bool,
-    pub validation_mask: u8,
-    pub delivered_fares: Vec<CardId>,
-    pub travel_allowance: u8,
-    pub last_placed_coord: Option<HexCoord>,
-    pub prev_turn_placed_coord: Option<HexCoord>,
-    pub delivered_this_turn: bool,
-    pub total_pickups: u32,
-    pub total_validations: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OuroborosState {
-    pub goal: Option<CardId>,
-    pub gate_coords: [HexCoord; 3],
-    pub lives: u8,
-    pub circuit_complete: bool,
-    pub circuit_length_cards: u8,
-    pub reward_available: bool,
-    pub reward_used_this_turn: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchetypeState {
     OtherYou(OtherYouState),
     ShadowHunt(ShadowHuntState),
-    DevilsArithmetic(DevilsArithmeticState),
-    NoHonor(NoHonorState),
     UsurpersWake(UsurpersWakeState),
-    Ferryman(FerrymanState),
-    Ouroboros(OuroborosState),
     PatronTour(PatronTourState),
 }
 
@@ -672,10 +504,6 @@ impl SoloState {
             ArchetypeState::ShadowHunt(sh) => sh.stalker_persona.replace(new_id),
             ArchetypeState::PatronTour(pt) => pt.taste_persona.replace(new_id),
             ArchetypeState::OtherYou(oy) => oy.mentor_persona.replace(new_id),
-            ArchetypeState::DevilsArithmetic(_)
-            | ArchetypeState::NoHonor(_)
-            | ArchetypeState::Ferryman(_)
-            | ArchetypeState::Ouroboros(_) => None,
         }
     }
 }

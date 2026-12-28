@@ -1,29 +1,8 @@
-#![allow(unused_imports)]
-use super::{heist_watchman, on_maze_rival, patron_tour};
-use crate::board::{
-    best_connected_explorer_on, choose_hunter_branch, discard_hex_with_stack,
-    explorer_sightline_edge, find_connecting_rotation, find_gate_setup_rotation,
-    find_hunter_relocation, find_hunter_relocation_min_dist, first_valid_explorer_on,
-    gate_has_usable_through_route, is_on_sightline, occupied_or_pinned_coords,
-    ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, sightline_ray,
-    solo_step_explorer, verify_ouroboros_circuit,
-};
-use crate::cards::{draw_top, mark_top_known, shares_any_power};
-use crate::config::{
-    ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
-    CasingBonus, ClockCoupling, ExtractionZone, FerryValidation, HeistSubMode, HunterMotion,
-    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty,
-    RivalBoardMode, RivalMotion, ShadowPredatorMode, SoloArchetypeConfig, StalkerBountyMode,
-    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
-};
-use crate::types::{
-    AfterSoloMove, ArchetypeState, DevilsArithmeticState, FerrymanState, HunterPawn,
-    MarketTarget, NoHonorState, OtherYouState, OuroborosState, ShadowHuntState, SoloAction,
-    SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
-};
-use lablife_rules::graph::StepOutcome;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
-use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, Facing, HexCoord, Power};
+use crate::board::sightline_ray;
+use crate::config::SoloArchetypeConfig;
+use crate::types::{ArchetypeState, SoloActor, SoloState};
+use lablife_rules::hex::hex_distance;
+use lablife_rules::types::{CardId, HexCoord};
 
 pub fn active_goal_power_mask(state: &SoloState) -> u16 {
     match &state.mode {
@@ -40,20 +19,6 @@ pub fn active_goal_power_mask(state: &SoloState) -> u16 {
             .iter()
             .flatten()
             .fold(0u16, |acc, &id| acc | state.card(id).power_mask()),
-        ArchetypeState::DevilsArithmetic(da) => da
-            .contracts
-            .iter()
-            .fold(0u16, |acc, &c| acc | state.card(c).power_mask()),
-        ArchetypeState::NoHonor(nh) => {
-            if nh.vault_slots.is_empty() {
-                nh.goal.map_or(0, |id| state.card(id).power_mask())
-            } else {
-                nh.vault_slots
-                    .iter()
-                    .flatten()
-                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask())
-            }
-        }
         ArchetypeState::UsurpersWake(uw) => uw
             .slots
             .iter()
@@ -64,8 +29,6 @@ pub fn active_goal_power_mask(state: &SoloState) -> u16 {
             .iter()
             .flatten()
             .fold(0u16, |acc, &c| acc | state.card(c).power_mask()),
-        ArchetypeState::Ferryman(f) => f.goal.map_or(0, |id| state.card(id).power_mask()),
-        ArchetypeState::Ouroboros(ob) => ob.goal.map_or(0, |id| state.card(id).power_mask()),
     }
 }
 
@@ -80,21 +43,6 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
                 anchors.push(h.pos.pos.coord);
             }
         }
-        ArchetypeState::NoHonor(nh) => {
-            anchors.push(HexCoord::ORIGIN);
-            if let Some(w) = nh.watchman {
-                anchors.push(w.pos.coord);
-            }
-        }
-        ArchetypeState::Ferryman(f) => {
-            anchors.push(if f.carrying {
-                f.dest_coord
-            } else {
-                f.passenger_coord
-            });
-            anchors.push(f.dest_coord);
-        }
-        ArchetypeState::Ouroboros(ob) => anchors.extend_from_slice(&ob.gate_coords),
         ArchetypeState::UsurpersWake(uw) => {
             if let Some(rp) = uw.rival_pawn {
                 anchors.push(rp.pos.coord);
@@ -116,26 +64,11 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
         }
         ArchetypeState::PatronTour(pt) => {
             anchors.push(pt.patron.pos.coord);
-            let (_, ext) = if matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::PatronTour {
-                    scoring: crate::config::PatronScoring::ReverseLantern,
-                    ..
-                }
-            ) {
-                sightline_ray(
-                    &state.board,
-                    state.explorer.pos.coord,
-                    explorer_sightline_edge(state.explorer),
-                )
-            } else {
-                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge)
-            };
+            let (_, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
             if let Some(ec) = ext {
                 anchors.push(ec);
             }
         }
-        ArchetypeState::DevilsArithmetic(_) => {}
     }
     anchors
 }
@@ -149,9 +82,6 @@ pub fn has_swappable_goal(state: &SoloState, actor: SoloActor) -> bool {
             SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => false,
         },
         ArchetypeState::ShadowHunt(sh) => sh.goals.iter().any(Option::is_some),
-        ArchetypeState::NoHonor(nh) => nh.watchman.is_none() && nh.goal.is_some(),
-        ArchetypeState::Ferryman(f) => f.goal.is_some(),
-        ArchetypeState::Ouroboros(ob) => ob.goal.is_some(),
         ArchetypeState::UsurpersWake(uw) => {
             if uw.rival_pawn.is_some() {
                 uw.slots.iter().any(Option::is_some)
@@ -162,7 +92,7 @@ pub fn has_swappable_goal(state: &SoloState, actor: SoloActor) -> bool {
             }
         }
         // Audit Loop 5 [HIGH-4]: zero-penalty Void bumps in PatronTour must NOT grant free Commission mulligans!
-        ArchetypeState::DevilsArithmetic(_) | ArchetypeState::PatronTour(_) => false,
+        ArchetypeState::PatronTour(_) => false,
     }
 }
 
@@ -223,11 +153,6 @@ pub fn replace_active_goal(state: &mut SoloState, actor: SoloActor, new_card_id:
                 state.discard_pile.push(new_card_id);
             }
         }
-        ArchetypeState::NoHonor(nh) => {
-            if let Some(old) = nh.goal.replace(new_card_id) {
-                state.discard_pile.push(old);
-            }
-        }
         ArchetypeState::UsurpersWake(uw) => {
             let s = if uw.rival_pawn.is_some() {
                 uw.slots.iter().position(Option::is_some)
@@ -253,20 +178,6 @@ pub fn replace_active_goal(state: &mut SoloState, actor: SoloActor, new_card_id:
                 state.discard_pile.push(new_card_id);
             }
         }
-        ArchetypeState::Ferryman(f) => {
-            if let Some(old) = f.goal.replace(new_card_id) {
-                state.discard_pile.push(old);
-            }
-            f.validation_mask = 0;
-        }
-        ArchetypeState::Ouroboros(ob) => {
-            if let Some(old) = ob.goal.replace(new_card_id) {
-                state.discard_pile.push(old);
-            }
-        }
-        ArchetypeState::DevilsArithmetic(_) => {
-            state.discard_pile.push(new_card_id);
-        }
     }
 }
 
@@ -280,11 +191,7 @@ pub fn lead_actor(state: &SoloState) -> SoloActor {
             }
         }
         ArchetypeState::ShadowHunt(_)
-        | ArchetypeState::DevilsArithmetic(_)
-        | ArchetypeState::NoHonor(_)
         | ArchetypeState::UsurpersWake(_)
-        | ArchetypeState::Ferryman(_)
-        | ArchetypeState::Ouroboros(_)
         | ArchetypeState::PatronTour(_) => SoloActor::Primary,
     }
 }
@@ -299,11 +206,7 @@ pub fn non_lead_actor(state: &SoloState) -> SoloActor {
             }
         }
         ArchetypeState::ShadowHunt(_)
-        | ArchetypeState::DevilsArithmetic(_)
-        | ArchetypeState::NoHonor(_)
         | ArchetypeState::UsurpersWake(_)
-        | ArchetypeState::Ferryman(_)
-        | ArchetypeState::Ouroboros(_)
         | ArchetypeState::PatronTour(_) => SoloActor::Primary,
     }
 }

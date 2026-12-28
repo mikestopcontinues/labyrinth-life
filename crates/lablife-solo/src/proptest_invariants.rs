@@ -1,7 +1,6 @@
 use crate::config::{
-    ArithmeticSubMode, BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot,
-    ErosionRule, ExtractionZone, GateRing, HeistSubMode, HunterMotion, OtherYouSynergy,
-    SoloArchetypeConfig, SoloConfig, TwinCollisionRule,
+    BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot, ErosionRule, HunterMotion,
+    OtherYouSynergy, SoloArchetypeConfig, SoloConfig, TwinCollisionRule,
 };
 use crate::engine::{apply_action, create_solo_game, get_all_legal_actions};
 use crate::invariants::assert_solo_invariants;
@@ -23,7 +22,7 @@ fn shared_deck() -> Arc<[CardDef]> {
 
 fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     (
-        0u8..26u8,
+        0u8..16u8,
         prop_oneof![
             Just(ErosionRule::None),
             Just(ErosionRule::WakeCollapse),
@@ -50,10 +49,9 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     )
         .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl, turn_order, luck_mode)| {
             use crate::config::{
-                ArithmeticContractLaw, ArithmeticVerbSet, HunterRelocation, OtherYouSynergy,
-                OverpayPenalty, PatronMotion, PatronScoring, RivalBoardMode, ShadowPredatorMode,
-                SoloArchetypeConfig, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
-                UsurperCoupRule, UsurperObsession,
+                HunterRelocation, OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode,
+                ShadowPredatorMode, SoloArchetypeConfig, StalkerBountyMode, StrikeSeverity,
+                TwinCollisionRule, UsurperCoupRule, UsurperObsession,
             };
             let mut cfg = match arch_idx {
                 0 => SoloConfig::other_you_baseline(),
@@ -79,37 +77,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                3 => SoloConfig::devils_arithmetic_baseline(),
+                3 => SoloConfig::usurpers_wake_baseline(),
                 4 => {
-                    let mut c = SoloConfig::devils_arithmetic_baseline();
-                    if let SoloArchetypeConfig::DevilsArithmetic {
-                        sub_mode, ..
-                    } = &mut c.archetype
-                    {
-                        *sub_mode = ArithmeticSubMode::ContradictionRotate;
-                    }
-                    c
-                }
-                5 => SoloConfig::no_honor_baseline(),
-                6 => {
-                    let mut c = SoloConfig::no_honor_baseline();
-                    if let SoloArchetypeConfig::NoHonorAmongThieves {
-                        sub_mode,
-                        bank_target,
-                        extraction_zone,
-                        ..
-                    } = &mut c.archetype
-                    {
-                        *sub_mode = HeistSubMode::AbyssalWager;
-                        *bank_target = 12;
-                        *extraction_zone = ExtractionZone::OriginReturn;
-                    }
-                    c
-                }
-                7 => SoloConfig::usurpers_wake_baseline(),
-                8 => SoloConfig::ferryman_baseline(),
-                9 => SoloConfig::ouroboros_baseline(),
-                10 => {
                     let mut c = SoloConfig::usurpers_wake_baseline();
                     if let SoloArchetypeConfig::UsurpersWake {
                         obsession,
@@ -127,39 +96,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                11 => {
-                    let mut c = SoloConfig::devils_arithmetic_baseline();
-                    if let SoloArchetypeConfig::DevilsArithmetic {
-                        contract_law,
-                        verb_set,
-                        seal_dividend,
-                        ..
-                    } = &mut c.archetype
-                    {
-                        *contract_law = ArithmeticContractLaw::FinePrint;
-                        *verb_set = ArithmeticVerbSet::LockPowerAndTransferTribute;
-                        *seal_dividend = true;
-                    }
-                    c
-                }
-                12 => {
-                    let mut c = SoloConfig::devils_arithmetic_baseline();
-                    if let SoloArchetypeConfig::DevilsArithmetic {
-                        tribute_split,
-                        contract_law,
-                        verb_set,
-                        overpay_penalty,
-                        ..
-                    } = &mut c.archetype
-                    {
-                        *tribute_split = [2, 4, 6];
-                        *contract_law = ArithmeticContractLaw::LowestMonopoly;
-                        *verb_set = ArithmeticVerbSet::MuteAndSwapContracts;
-                        *overpay_penalty = OverpayPenalty::SoftReopen;
-                    }
-                    c
-                }
-                13 => {
+                5 => {
                     let mut c = SoloConfig::other_you_baseline();
                     if let SoloArchetypeConfig::TheOtherYou {
                         choose_lead,
@@ -182,7 +119,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                14 => {
+                6 => {
                     let mut c = SoloConfig::patron_tour_baseline();
                     if let SoloArchetypeConfig::PatronTour {
                         motion,
@@ -197,7 +134,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                15 => {
+                7 => {
                     let mut c = SoloConfig::patron_tour_baseline();
                     if let SoloArchetypeConfig::PatronTour {
                         motion,
@@ -210,7 +147,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                16 => {
+                8 => {
                     let mut c = SoloConfig::usurpers_wake_baseline();
                     c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
                     if let SoloArchetypeConfig::UsurpersWake {
@@ -230,7 +167,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                17 => {
+                9 => {
                     let mut c = SoloConfig::usurpers_wake_baseline();
                     c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
                     if let SoloArchetypeConfig::UsurpersWake {
@@ -254,7 +191,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                18 => {
+                10 => {
                     let mut c = SoloConfig::patron_tour_baseline();
                     if let SoloArchetypeConfig::PatronTour {
                         motion,
@@ -275,7 +212,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                19 => {
+                11 => {
                     let mut c = SoloConfig::shadow_hunt_baseline();
                     if let SoloArchetypeConfig::ShadowHunt {
                         hunter_count,
@@ -302,8 +239,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                20 => {
-                    // Wave-4 S3: Always1Hex + Gaze-Dare unified!
+                12 => {
+                    // Wave-4/5 S3/S5: Always1Hex + Gaze-Dare + Stalker Stun-on-Match!
                     let mut c = SoloConfig::shadow_hunt_baseline();
                     if let SoloArchetypeConfig::ShadowHunt {
                         hunter_count,
@@ -315,6 +252,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         dare_bonus,
                         open_goal_count,
                         gaze_dare,
+                        stalker_stun_on_match,
                         ..
                     } = &mut c.archetype
                     {
@@ -331,10 +269,11 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         *dare_bonus = false;
                         *open_goal_count = 3;
                         *gaze_dare = true;
+                        *stalker_stun_on_match = cc_ctrl == 0;
                     }
                     c
                 }
-                21 => {
+                13 => {
                     // Wave-4 P1/P3: Diva Selfie + DistanceScaled Panorama!
                     let mut c = SoloConfig::patron_tour_baseline();
                     if let SoloArchetypeConfig::PatronTour {
@@ -356,24 +295,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                22 => {
-                    // Wave-4 Wildcard B: Sleepwalker's Lantern (`ReverseLantern`)!
-                    let mut c = SoloConfig::patron_tour_baseline();
-                    if let SoloArchetypeConfig::PatronTour {
-                        motion,
-                        scoring,
-                        taste_persona,
-                        ..
-                    } = &mut c.archetype
-                    {
-                        *motion = PatronMotion::WanderingCelebrity;
-                        *scoring = PatronScoring::ReverseLantern;
-                        *taste_persona = false;
-                    }
-                    c
-                }
-                23 => {
-                    // Wave-4 R3: Auditor ClockworkAdvanceGapPause!
+                14 => {
+                    // Wave-4/5 R3/R4: Auditor ClockworkAdvanceGapPause + Burn-2!
                     let mut c = SoloConfig::usurpers_wake_baseline();
                     c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
                     if let SoloArchetypeConfig::UsurpersWake {
@@ -382,6 +305,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         auditor_spotlight,
                         win_race_target,
                         rival_race_target,
+                        restless_burn_cards,
                         ..
                     } = &mut c.archetype
                     {
@@ -390,11 +314,12 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         *auditor_spotlight = true;
                         *win_race_target = Some(11);
                         *rival_race_target = Some(6);
+                        *restless_burn_cards = 2;
                     }
                     c
                 }
-                24 => {
-                    // Wave-4 O2/O3/O4: CrossTwinResonance / TwinSightline / ZeroDeath!
+                _ => {
+                    // Wave-4/5 O2/O3/O4/O5: CrossTwinResonance / TwinSightline / ZeroDeath / Muse!
                     let mut c = SoloConfig::other_you_baseline();
                     if let SoloArchetypeConfig::TheOtherYou {
                         choose_lead,
@@ -403,6 +328,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         max_sync_gap,
                         tether_radius,
                         zero_death_burn_cards,
+                        muse_on_bank,
                         ..
                     } = &mut c.archetype
                     {
@@ -416,21 +342,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         };
                         *collision_rule = TwinCollisionRule::SwapGoals;
                         *zero_death_burn_cards = if cc_ctrl == 2 { 2 } else { 0 };
-                    }
-                    c
-                }
-                _ => {
-                    // Wave-4 Wildcard A: Double-Cross Heist (`WatchmanSpotlight`)!
-                    let mut c = SoloConfig::no_honor_baseline();
-                    c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
-                    if let SoloArchetypeConfig::NoHonorAmongThieves {
-                        sub_mode,
-                        bank_target,
-                        ..
-                    } = &mut c.archetype
-                    {
-                        *sub_mode = HeistSubMode::WatchmanSpotlight;
-                        *bank_target = 12;
+                        *muse_on_bank = cc_ctrl != 0;
                     }
                     c
                 }
@@ -484,57 +396,12 @@ proptest! {
 }
 
 #[test]
-fn ouroboros_r2_r2mid_r3_preserve_invariants_and_validate_triangle_inequality() {
-    let deck = shared_deck();
-    for (ring, max_c, board) in [
-        (GateRing::Radius2, 14, BoardGeometry::OpenTable),
-        (GateRing::Radius2Midpoints, 12, BoardGeometry::ArenaR2),
-        (GateRing::Radius3, 19, BoardGeometry::PlaymatR3Pm9),
-    ] {
-        let mut cfg = SoloConfig::ouroboros_baseline();
-        cfg.common.board = board;
-        if let crate::config::SoloArchetypeConfig::OuroborosHex {
-            gate_ring,
-            max_circuit_cards,
-            ..
-        } = &mut cfg.archetype
-        {
-            *gate_ring = ring;
-            *max_circuit_cards = max_c;
-        }
-        let mut state = create_solo_game("ouro-test", cfg, deck.clone()).expect("create ouroboros");
-        assert_eq!(assert_solo_invariants(&state), [] as [String; 0]);
-        let mut rng = SplitMix64::new(42);
-        for _ in 0..300 {
-            if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                break;
-            }
-            let legal = get_all_legal_actions(&state);
-            assert_ne!(legal.len(), 0);
-            let act = legal[rng.gen_range_usize(legal.len())];
-            state = apply_action(&state, act).expect("step");
-            assert_eq!(assert_solo_invariants(&state), [] as [String; 0]);
-        }
-    }
-
-    // Triangle inequality rejection check.
-    let mut bad = SoloConfig::ouroboros_baseline();
-    if let crate::config::SoloArchetypeConfig::OuroborosHex {
-        max_circuit_cards, ..
-    } = &mut bad.archetype
-    {
-        *max_circuit_cards = 10;
-    }
-    assert!(bad.validate().is_err());
-}
-
-#[test]
 fn determinize_pools_unseen_reserve_and_preserves_known_top_and_bottom() {
     use crate::cards::determinize_hidden_cards;
 
     let deck = shared_deck();
-    let cfg = SoloConfig::no_honor_baseline();
-    let mut state = create_solo_game("det-test", cfg, deck).expect("create no_honor");
+    let cfg = SoloConfig::patron_tour_baseline();
+    let mut state = create_solo_game("det-test", cfg, deck).expect("create patron_tour");
     state.known_top_deck_count = 2;
     state.known_bottom_deck_count = 2;
 
@@ -596,7 +463,7 @@ fn sanctuary_global_cooldown_blocks_consecutive_turn_reuse() {
 }
 
 #[test]
-fn ouroboros_rejects_disconnected_two_track_false_closure() {
+fn internal_can_reach_exact_rejects_disconnected_two_track() {
     use crate::board::internal_can_reach_exact;
     use lablife_rules::types::{Facing, Portal, TileType};
     // Disconnected two-track tile: edges 0<->1 and 3<->4, separated by Walls at 2 and 5.
@@ -713,65 +580,6 @@ fn other_you_even_turn_curiosity_stealth_and_wit_act_on_twin_b() {
             );
         }
     }
-}
-
-#[test]
-fn devils_arithmetic_step_move_precedes_split_pivot_and_charm_drops_equal_swaps() {
-    use crate::engine::get_legal_actions;
-    use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase};
-    use lablife_rules::types::Power;
-
-    let deck = shared_deck();
-    let cfg = SoloConfig::devils_arithmetic_baseline();
-    let mut state = create_solo_game("da-order", cfg, deck).expect("create da");
-
-    // StepMove MUST precede SplitPivot so rollouts advance forward on tie-breaks!
-    state.phase = SoloPhase::Move {
-        actor: SoloActor::Primary,
-        steps_remaining: 5,
-        kind: MoveKind::Command {
-            ignore_hazards: false,
-            split_pivot_available: true,
-        },
-        after: AfterSoloMove::EndTurn,
-        start_coord: state.explorer.pos.coord,
-        hit_hazard_this_move: false,
-        entered_other_hex_this_move: false,
-    };
-    let legal_mv = get_legal_actions(&state, 8);
-    assert!(
-        matches!(legal_mv.first(), Some(SoloAction::StepMove { .. })),
-        "StepMove must precede SplitPivot: {legal_mv:?}"
-    );
-    assert!(
-        matches!(legal_mv.last(), Some(SoloAction::SplitPivot { .. })),
-        "SplitPivot must be last: {legal_mv:?}"
-    );
-
-    // Equal counts [4, 4, 4] must offer NO Charm swap actions; [0, 0, 2] allows shifting 0-Poison!
-    if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-        da.tribute_counts = [4, 4, 4];
-    }
-    state.phase = SoloPhase::ResolvePower {
-        power: Power::Charm,
-        source_card_id: state.hand[0],
-        is_greed_bonus: false,
-        greed_depth: 0,
-    };
-    let equal_charm = get_legal_actions(&state, 8);
-    assert_eq!(equal_charm, vec![SoloAction::PowerFizzle]);
-
-    if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-        da.tribute_counts = [0, 0, 2];
-    }
-    let endgame_charm = get_legal_actions(&state, 8);
-    assert_eq!(
-        endgame_charm,
-        vec![
-            SoloAction::PowerCharmSwapTributes { slot_a: 0, slot_b: 2 },
-            SoloAction::PowerCharmSwapTributes { slot_a: 1, slot_b: 2 },
-        ]
-    );
 }
 
 #[test]
@@ -974,7 +782,7 @@ fn greed_on_last_deck_card_and_top_deck_power_work_cleanly() {
     use lablife_rules::types::Power;
 
     let deck = shared_deck();
-    let mut cfg = SoloConfig::devils_arithmetic_baseline();
+    let mut cfg = SoloConfig::other_you_baseline();
     cfg.common.luck_mode = SoloLuckMode::TopDeckPower;
     let mut state = create_solo_game("greed-luck-edge", cfg, deck).expect("create");
 
@@ -1154,77 +962,6 @@ fn audit_loop2_void_swap_sets_turn_moved_and_hunter_command_hazards_never_dock_p
     }
     let _ = h_coord;
 
-    // M2: Mid-turn Power::Luck in Ouroboros Draw1Discard1 must NOT hijack reward_available!
-    let mut ob_cfg = SoloConfig::ouroboros_baseline();
-    if let crate::config::SoloArchetypeConfig::OuroborosHex {
-        goal_match_reward, ..
-    } = &mut ob_cfg.archetype
-    {
-        *goal_match_reward = crate::config::OuroborosReward::Draw1Discard1;
-    }
-    let mut ob_st = create_solo_game("m2-ob-luck", ob_cfg, deck.clone()).expect("create ob");
-    if let ArchetypeState::Ouroboros(ob) = &mut ob_st.mode {
-        ob.reward_available = true;
-        ob.reward_used_this_turn = false;
-    }
-    ob_st.turn_moved = false;
-    ob_st.phase = SoloPhase::ResolvePower {
-        power: lablife_rules::types::Power::Luck,
-        source_card_id: ob_st.hand[0],
-        is_greed_bonus: false,
-        greed_depth: 0,
-    };
-    let mut ob_cur = apply_action(&ob_st, SoloAction::PowerLuck).expect("luck");
-    while matches!(ob_cur.phase, SoloPhase::ChooseLuckDiscard { .. }) {
-        let act = get_all_legal_actions(&ob_cur)[0];
-        ob_cur = apply_action(&ob_cur, act).expect("discard luck");
-    }
-    assert!(
-        matches!(ob_cur.phase, SoloPhase::Move { .. }),
-        "M2: mid-turn Power::Luck must advance to Move, not hijack Ouroboros reward and end turn! got {:?}",
-        ob_cur.phase
-    );
-    if let ArchetypeState::Ouroboros(ob) = &ob_cur.mode {
-        assert!(
-            ob.reward_available,
-            "M2: Ouroboros reward_available must remain intact after mid-turn Power::Luck"
-        );
-    }
-
-    // M3: ExactTribute simultaneous active payment + surviving overpay must still record progress!
-    let mut da_st =
-        create_solo_game("m3-da-partial", SoloConfig::devils_arithmetic_baseline(), deck.clone())
-            .expect("create da");
-    let (c0_mask, c1_mask) = if let ArchetypeState::DevilsArithmetic(da) = &mut da_st.mode {
-        da.tribute_counts[0] = 0;
-        let drained = std::mem::take(&mut da.tribute_piles[0]);
-        da_st.discard_pile.extend(drained);
-        (
-            da_st.cards[(da.contracts[0] as usize) - 1].power_mask(),
-            da_st.cards[(da.contracts[1] as usize) - 1].power_mask(),
-        )
-    } else {
-        (0, 0)
-    };
-    // Find a board or hand card matching BOTH contract 0 (sealed) and contract 1 (active).
-    if let Some(both_card) = da_st.cards.iter().find(|c| {
-        (c.power_mask() & c0_mask) != 0 && (c.power_mask() & c1_mask) != 0
-    }) {
-        let test_coord = HexCoord::new(2, 0);
-        if !da_st.board.contains_key(&test_coord) {
-            da_st.board.insert(
-                test_coord,
-                lablife_rules::types::PlacedCard::new(both_card.id, test_coord, 0),
-            );
-            let _ = crate::modes::on_hex_entered(&mut da_st, SoloActor::Primary, test_coord);
-            assert_eq!(
-                da_st.turn_score_gained, 1,
-                "M3: surviving partial overpay must still record turn_score_gained"
-            );
-            assert_eq!(da_st.telemetry.scoring_entries, 1);
-        }
-    }
-
     // M4: TheOtherYou with goal_a = None and lead_is_a = true falls back Philosophy & Faith mask to Twin B!
     let mut oy_st =
         create_solo_game("m4-oy-fallback", SoloConfig::other_you_baseline(), deck).expect("oy");
@@ -1272,9 +1009,8 @@ fn audit_loop2_void_swap_sets_turn_moved_and_hunter_command_hazards_never_dock_p
 #[test]
 fn wave2_all_top4_mechanisms_preserve_120_conservation_and_crn_deal_identity() {
     use crate::config::{
-        ArithmeticContractLaw, ArithmeticVerbSet, HunterRelocation, OtherYouSynergy,
-        OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig, TwinCollisionRule,
-        UsurperCoupRule, UsurperObsession,
+        HunterRelocation, OtherYouSynergy, ShadowPredatorMode, SoloArchetypeConfig,
+        TwinCollisionRule, UsurperCoupRule, UsurperObsession,
     };
     use crate::types::ArchetypeState;
 
@@ -1376,43 +1112,6 @@ fn wave2_all_top4_mechanisms_preserve_120_conservation_and_crn_deal_identity() {
         *dare_bonus = true;
     }
     wave2_cfgs.push(sh_bs);
-
-    for (law, verbs, pen, div) in [
-        (
-            ArithmeticContractLaw::FinePrint,
-            ArithmeticVerbSet::LockPowerAndTransferTribute,
-            OverpayPenalty::OneLife,
-            true,
-        ),
-        (
-            ArithmeticContractLaw::AscendingSeal,
-            ArithmeticVerbSet::MuteAndSwapContracts,
-            OverpayPenalty::OneLife,
-            false,
-        ),
-        (
-            ArithmeticContractLaw::LowestMonopoly,
-            ArithmeticVerbSet::MuteAndSwapContracts,
-            OverpayPenalty::SoftReopen,
-            false,
-        ),
-    ] {
-        let mut da = SoloConfig::devils_arithmetic_baseline();
-        if let SoloArchetypeConfig::DevilsArithmetic {
-            contract_law,
-            verb_set,
-            overpay_penalty,
-            seal_dividend,
-            ..
-        } = &mut da.archetype
-        {
-            *contract_law = law;
-            *verb_set = verbs;
-            *overpay_penalty = pen;
-            *seal_dividend = div;
-        }
-        wave2_cfgs.push(da);
-    }
 
     for (syn, coll) in [
         (OtherYouSynergy::HarmonicOrbit, TwinCollisionRule::LoseLife),
@@ -1894,128 +1593,17 @@ fn wave35_clockwork_advance_and_patron_burn2_invariants() {
 }
 
 #[test]
-fn wave4_mechanics_verify_watchman_lantern_diva_gazedare_twinsight_and_gappause() {
-    use crate::board::explorer_sightline_edge;
+fn wave4_mechanics_verify_gazedare_twinsight_gappause_and_zerodeath() {
     use crate::config::{
-        OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode, ShadowPredatorMode,
-        SoloArchetypeConfig, StrikeSeverity, TwinCollisionRule, UsurperObsession,
+        OtherYouSynergy, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig, StrikeSeverity,
+        TwinCollisionRule, UsurperObsession,
     };
     use crate::types::{ArchetypeState, SoloAction, SoloActor};
-    use lablife_rules::hex::neighbor_coord;
-    use lablife_rules::types::{HexCoord, Power};
+    use lablife_rules::types::Power;
 
     let deck = shared_deck();
 
-    // 1. Wildcard A (`WatchmanSpotlight`): satchel push-your-luck, Void cashout returns true &
-    //    respawns at (0,0), Spotlight confiscation drops haul to discard_pile with 120-card parity!
-    let mut c_heist = SoloConfig::no_honor_baseline();
-    c_heist.common.charm_command = CharmCommandTreatment::VerbatimPawn;
-    c_heist.common.restless_labyrinth = true;
-    if let SoloArchetypeConfig::NoHonorAmongThieves {
-        sub_mode,
-        bank_target,
-        ..
-    } = &mut c_heist.archetype
-    {
-        *sub_mode = HeistSubMode::WatchmanSpotlight;
-        *bank_target = 12;
-    }
-    let mut s_h = create_solo_game("w4-watchman-test", c_heist, deck.clone()).expect("heist");
-    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
-    if let ArchetypeState::NoHonor(nh) = &mut s_h.mode {
-        assert_eq!(nh.vault_slots.len(), 3);
-        assert!(nh.watchman.is_some());
-        // Simulate 2 cards in satchel, then Void-leap cashout (+3 pts, respawn at (0,0), returns true!).
-        let v0 = nh.vault_slots[0].take().expect("v0");
-        let v1 = nh.vault_slots[1].take().expect("v1");
-        nh.haul.push(v0);
-        nh.haul.push(v1);
-    }
-    let terminated = crate::modes::on_hazard_hit(&mut s_h, SoloActor::Primary, true);
-    assert!(terminated, "WatchmanSpotlight Void-leap cashout MUST terminate movement immediately");
-    if let ArchetypeState::NoHonor(nh) = &s_h.mode {
-        assert_eq!(nh.bank_points, 3);
-        assert_eq!(nh.haul, [] as [u16; 0]);
-    }
-    assert_eq!(s_h.explorer.pos.coord, HexCoord::ORIGIN);
-    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
-
-    // Aim Watchman straight at Explorer while carrying 1 haul card -> end-of-turn confiscates!
-    if let ArchetypeState::NoHonor(nh) = &mut s_h.mode {
-        let v2 = nh.vault_slots[2].take().expect("v2");
-        nh.haul.push(v2);
-        // Watchman starts at neighbor(ORIGIN, 3); edge 0 points straight back across (0,0)!
-        nh.watchman_edge = 0;
-    }
-    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_h);
-    if let ArchetypeState::NoHonor(nh) = &s_h.mode {
-        assert!(nh.haul.is_empty(), "Spotlight must confiscate haul at end of turn");
-        assert_eq!(nh.watchman_confiscations, 1);
-        assert!(nh.vault_slots.iter().all(Option::is_some), "Vault must refill cleanly");
-    }
-    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
-
-    // 2. Wildcard B (`ReverseLantern`): Sleepwalker landing inside Explorer's Lantern scores Commission,
-    //    AND `CHARM` steers Sleepwalker's end-of-turn step instead of paralyzing it!
-    let mut c_lan = SoloConfig::patron_tour_baseline();
-    if let SoloArchetypeConfig::PatronTour {
-        motion,
-        scoring,
-        taste_persona,
-        ..
-    } = &mut c_lan.archetype
-    {
-        *motion = PatronMotion::WanderingCelebrity;
-        *scoring = PatronScoring::ReverseLantern;
-        *taste_persona = false;
-    }
-    let mut s_lan = create_solo_game("w4-lantern-test", c_lan, deck.clone()).expect("lantern");
-    let lantern_e = explorer_sightline_edge(s_lan.explorer);
-    let target_hex = neighbor_coord(s_lan.explorer.pos.coord, lantern_e);
-    if let Some(target_card_id) = s_lan.board.get(&target_hex).map(|p| p.card_id) {
-        let matching_card = s_lan.draw_pile.iter().position(|&cid| {
-            crate::cards::shares_any_power(&s_lan.cards, cid, target_card_id)
-        });
-        if let Some(pos) = matching_card {
-            let match_cid = s_lan.draw_pile.remove(pos);
-            if let ArchetypeState::PatronTour(pt) = &mut s_lan.mode
-                && let Some(old) = pt.commissions[0].replace(match_cid)
-            {
-                s_lan.discard_pile.push(old);
-            }
-            let _ = crate::modes::on_hex_entered(&mut s_lan, SoloActor::Patron, target_hex);
-            if let ArchetypeState::PatronTour(pt) = &s_lan.mode {
-                assert!(pt.points >= 1, "ReverseLantern must score Sleepwalker inside Explorer beam");
-            }
-        }
-    }
-    // Verify `CHARM` (`patron_locked_this_turn = true`) still allows Sleepwalker to step onto occupied `fwd`!
-    let prev_sleep_c = if let ArchetypeState::PatronTour(pt) = &mut s_lan.mode {
-        pt.patron_locked_this_turn = true;
-        pt.patron_command_moved_this_turn = false;
-        // Aim along an occupied neighbor != explorer!
-        let open_e = lablife_rules::hex::ALL_EDGES
-            .into_iter()
-            .find(|&e| {
-                let nc = neighbor_coord(pt.patron.pos.coord, e);
-                s_lan.board.contains_key(&nc) && nc != s_lan.explorer.pos.coord
-            })
-            .expect("open neighbor for sleepwalker");
-        pt.patron_edge = open_e;
-        pt.patron.pos.coord
-    } else {
-        panic!("expected PatronTour");
-    };
-    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_lan);
-    if let ArchetypeState::PatronTour(pt) = &s_lan.mode {
-        assert_ne!(
-            pt.patron.pos.coord, prev_sleep_c,
-            "ReverseLantern CHARM must steer Sleepwalker's step instead of paralyzing it!"
-        );
-    }
-    assert_eq!(assert_solo_invariants(&s_lan), [] as [String; 0]);
-
-    // 3. Wave-4 S3 (`Gaze-Dare`): COMMAND after Gaze-Dare does NOT claw back Dare bonus!
+    // 1. Wave-4 S3 (`Gaze-Dare`): COMMAND after Gaze-Dare does NOT claw back Dare bonus!
     let mut c_s3 = SoloConfig::shadow_hunt_baseline();
     if let SoloArchetypeConfig::ShadowHunt {
         hunter_motion,

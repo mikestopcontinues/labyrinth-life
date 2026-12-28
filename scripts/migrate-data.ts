@@ -56,10 +56,9 @@ const legacySoloScratchDir = path.join(
   '3ad82ad2-1db0-4b42-95f1-b86cfaaa2e67',
   'scratch',
 );
-const legacySoloWorktreeDataDir = path.resolve(
-  process.env.LABLIFE_LEGACY_SOLO_DATA_DIR?.trim() ||
-    path.join(import.meta.dirname, '..', '..', 'labyrinth-life-solo', 'lllab-data'),
-);
+const legacySoloWorktreeDataDir = process.env.LABLIFE_LEGACY_SOLO_DATA_DIR?.trim()
+  ? path.resolve(process.env.LABLIFE_LEGACY_SOLO_DATA_DIR.trim())
+  : null;
 const legacyAudienceWorktreeDir = path.resolve(
   process.env.LABLIFE_LEGACY_AUDIENCE_DIR?.trim() ||
     path.join(import.meta.dirname, '..', '..', 'labyrinth-life-audience'),
@@ -268,8 +267,8 @@ function main(): void {
   // 1. Primary legacy lllab-data (v9-sweep.sqlite, audience/, loops.json, ablations/, solo-*.sqlite, jobs)
   copyDirRecursive(legacyBrainDataDir, targetDir, stats, new Set(['.DS_Store', 'archive']));
 
-  // 2. Newer solo sweep SQLite DBs + solo-rules-report.json from labyrinth-life-solo worktree
-  if (existsSync(legacySoloWorktreeDataDir)) {
+  // 2. Optional solo sweep SQLite DBs + solo-rules-report.json when LABLIFE_LEGACY_SOLO_DATA_DIR is set
+  if (legacySoloWorktreeDataDir && existsSync(legacySoloWorktreeDataDir)) {
     for (const entry of readdirSync(legacySoloWorktreeDataDir, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       if (entry.name.endsWith('.sqlite')) {

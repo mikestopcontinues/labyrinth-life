@@ -1,34 +1,13 @@
-#![allow(unused_imports)]
-use super::{heist_watchman, on_maze_rival, patron_tour};
-use super::queries::{
-    active_goal_actor, active_goal_power_mask, check_other_you_reunion, has_swappable_goal,
-    lead_actor, non_lead_actor, objective_anchors, record_scored_coord, record_scored_telemetry,
-    replace_active_goal,
-};
-use crate::board::{
-    best_connected_explorer_on, choose_hunter_branch, discard_hex_with_stack,
-    explorer_sightline_edge, find_connecting_rotation, find_gate_setup_rotation,
-    find_hunter_relocation, find_hunter_relocation_min_dist, first_valid_explorer_on,
-    gate_has_usable_through_route, is_on_sightline, occupied_or_pinned_coords,
-    ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, sightline_ray,
-    solo_step_explorer, verify_ouroboros_circuit,
-};
-use crate::cards::{draw_top, mark_top_known, shares_any_power};
-use crate::config::{
-    ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
-    CasingBonus, ClockCoupling, ExtractionZone, FerryValidation, HeistSubMode, HunterMotion,
-    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty,
-    RivalBoardMode, RivalMotion, ShadowPredatorMode, SoloArchetypeConfig, StalkerBountyMode,
-    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
-};
+use super::{on_maze_rival, patron_tour};
+use crate::board::{best_connected_explorer_on, find_connecting_rotation, place_setup_card};
+use crate::cards::shares_any_power;
+use crate::config::{RivalBoardMode, SoloArchetypeConfig};
 use crate::types::{
-    AfterSoloMove, ArchetypeState, DevilsArithmeticState, FerrymanState, HunterPawn,
-    MarketTarget, NoHonorState, OtherYouState, OuroborosState, ShadowHuntState, SoloAction,
-    SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
+    AfterSoloMove, ArchetypeState, HunterPawn, OtherYouState, ShadowHuntState, SoloActor,
+    SoloPhase, UsurpersWakeState,
 };
-use lablife_rules::graph::StepOutcome;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
-use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, Facing, HexCoord, Power};
+use lablife_rules::hex::{neighbor_coord, ALL_EDGES};
+use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, HexCoord};
 
 /// Sets up the starting board, Explorer, and archetype-specific state from a shuffled `pool`.
 pub fn setup_archetype(
@@ -38,7 +17,6 @@ pub fn setup_archetype(
 ) -> Result<(BoardMap, ExplorerState, ArchetypeState, SoloPhase), String> {
     let mut board = BoardMap::new();
     let playmat = config.common.board.playmat_spec();
-    let geom = config.common.board;
 
     let take_card = |pool: &mut Vec<CardId>| -> Result<CardId, String> {
         if pool.is_empty() {
@@ -231,104 +209,6 @@ pub fn setup_archetype(
                 initial_phase,
             ))
         }
-        SoloArchetypeConfig::DevilsArithmetic {
-            sub_mode,
-            tribute_split,
-            lives,
-            contract_law,
-            ..
-        } => {
-            let c0 = take_card(pool)?;
-            let c1 = take_card(pool)?;
-            let c2 = take_card(pool)?;
-            let contracts = [c0, c1, c2];
-            let mut tribute_piles: [Vec<CardId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            let mut tribute_counts = [0u8; 3];
-            let mut locked_power = [None; 3];
-            if *sub_mode == ArithmeticSubMode::ExactTribute {
-                for (i, &cnt) in tribute_split.iter().enumerate() {
-                    tribute_counts[i] = cnt;
-                    for _ in 0..cnt {
-                        tribute_piles[i].push(take_card(pool)?);
-                    }
-                    if *contract_law == ArithmeticContractLaw::FinePrint && cnt == 1 {
-                        locked_power[i] = Some(cards[(contracts[i] as usize) - 1].powers[1]);
-                    }
-                }
-                let all_equal =
-                    tribute_split[0] == tribute_split[1] && tribute_split[1] == tribute_split[2];
-                if !all_equal {
-                    initial_phase = SoloPhase::SetupAssignTributes;
-                }
-            }
-            Ok((
-                board,
-                default_explorer,
-                ArchetypeState::DevilsArithmetic(DevilsArithmeticState {
-                    contracts,
-                    tribute_counts,
-                    tribute_piles,
-                    contradiction_scores: [0, 0, 0],
-                    role_offset: 0,
-                    lives: *lives,
-                    overpay_events: 0,
-                    locked_power,
-                    turn_locked_power: [None; 3],
-                    muted_slot: None,
-                    dividend_used: [false; 3],
-                    pending_dividend_cards: Vec::new(),
-                }),
-                initial_phase,
-            ))
-        }
-        SoloArchetypeConfig::NoHonorAmongThieves {
-            sub_mode,
-            escapes,
-            lives,
-            ..
-        } => {
-            if *sub_mode == HeistSubMode::WatchmanSpotlight {
-                let (exp, nh_state) = heist_watchman::setup_heist_watchman(
-                    &board,
-                    cards,
-                    playmat,
-                    pool,
-                    default_explorer,
-                )?;
-                if let SoloPhase::Move { start_coord, .. } = &mut initial_phase {
-                    *start_coord = exp.pos.coord;
-                }
-                return Ok((board, exp, ArchetypeState::NoHonor(nh_state), initial_phase));
-            }
-            let goal = take_card(pool)?;
-            Ok((
-                board,
-                default_explorer,
-                ArchetypeState::NoHonor(NoHonorState {
-                    goal: Some(goal),
-                    haul: Vec::new(),
-                    bank: Vec::new(),
-                    delve: 0,
-                    bank_points: 0,
-                    escapes_remaining: *escapes,
-                    lives: *lives,
-                    cased_this_turn: false,
-                    escaped_this_turn: false,
-                    concealed_power: None,
-                    busts: 0,
-                    max_haul_seen: 0,
-                    cash_out_sizes: Vec::new(),
-                    vault_slots: Vec::new(),
-                    watchman: None,
-                    watchman_edge: 0,
-                    watchman_locked_this_turn: false,
-                    watchman_command_moved_this_turn: false,
-                    watchman_confiscations: 0,
-                    stashed_this_turn: false,
-                }),
-                initial_phase,
-            ))
-        }
         SoloArchetypeConfig::UsurpersWake {
             market_width,
             rival_board_mode,
@@ -404,92 +284,6 @@ pub fn setup_archetype(
                 *start_coord = exp.pos.coord;
             }
             Ok((board, exp, ArchetypeState::PatronTour(pt_state), initial_phase))
-        }
-        SoloArchetypeConfig::TheFerryman {
-            travel_allowance, ..
-        } => {
-            let goal = take_card(pool)?;
-            let passenger_coord = neighbor_coord(HexCoord::ORIGIN, 0);
-            let dest_coord = neighbor_coord(HexCoord::ORIGIN, 3);
-            Ok((
-                board,
-                default_explorer,
-                ArchetypeState::Ferryman(FerrymanState {
-                    goal: Some(goal),
-                    passenger_coord,
-                    dest_coord,
-                    carrying: false,
-                    validation_mask: 0,
-                    delivered_fares: Vec::new(),
-                    travel_allowance: *travel_allowance,
-                    last_placed_coord: None,
-                    prev_turn_placed_coord: None,
-                    delivered_this_turn: false,
-                    total_pickups: 0,
-                    total_validations: 0,
-                }),
-                initial_phase,
-            ))
-        }
-        SoloArchetypeConfig::OuroborosHex {
-            gate_ring,
-            filter_single_exit_gates,
-            lives,
-            ..
-        } => {
-            if *gate_ring == crate::config::GateRing::Radius3 {
-                for ac in ouroboros_r3_arm_coords() {
-                    let cid = take_card(pool)?;
-                    let rot = find_connecting_rotation(&board, cards, cid, ac, playmat);
-                    place_setup_card(&mut board, cid, ac, rot);
-                }
-            }
-            let gate_coords = ouroboros_gate_coords(*gate_ring);
-            for gc in gate_coords {
-                let mut picked_idx: Option<(usize, u8)> = None;
-                for (idx, &cid) in pool.iter().enumerate() {
-                    if *filter_single_exit_gates
-                        && !gate_has_usable_through_route(&cards[(cid as usize) - 1].tiles)
-                    {
-                        continue;
-                    }
-                    if let Some(rot) = find_gate_setup_rotation(&board, cards, cid, gc, geom) {
-                        picked_idx = Some((idx, rot));
-                        break;
-                    }
-                }
-                let (cid, rot) = if let Some((idx, r)) = picked_idx {
-                    (pool.remove(idx), r)
-                } else if *filter_single_exit_gates
-                    && let Some(idx) = pool
-                        .iter()
-                        .position(|&c| gate_has_usable_through_route(&cards[(c as usize) - 1].tiles))
-                {
-                    let cid = pool.remove(idx);
-                    let r = find_connecting_rotation(&board, cards, cid, gc, playmat);
-                    (cid, r)
-                } else {
-                    let cid = take_card(pool)?;
-                    let r = find_connecting_rotation(&board, cards, cid, gc, playmat);
-                    (cid, r)
-                };
-                place_setup_card(&mut board, cid, gc, rot);
-            }
-            let goal = take_card(pool)?;
-            Ok((
-                board,
-                default_explorer,
-                ArchetypeState::Ouroboros(OuroborosState {
-                    goal: Some(goal),
-                    gate_coords,
-                    lives: *lives,
-                    circuit_complete: false,
-                    circuit_length_cards: 0,
-                    reward_available: false,
-                    reward_used_this_turn: false,
-                }),
-                initial_phase,
-            ))
         }
     }
 }

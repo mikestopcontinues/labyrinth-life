@@ -1,40 +1,18 @@
-#![allow(unused_imports)]
-use super::{heist_watchman, on_maze_rival, patron_tour};
-use super::queries::{
-    active_goal_actor, active_goal_power_mask, check_other_you_reunion, has_swappable_goal,
-    lead_actor, non_lead_actor, objective_anchors, record_scored_coord, record_scored_telemetry,
-    replace_active_goal,
-};
-use crate::board::{
-    best_connected_explorer_on, choose_hunter_branch, discard_hex_with_stack,
-    explorer_sightline_edge, find_connecting_rotation, find_gate_setup_rotation,
-    find_hunter_relocation, find_hunter_relocation_min_dist, first_valid_explorer_on,
-    gate_has_usable_through_route, is_on_sightline, occupied_or_pinned_coords,
-    ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, sightline_ray,
-    solo_step_explorer, verify_ouroboros_circuit,
-};
-use crate::cards::{draw_top, mark_top_known, shares_any_power};
+use super::{on_maze_rival, patron_tour};
+use super::queries::non_lead_actor;
+use crate::cards::{draw_top, shares_any_power};
 use crate::config::{
-    ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
-    CasingBonus, ClockCoupling, ExtractionZone, FerryValidation, HeistSubMode, HunterMotion,
-    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty,
-    RivalBoardMode, RivalMotion, ShadowPredatorMode, SoloArchetypeConfig, StalkerBountyMode,
-    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
+    ClockCoupling, OtherYouSynergy, RivalBoardMode, RivalMotion, SoloArchetypeConfig,
+    UsurperCoupRule, UsurperObsession,
 };
-use crate::types::{
-    AfterSoloMove, ArchetypeState, DevilsArithmeticState, FerrymanState, HunterPawn,
-    MarketTarget, NoHonorState, OtherYouState, OuroborosState, ShadowHuntState, SoloAction,
-    SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
-};
-use lablife_rules::graph::StepOutcome;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
-use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, Facing, HexCoord, Power};
+use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
+use lablife_rules::hex::hex_distance;
 
-use super::hunter::{apply_hunter_strike, run_hunter_phase};
+use super::hunter::run_hunter_phase;
 
 
-/// Runs end-of-turn archetype hooks. Returns `true` if the state transitioned into a sub-phase
-/// (`GameOver`, `ChooseCasingTheft`, `ChoosePeekOrder`) and should NOT finish turn rollover yet.
+/// Runs end-of-turn archetype hooks. Returns `true` if the state transitioned into `GameOver`
+/// and should NOT finish turn rollover yet.
 pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
     let cfg = state.config.clone();
     match (&cfg.archetype, &state.mode) {
@@ -519,126 +497,6 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 *predator_mode,
             )
         }
-        (SoloArchetypeConfig::DevilsArithmetic { .. }, ArchetypeState::DevilsArithmetic(_)) => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                da.muted_slot = None;
-                da.turn_locked_power = [None; 3];
-            }
-            false
-        }
-        (
-            SoloArchetypeConfig::NoHonorAmongThieves {
-                sub_mode,
-                casing_bonus,
-                ..
-            },
-            ArchetypeState::NoHonor(nh),
-        ) => {
-            if *sub_mode == HeistSubMode::WatchmanSpotlight {
-                return heist_watchman::end_of_turn_heist_watchman(state);
-            }
-            if nh.escaped_this_turn {
-                if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
-                    nh2.escaped_this_turn = false;
-                    nh2.cased_this_turn = false;
-                    nh2.concealed_power = None;
-                }
-                return false;
-            }
-            match sub_mode {
-                HeistSubMode::WatchmanSpotlight => false,
-                HeistSubMode::HaulExtraction => {
-                    if nh.cased_this_turn && state.draw_pile.len() >= 2 {
-                        match casing_bonus {
-                            CasingBonus::Reveal2Pick1 => {
-                                let c0 = draw_top(state);
-                                let c1 = draw_top(state);
-                                if let (Some(a), Some(b)) = (c0, c1) {
-                                    if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
-                                        nh2.cased_this_turn = false;
-                                    }
-                                    state.phase = SoloPhase::ChooseCasingTheft { options: [a, b] };
-                                    return true;
-                                }
-                            }
-                            CasingBonus::PeekTop2Reorder => {
-                                mark_top_known(state, 2);
-                                let top_two = [state.draw_pile[0], state.draw_pile[1]];
-                                if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
-                                    nh2.cased_this_turn = false;
-                                }
-                                state.phase = SoloPhase::ChoosePeekOrder { top_two };
-                                return true;
-                            }
-                        }
-                    }
-                    let Some(card) = draw_top(state) else {
-                        state.phase = SoloPhase::GameOver {
-                            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                        };
-                        return true;
-                    };
-                    resolve_haul_theft_card(state, card)
-                }
-                HeistSubMode::AbyssalWager => {
-                    let delve = nh.delve;
-                    if delve < 3 || state.is_sanctuary_active() {
-                        if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
-                            nh2.cased_this_turn = false;
-                        }
-                        return false;
-                    }
-                    let flips = if delve >= 6 { 2 } else { 1 };
-                    let curr_coord = state.explorer.pos.coord;
-                    let curr_mask = state
-                        .board
-                        .get(&curr_coord)
-                        .map_or(0, |p| state.card(p.card_id).power_mask());
-                    let mut busted = false;
-                    for _ in 0..flips {
-                        let Some(c) = draw_top(state) else {
-                            state.phase = SoloPhase::GameOver {
-                                outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                            };
-                            return true;
-                        };
-                        if (state.card(c).power_mask() & curr_mask) != 0 {
-                            busted = true;
-                        }
-                        state.discard_pile.push(c);
-                    }
-                    if busted {
-                        let playmat = state.config.common.board.playmat_spec();
-                        let mut dead = false;
-                        if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
-                            nh2.delve = 0;
-                            nh2.busts += 1;
-                            nh2.lives = nh2.lives.saturating_sub(1);
-                            dead = nh2.lives == 0;
-                        }
-                        if dead {
-                            state.phase = SoloPhase::GameOver {
-                                outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                            };
-                            return true;
-                        }
-                        if curr_coord != HexCoord::ORIGIN {
-                            discard_hex_with_stack(state, curr_coord);
-                            if let Some(exp) = best_connected_explorer_on(
-                                &state.board,
-                                &state.cards,
-                                HexCoord::ORIGIN,
-                                playmat,
-                            ) {
-                                state.explorer = exp;
-                                state.primary_triggered_hex = None;
-                            }
-                        }
-                    }
-                    false
-                }
-            }
-        }
         (
             SoloArchetypeConfig::UsurpersWake {
                 rival_motion,
@@ -845,72 +703,11 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
             }
             false
         }
-        (SoloArchetypeConfig::TheFerryman { .. }, ArchetypeState::Ferryman(_)) => {
-            if let ArchetypeState::Ferryman(f) = &mut state.mode {
-                f.prev_turn_placed_coord = f.last_placed_coord;
-                f.delivered_this_turn = false;
-            }
-            false
-        }
-        (SoloArchetypeConfig::OuroborosHex { .. }, ArchetypeState::Ouroboros(_)) => {
-            if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                ob.reward_used_this_turn = false;
-                ob.reward_available = false;
-            }
-            false
-        }
         (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(_)) => {
             patron_tour::end_of_turn_patron_tour(state)
         }
         _ => false,
     }
-}
-
-/// Resolves a single Theft card in `NoHonorAmongThieves::HaulExtraction`. Returns `true` on `GameOver`.
-pub fn resolve_haul_theft_card(state: &mut SoloState, card: CardId) -> bool {
-    let sanc = state.is_sanctuary_active();
-    let card_mask = state.card(card).power_mask();
-    let mut busted = false;
-    let mut shielded_discard = false;
-    let mut dead = false;
-    if let ArchetypeState::NoHonor(nh) = &mut state.mode {
-        nh.cased_this_turn = false;
-        let concealed_mask = nh.concealed_power.map_or(0u16, Power::bit);
-        let haul_mask = nh
-            .haul
-            .iter()
-            .fold(0u16, |acc, &id| acc | state.cards[(id as usize) - 1].power_mask())
-            & !concealed_mask;
-        nh.concealed_power = None;
-        if (card_mask & haul_mask) != 0 {
-            if sanc {
-                shielded_discard = true;
-            } else {
-                busted = true;
-                nh.busts += 1;
-                nh.lives = nh.lives.saturating_sub(1);
-                dead = nh.lives == 0;
-            }
-        } else {
-            nh.haul.push(card);
-            nh.max_haul_seen = nh.max_haul_seen.max(nh.haul.len() as u8);
-        }
-    }
-    if shielded_discard {
-        state.discard_pile.push(card);
-    } else if busted {
-        if let ArchetypeState::NoHonor(nh) = &mut state.mode {
-            state.discard_pile.append(&mut nh.haul);
-        }
-        state.discard_pile.push(card);
-        if dead {
-            state.phase = SoloPhase::GameOver {
-                outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-            };
-            return true;
-        }
-    }
-    false
 }
 
 /// Checks clock-end defeat conditions for `SeparateClock` or `DeckAsClock`.

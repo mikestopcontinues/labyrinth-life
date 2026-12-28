@@ -231,10 +231,6 @@ fn sanitize_counterfactual_state(s_cf: &mut SoloState, ablated: &SoloConfig) {
             ArchetypeState::OtherYou(oy) => oy.mentor_persona.take(),
             ArchetypeState::UsurpersWake(uw) => uw.usurper_persona.take(),
             ArchetypeState::ShadowHunt(sh) => sh.stalker_persona.take(),
-            ArchetypeState::DevilsArithmetic(_)
-            | ArchetypeState::NoHonor(_)
-            | ArchetypeState::Ferryman(_)
-            | ArchetypeState::Ouroboros(_) => None,
         };
         if let Some(cid) = removed {
             let mut v = s_cf.unseen_reserve.to_vec();
@@ -487,18 +483,14 @@ fn extract_game_result(
         SoloPhase::GameOver {
             outcome: SoloOutcome::Defeat(r),
         } => (false, Some(format!("{r:?}"))),
-        SoloPhase::SetupAssignTributes
-        | SoloPhase::ChooseLead
+        SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
         | SoloPhase::PlayCard { .. }
         | SoloPhase::ChoosePower { .. }
         | SoloPhase::ResolvePower { .. }
         | SoloPhase::Move { .. }
         | SoloPhase::ChooseSwapGoal { .. }
-        | SoloPhase::ChooseLuckDiscard { .. }
-        | SoloPhase::ChooseOuroborosRewardRotate
-        | SoloPhase::ChooseCasingTheft { .. }
-        | SoloPhase::ChoosePeekOrder { .. } => (false, Some("ActionCapExceeded".into())),
+        | SoloPhase::ChooseLuckDiscard { .. } => (false, Some("ActionCapExceeded".into())),
     };
 
     let cc_off = state.telemetry.power_offered[Power::Charm.index()]
@@ -548,16 +540,6 @@ fn extract_game_result(
             ArchetypeState::OtherYou(oy),
         ) => *zero_death_burn_cards == 0 && oy.lives <= 1,
         (_, ArchetypeState::ShadowHunt(sh)) => sh.torches <= 1,
-        (_, ArchetypeState::DevilsArithmetic(da)) => da.lives <= 1,
-        (
-            SoloArchetypeConfig::NoHonorAmongThieves { sub_mode, .. },
-            ArchetypeState::NoHonor(nh),
-        ) => {
-            *sub_mode != lablife_solo::config::HeistSubMode::WatchmanSpotlight
-                && (nh.lives <= 1 || nh.escapes_remaining <= 1)
-        }
-        (_, ArchetypeState::Ferryman(f)) => f.travel_allowance <= 1,
-        (_, ArchetypeState::Ouroboros(ob)) => ob.lives <= 1,
         (
             SoloArchetypeConfig::UsurpersWake {
                 net_target,
@@ -622,35 +604,6 @@ fn extract_game_result(
                 f64::from(sh.blood_scent_strikes),
             );
         }
-        ArchetypeState::DevilsArithmetic(da) => {
-            mode_metrics.insert("overpay_events".into(), f64::from(da.overpay_events));
-            mode_metrics.insert(
-                "tributes_left".into(),
-                f64::from(da.tribute_counts.iter().sum::<u8>()),
-            );
-            mode_metrics.insert(
-                "contradiction_sum".into(),
-                f64::from(da.contradiction_scores.iter().sum::<u8>()),
-            );
-        }
-        ArchetypeState::NoHonor(nh) => {
-            mode_metrics.insert("busts".into(), f64::from(nh.busts));
-            mode_metrics.insert("max_haul_seen".into(), f64::from(nh.max_haul_seen));
-            mode_metrics.insert("bank_len".into(), nh.bank.len() as f64);
-            mode_metrics.insert("bank_points".into(), f64::from(nh.bank_points));
-            mode_metrics.insert("cash_outs".into(), nh.cash_out_sizes.len() as f64);
-            mode_metrics.insert(
-                "watchman_confiscations".into(),
-                f64::from(nh.watchman_confiscations),
-            );
-            let avg_co = if nh.cash_out_sizes.is_empty() {
-                0.0
-            } else {
-                nh.cash_out_sizes.iter().map(|&x| f64::from(x)).sum::<f64>()
-                    / nh.cash_out_sizes.len() as f64
-            };
-            mode_metrics.insert("avg_cashout_size".into(), avg_co);
-        }
         ArchetypeState::UsurpersWake(uw) => {
             mode_metrics.insert("player_claimed".into(), uw.player_claimed.len() as f64);
             mode_metrics.insert("rival_claimed".into(), uw.rival_claimed.len() as f64);
@@ -680,26 +633,6 @@ fn extract_game_result(
             mode_metrics.insert("taste_bonuses".into(), f64::from(pt.taste_bonuses));
             mode_metrics.insert("restless_burns".into(), f64::from(pt.restless_burns));
             mode_metrics.insert("diva_selfies".into(), f64::from(pt.diva_selfies));
-        }
-        ArchetypeState::Ferryman(f) => {
-            mode_metrics.insert("delivered_fares".into(), f.delivered_fares.len() as f64);
-            mode_metrics.insert("total_pickups".into(), f64::from(f.total_pickups));
-            mode_metrics.insert("total_validations".into(), f64::from(f.total_validations));
-            mode_metrics.insert("allowance_left".into(), f64::from(f.travel_allowance));
-        }
-        ArchetypeState::Ouroboros(ob) => {
-            mode_metrics.insert(
-                "circuit_complete".into(),
-                if ob.circuit_complete { 1.0 } else { 0.0 },
-            );
-            mode_metrics.insert(
-                "circuit_length_cards".into(),
-                f64::from(ob.circuit_length_cards),
-            );
-            mode_metrics.insert(
-                "scoring_entries".into(),
-                f64::from(state.telemetry.scoring_entries),
-            );
         }
     }
     // Dramatic-structure telemetry (aligned with SoloCQR v2 contract + Audit Loop 2 L3):

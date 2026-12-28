@@ -234,15 +234,13 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
         match kind {
             lablife_solo::types::MoveKind::Normal => 1,
             lablife_solo::types::MoveKind::Gusto => 2,
-            lablife_solo::types::MoveKind::Command {
-                ignore_hazards,
-                split_pivot_available,
-            } => 3 | (u64::from(ignore_hazards) << 4) | (u64::from(split_pivot_available) << 5),
+            lablife_solo::types::MoveKind::Command { ignore_hazards } => {
+                3 | (u64::from(ignore_hazards) << 4)
+            }
             lablife_solo::types::MoveKind::CursedMarch => 4,
         }
     };
     let phase_tag: u64 = match state.phase {
-        SoloPhase::SetupAssignTributes => 1,
         SoloPhase::ChooseLead => 13,
         SoloPhase::ChooseTurnOrder => 2,
         SoloPhase::PlayCard {
@@ -294,19 +292,10 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             discard_remaining,
             is_greed_bonus,
             greed_depth,
-            is_ouroboros_reward,
         } => {
             8 | (u64::from(discard_remaining) << 8)
                 | (u64::from(is_greed_bonus) << 16)
                 | (u64::from(greed_depth) << 20)
-                | (u64::from(is_ouroboros_reward) << 28)
-        }
-        SoloPhase::ChooseOuroborosRewardRotate => 9,
-        SoloPhase::ChooseCasingTheft { options } => {
-            0x0a | (u64::from(options[0]) << 8) | (u64::from(options[1]) << 24)
-        }
-        SoloPhase::ChoosePeekOrder { top_two } => {
-            0x0b | (u64::from(top_two[0]) << 8) | (u64::from(top_two[1]) << 24)
         }
         SoloPhase::GameOver { .. } => 12,
     };
@@ -427,63 +416,6 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                 );
             }
         }
-        ArchetypeState::DevilsArithmetic(da) => {
-            for i in 0..3 {
-                h = fnv_mix(
-                    h,
-                    u64::from(da.contracts[i])
-                        | (u64::from(da.tribute_counts[i]) << 16)
-                        | (u64::from(da.contradiction_scores[i]) << 24)
-                        | (u64::from(da.locked_power[i].map_or(31, |p| p.index() as u8)) << 32)
-                        | (u64::from(da.turn_locked_power[i].map_or(31, |p| p.index() as u8)) << 40)
-                        | (u64::from(da.dividend_used[i]) << 48),
-                );
-            }
-            h = fnv_mix(
-                h,
-                u64::from(da.lives)
-                    | (u64::from(da.role_offset) << 8)
-                    | (u64::from(da.muted_slot.unwrap_or(7)) << 16)
-                    | ((da.pending_dividend_cards.len() as u64) << 24)
-                    | (u64::from(da.overpay_events) << 32),
-            );
-            for &dc in &da.pending_dividend_cards {
-                h = fnv_mix(h, u64::from(dc));
-            }
-        }
-        ArchetypeState::NoHonor(nh) => {
-            h = fnv_mix(h, u64::from(nh.goal.unwrap_or(0)));
-            h = fnv_mix(
-                h,
-                (nh.haul.len() as u64)
-                    | ((nh.bank.len() as u64) << 6)
-                    | (u64::from(nh.delve) << 12)
-                    | (u64::from(nh.bank_points) << 18)
-                    | ((u64::from(nh.escapes_remaining) & 0xF) << 24)
-                    | ((u64::from(nh.lives) & 0xF) << 28)
-                    | (u64::from(nh.cased_this_turn) << 32)
-                    | (u64::from(nh.escaped_this_turn) << 33)
-                    | (u64::from(nh.stashed_this_turn) << 34)
-                    | (u64::from(nh.concealed_power.map_or(31, |p| p.index() as u8)) << 36)
-                    | (u64::from(nh.busts) << 44),
-            );
-            for &c in &nh.haul {
-                h = fnv_mix(h, u64::from(c));
-            }
-            for v in &nh.vault_slots {
-                h = fnv_mix(h, u64::from(v.unwrap_or(0)));
-            }
-            if let Some(w) = nh.watchman {
-                h = mix_explorer(h, w);
-                h = fnv_mix(
-                    h,
-                    u64::from(nh.watchman_edge)
-                        | (u64::from(nh.watchman_locked_this_turn) << 4)
-                        | (u64::from(nh.watchman_command_moved_this_turn) << 5)
-                        | ((u64::from(nh.watchman_confiscations) & 0xFF) << 8),
-                );
-            }
-        }
         ArchetypeState::UsurpersWake(uw) => {
             for (i, s) in uw.slots.iter().enumerate() {
                 h = fnv_mix(
@@ -537,30 +469,6 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | ((pt.banked_commissions.len() as u64) << 24)
                     | ((u64::from(pt.restless_burns) & 0xFF) << 40)
                     | ((u64::from(pt.diva_selfies) & 0xFF) << 48),
-            );
-        }
-        ArchetypeState::Ferryman(f) => {
-            h = fnv_mix(h, u64::from(f.goal.unwrap_or(0)));
-            h = mix_coord(h, f.passenger_coord);
-            h = mix_coord(h, f.dest_coord);
-            h = mix_opt_coord(h, f.last_placed_coord);
-            h = mix_opt_coord(h, f.prev_turn_placed_coord);
-            h = fnv_mix(
-                h,
-                u64::from(f.carrying)
-                    | (u64::from(f.validation_mask) << 2)
-                    | ((f.delivered_fares.len() as u64) << 6)
-                    | (u64::from(f.travel_allowance) << 12)
-                    | (u64::from(f.delivered_this_turn) << 20),
-            );
-        }
-        ArchetypeState::Ouroboros(ob) => {
-            h = fnv_mix(h, u64::from(ob.goal.unwrap_or(0)));
-            h = fnv_mix(
-                h,
-                u64::from(ob.lives)
-                    | (u64::from(ob.reward_available) << 8)
-                    | (u64::from(ob.reward_used_this_turn) << 9),
             );
         }
     }

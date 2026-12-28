@@ -41,7 +41,7 @@ mod tests {
     use lablife_solo::config::SoloConfig;
 
     #[test]
-    fn ismcts32_plays_all_7_archetypes_without_errors() {
+    fn ismcts32_plays_all_4_crowned_archetypes_without_errors() {
         let (cards, _) =
             default_canonical_deck("solo-ai-smoke", DeckGenerationConfig::default())
                 .expect("deck");
@@ -67,11 +67,7 @@ mod tests {
         let configs = [
             SoloConfig::other_you_baseline(),
             SoloConfig::shadow_hunt_baseline(),
-            SoloConfig::devils_arithmetic_baseline(),
-            SoloConfig::no_honor_baseline(),
             SoloConfig::usurpers_wake_baseline(),
-            SoloConfig::ferryman_baseline(),
-            SoloConfig::ouroboros_baseline(),
             SoloConfig::patron_tour_baseline(),
             spotlight_cfg,
         ];
@@ -93,7 +89,7 @@ mod tests {
         let (cards, _) =
             default_canonical_deck("solo-enc-smoke", DeckGenerationConfig::default())
                 .expect("deck");
-        let cfg = SoloConfig::no_honor_baseline();
+        let cfg = SoloConfig::patron_tour_baseline();
         let mut s1 = lablife_solo::create_solo_game("enc-0", cfg.clone(), cards.clone())
             .expect("state 1");
         let mut s2 = s1.clone();
@@ -209,9 +205,50 @@ mod tests {
     }
 
     #[test]
-    fn rule_encoder_separates_wave1_submodes_and_no_honor_casing_state_value() {
-        use lablife_solo::config::{CasingBonus, RivalSanctuaryMode, SoloArchetypeConfig};
-        use lablife_solo::types::{ArchetypeState, SoloPhase};
+    fn solo_encoder_hash_and_crowned_arch_slots_pinned_for_v7b() {
+        // Pin exact solo-v7b/best.llnn binary envelope schema fingerprint & dimensions!
+        assert_eq!(RULE_DIM, 64);
+        assert_eq!(STATE_DIM, 384);
+        assert_eq!(INPUT_DIM, 448);
+        assert_eq!(ACTION_DIM, 112);
+        assert_eq!(encoder::SOLO_ENCODER_SCHEMA.version, 7);
+        assert_eq!(
+            encoder::SOLO_ENCODER_HASH,
+            0xe2b9_57c3_8b25_e161u64,
+            "SOLO_ENCODER_HASH drifted from solo-v7b/best.llnn!"
+        );
+
+        // Verify the 4 crowned archetypes occupy exact solo-v7b slots 0, 1, 4, 7 and
+        // retired slots 2, 3, 5, 6 remain exact 0.0 across all 4 modes!
+        let cases = [
+            (SoloConfig::other_you_baseline(), 0usize),
+            (SoloConfig::shadow_hunt_baseline(), 1usize),
+            (SoloConfig::usurpers_wake_baseline(), 4usize),
+            (SoloConfig::patron_tour_baseline(), 7usize),
+        ];
+        for (cfg, expected_slot) in cases {
+            let rf = encode_solo_rule_features(&cfg);
+            for (slot, &val) in rf.iter().enumerate().take(8) {
+                let expected = if slot == expected_slot { 1.0 } else { 0.0 };
+                assert_eq!(
+                    val, expected,
+                    "{} arch slot[{slot}] expected {expected}, got {val}",
+                    cfg.label
+                );
+            }
+            for retired_slot in [2usize, 3, 5, 6] {
+                assert_eq!(
+                    rf[retired_slot], 0.0,
+                    "{} retired arch slot[{retired_slot}] must remain 0.0",
+                    cfg.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rule_encoder_separates_crowned_submodes() {
+        use lablife_solo::config::{PatronScoring, RivalSanctuaryMode, SoloArchetypeConfig};
 
         // 1. Usurper's Wake Embargo vs Freeze MUST emit distinct rule vectors!
         let uw_base = SoloConfig::usurpers_wake_baseline();
@@ -228,55 +265,33 @@ mod tests {
             "Usurper's Wake Embargo vs Freeze collided in rule_feat"
         );
 
-        // 2. NoHonor Reveal2Pick1 vs PeekTop2Reorder MUST emit distinct rule vectors!
-        let nh_base = SoloConfig::no_honor_baseline();
-        let mut nh_peek = nh_base.clone();
-        if let SoloArchetypeConfig::NoHonorAmongThieves { casing_bonus, .. } = &mut nh_peek.archetype
-        {
-            *casing_bonus = CasingBonus::PeekTop2Reorder;
+        // 2. PatronTour DistanceScaled vs DualLens MUST emit distinct rule vectors!
+        let pt_base = SoloConfig::patron_tour_baseline();
+        let mut pt_dual = pt_base.clone();
+        if let SoloArchetypeConfig::PatronTour { scoring, .. } = &mut pt_dual.archetype {
+            *scoring = PatronScoring::DualLens;
         }
         assert_ne!(
-            encode_solo_rule_features(&nh_base),
-            encode_solo_rule_features(&nh_peek),
-            "NoHonor Reveal2Pick1 vs PeekTop2Reorder collided in rule_feat"
+            encode_solo_rule_features(&pt_base),
+            encode_solo_rule_features(&pt_dual),
+            "PatronTour DistanceScaled vs DualLens collided in rule_feat"
         );
 
-        // 3. NoHonor ChooseCasingTheft MUST expose [Bust, Bust] vs [Safe, Safe] in state_feat[172..174]!
-        let (cards, _) =
-            default_canonical_deck("solo-casing-val", DeckGenerationConfig::default()).expect("deck");
-        let mut st = lablife_solo::create_solo_game("nh-val-0", nh_base, cards).expect("state");
-        let haul_card = st.draw_pile[0];
-        let haul_mask = st.card(haul_card).power_mask();
-        let bust_c = st
-            .draw_pile
-            .iter()
-            .copied()
-            .skip(1)
-            .find(|&c| (st.card(c).power_mask() & haul_mask) != 0)
-            .expect("bust card");
-        let safe_c = st
-            .draw_pile
-            .iter()
-            .copied()
-            .skip(1)
-            .find(|&c| (st.card(c).power_mask() & haul_mask) == 0)
-            .expect("safe card");
-        if let ArchetypeState::NoHonor(nh) = &mut st.mode {
-            nh.haul.push(haul_card);
+        // 3. ShadowHunt stalker_stun_on_match MUST emit distinct rule vectors!
+        let sh_base = SoloConfig::shadow_hunt_baseline();
+        let mut sh_stun = sh_base.clone();
+        if let SoloArchetypeConfig::ShadowHunt {
+            stalker_stun_on_match,
+            ..
+        } = &mut sh_stun.archetype
+        {
+            *stalker_stun_on_match = true;
         }
-        st.phase = SoloPhase::ChooseCasingTheft {
-            options: [bust_c, bust_c],
-        };
-        let f_bb = encode_solo_state_features(&st);
-        assert_eq!(f_bb[172], 1.0);
-        assert_eq!(f_bb[173], 1.0);
-
-        st.phase = SoloPhase::ChooseCasingTheft {
-            options: [safe_c, safe_c],
-        };
-        let f_ss = encode_solo_state_features(&st);
-        assert_eq!(f_ss[172], 0.0);
-        assert_eq!(f_ss[173], 0.0);
+        assert_ne!(
+            encode_solo_rule_features(&sh_base),
+            encode_solo_rule_features(&sh_stun),
+            "ShadowHunt stalker_stun_on_match collided in rule_feat"
+        );
     }
 
     #[test]
@@ -294,16 +309,14 @@ mod tests {
         );
         let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ2 decode");
 
-        // Verify f16 round-trip tolerance across all 6 Wave-1 archetypes!
-        let wave1 = [
+        // Verify f16 round-trip tolerance across all 4 crowned archetypes!
+        let crowned = [
             SoloConfig::other_you_baseline(),
             SoloConfig::shadow_hunt_baseline(),
-            SoloConfig::devils_arithmetic_baseline(),
-            SoloConfig::no_honor_baseline(),
             SoloConfig::usurpers_wake_baseline(),
-            SoloConfig::ferryman_baseline(),
+            SoloConfig::patron_tour_baseline(),
         ];
-        for cfg in &wave1 {
+        for cfg in &crowned {
             let st = lablife_solo::create_solo_game("slz-rt", cfg.clone(), cards.clone())
                 .expect("state");
             let legal = lablife_solo::get_legal_actions(&st, 16);
@@ -344,7 +357,7 @@ mod tests {
         let (cards, _) =
             default_canonical_deck("solo-depth1-test", DeckGenerationConfig::default())
                 .expect("deck");
-        let cfg = SoloConfig::ferryman_baseline();
+        let cfg = SoloConfig::patron_tour_baseline();
         let st = lablife_solo::create_solo_game("d1-0", cfg, cards).expect("state");
         let legal = lablife_solo::get_legal_actions(&st, 64);
 
@@ -370,7 +383,7 @@ mod tests {
         );
         assert!(
             a_feat[72] > 0.0,
-            "Ferryman PlayCard must encode nav-target proximity in [72]"
+            "PatronTour PlayCard must encode nav-target proximity in [72]"
         );
 
         // Find two distinct dist >= 2 placements of the same card (or distinct coords) and verify
@@ -407,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn hoisted_action_encoder_is_bit_for_bit_identical_across_all_7_archetypes() {
+    fn hoisted_action_encoder_is_bit_for_bit_identical_across_all_4_crowned_archetypes() {
         use lablife_solo::types::{SoloPhase, SplitMix64};
 
         let (cards, _) =
@@ -446,11 +459,8 @@ mod tests {
         let configs = [
             SoloConfig::other_you_baseline(),
             SoloConfig::shadow_hunt_baseline(),
-            SoloConfig::devils_arithmetic_baseline(),
-            SoloConfig::no_honor_baseline(),
             SoloConfig::usurpers_wake_baseline(),
-            SoloConfig::ferryman_baseline(),
-            SoloConfig::ouroboros_baseline(),
+            SoloConfig::patron_tour_baseline(),
             pt_dual,
             spot_cfg,
         ];
@@ -484,7 +494,7 @@ mod tests {
             default_canonical_deck("solo-rc-parity", DeckGenerationConfig::default())
                 .expect("deck");
         let net = SoloFastNet::deterministic_random(1337);
-        let cfg = SoloConfig::devils_arithmetic_baseline();
+        let cfg = SoloConfig::patron_tour_baseline();
         let st = lablife_solo::create_solo_game("rc-0", cfg.clone(), cards).expect("state");
         let legal = lablife_solo::get_legal_actions(&st, 32);
         let (inp, acts) = encode_solo_state_and_actions(&st, &legal);
@@ -506,44 +516,27 @@ mod tests {
     }
 
     #[test]
-    fn active_obs_hash_separates_abyssal_bust_and_usurpers_rival_and_clutch_not_tautological() {
-        use lablife_solo::config::{ExtractionZone, HeistSubMode, SoloArchetypeConfig};
+    fn active_obs_hash_and_usurpers_rival_and_clutch_not_tautological() {
         use lablife_solo::types::ArchetypeState;
 
         let (cards, _) =
             default_canonical_deck("solo-audit-ai", DeckGenerationConfig::default()).expect("deck");
 
-        // 1. AbyssalWager bust vs safe must produce distinct active_obs_hash AND expose poison_mask!
-        let mut nh_cfg = SoloConfig::no_honor_baseline();
-        if let SoloArchetypeConfig::NoHonorAmongThieves {
-            sub_mode,
-            extraction_zone,
-            ..
-        } = &mut nh_cfg.archetype
-        {
-            *sub_mode = HeistSubMode::AbyssalWager;
-            *extraction_zone = ExtractionZone::OriginReturn;
-        }
-        let mut s_safe =
-            lablife_solo::create_solo_game("ab-0", nh_cfg, cards.clone()).expect("abyssal");
-        if let ArchetypeState::NoHonor(nh) = &mut s_safe.mode {
-            nh.delve = 4;
-            nh.lives = 3;
-        }
-        let mut s_bust = s_safe.clone();
-        if let ArchetypeState::NoHonor(nh) = &mut s_bust.mode {
-            nh.delve = 0;
-            nh.lives = 2;
+        // 1. ShadowHunt torches change MUST produce distinct active_obs_hash!
+        let s_sh0 = lablife_solo::create_solo_game(
+            "sh-obs-0",
+            SoloConfig::shadow_hunt_baseline(),
+            cards.clone(),
+        )
+        .expect("shadow");
+        let mut s_sh1 = s_sh0.clone();
+        if let ArchetypeState::ShadowHunt(sh) = &mut s_sh1.mode {
+            sh.torches = sh.torches.saturating_sub(1);
         }
         assert_ne!(
-            active_obs_hash(&s_safe),
-            active_obs_hash(&s_bust),
-            "AbyssalWager safe vs bust must NOT alias in active_obs_hash!"
-        );
-        let feat_safe = encode_solo_state_features(&s_safe);
-        assert!(
-            feat_safe[144..160].iter().any(|&v| v > 0.5),
-            "AbyssalWager with delve >= 3 must populate poison_mask [144..160]!"
+            active_obs_hash(&s_sh0),
+            active_obs_hash(&s_sh1),
+            "ShadowHunt torches change must NOT alias in active_obs_hash!"
         );
 
         // 2. UsurpersWake losing state must NOT saturate is_progress_value at 1.0, and Greedy must record non-zero avg_q_gap!
@@ -577,7 +570,7 @@ mod tests {
     #[test]
     fn solo_v7_stratified_candidates_gumbel_sigma_framing_encoder_and_ws_parity() {
         use lablife_rules::types::{HexCoord, PlacedCard};
-        use lablife_solo::config::{PatronMotion, SoloArchetypeConfig};
+        use lablife_solo::config::PatronMotion;
         use lablife_solo::types::{ArchetypeState, SoloAction, SoloPhase};
 
         let (cards, _) =
@@ -735,9 +728,7 @@ mod tests {
             assert!((a - b).abs() < 1e-4, "leaf_ws SIMD logit drift {a} vs {b}");
         }
 
-        // 5. Audit Loop 7 `[CRITICAL-1]` & `[CRITICAL-4]`: `STATE_DIM[192..208]` MUST preserve
-        //    100% of `sec_mask` (zero clobbering!), and `WatchmanSpotlight` `stashed_this_turn`
-        //    MUST NOT alias in `active_obs_hash` and `STATE_DIM[164..166]` MUST stay `0.0`!
+        // 5. `STATE_DIM[192..208]` MUST preserve 100% of `sec_mask` (zero clobbering!).
         let feat_pt = encode_solo_state_features(&st);
         let ArchetypeState::PatronTour(pt) = &st.mode else {
             panic!("expected PatronTour");
@@ -750,42 +741,6 @@ mod tests {
                 feat_pt[192 + p.index()],
                 expected,
                 "STATE_DIM[192..208] sec_mask clobbered on PatronTour power {p:?}!"
-            );
-        }
-
-        let mut w_cfg = SoloConfig::no_honor_baseline();
-        w_cfg.common.charm_command = lablife_solo::config::CharmCommandTreatment::VerbatimPawn;
-        if let SoloArchetypeConfig::NoHonorAmongThieves { sub_mode, .. } = &mut w_cfg.archetype {
-            *sub_mode = lablife_solo::config::HeistSubMode::WatchmanSpotlight;
-        }
-        let mut s_w0 =
-            lablife_solo::create_solo_game("v7-watchman-hash", w_cfg, cards).expect("watchman");
-        let feat_w = encode_solo_state_features(&s_w0);
-        assert_eq!(feat_w[164], 0.0, "WatchmanSpotlight escapes_remaining must be 0.0");
-        assert_eq!(feat_w[165], 0.0, "WatchmanSpotlight lives must be 0.0");
-        let mut s_w1 = s_w0.clone();
-        if let ArchetypeState::NoHonor(nh) = &mut s_w1.mode {
-            nh.stashed_this_turn = true;
-        }
-        assert_ne!(
-            active_obs_hash(&s_w0),
-            active_obs_hash(&s_w1),
-            "WatchmanSpotlight stashed_this_turn MUST NOT alias in active_obs_hash!"
-        );
-        if let ArchetypeState::NoHonor(nh) = &mut s_w0.mode {
-            nh.haul.push(nh.vault_slots[0].take().expect("v0"));
-        }
-        let feat_w_haul = encode_solo_state_features(&s_w0);
-        let ArchetypeState::NoHonor(nh) = &s_w0.mode else {
-            panic!("expected NoHonor");
-        };
-        let haul_m = s_w0.card(nh.haul[0]).power_mask();
-        for p in lablife_rules::types::Power::ALL {
-            let expected = f32::from((haul_m & p.bit()) != 0);
-            assert_eq!(
-                feat_w_haul[192 + p.index()],
-                expected,
-                "STATE_DIM[192..208] haul sec_mask clobbered on WatchmanSpotlight power {p:?}!"
             );
         }
     }

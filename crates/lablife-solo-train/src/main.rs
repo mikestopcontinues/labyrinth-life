@@ -43,37 +43,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run Phase-0 broad feasibility & exploit sweep across all 7 archetypes x variations.
-    Phase0Sweep {
-        #[arg(long, default_value = "lllab-data/solo-sweep.sqlite")]
-        db: PathBuf,
-        #[arg(long, default_value_t = 10)]
-        threads: usize,
-        #[arg(long, default_value_t = 24)]
-        games_per_tier: u32,
-        #[arg(long, default_value_t = false)]
-        include_exp128: bool,
-        #[arg(long, default_value = "phase0")]
-        run_prefix: String,
-    },
-    /// Run Phase-1 calibrated sweep (all 7 archetypes, Rnd/Grd/Clb32/Exp128 + pure rotary metric).
-    Phase1Sweep {
-        #[arg(long, default_value = "lllab-data/solo-sweep.sqlite")]
-        db: PathBuf,
-        #[arg(long, default_value_t = 10)]
-        threads: usize,
-        #[arg(long, default_value_t = 32)]
-        games_per_tier: u32,
-        #[arg(long, default_value_t = true)]
-        include_exp128: bool,
-        #[arg(long, default_value_t = false)]
-        include_oracle384: bool,
-        #[arg(long, default_value = "phase1")]
-        run_prefix: String,
-    },
-    /// Run Phase-1.5 or Wave-2 calibrated sweep + unconfounded 120-card paired CRN ablations.
-    Phase15Sweep {
-        #[arg(long, default_value = "lllab-data/solo-phase15.sqlite")]
+    /// Run a calibrated Wave-5 / Wave-5.5 / Wave-5-final solo sweep + 120-card paired CRN ablations.
+    Sweep {
+        #[arg(long, default_value = "lllab-data/solo-wave5.sqlite")]
         db: PathBuf,
         #[arg(long, default_value_t = 10)]
         threads: usize,
@@ -83,10 +55,10 @@ enum Command {
         include_exp128: bool,
         #[arg(long, default_value_t = true)]
         include_oracle384: bool,
-        #[arg(long, default_value = "phase15")]
+        #[arg(long, default_value = "wave5")]
         run_prefix: String,
-        /// Matrix selector: `phase15`, `wave2` (30-cell), `wave25` (16-cell), `wave3` (28-cell), `wave35` (20-cell), or `wave4` (24-cell breakthrough).
-        #[arg(long, default_value = "phase15")]
+        /// Matrix selector: `wave5` (21-cell), `wave55` (7-cell centering), or `wave5-final` (16-cell solo-v7 finalists/ladders).
+        #[arg(long, default_value = "wave5")]
         matrix: String,
     },
     /// Evaluate an exported `SLZ1` neural checkpoint (`pol` + `az`) + 120-card CRN ablations into SQLite.
@@ -103,7 +75,7 @@ enum Command {
         az_sims: usize,
         #[arg(long, default_value = "phase2")]
         run_prefix: String,
-        /// Matrix selector: `wave5-final` (default, 16 solo-v7 Wave-5/5.5 crowned finalists/ladders), `wave35-final`, `wave2-final`, `wave5`, `wave55`, or `phase15`.
+        /// Matrix selector: `wave5-final` (default, 16 solo-v7 Wave-5/5.5 crowned finalists/ladders), `wave5`, or `wave55`.
         #[arg(long, default_value = "wave5-final")]
         matrix: String,
     },
@@ -214,48 +186,7 @@ fn eval_tier_parallel(
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Command::Phase0Sweep {
-            db,
-            threads,
-            games_per_tier,
-            include_exp128,
-            run_prefix,
-        } => {
-            run_sweep(
-                db,
-                threads,
-                games_per_tier,
-                include_exp128,
-                false,
-                run_prefix,
-                matrix::build_phase0_matrix(),
-                Vec::new(),
-                "Phase-0 broad 7-archetype sweep (Rnd/Grd/Clb32)",
-            )
-            .await?;
-        }
-        Command::Phase1Sweep {
-            db,
-            threads,
-            games_per_tier,
-            include_exp128,
-            include_oracle384,
-            run_prefix,
-        } => {
-            run_sweep(
-                db,
-                threads,
-                games_per_tier,
-                include_exp128,
-                include_oracle384,
-                run_prefix,
-                matrix::build_phase1_matrix(),
-                Vec::new(),
-                "Phase-1 calibrated 7-archetype sweep (pure rotary + Gate BFS + 2-turn idle hunger/restless)",
-            )
-            .await?;
-        }
-        Command::Phase15Sweep {
+        Command::Sweep {
             db,
             threads,
             games_per_tier,
@@ -265,54 +196,6 @@ async fn main() -> Result<()> {
             matrix,
         } => {
             let (cfgs, ablations, notes) = match matrix.as_str() {
-                "wave2" => {
-                    let (c, a) = matrix::build_wave2_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-2 Top-4 orthogonal CRN screen + Persona identity JSD + 120-card CRN ablations",
-                    )
-                }
-                "wave25" => {
-                    let (c, a) = matrix::build_wave25_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-2.5 Top-4 calibration micro-screen (16 finalist/ladder cells + 120-card CRN ablations)",
-                    )
-                }
-                "wave3" => {
-                    let (c, a) = matrix::build_wave3_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-3 4-avenue CRN screen (28 cells: On-Maze Rival/Spotlight, Open-Goal Shadow/Cozy, Patron Sightlines, Harmonic Orbit v2 + 28 #dead-cc ablations)",
-                    )
-                }
-                "wave35" => {
-                    let (c, a) = matrix::build_wave35_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-3.5 calibration & zero-BFS CRN screen (20 cells: Zero-BFS Auditor's Spotlight, Unified Zero-Burn Shadow Hunt, Anti-Stall Grand Tour, Pure-Geometry Harmonic Orbit + 20 #dead-cc ablations)",
-                    )
-                }
-                "wave4" => {
-                    let (c, a) = matrix::build_wave4_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-4 breakthrough & exception-pruning CRN screen (24 cells across 4 champions + 2 Wildcards + 24 #dead-cc + 5 signature ablations)",
-                    )
-                }
-                "wave45" => {
-                    let (c, a) = matrix::build_wave45_matrix();
-                    (
-                        c,
-                        a,
-                        "Wave-4.5 stacking champions CRN screen (20 cells stacking Panorama+Diva, S3+S2/ClockworkPursue, R3 Moat-Pause, O3 TwinSightline+5/3 + 20 #dead-cc + 4 signature ablations)",
-                    )
-                }
                 "wave5" => {
                     let (c, a) = matrix::build_wave5_matrix();
                     (
@@ -329,14 +212,17 @@ async fn main() -> Result<()> {
                         "Wave-5.5 Targeted Centering CRN screen (7 cells + 13 ablations: Twin Sightline O5 Muse + Zero-Death Burn-2 d29/d30/d31 & Shadow Hunt S5 1-Visit t11/t12 + Cozy R1 t9-l4)",
                     )
                 }
-                _ => {
-                    let (c, a) = matrix::build_phase15_matrix();
+                "wave5-final" => {
+                    let (c, a) = matrix::build_wave5_final_matrix();
                     (
                         c,
                         a,
-                        "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations",
+                        "Wave-5/5.5 Final Crowned Champions & 3-Rung Ladders (16 cells + 21 CRN ablations)",
                     )
                 }
+                other => anyhow::bail!(
+                    "unknown solo matrix '{other}'; expected one of: wave5, wave55, wave5-final"
+                ),
             };
             run_sweep(
                 db,
@@ -795,35 +681,13 @@ async fn run_eval_nn(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
 
-    let (cfgs, abls) = if matrix_name == "phase15" {
-        let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
-        let cfgs: Vec<SoloConfig> = all_cfgs
-            .into_iter()
-            .filter(|c| c.archetype.key() != "ouroboros-hex")
-            .collect();
-        let abls: Vec<matrix::AblationPair> = all_abls
-            .into_iter()
-            .filter(|a| !a.base_label.starts_with("ouroboros/"))
-            .collect();
-        (cfgs, abls)
-    } else if matrix_name == "wave3" {
-        matrix::build_wave3_matrix()
-    } else if matrix_name == "wave35" {
-        matrix::build_wave35_matrix()
-    } else if matrix_name == "wave4" {
-        matrix::build_wave4_matrix()
-    } else if matrix_name == "wave45" {
-        matrix::build_wave45_matrix()
-    } else if matrix_name == "wave5" {
-        matrix::build_wave5_matrix()
-    } else if matrix_name == "wave55" {
-        matrix::build_wave55_matrix()
-    } else if matrix_name == "wave35-final" {
-        matrix::build_wave35_final_matrix()
-    } else if matrix_name == "wave2-final" {
-        matrix::build_wave2_final_matrix()
-    } else {
-        matrix::build_wave5_final_matrix()
+    let (cfgs, abls) = match matrix_name.as_str() {
+        "wave5" => matrix::build_wave5_matrix(),
+        "wave55" => matrix::build_wave55_matrix(),
+        "wave5-final" => matrix::build_wave5_final_matrix(),
+        other => anyhow::bail!(
+            "unknown solo matrix '{other}'; expected one of: wave5, wave55, wave5-final"
+        ),
     };
 
     let now = Timestamp::now().to_string();
@@ -1282,7 +1146,7 @@ fn run_diagnose(
         );
     }
     println!(
-        "  >>> Mean {tag} win across 4 solo-v6 finalists: {:.1}%",
+        "  >>> Mean {tag} win across 4 solo-v7 finalists: {:.1}%",
         100.0 * mean_w / selfplay::SOLO_V7_ARCHETYPE_COUNT as f64
     );
     Ok(())

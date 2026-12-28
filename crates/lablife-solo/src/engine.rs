@@ -4,21 +4,21 @@ use crate::board::{
     occupied_or_pinned_coords, predict_next_sightline_ray_with_overlay,
     prioritized_placement_coords, rotate_portal_mask, sightline_ray, solo_step_explorer,
 };
-use crate::cards::{draw_top, mark_top_known, prepare_initial_pool, push_bottom_known};
+use crate::cards::{draw_top, prepare_initial_pool, push_bottom_known};
 use crate::config::{
-    ArithmeticContractLaw, CharmCommandTreatment, ClockCoupling, ShadowPredatorMode,
-    SoloArchetypeConfig, SoloConfig, SoloLuckMode, UsurperObsession,
+    CharmCommandTreatment, ClockCoupling, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig,
+    SoloLuckMode, UsurperObsession,
 };
 use crate::modes::{
     active_goal_actor, active_goal_power_mask, apply_end_of_turn_archetype,
     apply_end_of_turn_erosion, check_clock_expiration, check_other_you_reunion, has_swappable_goal,
-    lead_actor, objective_anchors, on_hazard_hit, on_hex_entered, on_post_board_change,
-    on_restless_violation, push_charm_actions, push_command_actions, push_philosophy_actions,
-    replace_active_goal, resolve_haul_theft_card, setup_archetype,
+    lead_actor, objective_anchors, on_hazard_hit, on_hex_entered, on_restless_violation,
+    push_charm_actions, push_command_actions, push_philosophy_actions, replace_active_goal,
+    setup_archetype,
 };
 use crate::types::{
-    AfterSoloMove, ArchetypeState, MarketTarget, MoveKind, SoloAction, SoloActor,
-    SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, SoloTelemetry, SplitMix64,
+    AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,
+    SoloPhase, SoloState, SoloTelemetry, SplitMix64,
 };
 use lablife_core::hash_seed_64;
 use lablife_rules::graph::{
@@ -138,7 +138,7 @@ pub fn create_solo_game(
     }
 
     let peak_board = board.len() as u16;
-    let mut state = SoloState {
+    let state = SoloState {
         rng,
         config: Arc::new(config),
         cards,
@@ -176,7 +176,6 @@ pub fn create_solo_game(
             ..SoloTelemetry::default()
         },
     };
-    on_post_board_change(&mut state);
     Ok(state)
 }
 
@@ -195,16 +194,6 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
     let mut out = Vec::with_capacity(cap.min(64));
     match &state.phase {
         SoloPhase::GameOver { .. } => return out,
-        SoloPhase::SetupAssignTributes => {
-            if let SoloArchetypeConfig::DevilsArithmetic { tribute_split, .. } =
-                state.config.archetype
-            {
-                let perms = unique_perms_3(tribute_split);
-                for p in perms {
-                    out.push(SoloAction::AssignTributes { counts: p });
-                }
-            }
-        }
         SoloPhase::ChooseLead => {
             out.push(SoloAction::ChooseLead { primary: true });
             out.push(SoloAction::ChooseLead { primary: false });
@@ -240,15 +229,8 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                 out.push(SoloAction::PowerFizzle);
             }
         }
-        SoloPhase::Move {
-            actor,
-            kind,
-            steps_remaining,
-            ..
-        } => {
+        SoloPhase::Move { actor, kind, .. } => {
             let exp = get_actor_explorer(state, *actor);
-            // Push StepMove BEFORE SplitPivot so rollout tie-breaks advance forward rather than
-            // flipping 180 degrees backward on Step 1!
             match solo_step_explorer(state, exp) {
                 StepOutcome::Choice { options } => {
                     if matches!(kind, MoveKind::CursedMarch) {
@@ -267,16 +249,6 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                 StepOutcome::Move { .. } | StepOutcome::DeadEnd | StepOutcome::Void => {
                     out.push(SoloAction::StepMove { branch: None });
                 }
-            }
-            if let MoveKind::Command {
-                split_pivot_available: true,
-                ..
-            } = kind
-                && *steps_remaining > 0
-            {
-                out.push(SoloAction::SplitPivot {
-                    facing: exp.facing.flip(),
-                });
             }
         }
         SoloPhase::ChooseSwapGoal { actor, .. } => {
@@ -307,73 +279,6 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
             if out.is_empty() {
                 out.push(SoloAction::DeclinePower);
             }
-        }
-        SoloPhase::ChooseOuroborosRewardRotate => {
-            out.push(SoloAction::OuroborosSkipRotate);
-            let protected = occupied_or_pinned_coords(state);
-            let gates = if let ArchetypeState::Ouroboros(ob) = &state.mode {
-                ob.gate_coords
-            } else {
-                [HexCoord::ORIGIN; 3]
-            };
-            let reward_any = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::OuroborosHex {
-                    goal_match_reward: crate::config::OuroborosReward::FreeRotateAny,
-                    ..
-                }
-            );
-            let playmat = state.config.common.board.playmat_spec();
-            // Allow rotating Gates ±60° directly as well as uninhabited non-Gate cards (connectivity-checked!).
-            for gc in gates {
-                if gc == state.explorer.pos.coord {
-                    continue;
-                }
-                if let Some(placed) = state.board.get(&gc) {
-                    for &delta in &[1u8, 5u8] {
-                        let rot = (placed.rotation + delta) % 6;
-                        if rotation_preserves_connectivity(state, placed.coord, rot, playmat) {
-                            out.push(SoloAction::OuroborosFreeRotate {
-                                coord: placed.coord,
-                                rotation: rot,
-                            });
-                            if out.len() >= cap {
-                                return out;
-                            }
-                        }
-                    }
-                }
-            }
-            for placed in state.board.values() {
-                if protected.contains(&placed.coord) || gates.contains(&placed.coord) {
-                    continue;
-                }
-                let rots: &[EdgeIdx] = if reward_any {
-                    &[1, 2, 3, 4, 5]
-                } else {
-                    &[1, 5]
-                };
-                for &delta in rots {
-                    let rot = (placed.rotation + delta) % 6;
-                    if rotation_preserves_connectivity(state, placed.coord, rot, playmat) {
-                        out.push(SoloAction::OuroborosFreeRotate {
-                            coord: placed.coord,
-                            rotation: rot,
-                        });
-                        if out.len() >= cap {
-                            return out;
-                        }
-                    }
-                }
-            }
-        }
-        SoloPhase::ChooseCasingTheft { .. } => {
-            out.push(SoloAction::ChooseCasingTheft { keep_index: 0 });
-            out.push(SoloAction::ChooseCasingTheft { keep_index: 1 });
-        }
-        SoloPhase::ChoosePeekOrder { .. } => {
-            out.push(SoloAction::ChoosePeekOrder { swap_top_two: false });
-            out.push(SoloAction::ChoosePeekOrder { swap_top_two: true });
         }
     }
     if out.len() > cap {
@@ -541,30 +446,14 @@ fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut Vec<SoloAc
         }
     };
     match (&state.config.archetype, &state.mode) {
-        (SoloArchetypeConfig::PatronTour { scoring, .. }, ArchetypeState::PatronTour(pt)) => {
-            if *scoring == crate::config::PatronScoring::ReverseLantern {
-                if let Some(ec) = sightline_ray(
-                    &state.board,
-                    state.explorer.pos.coord,
-                    explorer_sightline_edge(state.explorer),
-                )
-                .1
-                {
-                    push_t1(ec);
-                }
-                let sleep_fwd = lablife_rules::hex::neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
-                if !state.board.contains_key(&sleep_fwd) {
-                    push_t1(sleep_fwd);
-                }
-            } else {
-                if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge).1 {
-                    push_t1(ec);
-                }
-                if let Some((_, Some(nec))) =
-                    predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
-                {
-                    push_t1(nec);
-                }
+        (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
+            if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge).1 {
+                push_t1(ec);
+            }
+            if let Some((_, Some(nec))) =
+                predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
+            {
+                push_t1(nec);
             }
         }
         (
@@ -591,24 +480,6 @@ fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut Vec<SoloAc
             .1
             {
                 push_t1(ec);
-            }
-        }
-        (
-            SoloArchetypeConfig::NoHonorAmongThieves {
-                sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
-                ..
-            },
-            ArchetypeState::NoHonor(nh),
-        ) => {
-            if let Some(w) = nh.watchman {
-                if let Some(ec) = sightline_ray(&state.board, w.pos.coord, nh.watchman_edge).1 {
-                    push_t1(ec);
-                }
-                if let Some((_, Some(nec))) =
-                    predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
-                {
-                    push_t1(nec);
-                }
             }
         }
         (
@@ -700,31 +571,6 @@ fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut Vec<SoloAc
     }
     if infos.is_empty() {
         return;
-    }
-
-    // For Ferryman / Ouroboros / NoHonor, include nearest objective frontier coords in Tier 1.
-    if matches!(
-        state.mode,
-        ArchetypeState::Ferryman(_) | ArchetypeState::Ouroboros(_) | ArchetypeState::NoHonor(_)
-    ) {
-        let anchors = objective_anchors(state);
-        let mut obj_cands: Vec<(i16, u8, HexCoord)> = infos
-            .iter()
-            .filter(|ci| ci.lead_portal_mask == 0)
-            .map(|ci| {
-                let d = anchors
-                    .iter()
-                    .filter(|&&a| a != lead_coord)
-                    .map(|&a| hex_distance(ci.coord, a))
-                    .min()
-                    .unwrap_or(ci.lead_dist);
-                (d, ci.sector, ci.coord)
-            })
-            .collect();
-        obj_cands.sort_by_key(|&(d, s, c)| (d, s, c.q, c.r));
-        for (_, _, c) in obj_cands.into_iter().take(3) {
-            push_t1(c);
-        }
     }
 
     // Partition into Tier 0 (lead exits), Tier 1 (Sightline/partner/objective), Tier 2 (6-sector RR).
@@ -1398,47 +1244,6 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
     state.telemetry.actions_applied += 1;
 
     match action {
-        SoloAction::AssignTributes { counts } => {
-            if !matches!(state.phase, SoloPhase::SetupAssignTributes) {
-                return Err("not in SetupAssignTributes".into());
-            }
-            let is_fine_print = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::DevilsArithmetic {
-                    contract_law: ArithmeticContractLaw::FinePrint,
-                    ..
-                }
-            );
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let mut pool: Vec<CardId> = Vec::with_capacity(16);
-                for p in &mut da.tribute_piles {
-                    pool.append(p);
-                }
-                let expected: usize = counts.iter().map(|&c| c as usize).sum();
-                if pool.len() != expected {
-                    return Err("tribute permutation sum mismatch".into());
-                }
-                for (i, &cnt) in counts.iter().enumerate() {
-                    da.tribute_counts[i] = cnt;
-                    da.tribute_piles[i] = pool.drain(0..cnt as usize).collect();
-                    da.locked_power[i] = if is_fine_print && cnt == 1 {
-                        Some(state.cards[(da.contracts[i] as usize) - 1].powers[1])
-                    } else {
-                        None
-                    };
-                }
-            }
-            state.phase = match state.config.common.turn_order {
-                TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
-                    is_greed_bonus: false,
-                    greed_depth: 0,
-                },
-                TurnOrderMode::MoveThenPlay => {
-                    begin_primary_move_phase(state, AfterSoloMove::PlayCard)
-                }
-                TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
-            };
-        }
         SoloAction::ChooseLead { primary } => {
             if !matches!(state.phase, SoloPhase::ChooseLead) {
                 return Err("not in ChooseLead".into());
@@ -1503,29 +1308,6 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
             state.turn_played_card = true;
             state.last_placed_coord = Some(coord);
 
-            if let ArchetypeState::Ferryman(f) = &mut state.mode {
-                let keep_farther = matches!(
-                    state.config.archetype,
-                    SoloArchetypeConfig::TheFerryman {
-                        next_destination: crate::config::NextDestRule::FarthestPlacementThisTurn,
-                        ..
-                    }
-                );
-                f.last_placed_coord = match (keep_farther, f.last_placed_coord) {
-                    (true, Some(prev_c))
-                        if hex_distance(f.dest_coord, prev_c) > hex_distance(f.dest_coord, coord) =>
-                    {
-                        Some(prev_c)
-                    }
-                    _ => Some(coord),
-                };
-            }
-
-            on_post_board_change(state);
-            if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                return Ok(());
-            }
-
             // Record offered live powers for telemetry.
             for p in state.card(card_id).powers {
                 if is_power_live(state, p) {
@@ -1571,31 +1353,15 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 state.telemetry.powers_declined += 1;
                 advance_after_power(state, is_greed_bonus);
             }
-            SoloPhase::ChooseLuckDiscard {
-                is_greed_bonus,
-                is_ouroboros_reward,
-                ..
-            } => {
-                if is_ouroboros_reward {
-                    if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                        ob.reward_available = false;
-                        ob.reward_used_this_turn = true;
-                    }
-                    end_turn(state);
-                } else {
-                    advance_after_power(state, is_greed_bonus);
-                }
+            SoloPhase::ChooseLuckDiscard { is_greed_bonus, .. } => {
+                advance_after_power(state, is_greed_bonus);
             }
-            SoloPhase::SetupAssignTributes
-            | SoloPhase::ChooseLead
+            SoloPhase::ChooseLead
             | SoloPhase::ChooseTurnOrder
             | SoloPhase::PlayCard { .. }
             | SoloPhase::ResolvePower { .. }
             | SoloPhase::Move { .. }
             | SoloPhase::ChooseSwapGoal { .. }
-            | SoloPhase::ChooseOuroborosRewardRotate
-            | SoloPhase::ChooseCasingTheft { .. }
-            | SoloPhase::ChoosePeekOrder { .. }
             | SoloPhase::GameOver { .. } => {
                 return Err("not in ChoosePower/ChooseLuckDiscard".into());
             }
@@ -1608,39 +1374,6 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         }
         SoloAction::StepMove { branch } => {
             resolve_step_move(state, branch)?;
-        }
-        SoloAction::SplitPivot { facing } => {
-            if let SoloPhase::Move {
-                actor,
-                kind:
-                    MoveKind::Command {
-                        ignore_hazards,
-                        split_pivot_available: true,
-                    },
-                steps_remaining,
-                after,
-                start_coord,
-                hit_hazard_this_move,
-                entered_other_hex_this_move,
-            } = state.phase
-            {
-                let exp = get_actor_explorer_mut(state, actor);
-                exp.facing = facing;
-                state.phase = SoloPhase::Move {
-                    actor,
-                    steps_remaining,
-                    kind: MoveKind::Command {
-                        ignore_hazards,
-                        split_pivot_available: false,
-                    },
-                    after,
-                    start_coord,
-                    hit_hazard_this_move,
-                    entered_other_hex_this_move,
-                };
-            } else {
-                return Err("SplitPivot not legal here".into());
-            }
         }
         SoloAction::ChooseSwapGoal { swap, card_id } => {
             let SoloPhase::ChooseSwapGoal { actor, after } = state.phase else {
@@ -1666,7 +1399,6 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 discard_remaining: rem,
                 is_greed_bonus,
                 greed_depth,
-                is_ouroboros_reward,
             } = state.phase
             else {
                 return Err("not in ChooseLuckDiscard".into());
@@ -1677,113 +1409,33 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 .position(|&c| c == card_id)
                 .ok_or_else(|| "card not in hand".to_string())?;
             state.hand.remove(pos);
-            if !is_ouroboros_reward
-                && matches!(
-                    state.config.common.luck_mode,
-                    SoloLuckMode::Draw2Keep3ReturnBottom
-                )
-            {
+            if matches!(
+                state.config.common.luck_mode,
+                SoloLuckMode::Draw2Keep3ReturnBottom
+            ) {
                 push_bottom_known(state, card_id);
             } else {
                 state.discard_pile.push(card_id);
             }
-            if is_ouroboros_reward {
-                if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                    ob.reward_available = false;
-                    ob.reward_used_this_turn = true;
-                }
-                end_turn(state);
-            } else if rem <= 1 || state.hand.len() <= 3 {
+            if rem <= 1 || state.hand.len() <= 3 {
                 advance_after_power(state, is_greed_bonus);
             } else {
                 state.phase = SoloPhase::ChooseLuckDiscard {
                     discard_remaining: rem - 1,
                     is_greed_bonus,
                     greed_depth,
-                    is_ouroboros_reward: false,
                 };
             }
-        }
-        SoloAction::ChooseCasingTheft { keep_index } => {
-            let SoloPhase::ChooseCasingTheft { options } = state.phase else {
-                return Err("not in ChooseCasingTheft".into());
-            };
-            let (keep, drop_c) = if keep_index == 0 {
-                (options[0], options[1])
-            } else {
-                (options[1], options[0])
-            };
-            state.discard_pile.push(drop_c);
-            if !resolve_haul_theft_card(state, keep) {
-                finish_turn_rollover(state);
-            }
-        }
-        SoloAction::ChoosePeekOrder { swap_top_two } => {
-            if !matches!(state.phase, SoloPhase::ChoosePeekOrder { .. }) {
-                return Err("not in ChoosePeekOrder".into());
-            }
-            if swap_top_two && state.draw_pile.len() >= 2 {
-                state.draw_pile.swap(0, 1);
-            }
-            if let Some(card) = draw_top(state) {
-                if !resolve_haul_theft_card(state, card) {
-                    finish_turn_rollover(state);
-                }
-            } else {
-                state.phase = SoloPhase::GameOver {
-                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                };
-            }
-        }
-        SoloAction::OuroborosFreeRotate { coord, rotation } => {
-            if !matches!(state.phase, SoloPhase::ChooseOuroborosRewardRotate) {
-                return Err("not in ChooseOuroborosRewardRotate".into());
-            }
-            if let Some(p) = state.board.get_mut(&coord) {
-                p.rotation = rotation % 6;
-            }
-            if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                ob.reward_available = false;
-                ob.reward_used_this_turn = true;
-            }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                end_turn(state);
-            }
-        }
-        SoloAction::OuroborosSkipRotate => {
-            if !matches!(state.phase, SoloPhase::ChooseOuroborosRewardRotate) {
-                return Err("not in ChooseOuroborosRewardRotate".into());
-            }
-            if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                ob.reward_available = false;
-                ob.reward_used_this_turn = true;
-            }
-            end_turn(state);
         }
         // ---- Power Resolutions ----
         power_act @ (SoloAction::PowerCuriosity { .. }
         | SoloAction::PowerCharmPawn { .. }
         | SoloAction::PowerCharmHunterDir { .. }
-        | SoloAction::PowerCharmSwapTributes { .. }
-        | SoloAction::PowerCharmMuteContract { .. }
-        | SoloAction::PowerCharmLockContractPower { .. }
-        | SoloAction::PowerCharmRotateContracts { .. }
-        | SoloAction::PowerCharmConcealPower { .. }
         | SoloAction::PowerCharmRivalBounce
-        | SoloAction::PowerCharmFerryMove { .. }
-        | SoloAction::PowerCharmRotateGate { .. }
-        | SoloAction::PowerCharmPeekTop2
         | SoloAction::PowerGusto
         | SoloAction::PowerCommandPawn { .. }
-        | SoloAction::PowerCommandSplitMove
-        | SoloAction::PowerCommandSwapContracts { .. }
-        | SoloAction::PowerCommandTransferTribute { .. }
-        | SoloAction::PowerCommandSwapGateTaboo
         | SoloAction::PowerCommandSprint
         | SoloAction::PowerCommandRivalPlace { .. }
-        | SoloAction::PowerCommandFerryMove2 { .. }
-        | SoloAction::PowerCommandTeleportGate { .. }
         | SoloAction::PowerStealth { .. }
         | SoloAction::PowerLogic { .. }
         | SoloAction::PowerBrawn { .. }
@@ -1793,7 +1445,6 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         | SoloAction::PowerSanctuary
         | SoloAction::PowerLuck
         | SoloAction::PowerPhilosophy { .. }
-        | SoloAction::PowerPhilosophyPermute { .. }
         | SoloAction::PowerFaith { .. }
         | SoloAction::PowerWit { .. }
         | SoloAction::PowerGreed
@@ -2196,10 +1847,7 @@ fn apply_power_resolution(
         SoloAction::PowerCuriosity { facing } => {
             let lead = lead_actor(state);
             get_actor_explorer_mut(state, lead).facing = facing;
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCharmPawn { target, facing } => {
             let exp = get_actor_explorer_mut(state, target);
@@ -2234,51 +1882,7 @@ fn apply_power_resolution(
                     uw.rival_edge = e;
                     uw.rival_edge_locked_this_turn = true;
                 }
-                ArchetypeState::NoHonor(nh) if nh.watchman.is_some() => {
-                    nh.watchman_edge = e;
-                    nh.watchman_locked_this_turn = true;
-                }
-                ArchetypeState::OtherYou(_)
-                | ArchetypeState::DevilsArithmetic(_)
-                | ArchetypeState::NoHonor(_)
-                | ArchetypeState::Ferryman(_)
-                | ArchetypeState::Ouroboros(_) => {}
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmSwapTributes { slot_a, slot_b } => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let a = slot_a as usize;
-                let b = slot_b as usize;
-                da.tribute_counts.swap(a, b);
-                da.tribute_piles.swap(a, b);
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmMuteContract { slot } => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let s = (slot as usize).min(2);
-                da.muted_slot = Some(s as u8);
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmLockContractPower { slot, power } => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let s = (slot as usize).min(2);
-                da.turn_locked_power[s] = Some(power);
-                da.locked_power[s] = Some(power);
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmRotateContracts { delta } => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                da.role_offset = ((da.role_offset as i8 + delta).rem_euclid(3)) as u8;
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmConcealPower { power } => {
-            if let ArchetypeState::NoHonor(nh) = &mut state.mode {
-                nh.concealed_power = Some(power);
+                ArchetypeState::OtherYou(_) => {}
             }
             advance_after_power(state, is_greed_bonus);
         }
@@ -2302,33 +1906,6 @@ fn apply_power_resolution(
                     }
                 }
             }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmFerryMove { target, coord }
-        | SoloAction::PowerCommandFerryMove2 { target, coord } => {
-            if let ArchetypeState::Ferryman(f) = &mut state.mode {
-                match target {
-                    MarketTarget::Passenger => f.passenger_coord = coord,
-                    MarketTarget::Destination => f.dest_coord = coord,
-                }
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCharmRotateGate { gate_idx, delta } => {
-            let ArchetypeState::Ouroboros(ob) = &state.mode else {
-                return Err("not Ouroboros".into());
-            };
-            let gc = ob.gate_coords[gate_idx as usize];
-            if let Some(p) = state.board.get_mut(&gc) {
-                p.rotation = ((p.rotation as i8 + delta).rem_euclid(6)) as EdgeIdx;
-            }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
-        }
-        SoloAction::PowerCharmPeekTop2 => {
-            mark_top_known(state, 2);
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerGusto => {
@@ -2376,27 +1953,11 @@ fn apply_power_resolution(
                     }
                     (5u8, true)
                 }
-                SoloArchetypeConfig::NoHonorAmongThieves {
-                    sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
-                    ..
-                } => {
-                    if let ArchetypeState::NoHonor(nh) = &mut state.mode {
-                        nh.watchman_command_moved_this_turn = true;
-                    }
-                    (5u8, true)
-                }
-                SoloArchetypeConfig::DevilsArithmetic { .. }
-                | SoloArchetypeConfig::NoHonorAmongThieves { .. }
-                | SoloArchetypeConfig::TheFerryman { .. }
-                | SoloArchetypeConfig::OuroborosHex { .. } => (5u8, false),
             };
             state.phase = SoloPhase::Move {
                 actor: target,
                 steps_remaining: steps,
-                kind: MoveKind::Command {
-                    ignore_hazards,
-                    split_pivot_available: false,
-                },
+                kind: MoveKind::Command { ignore_hazards },
                 after: AfterSoloMove::FinishPower {
                     is_greed_bonus,
                     greed_depth,
@@ -2405,88 +1966,6 @@ fn apply_power_resolution(
                 hit_hazard_this_move: false,
                 entered_other_hex_this_move: false,
             };
-        }
-        SoloAction::PowerCommandSplitMove => {
-            state.phase = SoloPhase::Move {
-                actor: SoloActor::Primary,
-                steps_remaining: 5,
-                kind: MoveKind::Command {
-                    ignore_hazards: false,
-                    split_pivot_available: true,
-                },
-                after: AfterSoloMove::FinishPower {
-                    is_greed_bonus,
-                    greed_depth,
-                },
-                start_coord: state.explorer.pos.coord,
-                hit_hazard_this_move: false,
-                entered_other_hex_this_move: false,
-            };
-        }
-        SoloAction::PowerCommandSwapContracts { slot_a, slot_b } => {
-            let is_fine_print = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::DevilsArithmetic {
-                    contract_law: ArithmeticContractLaw::FinePrint,
-                    ..
-                }
-            );
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let a = (slot_a as usize).min(2);
-                let b = (slot_b as usize).min(2);
-                da.contracts.swap(a, b);
-                da.locked_power.swap(a, b);
-                da.turn_locked_power.swap(a, b);
-                for s in [a, b] {
-                    if da.tribute_counts[s] != 1 {
-                        da.locked_power[s] = None;
-                    } else if is_fine_print && da.locked_power[s].is_none() {
-                        da.locked_power[s] = Some(state.cards[(da.contracts[s] as usize) - 1].powers[1]);
-                    }
-                }
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCommandTransferTribute { from_slot, to_slot } => {
-            let is_fine_print = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::DevilsArithmetic {
-                    contract_law: ArithmeticContractLaw::FinePrint,
-                    ..
-                }
-            );
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let f = (from_slot as usize).min(2);
-                let t = (to_slot as usize).min(2);
-                if f != t
-                    && da.tribute_counts[f] > 0
-                    && let Some(card) = da.tribute_piles[f].pop()
-                {
-                    da.tribute_counts[f] -= 1;
-                    da.tribute_piles[t].push(card);
-                    da.tribute_counts[t] = da.tribute_counts[t].saturating_add(1);
-                    if da.tribute_counts[t] >= 2 {
-                        da.locked_power[t] = None;
-                    } else if da.tribute_counts[t] == 1 && is_fine_print && da.locked_power[t].is_none() {
-                        da.locked_power[t] = Some(state.cards[(da.contracts[t] as usize) - 1].powers[1]);
-                    }
-                    if da.tribute_counts[f] == 0 {
-                        da.locked_power[f] = None;
-                    } else if da.tribute_counts[f] == 1 && is_fine_print && da.locked_power[f].is_none() {
-                        da.locked_power[f] = Some(state.cards[(da.contracts[f] as usize) - 1].powers[1]);
-                    }
-                }
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCommandSwapGateTaboo => {
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let gate = ((da.role_offset + 1) % 3) as usize;
-                let taboo = ((da.role_offset + 2) % 3) as usize;
-                da.contracts.swap(gate, taboo);
-                da.contradiction_scores.swap(gate, taboo);
-            }
-            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCommandSprint => {
             let is_cursed =
@@ -2499,7 +1978,6 @@ fn apply_power_resolution(
                 } else {
                     MoveKind::Command {
                         ignore_hazards: true,
-                        split_pivot_available: false,
                     }
                 },
                 after: AfterSoloMove::FinishPower {
@@ -2524,39 +2002,6 @@ fn apply_power_resolution(
                 }
             }
             advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerCommandTeleportGate {
-            gate_idx,
-            portal_edge,
-        } => {
-            let ArchetypeState::Ouroboros(ob) = &state.mode else {
-                return Err("not Ouroboros".into());
-            };
-            let gc = ob.gate_coords[gate_idx as usize];
-            if let Some(placed) = state.board.get(&gc) {
-                let t = get_world_tile_type(placed, &state.cards, portal_edge);
-                if t.has_outer_portal() {
-                    if let Some(tc) = state.primary_triggered_hex.take()
-                        && tc != gc
-                        && !occupied_or_pinned_coords(state).contains(&tc)
-                    {
-                        discard_hex_with_stack(state, tc);
-                    }
-                    state.explorer = ExplorerState {
-                        pos: lablife_rules::types::TilePos {
-                            coord: gc,
-                            world_edge: portal_edge,
-                            portal: lablife_rules::types::Portal::Outer,
-                        },
-                        facing: Facing::In,
-                    };
-                    reset_actor_idle(state, SoloActor::Primary);
-                }
-            }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
         }
         SoloAction::PowerStealth { dest, facing } => {
             let lead = lead_actor(state);
@@ -2597,7 +2042,6 @@ fn apply_power_resolution(
                     }
                 }
             }
-            on_post_board_change(state);
             if !matches!(state.phase, SoloPhase::GameOver { .. }) {
                 advance_after_power(state, is_greed_bonus);
             }
@@ -2606,10 +2050,7 @@ fn apply_power_resolution(
             if let Some(p) = state.board.get_mut(&coord) {
                 p.rotation = rotation % 6;
             }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerBrawn { from, to, rotation } => {
             if let Some(mut card) = state.board.remove(&from) {
@@ -2622,10 +2063,7 @@ fn apply_power_resolution(
                     }
                 }
             }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerDeviance {
             coord_a,
@@ -2643,10 +2081,7 @@ fn apply_power_resolution(
                 state.board.insert(coord_b, pa);
                 state.board.insert(coord_a, pb);
             }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCreativity {
             hand_card_id,
@@ -2665,17 +2100,11 @@ fn apply_power_resolution(
                     }
                 }
             }
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerKnowHow { coord } => {
             discard_hex_with_stack(state, coord);
-            on_post_board_change(state);
-            if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                advance_after_power(state, is_greed_bonus);
-            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerSanctuary => {
             state.sanctuary_active_turn = Some(state.turn);
@@ -2692,10 +2121,6 @@ fn apply_power_resolution(
                     } => uw.rival_frozen_this_turn = true,
                     SoloArchetypeConfig::TheOtherYou { .. }
                     | SoloArchetypeConfig::ShadowHunt { .. }
-                    | SoloArchetypeConfig::DevilsArithmetic { .. }
-                    | SoloArchetypeConfig::NoHonorAmongThieves { .. }
-                    | SoloArchetypeConfig::TheFerryman { .. }
-                    | SoloArchetypeConfig::OuroborosHex { .. }
                     | SoloArchetypeConfig::PatronTour { .. } => {}
                 }
             }
@@ -2717,7 +2142,6 @@ fn apply_power_resolution(
                             discard_remaining: (state.hand.len() - 3) as u8,
                             is_greed_bonus,
                             greed_depth,
-                            is_ouroboros_reward: false,
                         };
                     } else {
                         advance_after_power(state, is_greed_bonus);
@@ -2753,29 +2177,7 @@ fn apply_power_resolution(
             }
         }
         SoloAction::PowerPhilosophy { hand_card_id, slot } => {
-            let is_fine_print = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::DevilsArithmetic {
-                    contract_law: ArithmeticContractLaw::FinePrint,
-                    ..
-                }
-            );
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                if let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id) {
-                    let s = (slot as usize).min(2);
-                    state.hand.remove(pos);
-                    let old = da.contracts[s];
-                    da.contracts[s] = hand_card_id;
-                    da.turn_locked_power[s] = None;
-                    // Audit Loop 3 H3: preserve FinePrint single-power lock on 1-Tribute slots!
-                    da.locked_power[s] = if is_fine_print && da.tribute_counts[s] == 1 {
-                        Some(state.cards[(hand_card_id as usize) - 1].powers[1])
-                    } else {
-                        None
-                    };
-                    state.hand.push(old);
-                }
-            } else if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
+            if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
                 let s = slot as usize;
                 if uw.slots.get(s).is_some_and(Option::is_some)
                     && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
@@ -2792,18 +2194,6 @@ fn apply_power_resolution(
                 {
                     state.hand.remove(pos);
                     if let Some(o) = pt.commissions[s].replace(hand_card_id) {
-                        state.hand.push(o);
-                    }
-                }
-            } else if let ArchetypeState::NoHonor(nh) = &mut state.mode
-                && !nh.vault_slots.is_empty()
-            {
-                let s = slot as usize;
-                if nh.vault_slots.get(s).is_some_and(Option::is_some)
-                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
-                {
-                    state.hand.remove(pos);
-                    if let Some(o) = nh.vault_slots[s].replace(hand_card_id) {
                         state.hand.push(o);
                     }
                 }
@@ -2828,31 +2218,6 @@ fn apply_power_resolution(
                 replace_active_goal(state, goal_actor, hand_card_id);
                 if let Some(c) = draw_top(state) {
                     state.hand.push(c);
-                }
-            }
-            advance_after_power(state, is_greed_bonus);
-        }
-        SoloAction::PowerPhilosophyPermute { slot_a, slot_b } => {
-            let is_fine_print = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::DevilsArithmetic {
-                    contract_law: ArithmeticContractLaw::FinePrint,
-                    ..
-                }
-            );
-            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                let a = (slot_a as usize).min(2);
-                let b = (slot_b as usize).min(2);
-                da.contracts.swap(a, b);
-                da.locked_power.swap(a, b);
-                da.turn_locked_power.swap(a, b);
-                for s in [a, b] {
-                    if da.tribute_counts[s] != 1 {
-                        da.locked_power[s] = None;
-                    } else if is_fine_print && da.locked_power[s].is_none() {
-                        da.locked_power[s] =
-                            Some(state.cards[(da.contracts[s] as usize) - 1].powers[1]);
-                    }
                 }
             }
             advance_after_power(state, is_greed_bonus);
@@ -2901,8 +2266,7 @@ fn apply_power_resolution(
                 };
             }
         }
-        SoloAction::AssignTributes { .. }
-        | SoloAction::ChooseLead { .. }
+        SoloAction::ChooseLead { .. }
         | SoloAction::ChooseTurnOrder { .. }
         | SoloAction::PlayCard { .. }
         | SoloAction::PassSealedPlacement
@@ -2910,13 +2274,8 @@ fn apply_power_resolution(
         | SoloAction::DeclinePower
         | SoloAction::PowerFizzle
         | SoloAction::StepMove { .. }
-        | SoloAction::SplitPivot { .. }
         | SoloAction::ChooseSwapGoal { .. }
-        | SoloAction::DiscardLuckCard { .. }
-        | SoloAction::ChooseCasingTheft { .. }
-        | SoloAction::ChoosePeekOrder { .. }
-        | SoloAction::OuroborosFreeRotate { .. }
-        | SoloAction::OuroborosSkipRotate => {
+        | SoloAction::DiscardLuckCard { .. } => {
             return Err(format!("unexpected action in ResolvePower: {action:?}"));
         }
     }
@@ -2949,22 +2308,9 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<lablife_rules::types:
                 kind,
                 MoveKind::Command {
                     ignore_hazards: true,
-                    ..
                 }
             );
-            // Allow Void Escape in NoHonor even during Command sprint!
-            let is_no_honor_void = is_void
-                && matches!(
-                    state.config.archetype,
-                    SoloArchetypeConfig::NoHonorAmongThieves {
-                        extraction_zone: crate::config::ExtractionZone::VoidLeap,
-                        ..
-                    } | SoloArchetypeConfig::NoHonorAmongThieves {
-                        sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
-                        ..
-                    }
-                );
-            if !ignore || is_no_honor_void {
+            if !ignore {
                 let ended = on_hazard_hit(state, actor, is_void);
                 if ended {
                     return Ok(());
@@ -3124,11 +2470,6 @@ fn apply_single_step_dest(
                 SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => {}
             }
         }
-    }
-
-    on_post_board_change(state);
-    if matches!(state.phase, SoloPhase::GameOver { .. }) {
-        return;
     }
 
     if steps_remaining <= 1 {
@@ -3296,80 +2637,6 @@ fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
             };
         }
         AfterSoloMove::EndTurn => {
-            // Wave-2 `DevilsArithmetic` `seal_dividend` (Audit Loop 3 H1): drain queued dividends
-            // one at a time, setting `ChoosePower { greed_depth: 1 }` BEFORE checking `is_power_live`
-            // so `Greed` respects `greed_chain_limit` cleanly and never inflates `power_offered`!
-            loop {
-                let next_div = if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                    if da.pending_dividend_cards.is_empty() {
-                        None
-                    } else {
-                        Some(da.pending_dividend_cards.remove(0))
-                    }
-                } else {
-                    None
-                };
-                let Some(div_card) = next_div else {
-                    break;
-                };
-                state.phase = SoloPhase::ChoosePower {
-                    played_card_id: div_card,
-                    is_greed_bonus: true,
-                    greed_depth: 1,
-                };
-                let mut any_live = false;
-                for p in state.card(div_card).powers {
-                    if is_power_live(state, p) {
-                        state.telemetry.power_offered[p.index()] += 1;
-                        any_live = true;
-                    }
-                }
-                if any_live {
-                    return;
-                }
-            }
-            if let ArchetypeState::Ouroboros(ob) = &state.mode
-                && ob.reward_available
-                && !ob.reward_used_this_turn
-            {
-                match &state.config.archetype {
-                    SoloArchetypeConfig::OuroborosHex {
-                        goal_match_reward:
-                            crate::config::OuroborosReward::FreeRotate60
-                            | crate::config::OuroborosReward::FreeRotateAny,
-                        ..
-                    } => {
-                        state.phase = SoloPhase::ChooseOuroborosRewardRotate;
-                        return;
-                    }
-                    SoloArchetypeConfig::OuroborosHex {
-                        goal_match_reward: crate::config::OuroborosReward::Draw1Discard1,
-                        ..
-                    } => {
-                        if let Some(c) = draw_top(state) {
-                            state.hand.push(c);
-                            state.phase = SoloPhase::ChooseLuckDiscard {
-                                discard_remaining: 1,
-                                is_greed_bonus: false,
-                                greed_depth: 0,
-                                is_ouroboros_reward: true,
-                            };
-                            return;
-                        }
-                    }
-                    SoloArchetypeConfig::OuroborosHex {
-                        goal_match_reward: crate::config::OuroborosReward::None,
-                        ..
-                    }
-                    | SoloArchetypeConfig::TheOtherYou { .. }
-                    | SoloArchetypeConfig::ShadowHunt { .. }
-                    | SoloArchetypeConfig::DevilsArithmetic { .. }
-                    | SoloArchetypeConfig::NoHonorAmongThieves { .. }
-                    | SoloArchetypeConfig::UsurpersWake { .. }
-                    | SoloArchetypeConfig::TheFerryman { .. }
-                    | SoloArchetypeConfig::PatronTour { .. } => {}
-                }
-            }
             end_turn(state);
         }
     }
@@ -3566,15 +2833,6 @@ fn finish_turn_rollover(state: &mut SoloState) {
     {
         uw_mut.rival_pawn = Some(e);
     }
-    if let ArchetypeState::NoHonor(nh) = &state.mode
-        && let Some(w) = nh.watchman
-        && !is_valid_tile_pos(&state.board, &state.cards, w.pos)
-        && let Some(e) =
-            best_connected_explorer_on(&state.board, &state.cards, w.pos.coord, playmat)
-        && let ArchetypeState::NoHonor(nh_mut) = &mut state.mode
-    {
-        nh_mut.watchman = Some(e);
-    }
 
     if matches!(
         state.config.archetype,
@@ -3617,8 +2875,6 @@ pub fn get_actor_explorer(state: &SoloState, actor: SoloActor) -> ExplorerState 
         SoloActor::Rival => {
             if let ArchetypeState::UsurpersWake(uw) = &state.mode {
                 uw.rival_pawn.unwrap_or(state.explorer)
-            } else if let ArchetypeState::NoHonor(nh) = &state.mode {
-                nh.watchman.unwrap_or(state.explorer)
             } else {
                 state.explorer
             }
@@ -3656,12 +2912,8 @@ fn get_actor_explorer_mut(state: &mut SoloState, actor: SoloActor) -> &mut Explo
             ArchetypeState::UsurpersWake(uw) => {
                 uw.rival_pawn.as_mut().unwrap_or(&mut state.explorer)
             }
-            ArchetypeState::NoHonor(nh) => nh.watchman.as_mut().unwrap_or(&mut state.explorer),
             ArchetypeState::OtherYou(_)
             | ArchetypeState::ShadowHunt(_)
-            | ArchetypeState::DevilsArithmetic(_)
-            | ArchetypeState::Ferryman(_)
-            | ArchetypeState::Ouroboros(_)
             | ArchetypeState::PatronTour(_) => &mut state.explorer,
         },
         SoloActor::Patron => {
@@ -3672,22 +2924,4 @@ fn get_actor_explorer_mut(state: &mut SoloState, actor: SoloActor) -> &mut Explo
             }
         }
     }
-}
-
-fn unique_perms_3(v: [u8; 3]) -> Vec<[u8; 3]> {
-    let raw = [
-        [v[0], v[1], v[2]],
-        [v[0], v[2], v[1]],
-        [v[1], v[0], v[2]],
-        [v[1], v[2], v[0]],
-        [v[2], v[0], v[1]],
-        [v[2], v[1], v[0]],
-    ];
-    let mut out = Vec::with_capacity(6);
-    for p in raw {
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
 }

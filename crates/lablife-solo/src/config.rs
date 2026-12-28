@@ -273,9 +273,6 @@ pub enum PatronScoring {
     DualLens,
     /// Wave-4 P3 (**Panorama**): score `+min(dist, cap)` Points per unbroken Sightline hex (zero Taste card!).
     DistanceScaled { cap: u8 },
-    /// Wave-4 Wildcard B (**Sleepwalker's Lantern**): Explorer shines the unbroken Sightline;
-    /// Clockwork Sleepwalker scores open Commissions it lands on inside Explorer's beam (`+1` at d1, `+2` at d>=2)!
-    ReverseLantern,
 }
 
 const fn default_follow_steps_5() -> u8 {
@@ -288,77 +285,6 @@ const fn default_open_goal_count_1() -> u8 {
 
 const fn default_one_u8() -> u8 {
     1
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArithmeticSubMode {
-    ExactTribute,
-    ContradictionRotate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OverpayPenalty {
-    OneLife,
-    InstantLoss,
-    /// Claude D3 + Grok D1: overpaying a sealed Contract moves 1 top deck card onto its stack (+1, no Life lost).
-    SoftReopen,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArithmeticContractLaw {
-    #[default]
-    Standard,
-    /// Astra D1: reducing a Contract to 1 Tribute rotates it 60° so ONLY its OTHER printed Power can seal it!
-    FinePrint,
-    /// Helium DA-B + Claude D2: may only seal (`1 -> 0`) slot `i` if all slots `j < i` are already sealed (L->R cascade).
-    AscendingSeal,
-    /// Grok D1: among matching open Contracts on entry, ONLY the lowest stack(s) pay (cap 2 stacks/entry).
-    LowestMonopoly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArithmeticVerbSet {
-    #[default]
-    LegacySwapAndSplit,
-    /// Sims/Helium/Claude/Grok: `CHARM` = Mute 1 Contract this turn; `COMMAND` = Swap 2 Contract cards keeping stacks.
-    MuteAndSwapContracts,
-    /// Astra D2: `CHARM` = Rotate/Lock 1 Contract to 1 printed Power (persists for Fine Print); `COMMAND` = Transfer 1 Tribute card.
-    LockPowerAndTransferTribute,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArithmeticPhilosophyMode {
-    SwapWithHandKeepCount,
-    PermuteTwoContractsKeepCounts,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HeistSubMode {
-    HaulExtraction,
-    AbyssalWager,
-    /// Wave-4 Wildcard A (**Double-Cross Heist**): 2-pawn verbatim `CHARM`/`COMMAND` push-your-luck
-    /// Satchel (`1->+1, 2->+3, 3+->+6`) vs Clockwork Watchman Spotlight confiscation (zero Lives!).
-    WatchmanSpotlight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CasingBonus {
-    Reveal2Pick1,
-    PeekTop2Reorder,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ExtractionZone {
-    VoidLeap,
-    OriginReturn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -399,41 +325,6 @@ pub enum UsurperCoupRule {
 pub enum RivalSanctuaryMode {
     Embargo,
     Freeze,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FerryValidation {
-    EitherPower,
-    BothPowersAnyOrder,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NextDestRule {
-    MandatoryPlacement,
-    FarthestPlacementThisTurn,
-    PreviousTurnPlacement,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum GateRing {
-    /// Pairwise distance 4 -> min closed loop 12 hexes.
-    Radius2,
-    /// Ring-2 side midpoints `(2,-1), (-1,2), (-1,-1)` -> pairwise d=3, min closed loop 9 hexes.
-    Radius2Midpoints,
-    /// Pairwise distance 6 -> min closed loop 18 hexes (requires 3 connecting arms at R=2).
-    Radius3,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OuroborosReward {
-    FreeRotate60,
-    FreeRotateAny,
-    Draw1Discard1,
-    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -496,28 +387,6 @@ pub enum SoloArchetypeConfig {
         #[serde(default)]
         stalker_stun_on_match: bool,
     },
-    DevilsArithmetic {
-        sub_mode: ArithmeticSubMode,
-        tribute_split: [u8; 3],
-        overpay_penalty: OverpayPenalty,
-        lives: u8,
-        philosophy_mode: ArithmeticPhilosophyMode,
-        contradiction_target: u8,
-        #[serde(default)]
-        contract_law: ArithmeticContractLaw,
-        #[serde(default)]
-        verb_set: ArithmeticVerbSet,
-        #[serde(default)]
-        seal_dividend: bool,
-    },
-    NoHonorAmongThieves {
-        sub_mode: HeistSubMode,
-        bank_target: u8,
-        escapes: u8,
-        lives: u8,
-        casing_bonus: CasingBonus,
-        extraction_zone: ExtractionZone,
-    },
     UsurpersWake {
         market_width: u8,
         rival_motion: RivalMotion,
@@ -541,21 +410,6 @@ pub enum SoloArchetypeConfig {
         /// Wave-5 R4: cards burned from `draw_pile` on Restless Labyrinth violation (default `1`).
         #[serde(default = "default_one_u8")]
         restless_burn_cards: u8,
-    },
-    TheFerryman {
-        min_separation: i16,
-        validation: FerryValidation,
-        next_destination: NextDestRule,
-        delivery_quota: u8,
-        travel_allowance: u8,
-    },
-    OuroborosHex {
-        gate_ring: GateRing,
-        max_circuit_cards: u8,
-        goal_match_reward: OuroborosReward,
-        filter_single_exit_gates: bool,
-        allow_single_non_gate_revisit: bool,
-        lives: u8,
     },
     /// Wave-3 constructive intact-labyrinth mode (*The Grand Tour* — Patron Sightlines).
     PatronTour {
@@ -584,11 +438,7 @@ impl SoloArchetypeConfig {
         match self {
             Self::TheOtherYou { .. } => "the-other-you",
             Self::ShadowHunt { .. } => "shadow-hunt",
-            Self::DevilsArithmetic { .. } => "devils-arithmetic",
-            Self::NoHonorAmongThieves { .. } => "no-honor-among-thieves",
             Self::UsurpersWake { .. } => "usurpers-wake",
-            Self::TheFerryman { .. } => "the-ferryman",
-            Self::OuroborosHex { .. } => "ouroboros-hex",
             Self::PatronTour { .. } => "patron-tour",
         }
     }
@@ -598,18 +448,10 @@ impl SoloArchetypeConfig {
         match self {
             Self::TheOtherYou { .. }
             | Self::ShadowHunt { .. }
-            | Self::PatronTour { .. }
-            | Self::NoHonorAmongThieves {
-                sub_mode: HeistSubMode::WatchmanSpotlight,
-                ..
-            } => true,
+            | Self::PatronTour { .. } => true,
             Self::UsurpersWake {
                 rival_board_mode, ..
             } => !matches!(rival_board_mode, RivalBoardMode::OffBoardMarket),
-            Self::DevilsArithmetic { .. }
-            | Self::NoHonorAmongThieves { .. }
-            | Self::TheFerryman { .. }
-            | Self::OuroborosHex { .. } => false,
         }
     }
 
@@ -628,10 +470,6 @@ impl SoloArchetypeConfig {
                 muse_on_bank,
                 ..
             } => *mentor_persona || *muse_on_bank,
-            Self::DevilsArithmetic { .. }
-            | Self::NoHonorAmongThieves { .. }
-            | Self::TheFerryman { .. }
-            | Self::OuroborosHex { .. } => false,
         }
     }
 }
@@ -742,33 +580,6 @@ impl SoloConfig {
                     }
                 }
             }
-            SoloArchetypeConfig::DevilsArithmetic {
-                tribute_split,
-                lives,
-                contradiction_target,
-                verb_set,
-                philosophy_mode,
-                ..
-            } => {
-                if tribute_split.contains(&0) || *lives == 0 || *contradiction_target == 0 {
-                    return Err("DevilsArithmetic tribute counts, lives, and target must be >= 1".into());
-                }
-                if *verb_set != ArithmeticVerbSet::LegacySwapAndSplit
-                    && *philosophy_mode != ArithmeticPhilosophyMode::SwapWithHandKeepCount
-                {
-                    return Err("Wave-2 DevilsArithmetic verb sets require PHILOSOPHY = SwapWithHandKeepCount".into());
-                }
-            }
-            SoloArchetypeConfig::NoHonorAmongThieves {
-                bank_target,
-                escapes,
-                lives,
-                ..
-            } => {
-                if *bank_target == 0 || *escapes == 0 || *lives == 0 {
-                    return Err("NoHonorAmongThieves bank_target, escapes, and lives must be >= 1".into());
-                }
-            }
             SoloArchetypeConfig::UsurpersWake {
                 market_width,
                 net_target,
@@ -820,49 +631,6 @@ impl SoloConfig {
                     }
                 }
             }
-            SoloArchetypeConfig::TheFerryman {
-                min_separation,
-                delivery_quota,
-                travel_allowance,
-                ..
-            } => {
-                if *min_separation < 1 || *delivery_quota == 0 || *travel_allowance == 0 {
-                    return Err("TheFerryman separation, quota, and allowance must be >= 1".into());
-                }
-            }
-            SoloArchetypeConfig::OuroborosHex {
-                gate_ring,
-                max_circuit_cards,
-                filter_single_exit_gates,
-                allow_single_non_gate_revisit,
-                lives,
-                ..
-            } => {
-                if *lives == 0 {
-                    return Err("OuroborosHex lives must be >= 1".into());
-                }
-                if *gate_ring == GateRing::Radius3 && self.common.board == BoardGeometry::ArenaR2 {
-                    return Err("OuroborosHex Radius3 Gates cannot fit inside ArenaR2".into());
-                }
-                if !filter_single_exit_gates && !allow_single_non_gate_revisit {
-                    return Err(
-                        "OuroborosHex without 1-exit Gate filtering requires allow_single_non_gate_revisit".into(),
-                    );
-                }
-                let min_closed_walk: u8 = match (gate_ring, allow_single_non_gate_revisit) {
-                    (GateRing::Radius2Midpoints, false) => 9,
-                    (GateRing::Radius2Midpoints, true) => 8,
-                    (GateRing::Radius2, false) => 12,
-                    (GateRing::Radius2, true) => 11,
-                    (GateRing::Radius3, false) => 18,
-                    (GateRing::Radius3, true) => 17,
-                };
-                if *max_circuit_cards < min_closed_walk {
-                    return Err(format!(
-                        "OuroborosHex max_circuit_cards={max_circuit_cards} violates triangle inequality (min {min_closed_walk})"
-                    ));
-                }
-            }
             SoloArchetypeConfig::PatronTour {
                 open_commissions,
                 target_points,
@@ -909,7 +677,7 @@ impl SoloConfig {
         format!("{}-{h:016x}", self.archetype.key())
     }
 
-    // ---- Canonical Baseline Constructors for All 7 Archetypes ----
+    // ---- Canonical Baseline Constructors for All 4 Crowned Archetypes ----
 
     pub fn other_you_baseline() -> Self {
         let mut common = CommonSoloAxes::default_with_deck(38, CharmCommandTreatment::VerbatimPawn);
@@ -966,44 +734,6 @@ impl SoloConfig {
         }
     }
 
-    pub fn devils_arithmetic_baseline() -> Self {
-        let mut common = CommonSoloAxes::default_with_deck(30, CharmCommandTreatment::ModeVerb);
-        common.erosion = ErosionRule::WakeCollapse;
-        Self {
-            label: "devils-arithmetic/base".into(),
-            is_control: false,
-            common,
-            archetype: SoloArchetypeConfig::DevilsArithmetic {
-                sub_mode: ArithmeticSubMode::ExactTribute,
-                tribute_split: [3, 4, 5],
-                overpay_penalty: OverpayPenalty::OneLife,
-                lives: 3,
-                philosophy_mode: ArithmeticPhilosophyMode::SwapWithHandKeepCount,
-                contradiction_target: 4,
-                contract_law: ArithmeticContractLaw::Standard,
-                verb_set: ArithmeticVerbSet::LegacySwapAndSplit,
-                seal_dividend: false,
-            },
-        }
-    }
-
-    pub fn no_honor_baseline() -> Self {
-        let common = CommonSoloAxes::default_with_deck(32, CharmCommandTreatment::ModeVerb);
-        Self {
-            label: "no-honor/base".into(),
-            is_control: false,
-            common,
-            archetype: SoloArchetypeConfig::NoHonorAmongThieves {
-                sub_mode: HeistSubMode::HaulExtraction,
-                bank_target: 8,
-                escapes: 3,
-                lives: 2,
-                casing_bonus: CasingBonus::Reveal2Pick1,
-                extraction_zone: ExtractionZone::VoidLeap,
-            },
-        }
-    }
-
     pub fn usurpers_wake_baseline() -> Self {
         let mut common = CommonSoloAxes::default_with_deck(48, CharmCommandTreatment::ModeVerb);
         common.erosion = ErosionRule::WakeCollapse;
@@ -1046,39 +776,6 @@ impl SoloConfig {
                 taste_bonus_pts: 1,
                 restless_burn_cards: 1,
                 diva_selfie: false,
-            },
-        }
-    }
-
-    pub fn ferryman_baseline() -> Self {
-        let common = CommonSoloAxes::default_with_deck(36, CharmCommandTreatment::ModeVerb);
-        Self {
-            label: "ferryman/base".into(),
-            is_control: false,
-            common,
-            archetype: SoloArchetypeConfig::TheFerryman {
-                min_separation: 2,
-                validation: FerryValidation::EitherPower,
-                next_destination: NextDestRule::MandatoryPlacement,
-                delivery_quota: 4,
-                travel_allowance: 6,
-            },
-        }
-    }
-
-    pub fn ouroboros_baseline() -> Self {
-        let common = CommonSoloAxes::default_with_deck(36, CharmCommandTreatment::ModeVerb);
-        Self {
-            label: "ouroboros/base".into(),
-            is_control: false,
-            common,
-            archetype: SoloArchetypeConfig::OuroborosHex {
-                gate_ring: GateRing::Radius2,
-                max_circuit_cards: 14,
-                goal_match_reward: OuroborosReward::FreeRotate60,
-                filter_single_exit_gates: true,
-                allow_single_non_gate_revisit: false,
-                lives: 2,
             },
         }
     }

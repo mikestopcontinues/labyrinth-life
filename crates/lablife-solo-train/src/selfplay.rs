@@ -1260,32 +1260,8 @@ mod tests {
     }
 
     #[test]
-    fn wave2_matrix_has_zero_rule_collisions_and_zero_hidden_leaks() {
-        let (cfgs2, abls2) = crate::matrix::build_wave2_matrix();
-        let (cfgs25, abls25) = crate::matrix::build_wave25_matrix();
-        let (cfgs_fin, abls_fin) = crate::matrix::build_wave2_final_matrix();
-        let (cfgs3, abls3) = crate::matrix::build_wave3_matrix();
-        let (cfgs35, abls35) = crate::matrix::build_wave35_matrix();
-        let (cfgs35_fin, abls35_fin) = crate::matrix::build_wave35_final_matrix();
-        let (cfgs4, abls4) = crate::matrix::build_wave4_matrix();
-        let (cfgs45, abls45) = crate::matrix::build_wave45_matrix();
+    fn wave5_matrices_have_zero_rule_collisions_and_zero_hidden_leaks() {
         let (cfgs5, abls5) = crate::matrix::build_wave5_matrix();
-        assert_eq!(cfgs2.len(), 30);
-        assert_eq!(abls2.len(), 30);
-        assert_eq!(cfgs25.len(), 16);
-        assert_eq!(abls25.len(), 16);
-        assert_eq!(cfgs_fin.len(), 21);
-        assert_eq!(abls_fin.len(), 25);
-        assert_eq!(cfgs3.len(), 28);
-        assert_eq!(abls3.len(), 28);
-        assert_eq!(cfgs35.len(), 20);
-        assert_eq!(abls35.len(), 20);
-        assert_eq!(cfgs35_fin.len(), 18);
-        assert_eq!(abls35_fin.len(), 22);
-        assert_eq!(cfgs4.len(), 24);
-        assert_eq!(abls4.len(), 29);
-        assert_eq!(cfgs45.len(), 20);
-        assert_eq!(abls45.len(), 24);
         assert_eq!(cfgs5.len(), 21);
         assert_eq!(abls5.len(), 26);
         let (cfgs55, abls55) = crate::matrix::build_wave55_matrix();
@@ -1295,16 +1271,8 @@ mod tests {
         assert_eq!(cfgs5_fin.len(), 16);
         assert_eq!(abls5_fin.len(), 21);
 
-        // Verify zero rule collisions within each screening matrix (wave2..wave5-final)
+        // Verify zero rule collisions within each active Wave-5 screening matrix
         for (name, cfgs, abls) in [
-            ("wave2", &cfgs2, &abls2),
-            ("wave25", &cfgs25, &abls25),
-            ("wave2-final", &cfgs_fin, &abls_fin),
-            ("wave3", &cfgs3, &abls3),
-            ("wave35", &cfgs35, &abls35),
-            ("wave35-final", &cfgs35_fin, &abls35_fin),
-            ("wave4", &cfgs4, &abls4),
-            ("wave45", &cfgs45, &abls45),
             ("wave5", &cfgs5, &abls5),
             ("wave55", &cfgs55, &abls55),
             ("wave5-final", &cfgs5_fin, &abls5_fin),
@@ -1330,77 +1298,17 @@ mod tests {
             }
         }
 
-        // Verify bit-for-bit `RULE_DIM` checkpoint parity between Wave-3 Controls and Wave-2 Finalists!
-        for (w3_lbl, w2_lbl) in [
-            ("w3-rival/ctrl-offboard-r4-d48", "wake-final/r3-obs-simple-r4-d48"),
-            ("w3-shadow/ctrl-1goal-t9-d28-l3", "shadow-final/r25-gaze-dare-t9-d28-l3"),
-            ("w3-orbit/ctrl-gap1-l2-d30", "other-final/r3-harmonic-orbit-q4-l2-d30"),
-        ] {
-            let c3 = cfgs3.iter().find(|c| c.label == w3_lbl).expect("w3 ctrl");
-            let c2 = cfgs_fin.iter().find(|c| c.label == w2_lbl).expect("w2 ref");
-            assert_eq!(
-                lablife_solo_ai::encode_solo_rule_features(c3),
-                lablife_solo_ai::encode_solo_rule_features(c2),
-                "Wave-3 control '{w3_lbl}' must emit bit-identical RULE_DIM to '{w2_lbl}'"
-            );
-        }
-
-        // Verify Wave-3.5 delta-from-default bits are exact 0.0 on ALL Wave-3 configs!
-        for c in &cfgs3 {
-            let rf = lablife_solo_ai::encode_solo_rule_features(c);
-            if c.archetype.key() == "patron-tour" {
-                assert_eq!(rf[40], 0.0, "Wave-3 PatronTour out[40] must be 0.0: {}", c.label);
-                assert_eq!(rf[41], 0.0, "Wave-3 PatronTour out[41] must be 0.0: {}", c.label);
-            }
-            if c.archetype.key() == "usurpers-wake" {
-                assert_eq!(rf[57], 0.0, "Wave-3 UsurpersWake out[57] must be 0.0: {}", c.label);
-                assert_eq!(rf[58], 0.0, "Wave-3 UsurpersWake out[58] must be 0.0: {}", c.label);
-            }
-        }
-
-        // Verify Wave-4 new bits are exact 0.0 on ALL legacy Wave-3.5 configs!
-        for c in &cfgs35 {
-            let rf = lablife_solo_ai::encode_solo_rule_features(c);
-            match c.archetype.key() {
-                "the-other-you" => {
-                    assert_eq!(rf[51], 0.0);
-                    assert_eq!(rf[52], 0.0);
-                    assert_eq!(rf[53], 0.0);
-                }
-                "shadow-hunt" => {
-                    assert_eq!(rf[55], 0.0);
-                    assert_eq!(rf[56], 0.0);
-                    assert_eq!(rf[57], 0.0);
-                }
-                "patron-tour" => {
-                    assert_eq!(rf[42], 0.0);
-                    assert_eq!(rf[43], 0.0);
-                    assert_eq!(rf[44], 0.0);
-                    assert_eq!(rf[45], 0.0);
-                }
-                "usurpers-wake" => {
-                    assert_eq!(rf[59], 0.0);
-                }
-                _ => {}
-            }
-        }
-
-        // Observability invariant across ALL Wave-2 .. Wave-4 configs!
+        // Observability invariant across ALL active Wave-5 / Wave-5.5 / Wave-5-final configs + ablations!
         let (cards, _) =
-            default_canonical_deck("w2-obs-test", DeckGenerationConfig::default()).expect("deck");
+            default_canonical_deck("w5-obs-test", DeckGenerationConfig::default()).expect("deck");
         let mut rng = SplitMix64::new(777);
-        for c in cfgs2
+        for c in cfgs5
             .iter()
-            .chain(cfgs25.iter())
-            .chain(cfgs_fin.iter())
-            .chain(cfgs3.iter())
-            .chain(cfgs35.iter())
-            .chain(cfgs35_fin.iter())
-            .chain(cfgs4.iter())
-            .chain(cfgs45.iter())
-            .chain(cfgs5.iter())
+            .chain(abls5.iter().map(|a| &a.ablated))
             .chain(cfgs55.iter())
+            .chain(abls55.iter().map(|a| &a.ablated))
             .chain(cfgs5_fin.iter())
+            .chain(abls5_fin.iter().map(|a| &a.ablated))
         {
             let st = lablife_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");

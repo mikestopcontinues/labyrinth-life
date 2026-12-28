@@ -1,5 +1,5 @@
 use crate::config::CharmCommandTreatment;
-use crate::types::{ArchetypeState, SoloState, SplitMix64};
+use crate::types::{SoloState, SplitMix64};
 use lablife_rules::types::{CardDef, CardId, Power};
 use std::sync::Arc;
 
@@ -74,10 +74,9 @@ pub fn prepare_initial_pool(
 /// - `draw_pile[known_top .. len - known_bottom]`
 /// - `clock_pile`
 /// - `unseen_reserve` (critical: prevents end-of-deck card-counting oracle leaks!)
-/// - face-down `tribute_piles` (in Devil's Arithmetic)
 ///
 /// Keeps all public/observable cards strictly fixed: `board` (incl. `under_stack`), `hand`,
-/// `discard_pile`, `crossroads_cards`, `stripped_reserve`, goals/contracts, `haul`, `bank`,
+/// `discard_pile`, `crossroads_cards`, `stripped_reserve`, goals/commissions/market slots,
 /// `draw_pile[..known_top]`, and `draw_pile[len - known_bottom..]`.
 pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     let len = state.draw_pile.len();
@@ -88,7 +87,6 @@ pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     let mid_len = mid_end - kt;
     let clock_len = state.clock_pile.len();
     let reserve_len = state.unseen_reserve.len();
-    let mut trib_lens = [0usize; 3];
 
     let mut stack_buf = [0u16; 128];
     let mut total = 0usize;
@@ -102,13 +100,6 @@ pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     push_slice(&mut stack_buf, &mut total, &state.clock_pile);
     push_slice(&mut stack_buf, &mut total, &state.unseen_reserve);
 
-    if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
-        for (i, pile) in da.tribute_piles.iter().enumerate() {
-            trib_lens[i] = pile.len();
-            push_slice(&mut stack_buf, &mut total, pile);
-        }
-    }
-
     let pool = &mut stack_buf[..total];
     rng.shuffle(pool);
 
@@ -119,15 +110,6 @@ pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     cursor += clock_len;
     if reserve_len > 0 {
         state.unseen_reserve = Arc::from(&pool[cursor..cursor + reserve_len]);
-        cursor += reserve_len;
-    }
-
-    if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-        for (i, pile) in da.tribute_piles.iter_mut().enumerate() {
-            let n = trib_lens[i];
-            pile.copy_from_slice(&pool[cursor..cursor + n]);
-            cursor += n;
-        }
     }
 
     // Also randomize hidden RNG seed so future random tiebreaks/draws don't repeat identically.

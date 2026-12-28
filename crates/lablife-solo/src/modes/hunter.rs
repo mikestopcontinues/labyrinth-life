@@ -1,34 +1,17 @@
-#![allow(unused_imports)]
-use super::{heist_watchman, on_maze_rival, patron_tour};
-use super::queries::{
-    active_goal_actor, active_goal_power_mask, check_other_you_reunion, has_swappable_goal,
-    lead_actor, non_lead_actor, objective_anchors, record_scored_coord, record_scored_telemetry,
-    replace_active_goal,
-};
+use super::queries::active_goal_power_mask;
 use crate::board::{
-    best_connected_explorer_on, choose_hunter_branch, discard_hex_with_stack,
-    explorer_sightline_edge, find_connecting_rotation, find_gate_setup_rotation,
-    find_hunter_relocation, find_hunter_relocation_min_dist, first_valid_explorer_on,
-    gate_has_usable_through_route, is_on_sightline, occupied_or_pinned_coords,
-    ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, sightline_ray,
-    solo_step_explorer, verify_ouroboros_circuit,
+    choose_hunter_branch, discard_hex_with_stack, find_hunter_relocation,
+    find_hunter_relocation_min_dist, first_valid_explorer_on, is_on_sightline,
+    occupied_or_pinned_coords, solo_step_explorer,
 };
-use crate::cards::{draw_top, mark_top_known, shares_any_power};
+use crate::cards::draw_top;
 use crate::config::{
-    ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
-    CasingBonus, ClockCoupling, ExtractionZone, FerryValidation, HeistSubMode, HunterMotion,
-    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty,
-    RivalBoardMode, RivalMotion, ShadowPredatorMode, SoloArchetypeConfig, StalkerBountyMode,
-    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
+    HunterMotion, HunterRelocation, ShadowPredatorMode, SoloArchetypeConfig, StrikeSeverity,
 };
-use crate::types::{
-    AfterSoloMove, ArchetypeState, DevilsArithmeticState, FerrymanState, HunterPawn,
-    MarketTarget, NoHonorState, OtherYouState, OuroborosState, ShadowHuntState, SoloAction,
-    SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
-};
+use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
 use lablife_rules::graph::StepOutcome;
 use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
-use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, Facing, HexCoord, Power};
+use lablife_rules::types::ExplorerState;
 
 /// Helper building occupied coords excluding `hunter_idx` itself so a 2-card board never
 /// forces `find_hunter_relocation` to co-locate the Hunter onto `explorer_coord` (Audit Loop 3 L3).

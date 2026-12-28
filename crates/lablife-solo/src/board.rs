@@ -1,46 +1,14 @@
-use crate::config::{BoardGeometry, GateRing, PatronMotion, RivalBoardMode, SoloArchetypeConfig};
+use crate::config::{BoardGeometry, PatronMotion, RivalBoardMode, SoloArchetypeConfig};
 use crate::types::{ArchetypeState, SoloState};
 use lablife_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
     resolve_outer_neighbor, step_explorer, BoardOverlay2, BoardOverlayEntry, StepOutcome,
 };
-use lablife_rules::hex::{
-    hex_distance, neighbor_coord, opposite_edge, world_to_local_edge, ALL_EDGES,
-};
+use lablife_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, PlaymatSpec,
-    Portal, TileLoop, TilePos,
+    Portal, TilePos,
 };
-
-/// Returns the canonical 3 Gate coordinates for `OuroborosHex`.
-pub const fn ouroboros_gate_coords(ring: GateRing) -> [HexCoord; 3] {
-    match ring {
-        GateRing::Radius2 => [
-            HexCoord::new(2, 0),
-            HexCoord::new(-2, 2),
-            HexCoord::new(0, -2),
-        ],
-        GateRing::Radius2Midpoints => [
-            HexCoord::new(2, -1),
-            HexCoord::new(-1, 2),
-            HexCoord::new(-1, -1),
-        ],
-        GateRing::Radius3 => [
-            HexCoord::new(3, 0),
-            HexCoord::new(-3, 3),
-            HexCoord::new(0, -3),
-        ],
-    }
-}
-
-/// Returns the 3 connecting arm coordinates needed when placing `Radius3` Gates.
-pub const fn ouroboros_r3_arm_coords() -> [HexCoord; 3] {
-    [
-        HexCoord::new(2, 0),
-        HexCoord::new(-2, 2),
-        HexCoord::new(0, -2),
-    ]
-}
 
 /// Fixed-capacity stack set of up to 8 hex coordinates (zero heap allocations in hot MCTS loops!).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,21 +81,6 @@ pub fn occupied_or_pinned_coords(state: &SoloState) -> CoordSet8 {
                 out.push(h.pos.pos.coord);
             }
         }
-        ArchetypeState::NoHonor(nh) => {
-            out.push(HexCoord::ORIGIN);
-            if let Some(w) = nh.watchman {
-                out.push(w.pos.coord);
-            }
-        }
-        ArchetypeState::Ferryman(f) => {
-            if !f.carrying {
-                out.push(f.passenger_coord);
-            }
-            out.push(f.dest_coord);
-        }
-        ArchetypeState::Ouroboros(ob) => {
-            out.extend_from_slice(&ob.gate_coords);
-        }
         ArchetypeState::UsurpersWake(uw) => {
             if let Some(rp) = uw.rival_pawn {
                 out.push(rp.pos.coord);
@@ -136,7 +89,6 @@ pub fn occupied_or_pinned_coords(state: &SoloState) -> CoordSet8 {
         ArchetypeState::PatronTour(pt) => {
             out.push(pt.patron.pos.coord);
         }
-        ArchetypeState::DevilsArithmetic(_) => {}
     }
     out
 }
@@ -240,297 +192,11 @@ pub fn find_connecting_rotation(
     0
 }
 
-/// Finds a rotation for `card_id` placed at `coord` ensuring `>= 2` outer portals face valid
-/// in-bounds coordinates (or wrapping rim exits) AND `>= 1` connects to an existing board neighbor.
-/// Used during `OuroborosHex` setup (fixes C1.3!).
-pub fn find_gate_setup_rotation(
-    board: &BoardMap,
-    cards: &[CardDef],
-    card_id: CardId,
-    coord: HexCoord,
-    geom: BoardGeometry,
-) -> Option<EdgeIdx> {
-    let radius = geom.board_radius_limit();
-    let playmat = geom.playmat_spec();
-    let reach = compute_card_reachability(&cards[(card_id as usize) - 1].tiles);
-    for rot in ALL_EDGES {
-        if !has_any_path_connection_at(board, cards, card_id, coord, rot, None, None, playmat) {
-            continue;
-        }
-        let mut usable_exits = 0u8;
-        let mut in_bounds_mask = 0u8;
-        for we in ALL_EDGES {
-            let le = world_to_local_edge(we, rot);
-            if !cards[(card_id as usize) - 1].tiles[le as usize].has_outer_portal() {
-                continue;
-            }
-            let (nc, _) = resolve_outer_neighbor(coord, we, playmat);
-            let in_bounds = radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, nc) <= r);
-            if in_bounds {
-                in_bounds_mask |= 1u8 << le;
-                usable_exits += 1;
-            }
-        }
-        if usable_exits < 2 {
-            continue;
-        }
-        // Check that at least one pair of in-bounds outer portals is internally connected.
-        let mut connected_pair = false;
-        for le in ALL_EDGES {
-            if (in_bounds_mask & (1u8 << le)) == 0 {
-                continue;
-            }
-            let other_in_bounds = in_bounds_mask & !(1u8 << le);
-            if (reach[le as usize] & other_in_bounds) != 0 {
-                connected_pair = true;
-                break;
-            }
-        }
-        if connected_pair {
-            return Some(rot);
-        }
-    }
-    None
-}
-
-/// Exact count of distinct `Outer` portals on a card (`[Fork, Loop^5]` has 1; all other 57 loops have >= 2).
-pub fn count_outer_portals(tiles: &TileLoop) -> u8 {
-    tiles.iter().filter(|t| t.has_outer_portal()).count() as u8
-}
-
-/// Returns true iff the card has `>= 2` distinct `Outer` portals that are internally reachable
-/// from one another along printed maze paths (excludes `[Fork, Loop^5]` and disconnected singletons).
-pub fn gate_has_usable_through_route(tiles: &TileLoop) -> bool {
-    let reach = compute_card_reachability(tiles);
-    for le in ALL_EDGES {
-        if (reach[le as usize] & !(1u8 << le)) != 0 {
-            return true;
-        }
-    }
-    false
-}
-
 /// Precomputes the exact 6×6 intra-card reachability matrix in local edges:
 /// `reach[entry_local_edge]` has bit `exit_local_edge` set iff an explorer entering at
 pub use lablife_rules::graph::{
     card_exit_mask, compute_card_reachability, internal_can_reach_exact, internal_reachable_exits,
 };
-
-/// Automatically checks whether an exact closed circuit exists starting and ending at `start`
-/// (`ExplorerState`, NOT just `(coord, facing)` — fixes C2.1!), visiting all 3 `gates`, using at
-/// most `max_cards` distinct hex cards, and respecting `allow_single_non_gate_revisit`.
-///
-/// Uses precomputed intra-card exit masks + Steiner distance lower-bound pruning + hard node cap.
-#[allow(clippy::items_after_statements)]
-pub fn verify_ouroboros_circuit(
-    board: &BoardMap,
-    cards: &[CardDef],
-    playmat: Option<PlaymatSpec>,
-    gates: [HexCoord; 3],
-    start: ExplorerState,
-    max_cards: u8,
-    allow_single_non_gate_revisit: bool,
-) -> Option<u8> {
-    let start_coord = start.pos.coord;
-    let start_placed = board.get(&start_coord)?;
-    let start_local_edge = world_to_local_edge(start.pos.world_edge, start_placed.rotation);
-    let start_tiles = &cards[(start_placed.card_id as usize) - 1].tiles;
-
-    let mut initial_exit_local_mask =
-        internal_reachable_exits(start_tiles, start_local_edge, start.pos.portal, start.facing);
-    if start.pos.portal == Portal::Outer && start.facing == Facing::Out {
-        initial_exit_local_mask |= 1u8 << start_local_edge;
-    }
-    let init_world_mask = ((initial_exit_local_mask << start_placed.rotation)
-        | (initial_exit_local_mask >> (6 - start_placed.rotation)))
-        & 0x3F;
-
-    let mut init_gate_mask = 0u8;
-    for (gi, &gc) in gates.iter().enumerate() {
-        if gc == start_coord {
-            init_gate_mask |= 1u8 << gi;
-        }
-    }
-
-    struct SearchCtx<'a> {
-        board: &'a BoardMap,
-        cards: &'a [CardDef],
-        playmat: Option<PlaymatSpec>,
-        gates: [HexCoord; 3],
-        start: ExplorerState,
-        max_cards: usize,
-        allow_revisit: bool,
-        nodes_left: u32,
-        best: Option<u8>,
-    }
-
-    fn min_remaining_bound(
-        curr: HexCoord,
-        start_coord: HexCoord,
-        gates: [HexCoord; 3],
-        gate_mask: u8,
-    ) -> usize {
-        if gate_mask == 0b111 {
-            return hex_distance(curr, start_coord) as usize;
-        }
-        // Admissible lower bound: min over all permutations of remaining gates (<= 2 gates!).
-        let mut rem = [HexCoord::ORIGIN; 3];
-        let mut rn = 0usize;
-        for (i, &g) in gates.iter().enumerate() {
-            if (gate_mask & (1u8 << i)) == 0 {
-                rem[rn] = g;
-                rn += 1;
-            }
-        }
-        match rn {
-            0 => hex_distance(curr, start_coord) as usize,
-            1 => (hex_distance(curr, rem[0]) + hex_distance(rem[0], start_coord)) as usize,
-            2 => {
-                let d0 = hex_distance(curr, rem[0])
-                    + hex_distance(rem[0], rem[1])
-                    + hex_distance(rem[1], start_coord);
-                let d1 = hex_distance(curr, rem[1])
-                    + hex_distance(rem[1], rem[0])
-                    + hex_distance(rem[0], start_coord);
-                d0.min(d1) as usize
-            }
-            _ => {
-                let mut best = i16::MAX;
-                let perms: [[usize; 3]; 6] = [
-                    [0, 1, 2],
-                    [0, 2, 1],
-                    [1, 0, 2],
-                    [1, 2, 0],
-                    [2, 0, 1],
-                    [2, 1, 0],
-                ];
-                for p in perms {
-                    let d = hex_distance(curr, rem[p[0]])
-                        + hex_distance(rem[p[0]], rem[p[1]])
-                        + hex_distance(rem[p[1]], rem[p[2]])
-                        + hex_distance(rem[p[2]], start_coord);
-                    best = best.min(d);
-                }
-                best as usize
-            }
-        }
-    }
-
-    fn dfs(
-        ctx: &mut SearchCtx<'_>,
-        curr_coord: HexCoord,
-        curr_exit_world_mask: u8,
-        visited: &mut Vec<HexCoord>,
-        gate_mask: u8,
-        revisit_used: bool,
-    ) {
-        if ctx.nodes_left == 0 {
-            return;
-        }
-        ctx.nodes_left -= 1;
-
-        let cap = ctx.best.map_or(ctx.max_cards, |b| (b as usize).saturating_sub(1));
-        for we in ALL_EDGES {
-            if (curr_exit_world_mask & (1u8 << we)) == 0 {
-                continue;
-            }
-            let (next_coord, entry_edge) = resolve_outer_neighbor(curr_coord, we, ctx.playmat);
-            let Some(n_placed) = ctx.board.get(&next_coord) else {
-                continue;
-            };
-            let n_local_entry = world_to_local_edge(entry_edge, n_placed.rotation);
-            let n_tiles = &ctx.cards[(n_placed.card_id as usize) - 1].tiles;
-            if !n_tiles[n_local_entry as usize].has_outer_portal() {
-                continue;
-            }
-
-            // Exact circuit closure check on return to `start.pos.coord`!
-            if next_coord == ctx.start.pos.coord && gate_mask == 0b111 && visited.len() >= 3 {
-                let start_local_edge = world_to_local_edge(
-                    ctx.start.pos.world_edge,
-                    ctx.board.get(&ctx.start.pos.coord).map_or(0, |p| p.rotation),
-                );
-                if internal_can_reach_exact(
-                    n_tiles,
-                    n_local_entry,
-                    start_local_edge,
-                    ctx.start.pos.portal,
-                    ctx.start.facing,
-                ) {
-                    ctx.best = Some(visited.len() as u8);
-                    continue;
-                }
-            }
-
-            let already_visited = visited.contains(&next_coord);
-            let is_gate = ctx.gates.contains(&next_coord);
-            let next_revisit_used = if already_visited {
-                if !ctx.allow_revisit || revisit_used || is_gate {
-                    continue;
-                }
-                true
-            } else {
-                revisit_used
-            };
-
-            let next_distinct = visited.len() + usize::from(!already_visited);
-            if next_distinct > cap {
-                continue;
-            }
-
-            let mut next_gate_mask = gate_mask;
-            for (gi, &gc) in ctx.gates.iter().enumerate() {
-                if gc == next_coord {
-                    next_gate_mask |= 1u8 << gi;
-                }
-            }
-
-            // Admissible lower-bound pruning (subtract 1 because `next_coord` is already counted,
-            // and returning to `start_coord` doesn't add a new distinct card).
-            let rem = min_remaining_bound(next_coord, ctx.start.pos.coord, ctx.gates, next_gate_mask);
-            let extra_needed = rem.saturating_sub(1);
-            if next_distinct + extra_needed > cap {
-                continue;
-            }
-
-            let next_exit_mask = card_exit_mask(n_placed, ctx.cards, entry_edge);
-            if next_exit_mask == 0 {
-                continue;
-            }
-
-            if !already_visited {
-                visited.push(next_coord);
-            }
-            dfs(
-                ctx,
-                next_coord,
-                next_exit_mask,
-                visited,
-                next_gate_mask,
-                next_revisit_used,
-            );
-            if !already_visited {
-                visited.pop();
-            }
-        }
-    }
-
-    let mut ctx = SearchCtx {
-        board,
-        cards,
-        playmat,
-        gates,
-        start,
-        max_cards: max_cards as usize,
-        allow_revisit: allow_single_non_gate_revisit,
-        nodes_left: 8_000,
-        best: None,
-    };
-    let mut visited = Vec::with_capacity(max_cards as usize + 1);
-    visited.push(start_coord);
-    dfs(&mut ctx, start_coord, init_world_mask, &mut visited, init_gate_mask, false);
-    ctx.best
-}
 
 /// Computes candidate placement coordinates prioritized by minimum distance to objective `anchors`
 /// (fixes M4: prevents truncating placements near distant Gates / Destination / Twin!).
@@ -838,7 +504,7 @@ pub const fn explorer_sightline_edge(exp: ExplorerState) -> EdgeIdx {
 }
 
 /// Zero-alloc stack BFS computing `start`'s connected occupied-hex component on `board`
-/// (shared by `on_maze_rival` and `heist_watchman` `WakeCollapse` island moat rescues!).
+/// (used by `on_maze_rival` `WakeCollapse` island moat rescues!).
 pub fn connected_occupied_component(board: &BoardMap, start: HexCoord) -> ([HexCoord; 128], usize) {
     let mut comp = [HexCoord::ORIGIN; 128];
     if !board.contains_key(&start) {
@@ -997,56 +663,6 @@ pub fn predict_next_sightline_ray_with_overlay(
                         }
                     }
                     RivalBoardMode::OffBoardMarket => (rp.pos.coord, uw.rival_edge),
-                }
-            };
-            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))
-        }
-        (
-            SoloArchetypeConfig::NoHonorAmongThieves {
-                sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
-                ..
-            },
-            ArchetypeState::NoHonor(nh),
-        ) => {
-            let w = nh.watchman?;
-            let (nc, ne) = if state.is_sanctuary_active()
-                || nh.watchman_command_moved_this_turn
-            {
-                (w.pos.coord, nh.watchman_edge)
-            } else {
-                let fwd = neighbor_coord(w.pos.coord, nh.watchman_edge);
-                if board_contains_with_overlay(&state.board, overlay, fwd) && fwd != exp_coord {
-                    let next_e = if board_contains_with_overlay(
-                        &state.board,
-                        overlay,
-                        neighbor_coord(fwd, nh.watchman_edge),
-                    ) {
-                        nh.watchman_edge
-                    } else {
-                        pick_vista_ov(fwd, nh.watchman_edge)
-                    };
-                    (fwd, next_e)
-                } else if nh.watchman_locked_this_turn {
-                    (w.pos.coord, nh.watchman_edge)
-                } else if let Some((step_e, step_c)) = (1..=5u8)
-                    .map(|d| (nh.watchman_edge + d) % 6)
-                    .map(|e| (e, neighbor_coord(w.pos.coord, e)))
-                    .find(|&(_, c)| {
-                        board_contains_with_overlay(&state.board, overlay, c) && c != exp_coord
-                    })
-                {
-                    let next_e = if board_contains_with_overlay(
-                        &state.board,
-                        overlay,
-                        neighbor_coord(step_c, step_e),
-                    ) {
-                        step_e
-                    } else {
-                        pick_vista_ov(step_c, step_e)
-                    };
-                    (step_c, next_e)
-                } else {
-                    (w.pos.coord, pick_vista_ov(w.pos.coord, nh.watchman_edge))
                 }
             };
             Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))
