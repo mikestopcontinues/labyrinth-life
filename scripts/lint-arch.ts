@@ -14,17 +14,6 @@ const MAX_NEW_FILE_LINES = 650;
  * Whenever a file shrinks to <= 650 LOC or is deleted, remove its entry from this map.
  */
 const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
-  'crates/lablife-solo-ai/src/agents.rs': 1654,
-  'crates/lablife-solo-ai/src/encoder.rs': 5292,
-  'crates/lablife-solo-ai/src/eval.rs': 1194,
-  'crates/lablife-solo-ai/src/fast_net.rs': 670,
-  'crates/lablife-solo-ai/src/gumbel.rs': 1143,
-  'crates/lablife-solo-ai/src/lib.rs': 812,
-  'crates/lablife-solo/src/board.rs': 682,
-  'crates/lablife-solo/src/config.rs': 782,
-  'crates/lablife-solo/src/engine.rs': 2927,
-  'crates/lablife-solo/src/modes/end_turn.rs': 750,
-  'crates/lablife-solo/src/modes/on_maze_rival.rs': 816,
   'crates/lablife-train/src/bayes_explorer.rs': 5068,
   'crates/lablife-train/src/bayes_worker.rs': 2326,
   'crates/lablife-train/src/eval.rs': 2905,
