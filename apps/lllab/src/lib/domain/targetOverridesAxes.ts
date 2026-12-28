@@ -78,11 +78,29 @@ export const effectiveFaithMode = (f?: string): SweepVal<'faith_mode'> =>
 export const effectiveTwoPlayerMode = (tp?: string): SweepVal<'two_player_mode'> =>
   resolveSweepVal('two_player_mode', tp, 'standard');
 
+export interface CanonicalPriorityAxes extends ConfigAxes {
+  readonly know_how_override: '' | 'remove-only' | 'remove-and-draw';
+  readonly deck_exhaustion: 'reshuffle' | 'no-reshuffle-sd';
+  readonly move_steps: '5';
+  readonly power_use: SweepVal<'power_use'>;
+  readonly fresh_hex: SweepVal<'fresh_hex'>;
+  readonly goal_swap: SweepVal<'goal_swap'>;
+  readonly market_mode: SweepVal<'market_mode'>;
+  readonly chapters_mode: SweepVal<'chapters_mode'>;
+  readonly side_hustle_mode: SweepVal<'side_hustle_mode'>;
+  readonly greed_reinvention: SweepVal<'greed_reinvention'>;
+  readonly last_lap_finale: SweepVal<'last_lap_finale'>;
+  readonly mid_stride_play: SweepVal<'mid_stride_play'>;
+  readonly creativity_mode: SweepVal<'creativity_mode'>;
+  readonly faith_mode: SweepVal<'faith_mode'>;
+  readonly two_player_mode: SweepVal<'two_player_mode'>;
+}
+
 /**
  * Normalizes a `ConfigAxes` object into a plain JSON-safe object (zero `undefined` fields)
  * containing every canonical axis expected by Rust `RulesetAxes` & `priority-requests.json`.
  */
-export function canonicalizeAxesForPriorityQueue(axes: ConfigAxes): ConfigAxes {
+export function canonicalizeAxesForPriorityQueue(axes: ConfigAxes): CanonicalPriorityAxes {
   const effMkt = effectiveMarketMode(axes.market_mode);
   const rawGs = effectiveGoalSwap(axes.void_rule, axes.goal_swap);
   const effGs = effMkt !== 'blind-deck' && rawGs === 'crossroads3' ? 'draw2-pick1' : rawGs;
@@ -134,21 +152,21 @@ export function semanticPriorityCellKey(axes: ConfigAxes, players: number, targe
     c.sanctuary_slot,
     c.sanctuary_mode,
     c.command,
-    c.know_how_override ?? '',
-    c.deck_exhaustion ?? 'reshuffle',
-    c.move_steps ?? '5',
-    c.power_use ?? 'mandatory',
-    c.fresh_hex ?? 'off',
-    c.goal_swap ?? 'blind-top',
-    c.market_mode ?? 'blind-deck',
-    c.chapters_mode ?? 'off',
-    c.side_hustle_mode ?? 'off',
-    c.greed_reinvention ?? 'off',
-    c.last_lap_finale ?? 'off',
-    c.mid_stride_play ?? 'off',
-    c.creativity_mode ?? 'board-only',
-    c.faith_mode ?? 'own-goal-only',
-    c.two_player_mode ?? 'standard',
+    c.know_how_override,
+    c.deck_exhaustion,
+    c.move_steps,
+    c.power_use,
+    c.fresh_hex,
+    c.goal_swap,
+    c.market_mode,
+    c.chapters_mode,
+    c.side_hustle_mode,
+    c.greed_reinvention,
+    c.last_lap_finale,
+    c.mid_stride_play,
+    c.creativity_mode,
+    c.faith_mode,
+    c.two_player_mode,
     String(players),
     String(target),
   ].join('|');

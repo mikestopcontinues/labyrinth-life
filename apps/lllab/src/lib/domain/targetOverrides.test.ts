@@ -4,11 +4,16 @@ import {
   applyTargetOverrides,
   canonicalizeAxesForPriorityQueue,
   formatTargetShift,
+  formatTargetVector,
+  getRecordTargetOpt,
+  hasActiveTargetAtBound,
+  isDecoupledTargetRecord,
   monotonicDirectionLabel,
   parseTargetsParam,
   semanticPriorityCellKey,
   serializeTargetsParam,
   stripTrailingTargetsFromLabel,
+  targetsEqual,
 } from './targetOverrides';
 
 function makePoint(
@@ -234,5 +239,252 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(semanticPriorityCellKey(canon, 2, 22)).toBe(
       'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-and-draw|reshuffle|5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|2|22',
     );
+  });
+
+  it('covers helper edge cases: targetOpt lookup, decoupled detection, bounds, equality, and serialization', () => {
+    const opt: NonNullable<JointConfigDetail['targetOpt']> = {
+      optimal: [24, 20, 18, 16, 15],
+      monotonic: [24, 20, 18, 16, 15],
+      atBounds: [false, false, false, false, true],
+      range: [10, 30],
+    };
+    const recWithOpt = {
+      key: 'base|0',
+      bayes: { targetOpt: opt },
+    } as unknown as JointRecord;
+    const recOptKey = { key: 'base|opt' } as unknown as JointRecord;
+    const recPlain = { key: 'base|0' } as unknown as JointRecord;
+
+    expect(getRecordTargetOpt(null, null)).toBeNull();
+    expect(getRecordTargetOpt(recWithOpt, null)).toBe(opt);
+    expect(getRecordTargetOpt(recPlain, { targetOpt: opt } as JointConfigDetail)).toBe(opt);
+    expect(isDecoupledTargetRecord(recWithOpt, null)).toBe(true);
+    expect(isDecoupledTargetRecord(recOptKey, null)).toBe(true);
+    expect(isDecoupledTargetRecord(recPlain, null)).toBe(false);
+    expect(isDecoupledTargetRecord(null, null)).toBe(false);
+
+    expect(formatTargetVector([24, 20, 18, 16, 15])).toBe('24/20/18/16');
+    expect(formatTargetVector([24, 20, 18, 16, 15], '-')).toBe('24-20-18-16');
+
+    expect(hasActiveTargetAtBound(null)).toBe(false);
+    expect(hasActiveTargetAtBound(undefined)).toBe(false);
+    // 5th slot (6P) is outside active 2P..5P slice
+    expect(hasActiveTargetAtBound(opt)).toBe(false);
+    expect(hasActiveTargetAtBound({ atBounds: [false, true, false, false, false] })).toBe(true);
+
+    expect(monotonicDirectionLabel([18])).toBe('monotonic');
+    expect(monotonicDirectionLabel([])).toBe('monotonic');
+
+    expect(targetsEqual([], [])).toBe(true);
+    expect(targetsEqual([], [24])).toBe(false);
+    expect(targetsEqual([24, 20, 18, 16, 15], [24, 20, 18, 16, 12])).toBe(true);
+    expect(targetsEqual([24, 20, 18, 16], [24, 21, 18, 16])).toBe(false);
+
+    const sameShift = formatTargetShift([24, 20, 18, 16], [24, 20, 18, 16]);
+    expect(sameShift.changed).toBe(false);
+    expect(sameShift.compactDelta).toBe('0/0/0/0');
+    const posShift = formatTargetShift([24, 20, 18, 16], [26, 20, 17, 19]);
+    expect(posShift.changed).toBe(true);
+    expect(posShift.compactDelta).toBe('+2/0/−1/+3');
+
+    expect(parseTargetsParam(undefined)).toEqual({});
+    expect(parseTargetsParam('24,20,18')).toEqual({});
+    expect(parseTargetsParam('24,20,18,51')).toEqual({});
+    expect(parseTargetsParam('24.5,20,18,16')).toEqual({});
+    expect(serializeTargetsParam({ 2: 22 }, null)).toBeUndefined();
+    expect(serializeTargetsParam({ 2: 22 }, [24, 20])).toBeUndefined();
+  });
+
+  it('handles missing/incomplete curves, fallback optPt selection, inverse bggDelta, missing CQR bands, and all 6 CQR exceedance regions', () => {
+    const baseRec: JointRecord = {
+      key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||opt',
+      id: 'v9-edge',
+      label: 'edge',
+      tags: [],
+      coherent: true,
+      okAll: true,
+      axes: {
+        board: 'open',
+        turn_order: 'choice',
+        hazards: 'physical-only',
+        void_rule: 'optional-swap',
+        hazard_move: 'stop',
+        luck: 'draw3-keep3',
+        sanctuary_slot: 'deviance',
+        sanctuary_mode: 'perim-inhab',
+        command: 'canon5',
+        rules_weight: 5,
+      },
+      ai: {
+        raw: 84,
+        raw246: 84,
+        eb246: 84,
+        avgN: 24,
+        skill: 75,
+        pacing: 90,
+        arc: 80,
+        fairness: 85,
+        turns: 38,
+        p95: 54,
+        sdPct: 1,
+        lossPct: 10,
+        ded: 0.1,
+        vl: 0.2,
+      },
+      audience: {
+        coalition: 7.6,
+        bggNorm100: 92,
+        coreBgg: 7.8,
+        addrBgg: 7.5,
+        buyerBgg: 7.4,
+        churnPct: 1.5,
+        strategy24p: 7.3,
+        social46p: 7.2,
+        lossAversion: 0.05,
+        teachMin: 6,
+        weight: 2.1,
+        playTimeMin: 30,
+        sweetMaxP: 5,
+        bestAt: 'Best: 3P/4P',
+        paretoAudience: false,
+        frictions: [],
+        cohorts: [{ id: 'C1', bgg: 7.8, churn: 1.0 }],
+        poll: [
+          { p: 2, min: 28, waitSec: 20, best: 30, rec: 60, notRec: 10, verdict: 'recommended' },
+          { p: 6, min: 45, waitSec: 95, best: 20, rec: 50, notRec: 30, verdict: 'recommended' },
+        ],
+      },
+      jointScore: 87.6,
+      cells: [
+        {
+          p: 2,
+          t: 24,
+          n: 24,
+          pm: 84,
+          sk: 75,
+          pc: 90,
+          ar: 80,
+          fr: 85,
+          tr: 38,
+          p95: 55,
+          sd: 1,
+          ls: 10,
+          vl: 0.4,
+          de: 0.2,
+          ok: true,
+        },
+      ],
+      cellCount: 4,
+      jointParetoStd: false,
+    };
+
+    // 1. No detail / empty curves returns unmodified
+    const noDetail = applyTargetOverrides(baseRec, undefined, { 2: 20 });
+    expect(noDetail.isOverridden).toBe(false);
+    expect(noDetail.detail).toBeNull();
+    expect(noDetail.activeTargets).toBeNull();
+
+    // 2. Incomplete curves (missing 5P) returns early with targetOpt preserved
+    const incompleteDetail: JointConfigDetail = {
+      key: baseRec.key,
+      cells: [],
+      cohorts: [],
+      poll: [],
+      frictions: [],
+      targetOpt: {
+        optimal: [24, 20, 18, 16, 15],
+        monotonic: [24, 20, 18, 16, 15],
+        atBounds: [false, false, false, false, false],
+        range: [10, 30],
+      },
+      targetCurves: [makePoint(2, 24, true, 84, 38, 0)],
+    };
+    const incomplete = applyTargetOverrides(baseRec, incompleteDetail, { 2: 22 });
+    expect(incomplete.isOverridden).toBe(false);
+    expect(incomplete.activeTargets).toEqual([24, 20, 18, 16, 15]);
+
+    // 3. Fallback optPt (no targetOpt & no isOpt on 3P -> pts[0]), missing bggDelta & p95,
+    // turns <= 1 turnScale guard, out-of-range poll p=6, no cqrBgg/cqr80/cqr90, and unknown desired target
+    const rawCurves: TargetCurvePoint[] = [
+      { ...makePoint(2, 24, true, 84, 0.5, 0), bggDelta: undefined, p95: undefined },
+      { ...makePoint(2, 20, false, 80, 0.5, -0.05), bggDelta: undefined, p95: undefined },
+      { ...makePoint(3, 20, false, 84, 0.5, 0), p95: undefined },
+      { ...makePoint(4, 18, true, 84, 0.5, 0), p95: undefined },
+      { ...makePoint(5, 16, true, 84, 0.5, 0), p95: undefined },
+    ];
+    const noCqrDetail: JointConfigDetail = {
+      key: baseRec.key,
+      cells: baseRec.cells,
+      cohorts: baseRec.audience.cohorts,
+      poll: baseRec.audience.poll,
+      frictions: [],
+      targetCurves: rawCurves,
+    };
+    // Unknown desired target (99) falls back to optPt -> no diff
+    expect(applyTargetOverrides(baseRec, noCqrDetail, { 2: 99 }).isOverridden).toBe(false);
+
+    const noCqrApplied = applyTargetOverrides(baseRec, noCqrDetail, { 2: 20 });
+    expect(noCqrApplied.isOverridden).toBe(true);
+    expect(noCqrApplied.record.audience.cqrBgg).toBeUndefined();
+    expect(noCqrApplied.detail?.cells[0]?.vl).toBe(0.4);
+    expect(noCqrApplied.detail?.cells[0]?.de).toBe(0.2);
+    // 2P inherits prev.p95=55; 3P has no prev cell so falls back to Math.round(turns * 1.45)
+    expect(noCqrApplied.detail?.cells[0]?.p95).toBe(55);
+    expect(noCqrApplied.detail?.cells[1]?.p95).toBe(1);
+    // p=6 poll entry preserved untouched; turns <= 1 keeps ratio=1
+    expect(noCqrApplied.detail?.poll[1]?.min).toBe(45);
+    expect(noCqrApplied.detail?.poll[0]?.min).toBe(28);
+    expect(noCqrApplied.record.audience.playTimeMin).toBe(30);
+
+    // 4. Exercise ALL 6 quantile exceedance regions + cqrCatalogBgg across low/mid/high quantile bands:
+    // Thresholds evaluated are 7.50 and 7.85:
+    // - Band A: [q05=7.90, q10=7.95, q50=8.10, q90=8.30, q95=8.40] -> 7.50 <= k05 & 7.85 <= k05 (region 1)
+    // - Band B: [q05=7.40, q10=7.60, q50=7.80, q90=7.90, q95=8.00] -> 7.50 in (k05, k10] (region 2), 7.85 in (k50, k90] (region 4)
+    // - Band C: [q05=7.00, q10=7.20, q50=7.60, q90=7.80, q95=7.90] -> 7.50 in (k10, k50] (region 3), 7.85 in (k90, k95] (region 5)
+    // - Band D: [q05=6.50, q10=6.70, q50=6.90, q90=7.10, q95=7.20] -> 7.50 > k95 & 7.85 > k95 (region 6)
+    const cqrCurves: TargetCurvePoint[] = [
+      makePoint(2, 24, true, 85, 36, 0),
+      makePoint(2, 22, false, 84, 34, 0),
+      makePoint(3, 20, true, 85, 38, 0),
+      makePoint(4, 18, true, 85, 40, 0),
+      makePoint(5, 16, true, 85, 42, 0),
+    ];
+    const cqrDetail: JointConfigDetail = {
+      ...noCqrDetail,
+      targetCurves: cqrCurves,
+    };
+    const bands: readonly {
+      readonly cqrBgg: number;
+      readonly cqr80: [number, number];
+      readonly cqr90: [number, number];
+    }[] = [
+      { cqrBgg: 8.1, cqr80: [7.95, 8.3], cqr90: [7.9, 8.4] },
+      { cqrBgg: 7.8, cqr80: [7.6, 7.9], cqr90: [7.4, 8.0] },
+      { cqrBgg: 7.6, cqr80: [7.2, 7.8], cqr90: [7.0, 7.9] },
+      { cqrBgg: 6.9, cqr80: [6.7, 7.1], cqr90: [6.5, 7.2] },
+    ];
+    const probs750: number[] = [];
+    for (const band of bands) {
+      const recWithBand: JointRecord = {
+        ...baseRec,
+        audience: {
+          ...baseRec.audience,
+          cqrBgg: band.cqrBgg,
+          cqrCatalogBgg: band.cqrBgg - 0.05,
+          cqr80: band.cqr80,
+          cqr90: band.cqr90,
+        },
+      };
+      const out = applyTargetOverrides(recWithBand, cqrDetail, { 2: 22 });
+      expect(out.record.audience.cqrCatalogBgg).toBeCloseTo(band.cqrBgg - 0.05, 3);
+      expect(out.record.audience.probBgg750).toBeGreaterThanOrEqual(0);
+      expect(out.record.audience.probBgg750).toBeLessThanOrEqual(1);
+      expect(out.record.audience.probBgg785).toBeLessThanOrEqual(out.record.audience.probBgg750!);
+      probs750.push(out.record.audience.probBgg750!);
+    }
+    // Strictly decreasing exceedance probability as the quantile distribution shifts downward
+    expect(probs750[0]!).toBeGreaterThan(probs750[1]!);
+    expect(probs750[1]!).toBeGreaterThan(probs750[2]!);
+    expect(probs750[2]!).toBeGreaterThan(probs750[3]!);
   });
 });

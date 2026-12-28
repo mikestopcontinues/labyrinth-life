@@ -535,3 +535,55 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
 
   inv.assertClean();
 });
+
+test('Ablations (/rules/ablations) navigates via sidebar and renders Paired CRN and CQR counterfactual fixtures cleanly', async ({
+  page,
+}) => {
+  const inv = trackPageInvariants(page);
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+
+  const ablationsLink = page
+    .locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]')
+    .first();
+  await expect(ablationsLink).toBeVisible();
+  await ablationsLink.click();
+
+  await expect(page).toHaveURL(/\/rules\/ablations(?:\\?|$)/, { timeout: 15_000 });
+  await expect(page.getByRole('heading', { level: 1, name: 'Ablations' })).toBeVisible();
+  await expect(page.getByText('No ablation studies yet')).toHaveCount(0);
+
+  // Paired CRN ablation table and selected variant detail render fixture data
+  const expSelect = page.locator('#ablation-experiment-select');
+  await expect(expSelect).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'E2E Wave-B Mechanic Ablations' }),
+  ).toBeVisible();
+  await expect(page.getByText('Open Market (3) + Mid-Stride', { exact: true })).toBeVisible();
+  await expect(page.getByText('Blind Deck Baseline', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('heading', {
+      level: 2,
+      name: /Selected Variant · Open Market \(3\) \+ Mid-Stride/,
+    }),
+  ).toBeVisible();
+
+  // Clicking another variant row updates the detail plate and URL
+  await page.locator('table tbody tr', { hasText: 'PM9 · Last Lap Finale' }).first().click();
+  await expect(page).toHaveURL(/variant=e2e-pm9-lastlap/);
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Selected Variant · PM9 · Last Lap Finale/ }),
+  ).toBeVisible();
+
+  // Switching study selector to CQR counterfactual renders scenarios table & chart canvas
+  await expSelect.selectOption('e2e-cqr-framing');
+  await expect(page).toHaveURL(/exp=e2e-cqr-framing/);
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'E2E Box Framing CQR Counterfactuals' }),
+  ).toBeVisible();
+  await expect(page.getByText('1–6P + Twin Explorers 2P', { exact: true })).toBeVisible();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 15_000 });
+
+  inv.assertClean();
+});
