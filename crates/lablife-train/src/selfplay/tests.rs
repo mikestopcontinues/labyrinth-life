@@ -1,4 +1,18 @@
+use super::episodes::{compute_margin_targets, compute_rank_targets};
+use super::replay::{REPLAY_HEADER_BYTES, REPLAY_SAMPLE_FIXED_BYTES};
 use super::*;
+use lablife_ai::encoder::{
+    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MP_ENCODER_HASH, STATE_DIM, encode_state,
+};
+use lablife_ai::fast_net::{ModelFamily, ReplayShardHeader};
+use lablife_rules::engine::create_game;
+use lablife_rules::types::{
+    ChaptersMode, CommandMode, CreativityMode, DevianceMode, FaithMode, FreshHexMode, GoalSwapMode,
+    KnowHowMode, LuckMode, MarketMode, OverdriveMode, PlaymatRimMode, RulesetConfig, RulesetSpec,
+    SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 fn make_sample(tag: f32, player_count: usize, k: usize) -> TrainingSample {
     let mut state_feat = [0.0f32; STATE_DIM];
@@ -368,8 +382,12 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert!(save_replay_slice(&[], &dir_target).is_err());
 
     let json_target = tmp.join("nested").join("atomic.json");
-    lablife_lab::atomic_io::atomic_write_json(&json_target, &serde_json::json!({"ok": true}), true)
-        .expect("atomic json write");
+    lablife_lab::atomic_io::atomic_write_json(
+        &json_target,
+        &serde_json::json!({"ok": true}),
+        true,
+    )
+    .expect("atomic json write");
     let parsed_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&json_target).expect("read json"))
             .expect("parse json");
