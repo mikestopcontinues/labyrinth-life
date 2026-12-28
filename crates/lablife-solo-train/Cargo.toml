@@ -14,6 +14,8 @@ metal-train = ["dep:burn", "dep:rand"]
 
 [dependencies]
 lablife-core = { path = "../lablife-core" }
+lablife-lab = { path = "../lablife-lab" }
+lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }
 lablife-solo-ai = { path = "../lablife-solo-ai" }
@@ -26,6 +28,7 @@ sqlx = { workspace = true }
 jiff = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 burn = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 

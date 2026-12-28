@@ -1,4 +1,4 @@
-use crate::atomic_io::atomic_write_bytes;
+use lablife_lab::atomic_io::atomic_write_bytes;
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 #[cfg(test)]

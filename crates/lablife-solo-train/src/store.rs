@@ -1,10 +1,12 @@
 use anyhow::Result;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{SoloEvalSummary, SoloScoreBreakdown};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
+};
 use sqlx::SqlitePool;
 use std::path::Path;
-use std::str::FromStr;
+use std::time::Duration;
 
 pub async fn open_solo_db(path: &Path) -> Result<SqlitePool> {
     if let Some(parent) = path.parent()
@@ -12,9 +14,12 @@ pub async fn open_solo_db(path: &Path) -> Result<SqlitePool> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))?
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
         .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal);
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_secs(30));
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(opts)
@@ -264,11 +269,33 @@ pub async fn insert_ablation(
     Ok(())
 }
 
-/// Flushes WAL cleanly before close so `rsync` of `solo-sweep.sqlite` alone captures all rows (fixes H5.4!).
+/// Flushes WAL cleanly before close so `rsync` of `solo-sweep.sqlite` alone captures all rows.
 pub async fn checkpoint_and_close(pool: SqlitePool) -> Result<()> {
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
-        .execute(&pool)
-        .await?;
+    lablife_lab::wal_checkpoint_truncate(&pool).await;
     pool.close().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn open_solo_db_handles_spaces_and_checkpoints_wal() {
+        let dir = std::env::temp_dir().join(format!(
+            "lablife solo store test {}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("solo wave5.sqlite");
+        let pool = open_solo_db(&db_path).await.expect("open db");
+        insert_run(&pool, "run-1", "2026-01-01T00:00:00Z", "abc123", "host", 8, "test")
+            .await
+            .expect("insert_run");
+        let cfg = SoloConfig::shadow_hunt_baseline();
+        upsert_config(&pool, &cfg).await.expect("upsert_config");
+        checkpoint_and_close(pool).await.expect("checkpoint");
+        assert!(db_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
