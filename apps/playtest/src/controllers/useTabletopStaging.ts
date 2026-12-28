@@ -147,7 +147,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const stagedBoardCardRotations = createMemo(() => {
-    if (!options.isHumanTurn()) return [];
+    if (options.isReplayMode() || !options.isHumanTurn()) return [];
     return computeStagedBoardCardRotations(
       options.state(),
       options.legalActions(),
@@ -157,7 +157,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
   });
 
   const stagedDeviancePairs = createMemo(() => {
-    if (!options.isHumanTurn()) return [];
+    if (options.isReplayMode() || !options.isHumanTurn()) return [];
     return computeStagedDeviancePairs(
       options.state(),
       options.legalActions(),

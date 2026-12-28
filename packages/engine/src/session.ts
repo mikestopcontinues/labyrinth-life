@@ -47,6 +47,11 @@ export class GameSessionClient {
     return new GameSessionClient(new WasmGameSession(reqJson));
   }
 
+  /**
+   * Reconstructs a `GameSessionClient` from canonical `GameReplay` JSON.
+   * Note: bare `fromReplay(replayJson)` regenerates the canonical 16-power default deck from the
+   * replay's `seed`; callers restoring a custom deck or non-default `deckConfig` must pass `deck`.
+   */
   static fromReplay(
     replayJson: string,
     players?: readonly PlayerConfig[],
@@ -220,6 +225,7 @@ export class GameSessionClient {
   }
 
   dispose(): void {
+    this.canonicalCardsById = null;
     if (this.wasm !== null) {
       const handle = this.wasm;
       this.wasm = null;

@@ -173,6 +173,10 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   await alert.getByRole('button', { name: 'Use Canonical Rules' }).click();
   await expect(page.getByRole('alert')).toBeHidden();
   await expect(page.getByText('Choose your Goal')).toBeVisible();
+  // Deterministic Kit 1 card-face check on static Turn-0 hand (`gated-check` deals a Luck card).
+  const gatedSvgTexts = await page.locator('svg text').allTextContents();
+  expect(gatedSvgTexts).not.toContain('replace hand');
+  expect(gatedSvgTexts).toContain('draw 3, keep 3');
 
   // 2. Two AlphaZero v10 Novice agents complete setup & Turn 1+ with Kit 1 card-face overrides
   await page.goto('/play?seed=smoke-az-turn&players=2&seats=az-novice,az-novice&speed=fast');
@@ -181,15 +185,13 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
     timeout: 30_000,
   });
 
+  // Scrub to deterministic Step 1 (`smoke-az-turn` deals a Deviance->Sanctuary card) so fast AI turns never race the DOM snapshot.
+  await page.getByRole('button', { name: 'First recorded step' }).click();
   const svgTexts = await page.locator('svg text').allTextContents();
   expect(svgTexts).not.toContain('DEVIANCE');
   expect(svgTexts).not.toContain('swap cards');
   expect(svgTexts).not.toContain('replace hand');
-  const hasKit1Override =
-    svgTexts.includes('SANCTUARY') ||
-    svgTexts.includes('draw 3, keep 3') ||
-    svgTexts.includes('other picks forks');
-  expect(hasKit1Override).toBe(true);
+  expect(svgTexts).toContain('SANCTUARY');
 
   // 3. AlphaZero Club (48 Gumbel sims) executes in Web Worker without blocking UI
   await page.goto(

@@ -3,6 +3,7 @@ import {
   GameSessionClient,
   getActingPlayerIndex,
   getDefaultTargetPoints,
+  type CardDef,
   type GameAction,
   type GameState,
   type OnlinePolicyViolation,
@@ -173,19 +174,35 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     activeConfigController = controller;
     hooks.onCancelAi();
     setReplayIndex(null);
-    const deck = await fetchOrStoreDeck(cfg.seed, controller.signal);
+    let deck: readonly CardDef[] | undefined;
+    try {
+      deck = await fetchOrStoreDeck(cfg.seed, controller.signal);
+    } catch (err) {
+      if (disposed || reqSeq !== configReqSeq || controller.signal.aborted) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load deck for configuration.');
+      return;
+    }
     if (disposed || reqSeq !== configReqSeq || controller.signal.aborted) return;
     if (activeConfigController === controller) {
       activeConfigController = null;
     }
 
-    const nextSession = GameSessionClient.create({
-      seed: cfg.seed,
-      players: cfg.players,
-      targetPoints: cfg.targetPoints,
-      ruleset: cfg.safeEngineRuleset,
-      deck,
-    });
+    let nextSession: GameSessionClient | null = null;
+    let nextState: GameState;
+    try {
+      nextSession = GameSessionClient.create({
+        seed: cfg.seed,
+        players: cfg.players,
+        targetPoints: cfg.targetPoints,
+        ruleset: cfg.safeEngineRuleset,
+        deck,
+      });
+      nextState = nextSession.getState();
+    } catch (err) {
+      nextSession?.dispose();
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to initialize game session.');
+      return;
+    }
     const prevSession = untrack(gameSession);
 
     setActiveConfigKey(cfg.configKey);
@@ -199,7 +216,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     setRecordedActions([]);
     setSavedReplayId(null);
     setGameSession(nextSession);
-    setState(nextSession.getState());
+    setState(nextState);
     prevSession.dispose();
     hooks.onResetHandSelection();
     hooks.onClearDrafts();
@@ -233,6 +250,11 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       const resolved = resolvePlaySessionConfig(urlSearch, urlSearch.seed);
       if (resolved.configKey !== untrack(activeConfigKey)) {
         void applyUrlConfig(resolved);
+      } else if (activeConfigController !== null) {
+        // Cancel any in-flight A -> B fetch when navigating back to A before B resolves.
+        configReqSeq += 1;
+        activeConfigController.abort();
+        activeConfigController = null;
       }
     },
   );
@@ -304,18 +326,35 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     const sess = untrack(gameSession);
     const baseActionCount = sess.actionCount();
     const snapshots: HistoryEntry[] = [];
-    for (let i = 0; i < actions.length; i += 1) {
-      const act = actions[i]!;
-      const res = sess.applyAction(act);
-      if (!res.ok) {
-        if (sess.actionCount() !== baseActionCount) {
+    const rollback = (message: string): null => {
+      if (sess.actionCount() !== baseActionCount) {
+        try {
           sess.rewindTo(baseActionCount);
+        } catch (rollbackErr) {
+          setErrorMsg(
+            rollbackErr instanceof Error
+              ? `${message} (rollback failed: ${rollbackErr.message})`
+              : message,
+          );
+          return null;
         }
-        setErrorMsg(res.error.message);
-        return null;
       }
-      snapshots.push({ state: curr, actionCount: baseActionCount + i });
-      curr = res.value;
+      setErrorMsg(message);
+      return null;
+    };
+
+    try {
+      for (let i = 0; i < actions.length; i += 1) {
+        const act = actions[i]!;
+        const res = sess.applyAction(act);
+        if (!res.ok) {
+          return rollback(res.error.message);
+        }
+        snapshots.push({ state: curr, actionCount: baseActionCount + i });
+        curr = res.value;
+      }
+    } catch (err) {
+      return rollback(err instanceof Error ? err.message : 'Failed to apply action sequence.');
     }
     setReplayIndex(null);
     setHistory((h) => appendHistorySequence(h, snapshots));
