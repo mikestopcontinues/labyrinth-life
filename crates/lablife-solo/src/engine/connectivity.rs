@@ -1,107 +1,103 @@
-use crate::types::SoloState;
-use lablife_rules::graph::{get_world_tile_type, resolve_outer_neighbor};
+use crate::board::{card_outer_portal_mask, rotate_portal_mask};
+use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry, resolve_outer_neighbor};
 use lablife_rules::hex::ALL_EDGES;
-use lablife_rules::types::{BoardMap, CardDef, CardId, EdgeIdx, HexCoord, PlacedCard, PlaymatSpec};
+use lablife_rules::types::{
+    BoardMap, CardDef, CardId, EdgeIdx, HexCoord, PlaymatSpec, board_grid_slot,
+};
 
-fn coord_has_path_neighbor(
-    board: &BoardMap,
-    cards: &[CardDef],
-    coord: HexCoord,
+#[cfg(test)]
+#[path = "connectivity_tests.rs"]
+mod tests;
+
+const BOARD_GRID_CELLS: usize = 24 * 24;
+const NO_SLOT_IDX: u8 = 0xFF;
+
+/// Precomputed path-connectivity summary of `before` built ONCE per `collect_power_targets` or
+/// sky-island `collect_play_card_actions` call and reused across every candidate mutation with
+/// zero `BoardMap::clone()`, zero heap allocations, and O(1) `board_grid_slot` lookups.
+pub(super) struct BeforeConnectivity {
     playmat: Option<PlaymatSpec>,
-) -> bool {
-    let Some(placed) = board.get(&coord) else {
-        return false;
-    };
-    for edge in ALL_EDGES {
-        if !get_world_tile_type(placed, cards, edge).has_outer_portal() {
-            continue;
-        }
-        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat);
-        if let Some(neighbor) = board.get(&n_coord)
-            && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
-        {
-            return true;
-        }
-    }
-    false
+    len: usize,
+    coords: [HexCoord; 128],
+    slot_to_idx: [u8; BOARD_GRID_CELLS],
+    has_overflow: bool,
+    wmasks: [u8; 128],
+    connected_edge_mask: [u8; 128],
+    comp: [u8; 128],
+    comp_size: [u8; 129],
 }
 
-/// Monotonic path-connectivity validator (Audit Loop 2 H4):
-/// 1. Every `newly_placed_or_rotated` coord present in `after` has >= 1 path-connected neighbor
-///    (when `after.len() > 1`).
-/// 2. No surviving card that had >= 1 path-connected neighbor in `before` drops to 0 in `after`.
-/// 3. No two surviving cards in the same path-connected component in `before` end up in different
-///    components in `after` (forbids multi-card island splits while allowing moves next to
-///    pre-existing eroded/devoured orphans).
-fn preserves_or_improves_connectivity(
-    before: &BoardMap,
-    after: &BoardMap,
-    cards: &[CardDef],
-    newly_placed_or_rotated: &[HexCoord],
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    if after.len() <= 1 {
-        return true;
-    }
-    for &c in newly_placed_or_rotated {
-        if after.contains_key(&c) && !coord_has_path_neighbor(after, cards, c, playmat) {
-            return false;
-        }
-    }
-    let mut b_coords = [HexCoord::ORIGIN; 128];
-    let mut b_len = 0usize;
-    for &c in before.keys() {
-        if b_len < 128 {
-            b_coords[b_len] = c;
-            b_len += 1;
-        }
-    }
-    let mut a_coords = [HexCoord::ORIGIN; 128];
-    let mut a_len = 0usize;
-    for &c in after.keys() {
-        if a_len < 128 {
-            a_coords[a_len] = c;
-            a_len += 1;
-        }
-    }
+impl BeforeConnectivity {
+    pub(super) fn new(board: &BoardMap, cards: &[CardDef], playmat: Option<PlaymatSpec>) -> Self {
+        let mut coords = [HexCoord::ORIGIN; 128];
+        let mut slot_to_idx = [NO_SLOT_IDX; BOARD_GRID_CELLS];
+        let mut has_overflow = false;
+        let mut wmasks = [0u8; 128];
+        let mut len = 0usize;
 
-    let assign_comps = |board: &BoardMap,
-                        coords: &[HexCoord],
-                        comp_out: &mut [u8; 128],
-                        deg_out: &mut [u8; 128]| {
-        let mut next_comp = 1u8;
+        for placed in board.values() {
+            if len >= coords.len() {
+                break;
+            }
+            coords[len] = placed.coord;
+            wmasks[len] = rotate_portal_mask(
+                card_outer_portal_mask(cards, placed.card_id),
+                placed.rotation,
+            );
+            if let Some(slot) = board_grid_slot(placed.coord) {
+                slot_to_idx[slot] = len as u8;
+            } else {
+                has_overflow = true;
+            }
+            len += 1;
+        }
+
+        let mut connected_edge_mask = [0u8; 128];
+        let mut comp = [0u8; 128];
+        let mut comp_size = [0u8; 129];
         let mut queue = [0usize; 128];
-        for start in 0..coords.len() {
-            if comp_out[start] != 0 {
+        let mut next_comp = 1u8;
+
+        for start in 0..len {
+            if comp[start] != 0 {
                 continue;
             }
             let cid = next_comp;
             next_comp = next_comp.saturating_add(1);
-            comp_out[start] = cid;
+            comp[start] = cid;
+            comp_size[usize::from(cid)] = 1;
             let mut qh = 0usize;
-            let mut qt = 0usize;
-            queue[qt] = start;
-            qt += 1;
+            let mut qt = 1usize;
+            queue[0] = start;
             while qh < qt {
                 let u = queue[qh];
                 qh += 1;
-                let uc = coords[u];
-                let Some(placed) = board.get(&uc) else {
+                let umask = wmasks[u];
+                if umask == 0 {
                     continue;
-                };
+                }
+                let uc = coords[u];
                 for edge in ALL_EDGES {
-                    if !get_world_tile_type(placed, cards, edge).has_outer_portal() {
+                    if (umask & (1u8 << edge)) == 0 {
                         continue;
                     }
                     let (nc, target_edge) = resolve_outer_neighbor(uc, edge, playmat);
-                    if let Some(neighbor) = board.get(&nc)
-                        && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
+                    let v = if let Some(slot) = board_grid_slot(nc) {
+                        let idx = slot_to_idx[slot];
+                        (idx != NO_SLOT_IDX).then_some(usize::from(idx))
+                    } else if has_overflow {
+                        coords[..len].iter().position(|&x| x == nc)
+                    } else {
+                        None
+                    };
+                    if let Some(v) = v
+                        && (wmasks[v] & (1u8 << target_edge)) != 0
                     {
-                        deg_out[u] = deg_out[u].saturating_add(1);
-                        if let Some(v) = coords.iter().position(|&x| x == nc)
-                            && comp_out[v] == 0
-                        {
-                            comp_out[v] = cid;
+                        connected_edge_mask[u] |= 1u8 << edge;
+                        if comp[v] == 0 {
+                            comp[v] = cid;
+                            comp_size[usize::from(cid)] =
+                                comp_size[usize::from(cid)].saturating_add(1);
                             queue[qt] = v;
                             qt += 1;
                         }
@@ -109,121 +105,382 @@ fn preserves_or_improves_connectivity(
                 }
             }
         }
-    };
 
-    let mut b_comp = [0u8; 128];
-    let mut b_deg = [0u8; 128];
-    assign_comps(before, &b_coords[..b_len], &mut b_comp, &mut b_deg);
+        Self {
+            playmat,
+            len,
+            coords,
+            slot_to_idx,
+            has_overflow,
+            wmasks,
+            connected_edge_mask,
+            comp,
+            comp_size,
+        }
+    }
 
-    let mut a_comp = [0u8; 128];
-    let mut a_deg = [0u8; 128];
-    assign_comps(after, &a_coords[..a_len], &mut a_comp, &mut a_deg);
+    #[inline]
+    fn idx_of(&self, c: HexCoord) -> Option<usize> {
+        if let Some(slot) = board_grid_slot(c) {
+            let idx = self.slot_to_idx[slot];
+            return (idx != NO_SLOT_IDX).then_some(usize::from(idx));
+        }
+        if self.has_overflow {
+            self.coords[..self.len].iter().position(|&x| x == c)
+        } else {
+            None
+        }
+    }
 
-    let mut b_to_a_comp = [0u8; 129];
-    for bi in 0..b_len {
-        let c = b_coords[bi];
-        let Some(ai) = a_coords[..a_len].iter().position(|&x| x == c) else {
-            continue;
+    /// Monotonic path-connectivity validator (Audit Loop 2 H4) evaluated zero-clone via `BoardOverlay2`:
+    /// 1. Every `newly_placed_or_rotated` coord present in `after` has >= 1 path-connected neighbor
+    ///    (when `after.len() > 1`).
+    /// 2. No surviving card that had >= 1 path-connected neighbor in `before` drops to 0 in `after`.
+    /// 3. No two surviving cards in the same path-connected component in `before` end up in different
+    ///    components in `after` (forbids multi-card island splits while allowing moves next to
+    ///    pre-existing eroded/devoured orphans).
+    pub(super) fn preserves_with_overlay(
+        &self,
+        cards: &[CardDef],
+        overlay: BoardOverlay2,
+        newly_placed_or_rotated: &[HexCoord],
+    ) -> bool {
+        let playmat = self.playmat;
+        let entry_wmask = |e: BoardOverlayEntry| -> (HexCoord, Option<u8>) {
+            match e {
+                BoardOverlayEntry::Placed {
+                    coord,
+                    card_id,
+                    rotation,
+                } => (
+                    coord,
+                    Some(rotate_portal_mask(
+                        card_outer_portal_mask(cards, card_id),
+                        rotation,
+                    )),
+                ),
+                BoardOverlayEntry::Removed { coord } => (coord, None),
+            }
         };
-        if b_deg[bi] > 0 && a_deg[ai] == 0 {
+        let mut ov_entries = [(HexCoord::ORIGIN, None); 2];
+        let ov_len = match overlay {
+            BoardOverlay2::None => 0,
+            BoardOverlay2::One(e0) => {
+                ov_entries[0] = entry_wmask(e0);
+                1
+            }
+            BoardOverlay2::Two(e0, e1) => {
+                ov_entries[0] = entry_wmask(e0);
+                ov_entries[1] = entry_wmask(e1);
+                2
+            }
+        };
+
+        let mut after_len = self.len as isize;
+        for i in 0..ov_len {
+            if i == 1 && ov_entries[1].0 == ov_entries[0].0 {
+                continue;
+            }
+            let existed = self.idx_of(ov_entries[i].0).is_some();
+            match ov_entries[i].1 {
+                Some(_) if !existed => after_len += 1,
+                None if existed => after_len -= 1,
+                _ => {}
+            }
+        }
+        if after_len <= 1 {
+            return true;
+        }
+
+        let resolve_wmask = |c: HexCoord| -> (Option<u8>, Option<usize>) {
+            for &(ec, wm) in &ov_entries[..ov_len] {
+                if ec == c {
+                    return (wm, self.idx_of(c));
+                }
+            }
+            if let Some(bi) = self.idx_of(c) {
+                (Some(self.wmasks[bi]), Some(bi))
+            } else {
+                (None, None)
+            }
+        };
+
+        let has_path_nbr_after = |c: HexCoord| -> bool {
+            let (Some(wm), _) = resolve_wmask(c) else {
+                return false;
+            };
+            if wm == 0 {
+                return false;
+            }
+            for edge in ALL_EDGES {
+                if (wm & (1u8 << edge)) == 0 {
+                    continue;
+                }
+                let (nc, te) = resolve_outer_neighbor(c, edge, playmat);
+                if let (Some(nwm), _) = resolve_wmask(nc)
+                    && (nwm & (1u8 << te)) != 0
+                {
+                    return true;
+                }
+            }
+            false
+        };
+
+        // Condition 1: every newly placed or rotated coord present in `after` has >= 1 path neighbor.
+        for &c in newly_placed_or_rotated {
+            if resolve_wmask(c).0.is_some() && !has_path_nbr_after(c) {
+                return false;
+            }
+        }
+
+        // Fast-path for in-place single-card rotation/replacement (`Logic` / `Creativity` / sky-island):
+        // if every previously connected edge remains open, no edge was lost and Conditions 2 & 3 hold!
+        if ov_len == 1
+            && let (ec, Some(new_wm)) = ov_entries[0]
+            && let Some(bi) = self.idx_of(ec)
+            && (new_wm & self.connected_edge_mask[bi]) == self.connected_edge_mask[bi]
+        {
+            return true;
+        }
+
+        // Condition 2: only overlay coords and their 6 outer neighbors can lose a path neighbor.
+        for &(ec, _) in &ov_entries[..ov_len] {
+            if let Some(bi) = self.idx_of(ec)
+                && self.connected_edge_mask[bi] != 0
+                && resolve_wmask(ec).0.is_some()
+                && !has_path_nbr_after(ec)
+            {
+                return false;
+            }
+            for edge in ALL_EDGES {
+                let (nc, _) = resolve_outer_neighbor(ec, edge, playmat);
+                if let Some(ni) = self.idx_of(nc)
+                    && self.connected_edge_mask[ni] != 0
+                    && resolve_wmask(nc).0.is_some()
+                    && !has_path_nbr_after(nc)
+                {
+                    return false;
+                }
+            }
+        }
+
+        // Condition 3: only before-components containing a modified/removed coord can split.
+        let mut affected = [0u8; 2];
+        let mut affected_len = 0usize;
+        for &(ec, _) in &ov_entries[..ov_len] {
+            if let Some(bi) = self.idx_of(ec) {
+                let cid = self.comp[bi];
+                if !affected[..affected_len].contains(&cid) {
+                    affected[affected_len] = cid;
+                    affected_len += 1;
+                }
+            }
+        }
+
+        for &cid in &affected[..affected_len] {
+            let mut surviving = usize::from(self.comp_size[usize::from(cid)]);
+            let mut touched_in_cid = 0usize;
+            let mut removed_idx = None;
+            for i in 0..ov_len {
+                if i == 1 && ov_entries[1].0 == ov_entries[0].0 {
+                    continue;
+                }
+                if let Some(bi) = self.idx_of(ov_entries[i].0)
+                    && self.comp[bi] == cid
+                {
+                    touched_in_cid += 1;
+                    if ov_entries[i].1.is_none() {
+                        surviving = surviving.saturating_sub(1);
+                        removed_idx = Some(bi);
+                    }
+                }
+            }
+            if surviving <= 1 {
+                continue;
+            }
+            // Removing a degree <= 1 leaf from a connected component cannot disconnect the rest.
+            if touched_in_cid == 1
+                && let Some(ri) = removed_idx
+                && self.connected_edge_mask[ri].count_ones() <= 1
+            {
+                continue;
+            }
+
+            let mut start_opt = None;
+            for bi in 0..self.len {
+                if self.comp[bi] == cid {
+                    let c = self.coords[bi];
+                    if let (Some(wm), _) = resolve_wmask(c) {
+                        start_opt = Some((c, wm));
+                        break;
+                    }
+                }
+            }
+            let Some((start_c, start_wm)) = start_opt else {
+                continue;
+            };
+
+            let mut visited_bits = [0u64; 9];
+            let mut ov_vis = [HexCoord::ORIGIN; 16];
+            let mut ov_vis_len = 0usize;
+            if let Some(slot) = board_grid_slot(start_c) {
+                visited_bits[slot >> 6] |= 1u64 << (slot & 63);
+            } else {
+                ov_vis[0] = start_c;
+                ov_vis_len = 1;
+            }
+
+            let mut queue = [(HexCoord::ORIGIN, 0u8); 128];
+            queue[0] = (start_c, start_wm);
+            let mut qh = 0usize;
+            let mut qt = 1usize;
+            let mut reached = 1usize;
+
+            while qh < qt && reached < surviving {
+                let (uc, uwm) = queue[qh];
+                qh += 1;
+                if uwm == 0 {
+                    continue;
+                }
+                for edge in ALL_EDGES {
+                    if (uwm & (1u8 << edge)) == 0 {
+                        continue;
+                    }
+                    let (nc, te) = resolve_outer_neighbor(uc, edge, playmat);
+                    let already = if let Some(slot) = board_grid_slot(nc) {
+                        (visited_bits[slot >> 6] & (1u64 << (slot & 63))) != 0
+                    } else {
+                        ov_vis[..ov_vis_len].contains(&nc)
+                    };
+                    if already {
+                        continue;
+                    }
+                    let (Some(nwm), opt_bi) = resolve_wmask(nc) else {
+                        continue;
+                    };
+                    if (nwm & (1u8 << te)) == 0 {
+                        continue;
+                    }
+                    if let Some(slot) = board_grid_slot(nc) {
+                        visited_bits[slot >> 6] |= 1u64 << (slot & 63);
+                    } else if ov_vis_len < ov_vis.len() {
+                        ov_vis[ov_vis_len] = nc;
+                        ov_vis_len += 1;
+                    }
+                    if let Some(bi) = opt_bi
+                        && self.comp[bi] == cid
+                    {
+                        reached += 1;
+                        if reached == surviving {
+                            break;
+                        }
+                    }
+                    if qt < queue.len() {
+                        queue[qt] = (nc, nwm);
+                        qt += 1;
+                    }
+                }
+            }
+            if reached < surviving {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn rotation_preserves(
+        &self,
+        board: &BoardMap,
+        cards: &[CardDef],
+        coord: HexCoord,
+        rotation: EdgeIdx,
+    ) -> bool {
+        let Some(placed) = board.get(&coord) else {
+            return false;
+        };
+        let ov = BoardOverlay2::single_placed(coord, placed.card_id, rotation % 6);
+        self.preserves_with_overlay(cards, ov, &[coord])
+    }
+
+    #[inline]
+    pub(super) fn brawn_preserves(
+        &self,
+        board: &BoardMap,
+        cards: &[CardDef],
+        from: HexCoord,
+        to: HexCoord,
+        rotation: EdgeIdx,
+    ) -> bool {
+        if self.idx_of(to).is_some() {
             return false;
         }
-        let bc = usize::from(b_comp[bi]);
-        let ac = a_comp[ai];
-        if b_to_a_comp[bc] == 0 {
-            b_to_a_comp[bc] = ac;
-        } else if b_to_a_comp[bc] != ac {
+        let Some(placed) = board.get(&from) else {
+            return false;
+        };
+        let ov = BoardOverlay2::Two(
+            BoardOverlayEntry::Removed { coord: from },
+            BoardOverlayEntry::Placed {
+                coord: to,
+                card_id: placed.card_id,
+                rotation: rotation % 6,
+            },
+        );
+        self.preserves_with_overlay(cards, ov, &[to])
+    }
+
+    #[inline]
+    pub(super) fn deviance_preserves(
+        &self,
+        board: &BoardMap,
+        cards: &[CardDef],
+        coord_a: HexCoord,
+        coord_b: HexCoord,
+        rotation_a: EdgeIdx,
+        rotation_b: EdgeIdx,
+    ) -> bool {
+        if coord_a == coord_b {
             return false;
         }
+        let (Some(pa), Some(pb)) = (board.get(&coord_a), board.get(&coord_b)) else {
+            return false;
+        };
+        let ov = BoardOverlay2::Two(
+            BoardOverlayEntry::Placed {
+                coord: coord_b,
+                card_id: pa.card_id,
+                rotation: rotation_a % 6,
+            },
+            BoardOverlayEntry::Placed {
+                coord: coord_a,
+                card_id: pb.card_id,
+                rotation: rotation_b % 6,
+            },
+        );
+        self.preserves_with_overlay(cards, ov, &[coord_a, coord_b])
     }
-    true
-}
 
-pub(super) fn rotation_preserves_connectivity(
-    state: &SoloState,
-    coord: HexCoord,
-    rotation: EdgeIdx,
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    let mut tmp = state.board.clone();
-    if let Some(p) = tmp.get_mut(&coord) {
-        p.rotation = rotation % 6;
-    } else {
-        return false;
+    #[inline]
+    pub(super) fn creativity_preserves(
+        &self,
+        cards: &[CardDef],
+        hand_card_id: CardId,
+        target: HexCoord,
+        rotation: EdgeIdx,
+    ) -> bool {
+        if self.idx_of(target).is_none() {
+            return false;
+        }
+        let ov = BoardOverlay2::single_placed(target, hand_card_id, rotation % 6);
+        self.preserves_with_overlay(cards, ov, &[target])
     }
-    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[coord], playmat)
-}
 
-pub(super) fn brawn_preserves_connectivity(
-    state: &SoloState,
-    from: HexCoord,
-    to: HexCoord,
-    rotation: EdgeIdx,
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    if state.board.contains_key(&to) {
-        return false;
+    #[inline]
+    pub(super) fn removal_preserves(&self, cards: &[CardDef], coord: HexCoord) -> bool {
+        if self.idx_of(coord).is_none() {
+            return false;
+        }
+        let ov = BoardOverlay2::single_removed(coord);
+        self.preserves_with_overlay(cards, ov, &[])
     }
-    let mut tmp = state.board.clone();
-    let Some(mut moved) = tmp.remove(&from) else {
-        return false;
-    };
-    moved.coord = to;
-    moved.rotation = rotation % 6;
-    tmp.insert(to, moved);
-    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[to], playmat)
-}
-
-pub(super) fn deviance_preserves_connectivity(
-    state: &SoloState,
-    coord_a: HexCoord,
-    coord_b: HexCoord,
-    rotation_a: EdgeIdx,
-    rotation_b: EdgeIdx,
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    let mut tmp = state.board.clone();
-    let (Some(mut pa), Some(mut pb)) = (tmp.remove(&coord_a), tmp.remove(&coord_b)) else {
-        return false;
-    };
-    pa.coord = coord_b;
-    pa.rotation = rotation_a % 6;
-    pb.coord = coord_a;
-    pb.rotation = rotation_b % 6;
-    tmp.insert(coord_b, pa);
-    tmp.insert(coord_a, pb);
-    preserves_or_improves_connectivity(
-        &state.board,
-        &tmp,
-        &state.cards,
-        &[coord_a, coord_b],
-        playmat,
-    )
-}
-
-pub(super) fn creativity_preserves_connectivity(
-    state: &SoloState,
-    hand_card_id: CardId,
-    target: HexCoord,
-    rotation: EdgeIdx,
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    let mut tmp = state.board.clone();
-    if !tmp.contains_key(&target) {
-        return false;
-    }
-    tmp.insert(target, PlacedCard::new(hand_card_id, target, rotation % 6));
-    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[target], playmat)
-}
-
-pub(super) fn removal_preserves_connectivity(
-    state: &SoloState,
-    coord: HexCoord,
-    playmat: Option<PlaymatSpec>,
-) -> bool {
-    let mut tmp = state.board.clone();
-    if tmp.remove(&coord).is_none() {
-        return false;
-    }
-    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[], playmat)
 }

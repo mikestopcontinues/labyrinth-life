@@ -11,12 +11,13 @@ use lablife_solo::engine::{apply_action_mut, create_solo_game, get_legal_actions
 use lablife_solo::types::{SoloOutcome, SoloPhase, SplitMix64};
 use lablife_solo_ai::{
     ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, SoloAgentConfig, SoloAgentTier,
-    choose_action_with_policy, choose_action_with_q_policy_sims, encode_solo_input,
-    encode_solo_state_and_actions, evaluate_state_lexicographic, is_progress_value,
+    choose_action_with_policy_with_legal, choose_action_with_q_policy_sims_with_legal,
+    encode_solo_input_with_rule_feat, encode_solo_rule_features,
+    encode_solo_state_and_actions_into, evaluate_state_lexicographic, is_progress_value,
 };
 #[cfg(any(feature = "metal-train", test))]
 use lablife_solo_ai::{
-    SoloFastNet, SoloFastWorkspace, SoloGumbelConfig, encode_solo_rule_features,
+    SoloFastNet, SoloFastWorkspace, SoloFeatureRecording, SoloGumbelConfig,
     run_solo_gumbel_mcts_with_cache,
 };
 use rayon::prelude::*;
@@ -211,6 +212,7 @@ fn play_off_policy_negative_game(
     let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
         return (arch_idx, false, false, 0, Vec::new());
     };
+    let rule_feat = encode_solo_rule_features(&state.config);
     let mut rng = SplitMix64::new(
         seed_base
             .wrapping_mul(0xBF58_476D_1CE4_E5B9)
@@ -241,10 +243,10 @@ fn play_off_policy_negative_game(
         let (act, p_win) = if !use_greedy && rng.gen_range_usize(4) == 0 {
             (legal[rng.gen_range_usize(legal.len())], 0.35)
         } else {
-            let dec = choose_action_with_policy(&state, agent, &mut rng);
+            let dec = choose_action_with_policy_with_legal(&state, &legal, agent, &mut rng);
             (dec.action, dec.est_p_win)
         };
-        let input_feat = encode_solo_input(&state);
+        let input_feat = encode_solo_input_with_rule_feat(&state, &rule_feat);
         pending.push(PendingRec {
             input_feat,
             action_feats: Vec::new(),
@@ -291,6 +293,8 @@ fn play_warmstart_game(
     let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
         return (arch_idx, false, false, 0, Vec::new());
     };
+    let rule_feat = encode_solo_rule_features(&state.config);
+    let mut action_buf = vec![[0.0f32; ACTION_DIM]; MAX_CANDIDATE_ACTIONS];
     let mut rng = SplitMix64::new(
         seed_base
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -312,9 +316,11 @@ fn play_warmstart_game(
             }
             break;
         }
-        let dec = choose_action_with_q_policy_sims(&state, 256, 22, agent.c_puct, &mut rng);
-        let k = legal.len();
-        let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
+        let dec =
+            choose_action_with_q_policy_sims_with_legal(&state, &legal, 256, 22, agent.c_puct, &mut rng);
+        let (input_feat, k) =
+            encode_solo_state_and_actions_into(&state, &legal, &rule_feat, &mut action_buf);
+        let action_feats = action_buf[..k].to_vec();
         let mut policy_target = vec![0.0f32; k];
         for (a, prob) in dec.policy {
             if let Some(pos) = legal.iter().position(|&x| x == a) {
@@ -441,7 +447,11 @@ fn play_selfplay_game(
             0.0
         };
         let mut search_cfg = SoloGumbelConfig::selfplay_with_k(sims, top_k, noise_scale);
-        search_cfg.record_features = true;
+        search_cfg.record_features = if is_full {
+            SoloFeatureRecording::Full
+        } else {
+            SoloFeatureRecording::InputOnly
+        };
         let out =
             run_solo_gumbel_mcts_with_cache(&state, net, &rule_cache, &mut ws, search_cfg, &mut rng);
         if !out.is_forced

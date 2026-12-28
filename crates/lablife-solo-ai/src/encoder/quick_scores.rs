@@ -2,7 +2,7 @@ use crate::encoder::ctx::{HexFootprint, SoloActionEncodeCtx};
 use crate::encoder::geom::{
     board_bfs_portal_dist_with_overlay, compute_placement_geom, patron_commission_pts_at_dist,
 };
-use crate::encoder::masks::{card_can_invoke_live_charm, causal_persona_target_mask};
+use crate::encoder::masks::{card_can_invoke_live_charm_with_ctx, causal_persona_target_mask};
 use crate::encoder::outlook::patron_best_charm_reachable_pts;
 use crate::encoder::outlook_entry::exact_entry_points_at;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
@@ -13,7 +13,6 @@ use lablife_solo::board::{
     explorer_sightline_edge, predict_next_sightline_ray_with_overlay, sightline_ray,
 };
 use lablife_solo::config::{OtherYouSynergy, SoloArchetypeConfig, UsurperObsession};
-use lablife_solo::engine::is_power_live;
 use lablife_solo::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
 
 /// Fast observable spatial + 5-step lookahead pre-scorer using a hoisted `SoloActionEncodeCtx`
@@ -101,7 +100,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
         matches!(
             p,
             Power::Greed | Power::Gusto | Power::Stealth | Power::Logic | Power::Creativity
-        ) && is_power_live(state, p)
+        ) && ctx.is_power_live(state, p)
     }) {
         s += 0.03;
     }
@@ -129,10 +128,10 @@ pub(crate) fn quick_play_card_score_with_ctx(
             let ps = state.card(card_id).powers;
             let live_quiet = ps
                 .iter()
-                .any(|&p| is_power_live(state, p) && (p.bit() & ctx.sec_mask) == 0);
+                .any(|&p| ctx.is_power_live(state, p) && (p.bit() & ctx.sec_mask) == 0);
             let live_loud = ps
                 .iter()
-                .any(|&p| is_power_live(state, p) && (p.bit() & ctx.sec_mask) != 0);
+                .any(|&p| ctx.is_power_live(state, p) && (p.bit() & ctx.sec_mask) != 0);
             if live_loud && !live_quiet {
                 s -= 0.04;
             } else if live_quiet && !live_loud {
@@ -159,7 +158,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
                     .card(card_id)
                     .powers
                     .iter()
-                    .any(|&p| matches!(p, Power::Charm | Power::Command) && is_power_live(state, p))
+                    .any(|&p| matches!(p, Power::Charm | Power::Command) && ctx.is_power_live(state, p))
                 {
                     s += 0.03;
                 }
@@ -265,11 +264,11 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 .card(card_id)
                 .powers
                 .iter()
-                .any(|&p| matches!(p, Power::Charm | Power::Command) && is_power_live(state, p))
+                .any(|&p| matches!(p, Power::Charm | Power::Command) && ctx.is_power_live(state, p))
             {
                 s += 0.03;
             }
-            if card_can_invoke_live_charm(state, card_id) {
+            if card_can_invoke_live_charm_with_ctx(state, ctx, card_id) {
                 let cpts = patron_best_charm_reachable_pts(state, ov, ctx.pos_mask, &next_o);
                 s += 0.05 * f32::from(cpts);
             }
@@ -306,7 +305,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
                         .card(card_id)
                         .powers
                         .iter()
-                        .any(|&p| (p.bit() & tc_mask) != 0 && is_power_live(state, p))
+                        .any(|&p| (p.bit() & tc_mask) != 0 && ctx.is_power_live(state, p))
                     {
                         s += 0.05;
                     }

@@ -1,13 +1,15 @@
-use crate::encoder::{encode_solo_state_and_actions_into, ACTION_DIM, INPUT_DIM};
+use crate::encoder::{ACTION_DIM, INPUT_DIM, encode_solo_state_and_actions_into};
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
+use crate::gumbel::SoloFeatureRecording;
 use crate::gumbel::obs_hash::{active_obs_hash, fast_leaf_cache_key_128};
 use lablife_nn::LeafCache;
 use lablife_solo::types::{SoloAction, SoloState};
+use std::sync::Arc;
 
-/// Allocates a bounded `LeafCache<SoloNetEval>` sized for `sims` simulations without evicting
-/// mid-search under normal MCTS budgets.
+/// Allocates a bounded `LeafCache<Arc<SoloNetEval>>` sized for `sims` simulations without evicting
+/// mid-search under normal MCTS budgets (zero `Vec<f32>` clones on hits/inserts!).
 #[inline]
-pub(super) fn new_leaf_cache(sims: usize) -> LeafCache<SoloNetEval> {
+pub(super) fn new_leaf_cache(sims: usize) -> LeafCache<Arc<SoloNetEval>> {
     LeafCache::new((sims.max(4) * 2).max(256))
 }
 
@@ -20,11 +22,11 @@ pub(super) fn eval_leaf_cached(
     state: &SoloState,
     obs_key: u64,
     legal: &[SoloAction],
-    cache: &mut LeafCache<SoloNetEval>,
-) -> SoloNetEval {
+    cache: &mut LeafCache<Arc<SoloNetEval>>,
+) -> Arc<SoloNetEval> {
     let key = fast_leaf_cache_key_128(state, obs_key, legal.len());
     if let Some(hit) = cache.get(key) {
-        return hit.clone();
+        return Arc::clone(hit);
     }
     let (input, k) = encode_solo_state_and_actions_into(
         state,
@@ -32,21 +34,26 @@ pub(super) fn eval_leaf_cached(
         &rule_cache.rule_feat,
         &mut ws.leaf_actions,
     );
-    let ev = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
-    cache.insert(key, ev.clone());
+    let ev = Arc::new(net.evaluate_leaf_in_ws(&input, k, rule_cache, ws));
+    cache.insert(key, Arc::clone(&ev));
     ev
 }
 
-/// Root evaluator: optionally returns `(input, actions)` ONLY when `record_features == true`!
+/// Root evaluator: returns `input_feat` and/or `action_feats` strictly per `record_features`
+/// (skipping ~28.7 KB `action_feats` heap clones on fast value-only self-play turns and eval!).
 pub(super) fn eval_root_cached(
     net: &SoloFastNet,
     rule_cache: &SoloRuleCache,
     ws: &mut SoloFastWorkspace,
     state: &SoloState,
     legal: &[SoloAction],
-    record_features: bool,
-    cache: &mut LeafCache<SoloNetEval>,
-) -> (SoloNetEval, Option<[f32; INPUT_DIM]>, Vec<[f32; ACTION_DIM]>) {
+    record_features: SoloFeatureRecording,
+    cache: &mut LeafCache<Arc<SoloNetEval>>,
+) -> (
+    Arc<SoloNetEval>,
+    Option<[f32; INPUT_DIM]>,
+    Vec<[f32; ACTION_DIM]>,
+) {
     let obs_key = active_obs_hash(state);
     let key = fast_leaf_cache_key_128(state, obs_key, legal.len());
     let (input, k) = encode_solo_state_and_actions_into(
@@ -55,17 +62,20 @@ pub(super) fn eval_root_cached(
         &rule_cache.rule_feat,
         &mut ws.leaf_actions,
     );
-    let actions_out = if record_features {
-        ws.leaf_actions[..k].to_vec()
-    } else {
-        Vec::new()
+    let actions_out = match record_features {
+        SoloFeatureRecording::Full => ws.leaf_actions[..k].to_vec(),
+        SoloFeatureRecording::None | SoloFeatureRecording::InputOnly => Vec::new(),
+    };
+    let input_out = match record_features {
+        SoloFeatureRecording::None => None,
+        SoloFeatureRecording::InputOnly | SoloFeatureRecording::Full => Some(input),
     };
     let ev = if let Some(hit) = cache.get(key) {
-        hit.clone()
+        Arc::clone(hit)
     } else {
-        let computed = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
-        cache.insert(key, computed.clone());
+        let computed = Arc::new(net.evaluate_leaf_in_ws(&input, k, rule_cache, ws));
+        cache.insert(key, Arc::clone(&computed));
         computed
     };
-    (ev, record_features.then_some(input), actions_out)
+    (ev, input_out, actions_out)
 }

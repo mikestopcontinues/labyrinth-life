@@ -792,3 +792,69 @@ fn solo_v7_full_k_shrinkage_and_mid_move_collision_guardrails() {
         "stall_rotary_move_phases MUST be mixed into active_obs_hash!"
     );
 }
+
+#[test]
+fn feature_recording_modes_and_precomputed_legal_preserve_exact_parity() {
+    use lablife_solo_ai::{
+        SoloFeatureRecording, SoloGumbelConfig, choose_action_with_q_policy_sims_with_legal,
+        encoder::SOLO_ENCODER_HASH, run_solo_gumbel_mcts,
+    };
+    assert_eq!(SOLO_ENCODER_HASH, 0xe2b9_57c3_8b25_e161);
+
+    let (cards, _) =
+        default_canonical_deck("solo-m3-parity-tests", DeckGenerationConfig::default())
+            .expect("deck");
+    let mut st =
+        lablife_solo::create_solo_game("m3-parity-1", SoloConfig::patron_tour_baseline(), cards)
+            .expect("patron");
+    if matches!(st.phase, lablife_solo::types::SoloPhase::ChooseTurnOrder) {
+        lablife_solo::apply_action_mut(
+            &mut st,
+            lablife_solo::types::SoloAction::ChooseTurnOrder { play_first: true },
+        )
+        .expect("play first");
+    }
+
+    // 1. Precomputed legal slice matches fresh get_legal_actions bit-for-bit in ISMCTS teacher.
+    let legal = lablife_solo::get_legal_actions(&st, MAX_CANDIDATE_ACTIONS);
+    let mut rng_a = lablife_solo::types::SplitMix64::new(777);
+    let mut rng_b = lablife_solo::types::SplitMix64::new(777);
+    let dec_a = choose_action_with_q_policy_sims(&st, 32, 14, 1.2, &mut rng_a);
+    let dec_b = choose_action_with_q_policy_sims_with_legal(&st, &legal, 32, 14, 1.2, &mut rng_b);
+    assert_eq!(dec_a.action, dec_b.action);
+    assert_eq!(dec_a.policy, dec_b.policy);
+    assert_eq!(dec_a.est_p_win.to_bits(), dec_b.est_p_win.to_bits());
+
+    // 2. SoloFeatureRecording::{None, InputOnly, Full} return bit-identical search outcomes
+    //    for both policy-only (`sims = 0`) and Gumbel MCTS (`sims = 16`), while allocating
+    //    only the requested feature buffers.
+    let net = SoloFastNet::deterministic_random(4242);
+    for sims in [0usize, 16usize] {
+        let mut cfg_none = SoloGumbelConfig::eval_az(sims);
+        cfg_none.record_features = SoloFeatureRecording::None;
+        let mut cfg_in = cfg_none;
+        cfg_in.record_features = SoloFeatureRecording::InputOnly;
+        let mut cfg_full = cfg_none;
+        cfg_full.record_features = SoloFeatureRecording::Full;
+
+        let out_none =
+            run_solo_gumbel_mcts(&st, &net, cfg_none, &mut lablife_solo::types::SplitMix64::new(99));
+        let out_in =
+            run_solo_gumbel_mcts(&st, &net, cfg_in, &mut lablife_solo::types::SplitMix64::new(99));
+        let out_full =
+            run_solo_gumbel_mcts(&st, &net, cfg_full, &mut lablife_solo::types::SplitMix64::new(99));
+
+        assert_eq!(out_none.action, out_full.action);
+        assert_eq!(out_in.action, out_full.action);
+        assert_eq!(out_none.improved_policy, out_full.improved_policy);
+        assert_eq!(out_in.improved_policy, out_full.improved_policy);
+        assert_eq!(out_none.est_p_win.to_bits(), out_full.est_p_win.to_bits());
+        assert_eq!(out_in.est_p_win.to_bits(), out_full.est_p_win.to_bits());
+        assert!(out_none.input_feat.is_none());
+        assert_eq!(out_none.action_feats, [] as [[f32; 112]; 0]);
+        assert_eq!(out_in.input_feat, out_full.input_feat);
+        assert!(out_in.input_feat.is_some());
+        assert_eq!(out_in.action_feats, [] as [[f32; 112]; 0]);
+        assert_eq!(out_full.action_feats.len(), legal.len());
+    }
+}

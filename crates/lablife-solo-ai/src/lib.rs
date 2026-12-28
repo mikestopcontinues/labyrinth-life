@@ -9,9 +9,10 @@ mod fast_net_scratch;
 pub mod gumbel;
 
 pub use agents::{
-    choose_action_with_policy, choose_action_with_q_policy, choose_action_with_q_policy_sims,
-    evaluate_state_lexicographic, is_progress_value, SoloActionDecision, SoloAgentConfig,
-    SoloAgentTier,
+    SoloActionDecision, SoloAgentConfig, SoloAgentTier, choose_action_with_policy,
+    choose_action_with_policy_with_legal, choose_action_with_q_policy,
+    choose_action_with_q_policy_sims, choose_action_with_q_policy_sims_with_legal,
+    evaluate_state_lexicographic, is_progress_value,
 };
 pub use encoder::{
     encode_solo_action_features, encode_solo_input, encode_solo_input_with_rule_feat,
@@ -30,7 +31,7 @@ pub use fast_net::{
     SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
 };
 pub use gumbel::{
-    active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut, gumbel_sigma,
-    mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
-    terminal_mcts_value, SoloGumbelConfig, SoloSearchOutcome,
+    SoloFeatureRecording, SoloGumbelConfig, SoloSearchOutcome, active_obs_hash,
+    advance_forced_solo_child, advance_forced_solo_child_mut, gumbel_sigma, mcts_value_from_heads,
+    run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache, terminal_mcts_value,
 };

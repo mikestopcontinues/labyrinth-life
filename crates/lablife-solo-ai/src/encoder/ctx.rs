@@ -2,27 +2,27 @@ use crate::encoder::masks::{observable_target_masks, primary_nav_target};
 use crate::encoder::outlook::LookaheadOutlook;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
 use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry};
-use lablife_rules::types::{ExplorerState, HexCoord};
+use lablife_rules::types::{ExplorerState, HexCoord, Power, board_grid_slot};
 use lablife_solo::config::SoloArchetypeConfig;
-use lablife_solo::engine::get_actor_explorer;
+use lablife_solo::engine::{get_actor_explorer, is_power_live};
 use lablife_solo::modes::{lead_actor, objective_anchors};
 use lablife_solo::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
+use std::cell::Cell;
 
-/// Exact superset of coordinates read during a 5-step lookahead DFS.
+/// Exact O(1)-bitset superset of coordinates read during a 5-step lookahead DFS.
 /// If a candidate `BoardOverlay2` does not touch any coordinate in this footprint, the overlaid
 /// 5-step outlook is mathematically guaranteed bit-for-bit identical to the baseline outlook!
 #[derive(Clone, Copy)]
 pub(super) struct HexFootprint {
-    coords: [HexCoord; 24],
-    len: u8,
+    bits: [u64; 9],
     pub(super) overflow: bool,
 }
 
 impl HexFootprint {
+    #[inline]
     pub(super) const fn new() -> Self {
         Self {
-            coords: [HexCoord::ORIGIN; 24],
-            len: 0,
+            bits: [0u64; 9],
             overflow: false,
         }
     }
@@ -32,16 +32,17 @@ impl HexFootprint {
         if self.overflow {
             return;
         }
-        let n = self.len as usize;
-        if self.coords[..n].contains(&c) {
-            return;
-        }
-        if n < self.coords.len() {
-            self.coords[n] = c;
-            self.len += 1;
+        if let Some(slot) = board_grid_slot(c) {
+            self.bits[slot >> 6] |= 1u64 << (slot & 63);
         } else {
             self.overflow = true;
         }
+    }
+
+    #[inline]
+    fn contains(&self, c: HexCoord) -> bool {
+        board_grid_slot(c)
+            .is_none_or(|slot| (self.bits[slot >> 6] & (1u64 << (slot & 63))) != 0)
     }
 
     #[inline]
@@ -49,15 +50,14 @@ impl HexFootprint {
         if self.overflow {
             return true;
         }
-        let slice = &self.coords[..self.len as usize];
         let entry_coord = |e: BoardOverlayEntry| match e {
             BoardOverlayEntry::Placed { coord, .. } | BoardOverlayEntry::Removed { coord } => coord,
         };
         match overlay {
             BoardOverlay2::None => false,
-            BoardOverlay2::One(e) => slice.contains(&entry_coord(e)),
+            BoardOverlay2::One(e) => self.contains(entry_coord(e)),
             BoardOverlay2::Two(e1, e2) => {
-                slice.contains(&entry_coord(e1)) || slice.contains(&entry_coord(e2))
+                self.contains(entry_coord(e1)) || self.contains(entry_coord(e2))
             }
         }
     }
@@ -91,9 +91,28 @@ pub(crate) struct SoloActionEncodeCtx {
     pub(super) base_o: Option<(LookaheadOutlook, HexFootprint)>,
     pub(super) base_flip: Option<(LookaheadOutlook, HexFootprint)>,
     pub(super) other_oy: Option<OtherYouFollowCtx>,
+    power_live_known: Cell<u16>,
+    power_live_val: Cell<u16>,
 }
 
 impl SoloActionEncodeCtx {
+    /// Lazy per-power memo for `is_power_live(state, p)` hoisted across all candidate actions
+    /// (evaluates each queried power at most ONCE per state instead of 2-4x per `PlayCard`!).
+    #[inline]
+    pub(super) fn is_power_live(&self, state: &SoloState, p: Power) -> bool {
+        let bit = p.bit();
+        let known = self.power_live_known.get();
+        if (known & bit) != 0 {
+            return (self.power_live_val.get() & bit) != 0;
+        }
+        let live = is_power_live(state, p);
+        self.power_live_known.set(known | bit);
+        if live {
+            self.power_live_val.set(self.power_live_val.get() | bit);
+        }
+        live
+    }
+
     pub(crate) fn new(state: &SoloState) -> Self {
         Self::new_with_flags(state, true, true)
     }
@@ -260,6 +279,8 @@ impl SoloActionEncodeCtx {
             base_o,
             base_flip,
             other_oy,
+            power_live_known: Cell::new(0),
+            power_live_val: Cell::new(0),
         }
     }
 }

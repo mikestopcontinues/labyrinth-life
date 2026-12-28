@@ -17,7 +17,6 @@ use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::{CardId, ExplorerState, HexCoord, Power};
 use lablife_solo::board::sightline_ray;
 use lablife_solo::config::SoloArchetypeConfig;
-use lablife_solo::engine::is_power_live;
 use lablife_solo::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
 
 pub(super) const fn encode_actor_scalar(actor: SoloActor) -> f32 {
@@ -36,10 +35,10 @@ pub(super) const fn encode_actor_scalar(actor: SoloActor) -> f32 {
 pub(super) fn write_placement_action_geometry(
     out: &mut [f32; ACTION_DIM],
     state: &SoloState,
+    ctx: &SoloActionEncodeCtx,
     card_id: CardId,
     coord: HexCoord,
     rotation: u8,
-    nav_target: Option<HexCoord>,
 ) {
     let geom = compute_placement_geom(state, card_id, coord, rotation);
     for e in ALL_EDGES {
@@ -66,8 +65,8 @@ pub(super) fn write_placement_action_geometry(
     out[66] = f32::from(bends) / 6.0;
     out[67] = f32::from(forks) / 6.0;
 
-    let live0 = is_power_live(state, card.powers[0]);
-    let live1 = is_power_live(state, card.powers[1]);
+    let live0 = ctx.is_power_live(state, card.powers[0]);
+    let live1 = ctx.is_power_live(state, card.powers[1]);
     out[68] = f32::from(live0);
     out[69] = f32::from(live1);
     out[70] = f32::from(live0 || live1);
@@ -84,7 +83,9 @@ pub(super) fn write_placement_action_geometry(
                 )),
     );
 
-    out[72] = nav_target.map_or(0.0, |t| 1.0 / (1.0 + f32::from(hex_distance(coord, t))));
+    out[72] = ctx
+        .nav_target
+        .map_or(0.0, |t| 1.0 / (1.0 + f32::from(hex_distance(coord, t))));
     out[74] = f32::from(geom.connected_bridges) / 4.0;
     out[75] = f32::from(geom.blocked_junctions) / 4.0;
     out[76] = match (&state.config.archetype, &state.mode) {
@@ -321,14 +322,7 @@ pub(super) fn encode_solo_action_features_with_ctx(
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&coord) {
-                write_placement_action_geometry(
-                    &mut out,
-                    state,
-                    p.card_id,
-                    coord,
-                    rotation,
-                    nav_target,
-                );
+                write_placement_action_geometry(&mut out, state, ctx, p.card_id, coord, rotation);
                 let cand_ov = BoardOverlay2::single_placed(coord, p.card_id, rotation);
                 let cm = state.card(p.card_id).power_mask();
                 out[80] =
@@ -345,14 +339,7 @@ pub(super) fn encode_solo_action_features_with_ctx(
             out[35] = f32::from(to.r) / 6.0;
             out[36] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&from) {
-                write_placement_action_geometry(
-                    &mut out,
-                    state,
-                    p.card_id,
-                    to,
-                    rotation,
-                    nav_target,
-                );
+                write_placement_action_geometry(&mut out, state, ctx, p.card_id, to, rotation);
                 let cand_ov = BoardOverlay2::Two(
                     BoardOverlayEntry::Removed { coord: from },
                     BoardOverlayEntry::Placed {
@@ -407,14 +394,7 @@ pub(super) fn encode_solo_action_features_with_ctx(
             for p in state.card(hand_card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
-            write_placement_action_geometry(
-                &mut out,
-                state,
-                hand_card_id,
-                target,
-                rotation,
-                nav_target,
-            );
+            write_placement_action_geometry(&mut out, state, ctx, hand_card_id, target, rotation);
             let cand_ov = BoardOverlay2::single_placed(target, hand_card_id, rotation);
             let entry_pts = exact_entry_points_at(state, cm, target, cand_ov, pos_mask, sec_mask);
             out[80] = f32::from(entry_pts) / 5.0;

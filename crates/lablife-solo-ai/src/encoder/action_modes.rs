@@ -11,7 +11,7 @@ use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ra
 use lablife_solo::config::{
     PatronScoring, SoloArchetypeConfig, TwinCollisionRule, UsurperObsession,
 };
-use lablife_solo::engine::{get_actor_explorer, is_power_live};
+use lablife_solo::engine::get_actor_explorer;
 use lablife_solo::types::{ArchetypeState, SoloActor, SoloPhase, SoloState};
 
 pub(super) fn encode_step_move(
@@ -331,7 +331,7 @@ pub(super) fn encode_power_charm_hunter_dir(
                 },
                 |(o, _)| o,
             );
-            let flip_o = if is_power_live(state, Power::Curiosity) {
+            let flip_o = if ctx.is_power_live(state, Power::Curiosity) {
                 Some(ctx.base_flip.map_or_else(
                     || {
                         compute_5step_outlook_tracked(

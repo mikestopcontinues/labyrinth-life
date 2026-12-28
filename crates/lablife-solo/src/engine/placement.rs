@@ -1,24 +1,24 @@
-use super::connectivity::creativity_preserves_connectivity;
+use super::connectivity::BeforeConnectivity;
 use super::get_actor_explorer;
 use crate::board::{
-    card_outer_portal_mask, explorer_sightline_edge, hex_sector_relative, internal_reachable_exits,
-    occupied_or_pinned_coords, predict_next_sightline_ray_with_overlay,
+    CoordSet8, card_outer_portal_mask, explorer_sightline_edge, hex_sector_relative,
+    internal_reachable_exits, occupied_or_pinned_coords, predict_next_sightline_ray_with_overlay,
     prioritized_placement_coords, rotate_portal_mask, sightline_ray,
 };
 use crate::config::{OtherYouSynergy, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig};
 use crate::modes::{lead_actor, objective_anchors};
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
 use lablife_rules::graph::{
-    get_candidate_placement_coords_unsorted, get_world_tile_type, resolve_outer_neighbor,
-    BoardOverlay2,
+    BoardOverlay2, get_candidate_placement_coords_unsorted, get_world_tile_type,
+    neighbor_outer_portal_mask, resolve_outer_neighbor,
 };
 use lablife_rules::hex::{ALL_EDGES, hex_distance, world_to_local_edge};
 use lablife_rules::types::{EdgeIdx, Facing, HexCoord, Portal};
 
 /// Deterministic zero-chirality stratified `PlayCard` candidate selector (`solo-v7` `[CRITICAL-1]`):
 /// - `cap == usize::MAX`: 100% exhaustive legal placements (`proptest`, `RandomAgent`, UI).
-/// - `cap <= 2`: un-quota'd early return (`advance_forced_solo_child_mut` forced-move probe —
-///   eliminates false-forced `K == 1` detection when `hand[0]` has >= 2 placements and `hand[1..]` have 0!).
+/// - `cap <= 2`: unsorted early-exit probe (`advance_forced_solo_child_mut` — skips anchors and
+///   frontier sorting, returning immediately once `out.len() >= cap`!).
 /// - `2 < cap < usize::MAX`: hoists per-coord neighbor portal bitmasks ONCE across `state.hand`,
 ///   tiers coordinates zero-chirally around `lead_exp.pos.world_edge` (Tier 0 = lead portal exits,
 ///   Tier 1 = Sightline `curr_ext`/`next_ext` + partner exits + objective targets, Tier 2 = 6-sector
@@ -51,40 +51,44 @@ pub(super) fn collect_play_card_actions(
     let radius_limit = state.config.common.board.board_radius_limit();
     let occupied = occupied_or_pinned_coords(state);
 
-    // Exhaustive (`usize::MAX`) or forced-move probe (`cap <= 2`): fast direct scan!
-    if cap == usize::MAX || cap <= 2 {
-        let anchors = objective_anchors(state);
-        let coords = prioritized_placement_coords(
-            &state.board,
-            occupied.as_slice(),
-            state.config.common.board,
-            anchors.as_slice(),
-        );
-        for &cid in &state.hand {
-            let base_pmask = card_outer_portal_mask(&state.cards, cid);
-            for &coord in &coords {
-                let is_sky = state.board.contains_key(&coord);
-                for rot in ALL_EDGES {
-                    let valid = if is_sky {
-                        creativity_preserves_connectivity(state, cid, coord, rot, playmat)
-                    } else {
-                        let wmask = rotate_portal_mask(base_pmask, rot);
-                        let mut connects = false;
-                        for we in ALL_EDGES {
-                            if (wmask & (1u8 << we)) == 0 {
-                                continue;
-                            }
-                            let (nc, te) = resolve_outer_neighbor(coord, we, playmat);
-                            if let Some(np) = state.board.get(&nc)
-                                && get_world_tile_type(np, &state.cards, te).has_outer_portal()
-                            {
-                                connects = true;
-                                break;
+    // Forced-move probe (`cap <= 2`): unsorted early-exit fast path (skips `objective_anchors`
+    // and full frontier sort; callers only distinguish `len == 0`, `len == 1` [unique!], `len >= 2`).
+    if cap <= 2 {
+        let (raw_coords, is_sky) =
+            get_candidate_placement_coords_unsorted(&state.board, occupied.as_slice(), radius_limit);
+        if is_sky {
+            let before = BeforeConnectivity::new(&state.board, &state.cards, playmat);
+            for &coord in &raw_coords {
+                if occupied.contains(&coord) {
+                    continue;
+                }
+                for &cid in &state.hand {
+                    for rot in ALL_EDGES {
+                        if before.creativity_preserves(&state.cards, cid, coord, rot) {
+                            out.push(SoloAction::PlayCard {
+                                card_id: cid,
+                                coord,
+                                rotation: rot,
+                            });
+                            if out.len() >= cap {
+                                return;
                             }
                         }
-                        connects
-                    };
-                    if valid {
+                    }
+                }
+            }
+            return;
+        }
+        for &coord in &raw_coords {
+            let nbr_open =
+                neighbor_outer_portal_mask(&state.board, &state.cards, coord, None, playmat);
+            if nbr_open == 0 {
+                continue;
+            }
+            for &cid in &state.hand {
+                let base_pmask = card_outer_portal_mask(&state.cards, cid);
+                for rot in ALL_EDGES {
+                    if (rotate_portal_mask(base_pmask, rot) & nbr_open) != 0 {
                         out.push(SoloAction::PlayCard {
                             card_id: cid,
                             coord,
@@ -92,6 +96,59 @@ pub(super) fn collect_play_card_actions(
                         });
                         if out.len() >= cap {
                             return;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Exhaustive (`usize::MAX`): exact anchor-prioritized order for `proptest`, `RandomAgent`, UI.
+    if cap == usize::MAX {
+        let anchors = objective_anchors(state);
+        let coords = prioritized_placement_coords(
+            &state.board,
+            occupied.as_slice(),
+            state.config.common.board,
+            anchors.as_slice(),
+        );
+        let is_sky = coords.first().is_some_and(|c| state.board.contains_key(c));
+        if is_sky {
+            let before = BeforeConnectivity::new(&state.board, &state.cards, playmat);
+            for &cid in &state.hand {
+                for &coord in &coords {
+                    for rot in ALL_EDGES {
+                        if before.creativity_preserves(&state.cards, cid, coord, rot) {
+                            out.push(SoloAction::PlayCard {
+                                card_id: cid,
+                                coord,
+                                rotation: rot,
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            let nbr_masks: Vec<u8> = coords
+                .iter()
+                .map(|&coord| {
+                    neighbor_outer_portal_mask(&state.board, &state.cards, coord, None, playmat)
+                })
+                .collect();
+            for &cid in &state.hand {
+                let base_pmask = card_outer_portal_mask(&state.cards, cid);
+                for (&coord, &nbr_open) in coords.iter().zip(&nbr_masks) {
+                    if nbr_open == 0 {
+                        continue;
+                    }
+                    for rot in ALL_EDGES {
+                        if (rotate_portal_mask(base_pmask, rot) & nbr_open) != 0 {
+                            out.push(SoloAction::PlayCard {
+                                card_id: cid,
+                                coord,
+                                rotation: rot,
+                            });
                         }
                     }
                 }
@@ -113,6 +170,7 @@ pub(super) fn collect_play_card_actions(
                 .unwrap_or(0);
             (min_d, c.q, c.r)
         });
+        let before = BeforeConnectivity::new(&state.board, &state.cards, playmat);
         for (hi, &cid) in state.hand.iter().enumerate() {
             let rem_cap = cap.saturating_sub(out.len());
             if rem_cap == 0 {
@@ -122,7 +180,7 @@ pub(super) fn collect_play_card_actions(
             let mut added = 0usize;
             'sky: for &coord in &raw_coords {
                 for rot in ALL_EDGES {
-                    if creativity_preserves_connectivity(state, cid, coord, rot, playmat) {
+                    if before.creativity_preserves(&state.cards, cid, coord, rot) {
                         out.push(SoloAction::PlayCard {
                             card_id: cid,
                             coord,
@@ -170,22 +228,17 @@ pub(super) fn collect_play_card_actions(
         rotate_portal_mask(lm, placed.rotation)
     });
 
-    // Build Tier-1 priority coords (Sightline `curr_ext`/`next_ext`, partner exits, objective coords).
-    let mut tier1_list: Vec<HexCoord> = Vec::with_capacity(8);
-    let mut push_t1 = |c: HexCoord| {
-        if !tier1_list.contains(&c) {
-            tier1_list.push(c);
-        }
-    };
+    // Stack-allocated Tier-1 priority coords (Sightline `curr_ext`/`next_ext`, partner/hunter rays).
+    let mut tier1_list = CoordSet8::new();
     match (&state.config.archetype, &state.mode) {
         (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
             if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat).1 {
-                push_t1(ec);
+                tier1_list.push(ec);
             }
             if let Some((_, Some(nec))) =
                 predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
             {
-                push_t1(nec);
+                tier1_list.push(nec);
             }
         }
         (
@@ -203,7 +256,7 @@ pub(super) fn collect_play_card_actions(
             )
             .1
             {
-                push_t1(ec);
+                tier1_list.push(ec);
             }
             if let Some(ec) = sightline_ray(
                 &state.board,
@@ -213,7 +266,7 @@ pub(super) fn collect_play_card_actions(
             )
             .1
             {
-                push_t1(ec);
+                tier1_list.push(ec);
             }
         }
         (
@@ -224,12 +277,12 @@ pub(super) fn collect_play_card_actions(
         ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
             if let Some(rp) = uw.rival_pawn {
                 if let Some(ec) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat).1 {
-                    push_t1(ec);
+                    tier1_list.push(ec);
                 }
                 if let Some((_, Some(nec))) =
                     predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
                 {
-                    push_t1(nec);
+                    tier1_list.push(nec);
                 }
             }
         }
@@ -242,22 +295,15 @@ pub(super) fn collect_play_card_actions(
         ) => {
             for h in &sh.hunters {
                 if let Some(ec) = sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge, playmat).1 {
-                    push_t1(ec);
+                    tier1_list.push(ec);
                 }
             }
         }
         _ => {}
     }
 
-    // Occupied-only objective anchors for Tier-2 distance ordering (never let empty `ext` crowd Tier 0!).
-    let mut occ_anchors: Vec<HexCoord> = Vec::with_capacity(8);
-    for &c in occupied.as_slice() {
-        if !occ_anchors.contains(&c) {
-            occ_anchors.push(c);
-        }
-    }
-
     // Hoisted per-frontier-coord bitmasks computed ONCE across all hand cards!
+    let occ_anchors = occupied.as_slice();
     let mut infos: Vec<PlayCardCoordInfo> = Vec::with_capacity(raw_coords.len());
     for coord in raw_coords {
         let mut nbr_open_mask = 0u8;
@@ -307,22 +353,28 @@ pub(super) fn collect_play_card_actions(
         return;
     }
 
-    // Partition into Tier 0 (lead exits), Tier 1 (Sightline/partner/objective), Tier 2 (6-sector RR).
-    let mut tier0_idx: Vec<usize> = Vec::new();
-    let mut tier1_idx: Vec<usize> = Vec::new();
+    // Partition into Tier 0 (<= 6 lead exits), Tier 1 (<= 14 Sightline/partner), Tier 2 (6-sector RR).
+    let mut tier0_idx = [0usize; 6];
+    let mut tier0_len = 0usize;
+    let mut tier1_idx = [0usize; 16];
+    let mut tier1_len = 0usize;
     let mut sector_buckets: [Vec<usize>; 6] = Default::default();
 
     for (idx, ci) in infos.iter().enumerate() {
-        if ci.lead_portal_mask != 0 {
-            tier0_idx.push(idx);
-        } else if ci.partner_portal_mask != 0 || tier1_list.contains(&ci.coord) {
-            tier1_idx.push(idx);
+        if ci.lead_portal_mask != 0 && tier0_len < tier0_idx.len() {
+            tier0_idx[tier0_len] = idx;
+            tier0_len += 1;
+        } else if (ci.partner_portal_mask != 0 || tier1_list.contains(&ci.coord))
+            && tier1_len < tier1_idx.len()
+        {
+            tier1_idx[tier1_len] = idx;
+            tier1_len += 1;
         } else {
             sector_buckets[(ci.sector as usize) % 6].push(idx);
         }
     }
 
-    tier0_idx.sort_by_key(|&idx| {
+    tier0_idx[..tier0_len].sort_by_key(|&idx| {
         let ci = &infos[idx];
         let is_imm = lead_immediate_out_coord == Some(ci.coord);
         let is_reach = ALL_EDGES.iter().any(|&we| {
@@ -331,9 +383,10 @@ pub(super) fn collect_play_card_actions(
         });
         (!is_imm, !is_reach, ci.sector, ci.coord.q, ci.coord.r)
     });
-    tier1_idx.sort_by_key(|&idx| {
+    let t1_slice = tier1_list.as_slice();
+    tier1_idx[..tier1_len].sort_by_key(|&idx| {
         let ci = &infos[idx];
-        let t1_rank = tier1_list
+        let t1_rank = t1_slice
             .iter()
             .position(|&c| c == ci.coord)
             .unwrap_or(if ci.partner_portal_mask != 0 { 16 } else { 32 });
@@ -345,41 +398,39 @@ pub(super) fn collect_play_card_actions(
             (ci.min_occ_dist, ci.lead_dist, ci.coord.q, ci.coord.r)
         });
     }
+
+    let mut ordered_coords: Vec<usize> = Vec::with_capacity(infos.len());
+    let t0_start = 0usize;
+    ordered_coords.extend_from_slice(&tier0_idx[..tier0_len]);
+    let t1_start = ordered_coords.len();
+    ordered_coords.extend_from_slice(&tier1_idx[..tier1_len]);
+    let t2_start = ordered_coords.len();
     // Interleave all 6 compass sectors round-robin so every direction is represented before pass 2!
     let max_sec_len = sector_buckets.iter().map(Vec::len).max().unwrap_or(0);
-    let mut tier2_idx: Vec<usize> = Vec::with_capacity(infos.len());
     for pass in 0..max_sec_len {
         for b in &sector_buckets {
             if let Some(&idx) = b.get(pass) {
-                tier2_idx.push(idx);
+                ordered_coords.push(idx);
             }
         }
     }
-
-    // Combine ordered coords with tier tag: 0 = Tier 0, 1 = Tier 1, 2 = Tier 2.
-    let mut ordered_coords: Vec<(u8, usize)> = Vec::with_capacity(infos.len());
-    let t0_start = 0usize;
-    for &idx in &tier0_idx {
-        ordered_coords.push((0, idx));
-    }
-    let t1_start = ordered_coords.len();
-    for &idx in &tier1_idx {
-        ordered_coords.push((1, idx));
-    }
-    let t2_start = ordered_coords.len();
-    for &idx in &tier2_idx {
-        ordered_coords.push((2, idx));
-    }
     let n_ord = ordered_coords.len();
 
-    // Pre-rank valid rotations for each `(hand_card, ordered_coord)` and water-fill per-card quotas!
-    let mut card_rots: Vec<Vec<([EdgeIdx; 6], u8)>> = Vec::with_capacity(hand_len);
-    let mut card_totals: Vec<usize> = Vec::with_capacity(hand_len);
-    for &cid in &state.hand {
+    // Flattened contiguous rotation buffer (`hand_len * n_ord`) + stack-backed totals/quotas!
+    let mut card_rots: Vec<([EdgeIdx; 6], u8)> = Vec::with_capacity(hand_len * n_ord);
+    let mut stack_totals = [0usize; 16];
+    let mut heap_totals: Vec<usize> = Vec::new();
+    let card_totals: &mut [usize] = if hand_len <= stack_totals.len() {
+        &mut stack_totals[..hand_len]
+    } else {
+        heap_totals.resize(hand_len, 0);
+        &mut heap_totals
+    };
+
+    for (hi, &cid) in state.hand.iter().enumerate() {
         let base_pmask = card_outer_portal_mask(&state.cards, cid);
-        let mut rots_per_coord = Vec::with_capacity(n_ord);
         let mut total = 0usize;
-        for &(_, ci_idx) in &ordered_coords {
+        for &ci_idx in &ordered_coords {
             let ci = &infos[ci_idx];
             let mut scored = [((false, false, 0u8, 0u8, 0i8, 0i8), 0u8); 6];
             let mut cnt = 0usize;
@@ -409,43 +460,59 @@ pub(super) fn collect_play_card_actions(
             for k in 0..cnt {
                 rot_arr[k] = scored[k].1;
             }
-            rots_per_coord.push((rot_arr, cnt as u8));
+            card_rots.push((rot_arr, cnt as u8));
             total += cnt;
         }
-        card_rots.push(rots_per_coord);
-        card_totals.push(total);
+        card_totals[hi] = total;
     }
 
-    // Water-fill exact per-card quotas so sparse cards donate unused slots to richer cards.
-    let mut quotas = vec![0usize; hand_len];
+    // Allocation-free water-fill exact per-card quotas so sparse cards donate slots to richer cards.
+    let mut stack_quotas = [0usize; 16];
+    let mut heap_quotas: Vec<usize> = Vec::new();
+    let quotas: &mut [usize] = if hand_len <= stack_quotas.len() {
+        &mut stack_quotas[..hand_len]
+    } else {
+        heap_quotas.resize(hand_len, 0);
+        &mut heap_quotas
+    };
     let mut rem_cap = cap;
-    let mut active: Vec<usize> = (0..hand_len).filter(|&i| card_totals[i] > 0).collect();
-    while rem_cap > 0 && !active.is_empty() {
-        let share = (rem_cap / active.len()).max(1);
-        let mut next_active = Vec::with_capacity(active.len());
+    let mut active_cnt = card_totals.iter().filter(|&&t| t > 0).count();
+    while rem_cap > 0 && active_cnt > 0 {
+        let share = (rem_cap / active_cnt).max(1);
+        let mut next_active_cnt = 0usize;
         let mut progress = false;
-        for &hi in &active {
-            if rem_cap == 0 {
-                break;
+        for hi in 0..hand_len {
+            if quotas[hi] >= card_totals[hi] {
+                continue;
             }
-            let room = card_totals[hi].saturating_sub(quotas[hi]);
-            let take = room.min(share).min(rem_cap);
-            if take > 0 {
-                quotas[hi] += take;
-                rem_cap -= take;
-                progress = true;
+            if rem_cap > 0 {
+                let room = card_totals[hi] - quotas[hi];
+                let take = room.min(share).min(rem_cap);
+                if take > 0 {
+                    quotas[hi] += take;
+                    rem_cap -= take;
+                    progress = true;
+                }
             }
             if quotas[hi] < card_totals[hi] {
-                next_active.push(hi);
+                next_active_cnt += 1;
             }
         }
         if !progress {
             break;
         }
-        active = next_active;
+        active_cnt = next_active_cnt;
     }
 
-    let mut emitted_mask: Vec<u8> = vec![0u8; n_ord];
+    let mut stack_emitted = [0u8; 256];
+    let mut heap_emitted: Vec<u8> = Vec::new();
+    let emitted_mask: &mut [u8] = if n_ord <= stack_emitted.len() {
+        &mut stack_emitted[..n_ord]
+    } else {
+        heap_emitted.resize(n_ord, 0);
+        &mut heap_emitted
+    };
+
     for (hi, &cid) in state.hand.iter().enumerate() {
         let budget = quotas[hi];
         if budget == 0 {
@@ -453,7 +520,7 @@ pub(super) fn collect_play_card_actions(
         }
         emitted_mask.fill(0);
         let base_pmask = card_outer_portal_mask(&state.cards, cid);
-        let rots = &card_rots[hi];
+        let rots = &card_rots[hi * n_ord..(hi + 1) * n_ord];
         let mut added = 0usize;
 
         let try_emit = |ord_i: usize,
@@ -473,7 +540,7 @@ pub(super) fn collect_play_card_actions(
             emitted[ord_i] |= 1u8 << rot;
             out.push(SoloAction::PlayCard {
                 card_id: cid,
-                coord: infos[ordered_coords[ord_i].1].coord,
+                coord: infos[ordered_coords[ord_i]].coord,
                 rotation: rot,
             });
             *added += 1;
@@ -486,7 +553,7 @@ pub(super) fn collect_play_card_actions(
             if added >= budget || t1_floor >= 4 {
                 break;
             }
-            if try_emit(ord_i, 0, &mut emitted_mask, &mut added, out) {
+            if try_emit(ord_i, 0, emitted_mask, &mut added, out) {
                 t1_floor += 1;
             }
         }
@@ -495,7 +562,7 @@ pub(super) fn collect_play_card_actions(
             if added >= budget || t2_floor >= 2 {
                 break;
             }
-            if try_emit(ord_i, 0, &mut emitted_mask, &mut added, out) {
+            if try_emit(ord_i, 0, emitted_mask, &mut added, out) {
                 t2_floor += 1;
             }
         }
@@ -505,7 +572,7 @@ pub(super) fn collect_play_card_actions(
             if added >= budget {
                 break;
             }
-            let ci = &infos[ordered_coords[ord_i].1];
+            let ci = &infos[ordered_coords[ord_i]];
             let (arr, cnt) = rots[ord_i];
             for (r_pos, &rot) in arr.iter().enumerate().take(usize::from(cnt)) {
                 if added >= budget {
@@ -513,7 +580,7 @@ pub(super) fn collect_play_card_actions(
                 }
                 let wmask = rotate_portal_mask(base_pmask, rot);
                 if (wmask & ci.lead_portal_mask) != 0 {
-                    try_emit(ord_i, r_pos, &mut emitted_mask, &mut added, out);
+                    try_emit(ord_i, r_pos, emitted_mask, &mut added, out);
                 }
             }
         }
@@ -523,7 +590,7 @@ pub(super) fn collect_play_card_actions(
             if added >= budget {
                 break;
             }
-            try_emit(ord_i, 0, &mut emitted_mask, &mut added, out);
+            try_emit(ord_i, 0, emitted_mask, &mut added, out);
         }
 
         // Step D: Round-robin extra rotations across [Tier 0 -> Tier 1 -> Tier 2].
@@ -535,7 +602,7 @@ pub(super) fn collect_play_card_actions(
                 if added >= budget {
                     break;
                 }
-                try_emit(ord_i, r_pos, &mut emitted_mask, &mut added, out);
+                try_emit(ord_i, r_pos, emitted_mask, &mut added, out);
             }
         }
     }

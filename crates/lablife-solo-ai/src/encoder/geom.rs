@@ -2,7 +2,7 @@ use lablife_rules::graph::{
     card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask, BoardOverlay2,
 };
 use lablife_rules::hex::{hex_distance, ALL_EDGES};
-use lablife_rules::types::{CardId, HexCoord};
+use lablife_rules::types::{CardId, HexCoord, board_grid_slot};
 use lablife_solo::config::PatronScoring;
 use lablife_solo::types::{PatronTourState, SoloState};
 
@@ -83,8 +83,8 @@ pub(super) fn compute_board_maze_health(
     )
 }
 
-/// Zero-alloc bounded BFS (`d <= 12`) over placed board cards (with optional `BoardOverlay2`)
-/// through matching outer portal pairs.
+/// Zero-alloc O(1)-bitset bounded BFS (`d <= 12`) over placed board cards (with optional
+/// `BoardOverlay2`) through matching outer portal pairs.
 pub(super) fn board_bfs_portal_dist_with_overlay(
     state: &SoloState,
     overlay: BoardOverlay2,
@@ -99,9 +99,15 @@ pub(super) fn board_bfs_portal_dist_with_overlay(
         return None;
     }
     let playmat = state.config.common.board.playmat_spec();
-    let mut visited = [HexCoord::ORIGIN; 128];
-    let mut vlen = 1usize;
-    visited[0] = src;
+    let mut visited_bits = [0u64; 9];
+    let mut ov_vis = [HexCoord::ORIGIN; 16];
+    let mut ov_vis_len = 0usize;
+    if let Some(slot) = board_grid_slot(src) {
+        visited_bits[slot >> 6] |= 1u64 << (slot & 63);
+    } else {
+        ov_vis[0] = src;
+        ov_vis_len = 1;
+    }
     let mut queue = [(HexCoord::ORIGIN, 0u8); 128];
     let mut head = 0usize;
     let mut tail = 1usize;
@@ -121,7 +127,12 @@ pub(super) fn board_bfs_portal_dist_with_overlay(
                 continue;
             }
             let (nc, opp_e) = resolve_outer_neighbor(curr, e, playmat);
-            if visited[..vlen].contains(&nc) {
+            let already = if let Some(slot) = board_grid_slot(nc) {
+                (visited_bits[slot >> 6] & (1u64 << (slot & 63))) != 0
+            } else {
+                ov_vis[..ov_vis_len].contains(&nc)
+            };
+            if already {
                 continue;
             }
             let Some((ncid, nrot)) = overlay.resolve(&state.board, nc) else {
@@ -134,9 +145,13 @@ pub(super) fn board_bfs_portal_dist_with_overlay(
             if nc == dst {
                 return Some(d + 1);
             }
-            if vlen < visited.len() && tail < queue.len() {
-                visited[vlen] = nc;
-                vlen += 1;
+            if tail < queue.len() {
+                if let Some(slot) = board_grid_slot(nc) {
+                    visited_bits[slot >> 6] |= 1u64 << (slot & 63);
+                } else if ov_vis_len < ov_vis.len() {
+                    ov_vis[ov_vis_len] = nc;
+                    ov_vis_len += 1;
+                }
                 queue[tail] = (nc, d + 1);
                 tail += 1;
             }

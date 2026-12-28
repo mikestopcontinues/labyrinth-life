@@ -9,6 +9,7 @@ use lablife_nn::LeafCache;
 use lablife_solo::cards::determinize_hidden_cards;
 use lablife_solo::engine::get_legal_actions;
 use lablife_solo::types::{SoloAction, SoloPhase, SoloState, SplitMix64};
+use std::sync::Arc;
 
 pub(super) struct ObsEdge {
     pub(super) action: SoloAction,
@@ -84,7 +85,7 @@ pub(super) fn simulate_from_root_edge(
     c_puct: f32,
     oracle_perfect_info: bool,
     arena: &mut Vec<ObsNode>,
-    cache: &mut LeafCache<SoloNetEval>,
+    cache: &mut LeafCache<Arc<SoloNetEval>>,
     path: &mut Vec<(usize, usize)>,
     rng: &mut SplitMix64,
 ) {
@@ -167,7 +168,7 @@ pub(super) fn simulate_from_root_edge(
             let pw = ev.val_pwin;
             let edges = legal
                 .into_iter()
-                .zip(ev.priors)
+                .zip(ev.priors.iter().copied())
                 .map(|(action, prior)| ObsEdge {
                     action,
                     prior,

@@ -1,7 +1,7 @@
 use crate::encoder::action::write_placement_action_geometry;
 use crate::encoder::ctx::{HexFootprint, SoloActionEncodeCtx};
 use crate::encoder::geom::{board_bfs_portal_dist_with_overlay, patron_commission_pts_at_dist};
-use crate::encoder::masks::{card_can_invoke_live_charm, causal_persona_target_mask};
+use crate::encoder::masks::{card_can_invoke_live_charm_with_ctx, causal_persona_target_mask};
 use crate::encoder::outlook::{patron_best_charm_reachable_pts, write_outlook_slice};
 use crate::encoder::outlook_entry::exact_entry_points_at;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
@@ -17,7 +17,6 @@ use lablife_solo::board::{
     sightline_ray,
 };
 use lablife_solo::config::{ShadowPredatorMode, SoloArchetypeConfig};
-use lablife_solo::engine::is_power_live;
 use lablife_solo::types::{ArchetypeState, SoloAction, SoloState};
 
 /// Encodes `SoloAction::PlayCard` features (`[2]`, `[32..48]`, `[48..96]`, `[110..112]`) and
@@ -44,7 +43,7 @@ pub(super) fn encode_play_card(
     for p in card.powers {
         out[48 + p.index()] = 1.0;
     }
-    write_placement_action_geometry(out, state, card_id, coord, rotation, nav_target);
+    write_placement_action_geometry(out, state, ctx, card_id, coord, rotation);
     let cand_ov = BoardOverlay2::single_placed(coord, card_id, rotation);
     let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rotation);
     let playmat = state.config.common.board.playmat_spec();
@@ -182,12 +181,12 @@ pub(super) fn encode_play_card(
     out[85] = f32::from(
         card.powers
             .iter()
-            .any(|&p| matches!(p, Power::Charm | Power::Command) && is_power_live(state, p)),
+            .any(|&p| matches!(p, Power::Charm | Power::Command) && ctx.is_power_live(state, p)),
     );
     out[86] = f32::from(
         card.powers
             .iter()
-            .any(|&p| state.is_sanctuary_power(p) && is_power_live(state, p)),
+            .any(|&p| state.is_sanctuary_power(p) && ctx.is_power_live(state, p)),
     );
     // (`out[87]` is populated in `write_overlay_outlook_tail` once `next_o` / Follow-Twin `on` are computed!)
 
@@ -210,7 +209,7 @@ pub(super) fn encode_play_card(
                 f32::from(
                     card.powers
                         .iter()
-                        .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                        .any(|&p| (p.bit() & causal_pm) != 0 && ctx.is_power_live(state, p)),
                 )
             };
         }
@@ -230,7 +229,7 @@ pub(super) fn encode_play_card(
                 f32::from(
                     card.powers
                         .iter()
-                        .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                        .any(|&p| (p.bit() & causal_pm) != 0 && ctx.is_power_live(state, p)),
                 )
             };
         }
@@ -367,7 +366,7 @@ pub(super) fn write_overlay_outlook_tail(
     // points using `next_o.enters(cur)`!
     if matches!(state.mode, ArchetypeState::PatronTour(_))
         && let SoloAction::PlayCard { card_id, .. } = action
-        && card_can_invoke_live_charm(state, card_id)
+        && card_can_invoke_live_charm_with_ctx(state, ctx, card_id)
     {
         out[87] =
             f32::from(patron_best_charm_reachable_pts(state, ov, ctx.pos_mask, &next_o)) / 5.0;

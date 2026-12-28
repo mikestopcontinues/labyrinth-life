@@ -51,6 +51,7 @@ pub fn choose_action_with_q_policy(
     };
     run_so_ismcts_inner(
         state,
+        None,
         sims,
         rollout_cap,
         cfg.c_puct,
@@ -72,7 +73,42 @@ pub fn choose_action_with_q_policy_sims(
     c_puct: f32,
     rng: &mut SplitMix64,
 ) -> SoloActionDecision {
-    run_so_ismcts_inner(state, sims, rollout_cap, c_puct, false, true, true, None, rng)
+    run_so_ismcts_inner(
+        state,
+        None,
+        sims,
+        rollout_cap,
+        c_puct,
+        false,
+        true,
+        true,
+        None,
+        rng,
+    )
+}
+
+/// Same as `choose_action_with_q_policy_sims`, reusing caller-computed `legal` (`MAX_CANDIDATE_ACTIONS`)
+/// to avoid computing `get_legal_actions` twice per warm-start move!
+pub fn choose_action_with_q_policy_sims_with_legal(
+    state: &SoloState,
+    legal: &[SoloAction],
+    sims: usize,
+    rollout_cap: usize,
+    c_puct: f32,
+    rng: &mut SplitMix64,
+) -> SoloActionDecision {
+    run_so_ismcts_inner(
+        state,
+        Some(legal),
+        sims,
+        rollout_cap,
+        c_puct,
+        false,
+        true,
+        true,
+        None,
+        rng,
+    )
 }
 
 /// Computes fast observable quick-scores for every legal action in one hoisted context pass.
@@ -189,6 +225,7 @@ fn select_widened_root_candidates(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_so_ismcts_inner(
     root_state: &SoloState,
+    precomputed_legal: Option<&[SoloAction]>,
     sims: usize,
     rollout_cap: usize,
     c_puct: f32,
@@ -198,7 +235,13 @@ pub(super) fn run_so_ismcts_inner(
     crn_base_seed: Option<u64>,
     rng: &mut SplitMix64,
 ) -> SoloActionDecision {
-    let all_root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
+    let owned_root_legal: Vec<SoloAction>;
+    let all_root_legal: &[SoloAction] = if let Some(legal) = precomputed_legal {
+        legal
+    } else {
+        owned_root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
+        &owned_root_legal
+    };
     if all_root_legal.len() <= 1 {
         let a = all_root_legal
             .first()
@@ -215,14 +258,14 @@ pub(super) fn run_so_ismcts_inner(
         };
     }
     let quick_scores = if full_k_shrinkage || (q_sharpened_dist && all_root_legal.len() > 12) {
-        score_all_root_actions(root_state, &all_root_legal)
+        score_all_root_actions(root_state, all_root_legal)
     } else {
         Vec::new()
     };
     let (root_legal, root_priors): (Vec<SoloAction>, Vec<f32>) =
         if q_sharpened_dist && (all_root_legal.len() > 12 || full_k_shrinkage) {
             let picked =
-                select_widened_root_candidates(root_state, &all_root_legal, &quick_scores);
+                select_widened_root_candidates(root_state, all_root_legal, &quick_scores);
             // Carbon High `[MEDIUM-B5]`: softened prior temperature (`0.18`) + `15%` uniform floor
             // ensures all 12 widened candidates receive meaningful exploration sims!
             let mut priors: Vec<f32> = picked.iter().map(|&(_, sc)| sc / 0.18).collect();
@@ -234,7 +277,7 @@ pub(super) fn run_so_ismcts_inner(
             (picked.into_iter().map(|(a, _)| a).collect(), priors)
         } else {
             let n = all_root_legal.len();
-            (all_root_legal.clone(), vec![1.0 / n as f32; n])
+            (all_root_legal.to_vec(), vec![1.0 / n as f32; n])
         };
 
     let mut arena: Vec<IsmctsNode> = Vec::with_capacity(sims + 1);
@@ -289,25 +332,46 @@ pub(super) fn run_so_ismcts_inner(
             }
 
             legal_edge_indices.clear();
-            for &a in legal_slice {
-                let ei = if let Some(pos) = arena[node_idx].edges.iter().position(|e| e.action == a)
-                {
-                    pos
-                } else {
-                    let pos = arena[node_idx].edges.len();
-                    arena[node_idx].edges.push(IsmctsEdge {
+            let node_edges = &mut arena[node_idx].edges;
+            let prev_len = node_edges.len();
+            if prev_len == 0 {
+                let init_prior = 1.0 / legal_slice.len().max(1) as f32;
+                node_edges.reserve(legal_slice.len());
+                for (ei, &a) in legal_slice.iter().enumerate() {
+                    node_edges.push(IsmctsEdge {
                         action: a,
-                        prior: 1.0 / legal_slice.len().max(1) as f32,
+                        prior: init_prior,
                         visits: 0,
-                        avail_visits: 0,
+                        avail_visits: 1,
                         value_sum: 0.0,
                         pwin_sum: 0.0,
                         child: None,
                     });
-                    pos
-                };
-                arena[node_idx].edges[ei].avail_visits += 1;
-                legal_edge_indices.push(ei);
+                    legal_edge_indices.push(ei);
+                }
+            } else {
+                let init_prior = 1.0 / legal_slice.len().max(1) as f32;
+                for (idx, &a) in legal_slice.iter().enumerate() {
+                    let ei = if idx < prev_len && node_edges[idx].action == a {
+                        idx
+                    } else if let Some(pos) = node_edges.iter().position(|e| e.action == a) {
+                        pos
+                    } else {
+                        let pos = node_edges.len();
+                        node_edges.push(IsmctsEdge {
+                            action: a,
+                            prior: init_prior,
+                            visits: 0,
+                            avail_visits: 0,
+                            value_sum: 0.0,
+                            pwin_sum: 0.0,
+                            child: None,
+                        });
+                        pos
+                    };
+                    node_edges[ei].avail_visits += 1;
+                    legal_edge_indices.push(ei);
+                }
             }
 
             unvisited.clear();
@@ -516,7 +580,7 @@ pub(super) fn run_so_ismcts_inner(
             probs.push(l);
         }
         softmax_in_place(&mut probs);
-        all_root_legal.into_iter().zip(probs).collect()
+        all_root_legal.iter().copied().zip(probs).collect()
     } else if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };

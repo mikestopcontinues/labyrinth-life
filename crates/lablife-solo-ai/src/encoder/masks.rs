@@ -1,3 +1,4 @@
+use crate::encoder::ctx::SoloActionEncodeCtx;
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{CardId, HexCoord, Power};
 use lablife_solo::board::sightline_ray;
@@ -245,5 +246,20 @@ pub(super) fn card_can_invoke_live_charm(state: &SoloState, card_id: CardId) -> 
     state.card(card_id).powers.iter().any(|&p| {
         (p == Power::Charm)
             || (matches!(p, Power::Faith | Power::Wit | Power::Lust) && is_power_live(state, p))
+    })
+}
+
+/// Memoized variant of `card_can_invoke_live_charm` reusing `SoloActionEncodeCtx`'s `is_power_live` cache.
+pub(super) fn card_can_invoke_live_charm_with_ctx(
+    state: &SoloState,
+    ctx: &SoloActionEncodeCtx,
+    card_id: CardId,
+) -> bool {
+    if !ctx.is_power_live(state, Power::Charm) {
+        return false;
+    }
+    state.card(card_id).powers.iter().any(|&p| {
+        (p == Power::Charm)
+            || (matches!(p, Power::Faith | Power::Wit | Power::Lust) && ctx.is_power_live(state, p))
     })
 }

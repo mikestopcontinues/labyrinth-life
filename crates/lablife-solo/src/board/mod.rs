@@ -6,7 +6,7 @@ use crate::types::{ArchetypeState, SoloState};
 use lablife_rules::graph::{resolve_outer_neighbor, step_explorer, StepOutcome};
 use lablife_rules::hex::{neighbor_coord, opposite_edge, ALL_EDGES};
 use lablife_rules::types::{
-    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec,
+    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec, board_grid_slot,
 };
 
 /// Precomputes the exact 6×6 intra-card reachability matrix in local edges:
@@ -220,7 +220,7 @@ pub fn hex_sector_relative(from: HexCoord, to: HexCoord, ref_edge: EdgeIdx) -> u
     (best_edge + 6 - (ref_edge % 6)) % 6
 }
 
-/// Zero-alloc stack BFS computing `start`'s connected occupied-hex component on `board`
+/// Zero-alloc O(1)-bitset stack BFS computing `start`'s connected occupied-hex component on `board`
 /// respecting optional `playmat` rim wraparound (used by `on_maze_rival` `WakeCollapse` moat rescues!).
 pub fn connected_occupied_component(
     board: &BoardMap,
@@ -231,6 +231,10 @@ pub fn connected_occupied_component(
     if !board.contains_key(&start) {
         return (comp, 0);
     }
+    let mut visited_bits = [0u64; 9];
+    if let Some(slot) = board_grid_slot(start) {
+        visited_bits[slot >> 6] |= 1u64 << (slot & 63);
+    }
     comp[0] = start;
     let mut len = 1usize;
     let mut head = 0usize;
@@ -239,7 +243,19 @@ pub fn connected_occupied_component(
         head += 1;
         for e in ALL_EDGES {
             let (nc, _) = resolve_outer_neighbor(cur, e, playmat);
-            if board.contains_key(&nc) && !comp[..len].contains(&nc) && len < comp.len() {
+            let already = if let Some(slot) = board_grid_slot(nc) {
+                let w = slot >> 6;
+                let b = 1u64 << (slot & 63);
+                if (visited_bits[w] & b) != 0 {
+                    true
+                } else {
+                    visited_bits[w] |= b;
+                    false
+                }
+            } else {
+                comp[..len].contains(&nc)
+            };
+            if !already && board.contains_key(&nc) && len < comp.len() {
                 comp[len] = nc;
                 len += 1;
             }

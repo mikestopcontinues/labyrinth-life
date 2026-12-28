@@ -12,7 +12,10 @@ use lablife_solo::engine::{get_all_legal_actions, get_legal_actions};
 use lablife_solo::types::{SoloAction, SoloPhase, SoloState, SplitMix64};
 use std::cmp::Ordering;
 
-pub use ismcts::{choose_action_with_q_policy, choose_action_with_q_policy_sims};
+pub use ismcts::{
+    choose_action_with_q_policy, choose_action_with_q_policy_sims,
+    choose_action_with_q_policy_sims_with_legal,
+};
 pub use value::{evaluate_state_lexicographic, is_progress_value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +141,26 @@ pub fn choose_action_with_policy(
     cfg: SoloAgentConfig,
     rng: &mut SplitMix64,
 ) -> SoloActionDecision {
+    choose_action_with_policy_inner(state, None, cfg, rng)
+}
+
+/// Same as `choose_action_with_policy`, reusing caller-computed `legal` (`MAX_CANDIDATE_ACTIONS`)
+/// on capped tiers (`Greedy` / `Ismcts*`) to avoid computing `get_legal_actions` twice per move.
+pub fn choose_action_with_policy_with_legal(
+    state: &SoloState,
+    legal: &[SoloAction],
+    cfg: SoloAgentConfig,
+    rng: &mut SplitMix64,
+) -> SoloActionDecision {
+    choose_action_with_policy_inner(state, Some(legal), cfg, rng)
+}
+
+fn choose_action_with_policy_inner(
+    state: &SoloState,
+    precomputed_legal: Option<&[SoloAction]>,
+    cfg: SoloAgentConfig,
+    rng: &mut SplitMix64,
+) -> SoloActionDecision {
     match cfg.tier {
         SoloAgentTier::Random => {
             let legal = get_all_legal_actions(state);
@@ -156,7 +179,13 @@ pub fn choose_action_with_policy(
             }
         }
         SoloAgentTier::Greedy => {
-            let legal = get_legal_actions(state, MAX_CANDIDATE_ACTIONS);
+            let owned_legal: Vec<SoloAction>;
+            let legal: &[SoloAction] = if let Some(l) = precomputed_legal {
+                l
+            } else {
+                owned_legal = get_legal_actions(state, MAX_CANDIDATE_ACTIONS);
+                &owned_legal
+            };
             if legal.len() <= 1 {
                 let a = legal.first().copied().unwrap_or(SoloAction::DeclinePower);
                 let q = greedy_action_score(state, a);
@@ -173,7 +202,8 @@ pub fn choose_action_with_policy(
             let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
             let play_ctx = is_play.then(|| SoloActionEncodeCtx::new(state));
             let mut scored: Vec<(SoloAction, f32)> = legal
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|a| {
                     let s = if let (
                         Some(ctx),
@@ -234,6 +264,7 @@ pub fn choose_action_with_policy(
             };
             run_so_ismcts_inner(
                 state,
+                precomputed_legal,
                 sims,
                 rollout_cap,
                 cfg.c_puct,

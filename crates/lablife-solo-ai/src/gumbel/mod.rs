@@ -4,7 +4,8 @@ mod tree;
 
 use crate::agents::evaluate_state_lexicographic;
 use crate::encoder::{
-    encode_solo_rule_features, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS,
+    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, encode_solo_rule_features,
+    encode_solo_state_and_actions_into,
 };
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloRuleCache};
 use crate::gumbel::cache::{eval_root_cached, new_leaf_cache};
@@ -41,6 +42,17 @@ pub fn terminal_mcts_value(state: &SoloState) -> (f32, f32, f32) {
     (mcts_value_from_heads(z, p_win), z, p_win)
 }
 
+/// Controls which root feature buffers `run_solo_gumbel_mcts_with_cache` returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoloFeatureRecording {
+    /// Pure evaluation / benchmarks: allocate nothing.
+    None,
+    /// Fast value-only self-play turns: return `input_feat` only, skipping the ~28.7 KB `action_feats` clone!
+    InputOnly,
+    /// Full policy+value self-play turns: return both `input_feat` and `action_feats`.
+    Full,
+}
+
 /// Configuration for Observation-Keyed Single-Observer Gumbel-16 MCTS.
 #[derive(Debug, Clone, Copy)]
 pub struct SoloGumbelConfig {
@@ -52,8 +64,8 @@ pub struct SoloGumbelConfig {
     pub gumbel_noise_scale: f32,
     pub sample_from_improved_policy: bool,
     pub oracle_perfect_info: bool,
-    /// Skip returning 29 KB feature buffers during pure eval/benchmarks (`true` only in self-play).
-    pub record_features: bool,
+    /// Controls root feature recording (`None` for eval/bench, `InputOnly` for fast turns, `Full` for full turns).
+    pub record_features: SoloFeatureRecording,
     /// Optional per-sim CRN base seed so paired counterfactual JSD sims draw identical hidden decks.
     pub crn_base_seed: Option<u64>,
 }
@@ -67,7 +79,7 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
-            record_features: false,
+            record_features: SoloFeatureRecording::None,
             crn_base_seed: None,
         }
     }
@@ -80,7 +92,7 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
-            record_features: false,
+            record_features: SoloFeatureRecording::None,
             crn_base_seed: None,
         }
     }
@@ -93,7 +105,7 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: true,
-            record_features: false,
+            record_features: SoloFeatureRecording::None,
             crn_base_seed: None,
         }
     }
@@ -110,7 +122,7 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: noise_scale,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
-            record_features: true,
+            record_features: SoloFeatureRecording::Full,
             crn_base_seed: None,
         }
     }
@@ -226,21 +238,23 @@ pub fn run_solo_gumbel_mcts_with_cache(
         };
     }
 
-    let mut cache = new_leaf_cache(cfg.sims);
-    let (root_ev, root_input, root_actions) = eval_root_cached(
-        net,
-        rule_cache,
-        ws,
-        root_state,
-        &root_legal,
-        cfg.record_features,
-        &mut cache,
-    );
-    let root_v = mcts_value_from_heads(root_ev.val_z, root_ev.val_pwin);
-    let k = root_legal.len();
-
-    // Pure policy tier (`pol`): pick argmax of raw policy priors directly.
+    // Pure policy tier (`pol`): evaluate root directly without allocating `LeafCache` or hashing!
     if cfg.sims == 0 {
+        let (input, k) = encode_solo_state_and_actions_into(
+            root_state,
+            &root_legal,
+            &rule_cache.rule_feat,
+            &mut ws.leaf_actions,
+        );
+        let root_actions = match cfg.record_features {
+            SoloFeatureRecording::Full => ws.leaf_actions[..k].to_vec(),
+            SoloFeatureRecording::None | SoloFeatureRecording::InputOnly => Vec::new(),
+        };
+        let root_input = match cfg.record_features {
+            SoloFeatureRecording::None => None,
+            SoloFeatureRecording::InputOnly | SoloFeatureRecording::Full => Some(input),
+        };
+        let root_ev = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
         let mut best_i = 0usize;
         let mut best_p = f32::NEG_INFINITY;
         let mut second_p = f32::NEG_INFINITY;
@@ -274,6 +288,19 @@ pub fn run_solo_gumbel_mcts_with_cache(
             action_feats: root_actions,
         };
     }
+
+    let mut cache = new_leaf_cache(cfg.sims);
+    let (root_ev, root_input, root_actions) = eval_root_cached(
+        net,
+        rule_cache,
+        ws,
+        root_state,
+        &root_legal,
+        cfg.record_features,
+        &mut cache,
+    );
+    let root_v = mcts_value_from_heads(root_ev.val_z, root_ev.val_pwin);
+    let k = root_legal.len();
 
     // Build root node in arena.
     let mut arena: Vec<ObsNode> = Vec::with_capacity(cfg.sims + 2);
