@@ -4525,3 +4525,609 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
     solo_writer.close().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn solo_response_bytes_cache_hits_and_invalidates_on_db_overlay_and_rules_report() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::config::write_json_atomic;
+    use lablife_labd::solo::load_solo_dataset_bytes_cached;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = std::env::temp_dir().join(format!("lablife-solo-bytes-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let aud_dir = tmp.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+
+    let v7_db = tmp.join("solo-v7-final.sqlite");
+    let w5_db = tmp.join("solo-wave5.sqlite");
+    seed_minimal_solo_db(&v7_db).await;
+    seed_minimal_solo_db(&w5_db).await;
+
+    let v3_cal = aud_dir.join("solo-cqr-v3-calibration.json");
+    write_json_atomic(
+        &v3_cal,
+        &minimal_solo_cqr_calibration_fixture("solo-cqr-v3.0.0", 7.65),
+    )
+    .unwrap();
+    let rules_report = tmp.join("solo-rules-report.json");
+    write_json_atomic(
+        &rules_report,
+        &json!({ "title": "Solo Report v1", "updatedAt": "2026-12-27T00:00:00Z" }),
+    )
+    .unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: aud_dir.clone(),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    // 1. Cold load + verified zero-copy Bytes cache hit across multiple dataset keys.
+    let v7_first = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    let v7_second = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_eq!(
+        v7_first.as_ptr(),
+        v7_second.as_ptr(),
+        "second warm /api/solo?dataset=v7 call must return the cached Bytes buffer without re-serializing"
+    );
+    let v7_val: Value = serde_json::from_slice(&v7_first).unwrap();
+    assert_eq!(v7_val["dataset"], "v7");
+    assert_eq!(v7_val["configs"][0]["label"], "v7-wake/champ");
+    assert_eq!(v7_val["rulesReport"]["title"], "Solo Report v1");
+    assert_eq!(
+        v7_val["audienceByVariant"]["v7-wake/champ"]["unifiedSoloBgg"],
+        7.65
+    );
+
+    // Loading another dataset caches it independently without evicting v7.
+    let w5_first = load_solo_dataset_bytes_cached(&cfg, &cache, Some("wave5"))
+        .await
+        .unwrap();
+    let w5_second = load_solo_dataset_bytes_cached(&cfg, &cache, Some("wave5"))
+        .await
+        .unwrap();
+    assert_eq!(w5_first.as_ptr(), w5_second.as_ptr());
+    let v7_still_cached = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_eq!(v7_first.as_ptr(), v7_still_cached.as_ptr());
+
+    // 2. Live invalidation on solo-rules-report.json mutation.
+    write_json_atomic(
+        &rules_report,
+        &json!({ "title": "Solo Report v2", "updatedAt": "2026-12-28T00:00:00Z" }),
+    )
+    .unwrap();
+    let after_report = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_ne!(v7_first.as_ptr(), after_report.as_ptr());
+    let after_report_val: Value = serde_json::from_slice(&after_report).unwrap();
+    assert_eq!(after_report_val["rulesReport"]["title"], "Solo Report v2");
+    let after_report_hit = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_eq!(after_report.as_ptr(), after_report_hit.as_ptr());
+
+    // 3. Live invalidation on calibration overlay mutation.
+    write_json_atomic(
+        &v3_cal,
+        &minimal_solo_cqr_calibration_fixture("solo-cqr-v3.0.0", 7.91),
+    )
+    .unwrap();
+    let after_overlay = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_ne!(after_report.as_ptr(), after_overlay.as_ptr());
+    let after_overlay_val: Value = serde_json::from_slice(&after_overlay).unwrap();
+    assert_eq!(
+        after_overlay_val["audienceByVariant"]["v7-wake/champ"]["unifiedSoloBgg"],
+        7.91
+    );
+
+    // 4. Live invalidation on active solo-v7-final.sqlite WAL mutation.
+    let v7_writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&v7_db))
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA journal_mode = WAL;")
+        .execute(&v7_writer)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE solo_configs SET label = 'v7-wake/champ-live-2' WHERE config_id = 'cfg-1'")
+        .execute(&v7_writer)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE solo_scores SET total = 91.5 WHERE config_id = 'cfg-1'")
+        .execute(&v7_writer)
+        .await
+        .unwrap();
+    v7_writer.close().await;
+
+    let after_v7_db = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_ne!(after_overlay.as_ptr(), after_v7_db.as_ptr());
+    let after_v7_val: Value = serde_json::from_slice(&after_v7_db).unwrap();
+    assert_eq!(after_v7_val["configs"][0]["label"], "v7-wake/champ-live-2");
+    assert_eq!(after_v7_val["configs"][0]["score"]["total"], 91.5);
+
+    // 5. Live invalidation on secondary wave DB (solo-wave5.sqlite) reflected in v7 convergence.
+    let w5_writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&w5_db))
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA journal_mode = WAL;")
+        .execute(&w5_writer)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE solo_configs SET label = 'w5-wake/upgraded' WHERE config_id = 'cfg-1'")
+        .execute(&w5_writer)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE solo_scores SET total = 88.25 WHERE config_id = 'cfg-1'")
+        .execute(&w5_writer)
+        .await
+        .unwrap();
+    w5_writer.close().await;
+
+    let after_w5_db = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_ne!(after_v7_db.as_ptr(), after_w5_db.as_ptr());
+    let after_w5_val: Value = serde_json::from_slice(&after_w5_db).unwrap();
+    let wake_conv = after_w5_val["convergenceByArchetype"]["usurpers-wake"]
+        .as_array()
+        .unwrap();
+    let w5_pt = wake_conv
+        .iter()
+        .find(|p| p["waveKey"] == "wave5")
+        .expect("wave5 convergence point");
+    assert_eq!(w5_pt["bestConfigLabel"], "w5-wake/upgraded");
+    assert_eq!(w5_pt["bestTotal"], 88.25);
+
+    // 6. Live invalidation when a brand-new solo DB appears on disk.
+    seed_minimal_solo_db(&tmp.join("solo-wave55.sqlite")).await;
+    let after_new_db = load_solo_dataset_bytes_cached(&cfg, &cache, Some("v7"))
+        .await
+        .unwrap();
+    assert_ne!(after_w5_db.as_ptr(), after_new_db.as_ptr());
+    let after_new_val: Value = serde_json::from_slice(&after_new_db).unwrap();
+    let avail: Vec<&str> = after_new_val["availableDatasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        avail.contains(&"wave55"),
+        "expected newly added solo-wave55.sqlite in availableDatasets: {avail:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn overview_bytes_cache_hits_and_invalidates_on_all_dynamic_inputs() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::config::write_json_atomic;
+    use lablife_labd::overview::{enqueue_priority_batch, load_overview_bytes_cached};
+    use lablife_labd::rater_api::save_human_role_rating;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "lablife-overview-bytes-cache-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let aud_dir = tmp.join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+
+    // Seed mp-sweep.sqlite (WAL mode).
+    let mp_db = tmp.join("mp-sweep.sqlite");
+    let mp_writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&mp_db)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    let ax = lablife_audience::RulesetAxes {
+        board: "open".to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+    let cfg_key = lablife_lab::surrogate::format_opt_config_key(&ax);
+    let axes_json = serde_json::to_string(&ax).unwrap();
+    let ai_json = json!({ "eb5": 84.0, "eb246": 84.0, "raw": 84.0, "avgN": 32 }).to_string();
+    let aud_json = json!({ "coalition": 7.4, "cqrBgg": 7.4, "bggNorm100": 88.0 }).to_string();
+    let bayes_json = json!({ "source": "measured" }).to_string();
+    let detail_json = json!({ "key": cfg_key, "cells": [] }).to_string();
+
+    for ddl in [
+        "PRAGMA journal_mode = WAL;",
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+    ] {
+        sqlx::query(ddl).execute(&mp_writer).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('publishSeq', '1'), ('model', 'mp-v1'), ('bayesianRunJson', ?)",
+    )
+    .bind(json!({ "topConfigKey": cfg_key }).to_string())
+    .execute(&mp_writer)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO configs VALUES (?, 'c1', 'initial-label', 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)",
+    )
+    .bind(&cfg_key)
+    .bind(&axes_json)
+    .bind(&ai_json)
+    .bind(&aud_json)
+    .bind(&bayes_json)
+    .bind(&detail_json)
+    .execute(&mp_writer)
+    .await
+    .unwrap();
+
+    // Seed priority-requests.json, sweep-config.json, sweep-status.json, solo-rules-report.json,
+    // role audit, browser backup, ratings store, and icon permutation study.
+    let sweep_cfg_path = tmp.join("sweep-config.json");
+    write_json_atomic(
+        &sweep_cfg_path,
+        &json!({ "schemaVersion": 1, "sampler": { "batchGames": 1900 } }),
+    )
+    .unwrap();
+    let sweep_status_path = tmp.join("sweep-status.json");
+    write_json_atomic(&sweep_status_path, &json!({ "phase": "running" })).unwrap();
+    let solo_report_path = tmp.join("solo-rules-report.json");
+    write_json_atomic(&solo_report_path, &json!({ "title": "Solo v1" })).unwrap();
+    let role_audit_path = aud_dir.join("all-120-roles-deck-audit.json");
+    write_json_atomic(
+        &role_audit_path,
+        &json!({ "ranked120": [{ "deckComposite100": 80.0 }] }),
+    )
+    .unwrap();
+    let browser_state_path = aud_dir.join("user-role-selections-live.json");
+    write_json_atomic(
+        &browser_state_path,
+        &json!({ "savedAt": "2026-12-27T00:00:00Z", "chosenOption": { "c1": 1 } }),
+    )
+    .unwrap();
+    let icons_path = aud_dir.join("icon-permutation-study.json");
+    write_json_atomic(
+        &icons_path,
+        &json!({
+            "totalCandidates": 16,
+            "candidates": [{ "id": "lust-1", "power": "lust", "title": "Flame v1", "svgPathD": "M0 0", "totalScore100": 80.0, "rankWithinPower": 1 }],
+            "mikeWorkingSelection": { "lust": "lust-1" },
+            "rankedSets": []
+        }),
+    )
+    .unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.clone(),
+        audience_dir: aud_dir.clone(),
+        solo_dir: tmp.clone(),
+        repo_root: tmp.clone(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    // 1. Cold load + verified zero-copy Bytes cache hit.
+    let first = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let second = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.as_ptr(),
+        second.as_ptr(),
+        "second warm /api/overview call must hit cached Bytes without re-serializing"
+    );
+    let v0: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(v0["ruleset"]["model"], "mp-v1");
+    assert_eq!(v0["sweep"]["pendingPriorityCount"], 0);
+    assert_eq!(v0["sweep"]["config"]["sampler"]["batchGames"], 1900);
+    assert_eq!(v0["sweep"]["status"]["phase"], "running");
+    assert_eq!(v0["audience"]["roles"]["meanScore"], 80.0);
+    assert_eq!(v0["audience"]["roles"]["backupEditedCount"], 1);
+    assert_eq!(v0["audience"]["icons"]["totalCandidates"], 16);
+    assert_eq!(v0["rater"]["totalRatings"], 0);
+    let initial_rules_reports = v0["reports"]["rulesCount"].as_u64().unwrap();
+    assert_eq!(initial_rules_reports, 1);
+
+    // 2. Mutate priority-requests.json -> invalidates immediately.
+    enqueue_priority_batch(
+        &cfg,
+        &[json!({
+            "axes": serde_json::to_value(&ax).unwrap(),
+            "players": 3,
+            "target": 18,
+            "minGames": 16
+        })],
+    )
+    .unwrap();
+    let after_prio = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    assert_ne!(first.as_ptr(), after_prio.as_ptr());
+    let v_prio: Value = serde_json::from_slice(&after_prio).unwrap();
+    assert_eq!(v_prio["sweep"]["pendingPriorityCount"], 1);
+    let after_prio_hit = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    assert_eq!(after_prio.as_ptr(), after_prio_hit.as_ptr());
+
+    // 3. Mutate sweep-config.json -> invalidates immediately.
+    write_json_atomic(
+        &sweep_cfg_path,
+        &json!({ "schemaVersion": 1, "sampler": { "batchGames": 2400 } }),
+    )
+    .unwrap();
+    let after_sweep_cfg = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    assert_ne!(after_prio.as_ptr(), after_sweep_cfg.as_ptr());
+    let v_sc: Value = serde_json::from_slice(&after_sweep_cfg).unwrap();
+    assert_eq!(v_sc["sweep"]["config"]["sampler"]["batchGames"], 2400);
+
+    // 4. Mutate sweep-status.json -> invalidates immediately.
+    write_json_atomic(&sweep_status_path, &json!({ "phase": "complete" })).unwrap();
+    let after_status = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let v_st: Value = serde_json::from_slice(&after_status).unwrap();
+    assert_eq!(v_st["sweep"]["status"]["phase"], "complete");
+
+    // 5. Mutate mp-sweep.sqlite (WAL commit advancing publishSeq + model + candidate label).
+    sqlx::query(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('publishSeq', '2'), ('model', 'mp-v2-live')",
+    )
+    .execute(&mp_writer)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE configs SET label = 'updated-label' WHERE key = ?")
+        .bind(&cfg_key)
+        .execute(&mp_writer)
+        .await
+        .unwrap();
+    let after_mp = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let v_mp: Value = serde_json::from_slice(&after_mp).unwrap();
+    assert_eq!(v_mp["ruleset"]["model"], "mp-v2-live");
+    assert_eq!(v_mp["ruleset"]["candidates"][0]["label"], "updated-label");
+
+    // 6. Mutate solo-rules-report.json (remove -> rulesCount drops; re-add -> restores).
+    std::fs::remove_file(&solo_report_path).unwrap();
+    let after_solo_del = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let v_sd: Value = serde_json::from_slice(&after_solo_del).unwrap();
+    assert_eq!(v_sd["reports"]["rulesCount"], initial_rules_reports - 1);
+    write_json_atomic(&solo_report_path, &json!({ "title": "Solo v2" })).unwrap();
+    let after_solo_add = load_overview_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let v_sa: Value = serde_json::from_slice(&after_solo_add).unwrap();
+    assert_eq!(v_sa["reports"]["rulesCount"], initial_rules_reports);
+
+    // 7. Mutate roles audit, browser backup (user-role-selections-live.json), ratings, and icons.
+    write_json_atomic(
+        &role_audit_path,
+        &json!({ "ranked120": [{ "deckComposite100": 92.0 }] }),
+    )
+    .unwrap();
+    let v_role: Value = serde_json::from_slice(
+        &load_overview_bytes_cached(&cfg, &cache, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v_role["audience"]["roles"]["meanScore"], 92.0);
+
+    write_json_atomic(
+        &browser_state_path,
+        &json!({ "savedAt": "2026-12-28T00:00:00Z", "chosenOption": { "c1": 1, "c2": 2 } }),
+    )
+    .unwrap();
+    let v_bak: Value = serde_json::from_slice(
+        &load_overview_bytes_cached(&cfg, &cache, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v_bak["audience"]["roles"]["backupEditedCount"], 2);
+
+    save_human_role_rating(
+        &cfg,
+        &json!({
+            "raterName": "Mike",
+            "roleKey": "r1",
+            "cardId": "c1",
+            "flatName": "The Architect",
+            "rating1To5": 5
+        }),
+    )
+    .unwrap();
+    let v_rat: Value = serde_json::from_slice(
+        &load_overview_bytes_cached(&cfg, &cache, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v_rat["rater"]["totalRatings"], 1);
+
+    write_json_atomic(
+        &icons_path,
+        &json!({
+            "totalCandidates": 32,
+            "candidates": [{ "id": "lust-2", "power": "lust", "title": "Flame v2", "svgPathD": "M0 0", "totalScore100": 88.0, "rankWithinPower": 1 }],
+            "mikeWorkingSelection": { "lust": "lust-2" },
+            "rankedSets": []
+        }),
+    )
+    .unwrap();
+    let v_ico: Value = serde_json::from_slice(
+        &load_overview_bytes_cached(&cfg, &cache, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v_ico["audience"]["icons"]["totalCandidates"], 32);
+
+    mp_writer.close().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_worker() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::rules::load_rules_snapshot_arc_cached;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let tmp = std::env::temp_dir().join(format!(
+            "lablife-rules-blocking-offload-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mp_db = tmp.join("mp-sweep.sqlite");
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&mp_db)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        for ddl in [
+            "PRAGMA journal_mode = WAL;",
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+        ] {
+            sqlx::query(ddl).execute(&writer).await.unwrap();
+        }
+        let ax = lablife_audience::RulesetAxes::default();
+        let axes_json = serde_json::to_string(&ax).unwrap();
+        let ai_json = json!({ "eb5": 84.0, "eb246": 84.0, "raw": 84.0, "avgN": 32 }).to_string();
+        let aud_json =
+            json!({ "coalition": 7.4, "cqrBgg": 7.4, "bggNorm100": 88.0 }).to_string();
+        let bayes_json = json!({ "source": "measured" }).to_string();
+        let top_key = "cfg-0000".to_owned();
+        let mut tx = writer.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('publishSeq', '1'), ('model', 'offload-test'), ('bayesianRunJson', ?)",
+        )
+        .bind(json!({ "topConfigKey": top_key }).to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for i in 0..800u32 {
+            let k = format!("cfg-{i:04}");
+            let det = json!({ "key": k, "cells": [] }).to_string();
+            sqlx::query(
+                "INSERT INTO configs VALUES (?, ?, ?, 'measured', 1, 1, 0, ?, ?, '[]', ?, ?, ?, ?, ?)",
+            )
+            .bind(&k)
+            .bind(&k)
+            .bind(&k)
+            .bind(80.0 + f64::from(i) * 0.001)
+            .bind(80.0 + f64::from(i) * 0.001)
+            .bind(&axes_json)
+            .bind(&ai_json)
+            .bind(&aud_json)
+            .bind(&bayes_json)
+            .bind(&det)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        writer.close().await;
+
+        let cfg = Arc::new(LabdConfig {
+            data_dir: tmp.clone(),
+            audience_dir: tmp.join("audience"),
+            solo_dir: tmp.clone(),
+            repo_root: tmp.clone(),
+            static_dir: None,
+        });
+        let cache = Arc::new(LabdCache::new());
+
+        let done = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let done_t = Arc::clone(&done);
+        let ticks_t = Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            while !done_t.load(Ordering::Relaxed) {
+                ticks_t.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+
+        // Fire 4 concurrent cold requests on a 1-worker runtime: single-flight lock coalesces
+        // rebuilds and blocking pool offloading lets the sibling async task make progress.
+        let (r1, r2, r3, r4) = tokio::join!(
+            load_rules_snapshot_arc_cached(&cfg, &cache, None),
+            load_rules_snapshot_arc_cached(&cfg, &cache, None),
+            load_rules_snapshot_arc_cached(&cfg, &cache, None),
+            load_rules_snapshot_arc_cached(&cfg, &cache, None),
+        );
+        done.store(true, Ordering::Relaxed);
+        ticker.await.unwrap();
+
+        let s1 = r1.unwrap();
+        let s2 = r2.unwrap();
+        let s3 = r3.unwrap();
+        let s4 = r4.unwrap();
+        assert_eq!(s1.snap_id, s2.snap_id);
+        assert_eq!(s1.snap_id, s3.snap_id);
+        assert_eq!(s1.snap_id, s4.snap_id);
+        assert!(
+            ticks.load(Ordering::Relaxed) > 0,
+            "single Tokio worker must stay unblocked during cold rules snapshot rebuild"
+        );
+        let parsed: Value = serde_json::from_slice(&s1.raw_json).unwrap();
+        assert_eq!(parsed["records"].as_array().unwrap().len(), 500);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    });
+}

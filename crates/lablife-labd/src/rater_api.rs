@@ -10,6 +10,8 @@ use lablife_jury::{
     upsert_human_role_rating,
 };
 use serde_json::{Map, Value, json};
+use std::path::Path;
+use std::sync::Arc;
 
 /// `POST /api/roles/browser-state`
 pub fn save_role_browser_state(cfg: &LabdConfig, payload: &Value) -> LabdResult<Value> {
@@ -80,10 +82,37 @@ fn load_ratings_store(cfg: &LabdConfig) -> HumanRoleRatingsStore {
     }
 }
 
+fn parse_ratings_store_blocking(path: &Path) -> Option<HumanRoleRatingsStore> {
+    match read_optional_json_strict::<HumanRoleRatingsStore>(path) {
+        Ok(Some(store)) => Some(store),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(error = %err, "human-role-ratings.json unreadable or corrupt on read");
+            None
+        }
+    }
+}
+
+async fn load_ratings_store_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+) -> Option<Arc<HumanRoleRatingsStore>> {
+    let path = cfg.ratings_store_path();
+    cache
+        .ratings_store
+        .get_or_load_path(&path, parse_ratings_store_blocking)
+        .await
+        .map(|(store, _)| store)
+}
+
 /// Zero-clone rater summary stats for `/api/overview`.
 pub async fn load_rater_overview_stats_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
-    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
-    let store = load_ratings_store(cfg);
+    let (pool, store_opt) = tokio::join!(
+        load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json"),
+        load_ratings_store_cached(cfg, cache),
+    );
+    let default_store = HumanRoleRatingsStore::default();
+    let store = store_opt.as_deref().unwrap_or(&default_store);
     let raters: std::collections::HashSet<&str> = store
         .ratings
         .iter()
@@ -102,10 +131,15 @@ pub async fn load_rater_overview_stats_cached(cfg: &LabdConfig, cache: &LabdCach
     })
 }
 
-/// `GET /api/roles/rater` (cached calibration pool via `LabdCache`).
+/// `GET /api/roles/rater` (cached calibration pool & ratings store via `LabdCache`).
 pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
-    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
-    json!({ "pool": pool.as_ref().map(|(v, _, _)| v.as_ref()), "store": load_ratings_store(cfg) })
+    let (pool, store_opt) = tokio::join!(
+        load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json"),
+        load_ratings_store_cached(cfg, cache),
+    );
+    let default_store = HumanRoleRatingsStore::default();
+    let store = store_opt.as_deref().unwrap_or(&default_store);
+    json!({ "pool": pool.as_ref().map(|(v, _, _)| v.as_ref()), "store": store })
 }
 
 /// `GET /api/roles/rater`

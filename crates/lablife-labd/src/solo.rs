@@ -1,7 +1,10 @@
 //! Solo (1P) SQLite dataset discovery (`solo-*.sqlite`), cross-wave convergence orchestration,
 //! rules report loader, and liveSync fingerprinting.
 
-use crate::cache::{LabdCache, read_json_value_blocking, stat_file};
+use crate::cache::{
+    FileStamp, LabdCache, SoloResponseCacheKey, SqliteWalStamp, read_json_value_blocking,
+    stat_file, stat_sqlite_wal,
+};
 use crate::config::{
     LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
 };
@@ -52,20 +55,60 @@ const SOLO_CONVERGENCE_WAVES: &[(&str, &str)] = &[
 
 pub use crate::solo_overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 
-fn resolve_solo_dbs(cfg: &LabdConfig) -> Vec<(&'static str, &'static str, &'static str, PathBuf)> {
-    let dirs = [&cfg.data_dir, &cfg.solo_dir];
+type FoundSoloDb = (
+    &'static str,
+    &'static str,
+    &'static str,
+    PathBuf,
+    SqliteWalStamp,
+);
+
+fn resolve_solo_dbs_with_stamps(cfg: &LabdConfig) -> Vec<FoundSoloDb> {
     let mut out = Vec::new();
+    let same_dir = cfg.data_dir == cfg.solo_dir;
     for &(key, file, label) in SOLO_DATASETS {
-        for dir in dirs {
-            if let Some(p) = safe_resolve(dir, file)
-                && p.exists()
-            {
-                out.push((key, file, label, p));
-                break;
-            }
+        if let Some(p) = safe_resolve(&cfg.data_dir, file)
+            && let Some((ws, _)) = stat_sqlite_wal(&p)
+        {
+            out.push((key, file, label, p, ws));
+            continue;
+        }
+        if !same_dir
+            && let Some(p) = safe_resolve(&cfg.solo_dir, file)
+            && let Some((ws, _)) = stat_sqlite_wal(&p)
+        {
+            out.push((key, file, label, p, ws));
         }
     }
     out
+}
+
+fn probe_solo_response_key(
+    cfg: &LabdConfig,
+    found: &[FoundSoloDb],
+    ds_key: &str,
+) -> SoloResponseCacheKey {
+    let dbs = found
+        .iter()
+        .map(|(k, _, _, p, ws)| (*k, p.clone(), *ws))
+        .collect();
+    let mut seen_cal = HashSet::new();
+    let mut overlay_stamps: Vec<(PathBuf, FileStamp)> = Vec::new();
+    for (_, path) in solo_calibration_candidate_paths(cfg) {
+        if seen_cal.insert(path.clone())
+            && let Some((stamp, _)) = stat_file(&path)
+        {
+            overlay_stamps.push((path, stamp));
+        }
+    }
+    let rules_report_stamp = safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
+        .and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
+    SoloResponseCacheKey {
+        dataset: ds_key.to_owned(),
+        dbs,
+        overlay_stamps,
+        rules_report_stamp,
+    }
 }
 
 #[must_use]
@@ -95,7 +138,7 @@ pub async fn load_solo_rules_report_cached(cfg: &LabdConfig, cache: &LabdCache) 
 #[must_use]
 pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     let mut parts = Vec::new();
-    for (key, _, _, path) in resolve_solo_dbs(cfg) {
+    for (key, _, _, path, _) in resolve_solo_dbs_with_stamps(cfg) {
         if let Some((sz, ms, _)) = stat_sqlite_with_wal(&path) {
             parts.push(format!("s/{key}:{sz}:{ms}"));
         }
@@ -128,12 +171,16 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
 }
 
 async fn load_convergence_by_archetype(
-    found: &[(&'static str, &'static str, &'static str, PathBuf)],
+    found: &[FoundSoloDb],
     wave_best_bgg: &HashMap<String, HashMap<String, f64>>,
     cache: &LabdCache,
-) -> Value {
-    let by_key: HashMap<&str, &Path> = found.iter().map(|(k, _, _, p)| (*k, p.as_path())).collect();
+) -> (Value, bool) {
+    let by_key: HashMap<&str, &Path> = found
+        .iter()
+        .map(|(k, _, _, p, _)| (*k, p.as_path()))
+        .collect();
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut had_wave_error = false;
     for &(wave_key, wave_label) in SOLO_CONVERGENCE_WAVES {
         let Some(&db_path) = by_key.get(wave_key) else {
             continue;
@@ -166,6 +213,7 @@ async fn load_convergence_by_archetype(
                 }
             }
             Err(err) => {
+                had_wave_error = true;
                 tracing::warn!(
                     wave = wave_key,
                     path = %db_path.display(),
@@ -179,7 +227,7 @@ async fn load_convergence_by_archetype(
         .into_iter()
         .map(|(k, v)| (k, Value::Array(v)))
         .collect();
-    Value::Object(out)
+    (Value::Object(out), had_wave_error)
 }
 
 #[derive(Serialize)]
@@ -202,29 +250,47 @@ struct SoloDatasetWire<'a> {
     rules_report: Option<&'a Value>,
 }
 
-/// `GET /api/solo?dataset=<key>` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
+/// `GET /api/solo?dataset=<key>` returning pre-serialized JSON `Bytes` cached in `LabdCache`
+/// with exact DB/WAL, calibration overlay, and rules-report stat invalidation.
 pub async fn load_solo_dataset_bytes_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     requested: Option<&str>,
 ) -> LabdResult<Bytes> {
-    let found = resolve_solo_dbs(cfg);
-    let available: Vec<&'static str> = found.iter().map(|(k, _, _, _)| *k).collect();
-    let labels: Map<String, Value> = found
-        .iter()
-        .map(|&(k, _, l, _)| (k.to_owned(), Value::from(l)))
-        .collect();
-    let rules_report = load_solo_rules_report_arc_cached(cfg, cache).await;
-    let overlay = load_solo_audience_overlay_cached(cfg, cache).await;
-    let convergence = load_convergence_by_archetype(&found, &overlay.wave_best_bgg, cache).await;
-
+    let found = resolve_solo_dbs_with_stamps(cfg);
     let chosen = requested
-        .and_then(|req| found.iter().find(|(k, _, _, _)| *k == req))
+        .and_then(|req| found.iter().find(|(k, _, _, _, _)| *k == req))
         .or_else(|| found.first());
-    let (ds_key, filename, db_snap) = match chosen {
-        Some(&(k, f, _, ref p)) => (k, f, Some(load_solo_dataset_db_snap(p, cache).await?)),
+    let (ds_key, filename, chosen_path) = match chosen {
+        Some(&(k, f, _, ref p, _)) => (k, f, Some(p.as_path())),
         None => (requested.unwrap_or("phase2"), "solo-phase2.sqlite", None),
     };
+
+    let pre_key = probe_solo_response_key(cfg, &found, ds_key);
+    if let Some(hit) = cache.get_solo_response_bytes(&pre_key) {
+        return Ok(hit);
+    }
+
+    let available: Vec<&'static str> = found.iter().map(|(k, _, _, _, _)| *k).collect();
+    let labels: Map<String, Value> = found
+        .iter()
+        .map(|&(k, _, l, _, _)| (k.to_owned(), Value::from(l)))
+        .collect();
+
+    let (rules_report, overlay, db_snap_res) = tokio::join!(
+        load_solo_rules_report_arc_cached(cfg, cache),
+        load_solo_audience_overlay_cached(cfg, cache),
+        async {
+            match chosen_path {
+                Some(p) => Ok(Some(load_solo_dataset_db_snap(p, cache).await?)),
+                None => Ok::<_, crate::error::LabdError>(None),
+            }
+        }
+    );
+    let db_snap = db_snap_res?;
+    let (convergence, had_wave_error) =
+        load_convergence_by_archetype(&found, &overlay.wave_best_bgg, cache).await;
+
     let configs = db_snap.as_ref().map_or(&[][..], |s| s.configs.as_slice());
     let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
     let wire = SoloDatasetWire {
@@ -244,7 +310,16 @@ pub async fn load_solo_dataset_bytes_cached(
         convergence_by_archetype: convergence,
         rules_report: rules_report.as_deref(),
     };
-    Ok(Bytes::from(serde_json::to_vec(&wire)?))
+    let bytes = Bytes::from(serde_json::to_vec(&wire)?);
+
+    if !had_wave_error {
+        let post_found = resolve_solo_dbs_with_stamps(cfg);
+        let post_key = probe_solo_response_key(cfg, &post_found, ds_key);
+        if post_key == pre_key {
+            cache.set_solo_response_bytes(post_key, bytes.clone());
+        }
+    }
+    Ok(bytes)
 }
 
 /// `GET /api/solo?dataset=<key>` backed by `PoolCache`, `StatFileCache`, and per-wave caching.

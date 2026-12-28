@@ -45,7 +45,7 @@ const ICON_STUDIO_FILES: &[&str] = &[
     "visual-legibility-audit.json",
 ];
 
-const FRONTIER_AUDIENCE_FILES: &[&str] = &[
+pub(crate) const FRONTIER_AUDIENCE_FILES: &[&str] = &[
     "bgg-cqr-runtime-model.json",
     "bgg-confidence-calibration-study.json",
     "bgg-cohorts.json",
