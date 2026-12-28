@@ -12,10 +12,11 @@ use crate::jobs::RoleJobManager;
 use crate::manifest::{load_dynamic_page_cached, load_manifest_cached};
 use crate::overview::{
     enqueue_priority_batch, load_ablations_data, load_loops_data_cached,
-    load_overview_bytes_cached, load_priority_requests, load_sweep_data, save_sweep_config,
+    load_overview_bytes_arc_cached, load_priority_requests_cached, load_sweep_data_cached,
+    save_sweep_config,
 };
 use crate::rules::{
-    load_config_details_cached, load_rules_meta_header_cached, load_rules_snapshot_cached,
+    load_config_details_cached, load_rules_meta_header_cached, load_rules_snapshot_arc_cached,
     load_tuner_neighborhood_cached,
 };
 use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
@@ -99,13 +100,13 @@ async fn get_manifest(State(st): State<Arc<LabdState>>) -> Json<Value> {
 
 async fn get_overview(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
     let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
-    let bytes = load_overview_bytes_cached(&st.cfg, &st.cache, cqr.as_deref()).await?;
+    let bytes = load_overview_bytes_arc_cached(&st.cfg, &st.cache, cqr).await?;
     Ok(json_bytes_response(bytes))
 }
 
 async fn get_rules(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
     let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
-    let snap = load_rules_snapshot_cached(&st.cfg, &st.cache, cqr.as_deref()).await?;
+    let snap = load_rules_snapshot_arc_cached(&st.cfg, &st.cache, cqr).await?;
     Ok(json_bytes_response(snap.raw_json.clone()))
 }
 
@@ -145,7 +146,9 @@ async fn post_rules_tuner(
 }
 
 async fn get_priority(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(Value::Array(load_priority_requests(&st.cfg)))
+    Json(Value::Array(
+        load_priority_requests_cached(&st.cfg, &st.cache).await,
+    ))
 }
 
 async fn post_priority(
@@ -192,7 +195,7 @@ async fn get_ablations(State(st): State<Arc<LabdState>>) -> Json<Value> {
 }
 
 async fn get_sweep(State(st): State<Arc<LabdState>>) -> Json<Value> {
-    Json(load_sweep_data(&st.cfg))
+    Json(load_sweep_data_cached(&st.cfg, &st.cache).await)
 }
 
 async fn post_sweep(

@@ -5,22 +5,22 @@ use crate::cache::{
     LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteWalStamp, resolve_candidate, stat_sqlite_wal,
 };
 use crate::config::{LabdConfig, safe_resolve};
-use crate::error::LabdResult;
+use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
+use crate::rules_build::{
+    ParsedRulesPool, count_unique_keys_capped, finalize_rules_snapshot, parse_and_rank_rules_rows,
+};
 use crate::rules_db::{
     SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
     open_rules_publish_seq, read_sweep_meta_exec, resolve_surrogate_source,
 };
-use crate::rules_keys::{
-    build_fair_tuner_wanted_keys, compute_pareto_frontier_keys_typed,
-    format_rules_snapshot_version, select_overview_candidates, select_ui_summary_records_typed,
-};
+use crate::rules_keys::build_fair_tuner_wanted_keys;
 use crate::rules_model::{JointConfigDetailRecord, JointSummaryRecord, RulesMetaHeader};
 use crate::rules_synth::{enrich_summary_record_with_cqr, synthesize_unmaterialized_config_typed};
-use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -71,12 +71,21 @@ pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
         .is_some_and(|fp| fp == &m.fingerprint())
 }
 
+enum RulesTxStage {
+    Raw {
+        pareto_rows: Vec<SqliteRow>,
+        measured_rows: Vec<SqliteRow>,
+        surr_rows: Vec<SqliteRow>,
+    },
+    Parsed(ParsedRulesPool),
+}
+
 struct RulesTxPayload {
     pre_wal: Option<SqliteWalStamp>,
     meta: HashMap<String, String>,
     publish_seq: String,
-    records: Vec<JointSummaryRecord>,
-    pinned: HashSet<String>,
+    trust_cqr: bool,
+    stage: RulesTxStage,
     top_config_key: Option<String>,
     default_key: Option<String>,
     initial_details: HashMap<String, JointConfigDetailRecord>,
@@ -84,19 +93,23 @@ struct RulesTxPayload {
 }
 
 /// Fetches or serves a cached `RulesSnapshot` keyed by `(db_path, wal_stamp, publish_seq, cqr_fp)`.
-pub async fn load_rules_snapshot_cached(
+/// Cold rebuilds coalesce under `LabdCache::lock_rules_rebuild` and run all 5,000-row JSON
+/// parsing, CQR v3 enrichment, Pareto frontier computation, and JSON serialization on
+/// `tokio::task::spawn_blocking` so concurrent HTTP endpoints never stall.
+pub async fn load_rules_snapshot_arc_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
-    cqr_model: Option<&BggCqrModelV3>,
+    cqr_model: Option<Arc<BggCqrModelV3>>,
 ) -> LabdResult<Arc<RulesSnapshot>> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return RulesSnapshot::empty();
     };
+    let cqr_cands = cfg.audience_candidate_paths("bgg-cqr-runtime-model.json");
+    let cqr_fp = cqr_model.as_deref().map(BggCqrModelV3::fingerprint);
+
     let Some((_, wal_stamp, publish_seq)) = open_rules_publish_seq(cache, &db_path).await? else {
         return RulesSnapshot::empty();
     };
-    let cqr_cands = cfg.audience_candidate_paths("bgg-cqr-runtime-model.json");
-    let cqr_fp = cqr_model.map(BggCqrModelV3::fingerprint);
     let cqr_stamp = resolve_candidate(&cqr_cands).map(|(_, p, st, _)| (p, st));
     let fast_key = RulesSnapshotKey {
         db_path: db_path.clone(),
@@ -109,124 +122,136 @@ pub async fn load_rules_snapshot_cached(
         return Ok(hit);
     }
 
+    let _rebuild_guard = cache.lock_rules_rebuild().await;
+    let Some((_, fresh_wal, fresh_seq)) = open_rules_publish_seq(cache, &db_path).await? else {
+        return RulesSnapshot::empty();
+    };
+    let fresh_cqr_stamp = resolve_candidate(&cqr_cands).map(|(_, p, st, _)| (p, st));
+    let fresh_key = RulesSnapshotKey {
+        db_path: db_path.clone(),
+        wal_stamp: fresh_wal,
+        publish_seq: fresh_seq,
+        cqr_model_fp: cqr_fp.clone(),
+        cqr_model_stamp: fresh_cqr_stamp.clone(),
+    };
+    if let Some(hit) = cache.get_rules_snapshot(&fresh_key) {
+        return Ok(hit);
+    }
+
     let db_path_ref = &db_path;
     let Some((_, post_wal_stamp, _, mut tx_data)) = cache
         .pools
-        .open_consistent(db_path_ref, 4, |cp| async move {
-            let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
-            let mut tx = cp.pool.begin().await?;
+        .open_consistent(db_path_ref, 4, |cp| {
+            let cqr_attempt = cqr_model.clone();
+            async move {
+                let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
+                let mut tx = cp.pool.begin().await?;
 
-            let meta = read_sweep_meta_exec(&mut tx).await?;
-            let tx_publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
-            let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
+                let meta = read_sweep_meta_exec(&mut tx).await?;
+                let tx_publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
+                let trust_cqr = should_trust_persisted_cqr(&meta, cqr_attempt.as_deref());
 
-            let pareto_sql =
-                format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
-            let measured_sql = format!(
-                "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
-                 ORDER BY joint_score_5p DESC LIMIT ?"
-            );
-            let pareto_rows = sqlx::query(&pareto_sql).fetch_all(&mut *tx).await?;
-            let measured_rows = sqlx::query(&measured_sql)
-                .bind(MAX_UI_SUMMARY_RECORDS as i64)
-                .fetch_all(&mut *tx)
-                .await?;
-
-            let mut seen = HashSet::new();
-            let mut records = Vec::new();
-            for row in pareto_rows.iter().chain(measured_rows.iter()) {
-                if records.len() >= MAX_UI_SUMMARY_RECORDS {
-                    break;
-                }
-                if let Some(mut rec) = JointSummaryRecord::parse_from_row(row)
-                    && seen.insert(rec.key.clone())
-                {
-                    enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
-                    records.push(rec);
-                }
-            }
-
-            if records.len() < MAX_UI_SUMMARY_RECORDS {
-                let rem = (MAX_UI_SUMMARY_RECORDS - records.len()) as i64;
-                let surr_sql = format!(
-                    "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source != 'measured' \
+                let pareto_sql =
+                    format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
+                let measured_sql = format!(
+                    "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
                      ORDER BY joint_score_5p DESC LIMIT ?"
                 );
-                let surr_rows = sqlx::query(&surr_sql).bind(rem).fetch_all(&mut *tx).await?;
-                for row in &surr_rows {
-                    if let Some(mut rec) = JointSummaryRecord::parse_from_row(row)
-                        && seen.insert(rec.key.clone())
-                    {
-                        enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);
-                        records.push(rec);
+                let pareto_rows = sqlx::query(&pareto_sql).fetch_all(&mut *tx).await?;
+                let measured_rows = sqlx::query(&measured_sql)
+                    .bind(MAX_UI_SUMMARY_RECORDS as i64)
+                    .fetch_all(&mut *tx)
+                    .await?;
+
+                let unique_count =
+                    count_unique_keys_capped(&pareto_rows, &measured_rows, MAX_UI_SUMMARY_RECORDS);
+                let surr_rows = if unique_count < MAX_UI_SUMMARY_RECORDS {
+                    let rem = (MAX_UI_SUMMARY_RECORDS - unique_count) as i64;
+                    let surr_sql = format!(
+                        "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source != 'measured' \
+                         ORDER BY joint_score_5p DESC LIMIT ?"
+                    );
+                    sqlx::query(&surr_sql).bind(rem).fetch_all(&mut *tx).await?
+                } else {
+                    Vec::new()
+                };
+
+                let top_config_key = meta
+                    .get("bayesianRunJson")
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|b| {
+                        b.get("topConfigKey")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    });
+
+                let (stage, default_key) = if let Some(ref tk) = top_config_key {
+                    (
+                        RulesTxStage::Raw {
+                            pareto_rows,
+                            measured_rows,
+                            surr_rows,
+                        },
+                        Some(tk.clone()),
+                    )
+                } else {
+                    // `topConfigKey` absent: parse on `spawn_blocking` (no Tokio worker block)
+                    // while keeping `tx` pinned to its single `BEGIN DEFERRED` snapshot so
+                    // `initial_details` below never tears against concurrent WAL commits.
+                    let cqr_for_parse = cqr_attempt.clone();
+                    let pool = tokio::task::spawn_blocking(move || {
+                        parse_and_rank_rules_rows(
+                            &pareto_rows,
+                            &measured_rows,
+                            &surr_rows,
+                            cqr_for_parse.as_deref(),
+                            trust_cqr,
+                            None,
+                            MAX_UI_SUMMARY_RECORDS,
+                            MAX_CLIENT_SUMMARY_RECORDS,
+                        )
+                    })
+                    .await
+                    .map_err(|e| {
+                        LabdError::Internal(anyhow::anyhow!("rules row parse task failed: {e}"))
+                    })?;
+                    let dk = pool.default_key.clone();
+                    (RulesTxStage::Parsed(pool), dk)
+                };
+
+                let mut initial_details = HashMap::new();
+                let mut missing_default_surrogate = None;
+                if let Some(ref dk) = default_key {
+                    initial_details =
+                        load_materialized_details_tx(&mut tx, cp.caps, std::slice::from_ref(dk))
+                            .await?;
+                    if !initial_details.contains_key(dk) {
+                        missing_default_surrogate = Some(
+                            fetch_surrogate_source_tx(
+                                &mut tx,
+                                db_path_ref,
+                                pre_wal,
+                                &tx_publish_seq,
+                                cache,
+                            )
+                            .await,
+                        );
                     }
                 }
-            }
 
-            let frontier_keys = compute_pareto_frontier_keys_typed(&records);
-            let mut pinned = frontier_keys.clone();
-            for board in ["open", "pm18", "pm9"] {
-                pinned.extend(compute_pareto_frontier_keys_typed(
-                    records.iter().filter(|r| r.axes.board == board),
-                ));
+                tx.commit().await?;
+                Ok(RulesTxPayload {
+                    pre_wal,
+                    meta,
+                    publish_seq: tx_publish_seq,
+                    trust_cqr,
+                    stage,
+                    top_config_key,
+                    default_key,
+                    initial_details,
+                    missing_default_surrogate,
+                })
             }
-            for r in &mut records {
-                r.joint_pareto_std = frontier_keys.contains(&r.key);
-            }
-
-            let top_config_key = meta
-                .get("bayesianRunJson")
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|b| {
-                    b.get("topConfigKey")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                });
-            if let Some(ref tk) = top_config_key {
-                pinned.insert(tk.clone());
-            }
-            if let Some(first) = records.first() {
-                pinned.insert(first.key.clone());
-            }
-
-            let default_key = top_config_key.clone().or_else(|| {
-                select_ui_summary_records_typed(&records, &pinned, None, MAX_CLIENT_SUMMARY_RECORDS)
-                    .first()
-                    .map(|r| r.key.clone())
-            });
-
-            let mut initial_details = HashMap::new();
-            let mut missing_default_surrogate = None;
-            if let Some(ref dk) = default_key {
-                initial_details =
-                    load_materialized_details_tx(&mut tx, cp.caps, std::slice::from_ref(dk))
-                        .await?;
-                if !initial_details.contains_key(dk) {
-                    missing_default_surrogate = Some(
-                        fetch_surrogate_source_tx(
-                            &mut tx,
-                            db_path_ref,
-                            pre_wal,
-                            &tx_publish_seq,
-                            cache,
-                        )
-                        .await,
-                    );
-                }
-            }
-
-            tx.commit().await?;
-            Ok(RulesTxPayload {
-                pre_wal,
-                meta,
-                publish_seq: tx_publish_seq,
-                records,
-                pinned,
-                top_config_key,
-                default_key,
-                initial_details,
-                missing_default_surrogate,
-            })
         })
         .await?
     else {
@@ -240,7 +265,7 @@ pub async fn load_rules_snapshot_cached(
         {
             Ok(engine) => {
                 if let Some((_, Some(det))) =
-                    synthesize_unmaterialized_config_typed(dk, &engine, cqr_model, true)
+                    synthesize_unmaterialized_config_typed(dk, &engine, cqr_model.as_deref(), true)
                 {
                     tx_data.initial_details.insert(dk.clone(), det);
                 }
@@ -256,76 +281,67 @@ pub async fn load_rules_snapshot_cached(
         }
     }
 
-    let ui_records = select_ui_summary_records_typed(
-        &tx_data.records,
-        &tx_data.pinned,
-        tx_data.top_config_key.as_deref(),
-        MAX_CLIENT_SUMMARY_RECORDS,
-    );
-    let default_key = tx_data
-        .top_config_key
-        .or_else(|| ui_records.first().map(|r| r.key.clone()));
-
-    let mut initial_details = Map::new();
-    for (k, v) in tx_data.initial_details {
-        initial_details.insert(k, serde_json::to_value(v)?);
-    }
-
-    let bayesian_run = tx_data
-        .meta
-        .get("bayesianRunJson")
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let active_sweep = tx_data
-        .meta
-        .get("activeSweepConfigJson")
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let model_name = tx_data.meta.get("model").cloned();
-    let generated_at = tx_data.meta.get("generatedAt").cloned();
-
     let snap_key = RulesSnapshotKey {
         db_path: db_path.clone(),
         wal_stamp: post_wal_stamp,
         publish_seq: tx_data.publish_seq,
         cqr_model_fp: cqr_fp,
-        cqr_model_stamp: cqr_stamp,
+        cqr_model_stamp: fresh_cqr_stamp,
     };
-    let snapshot_version = format_rules_snapshot_version(&snap_key);
-    let initial_details_val = Value::Object(initial_details);
-    let overview_candidates = select_overview_candidates(&ui_records, default_key.as_deref(), 240);
-    let overview_ruleset = json!({
-        "ready": true,
-        "epoch": "mp",
-        "model": model_name,
-        "generatedAt": generated_at,
-        "snapshotVersion": snapshot_version,
-        "bayesianRun": bayesian_run,
-        "defaultKey": default_key,
-        "candidates": overview_candidates,
-        "initialDetails": initial_details_val,
-    });
-    let payload = json!({
-        "ready": true,
-        "epoch": "mp",
-        "availableEpochs": ["mp"],
-        "bayesianRun": bayesian_run,
-        "model": model_name,
-        "sourceFile": MP_SQLITE_FILENAME,
-        "records": ui_records,
-        "topPeakKey": default_key,
-        "initialDetails": initial_details_val,
-        "activeSweepConfig": active_sweep,
-        "generatedAt": generated_at,
-        "snapshotVersion": snapshot_version,
-    });
-    let raw_json = Bytes::from(serde_json::to_vec(&payload)?);
-    let snap = Arc::new(RulesSnapshot {
-        raw_json,
-        overview_ruleset,
-    });
-    if stable_wal.is_some() {
+    let cacheable = stable_wal.is_some();
+    let snap_key_for_build = snap_key.clone();
+    let RulesTxPayload {
+        meta,
+        trust_cqr,
+        stage,
+        top_config_key,
+        initial_details,
+        ..
+    } = tx_data;
+    let snap = tokio::task::spawn_blocking(move || -> LabdResult<Arc<RulesSnapshot>> {
+        let pool = match stage {
+            RulesTxStage::Raw {
+                pareto_rows,
+                measured_rows,
+                surr_rows,
+            } => parse_and_rank_rules_rows(
+                &pareto_rows,
+                &measured_rows,
+                &surr_rows,
+                cqr_model.as_deref(),
+                trust_cqr,
+                top_config_key.as_deref(),
+                MAX_UI_SUMMARY_RECORDS,
+                MAX_CLIENT_SUMMARY_RECORDS,
+            ),
+            RulesTxStage::Parsed(pool) => pool,
+        };
+        finalize_rules_snapshot(
+            &pool,
+            &meta,
+            initial_details,
+            top_config_key,
+            &snap_key_for_build,
+            MAX_CLIENT_SUMMARY_RECORDS,
+            cacheable,
+        )
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("rules snapshot build task failed: {e}")))??;
+
+    if cacheable {
         cache.set_rules_snapshot(snap_key, Arc::clone(&snap));
     }
     Ok(snap)
+}
+
+/// Fetches or serves a cached `RulesSnapshot` keyed by `(db_path, wal_stamp, publish_seq, cqr_fp)`.
+pub async fn load_rules_snapshot_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Arc<RulesSnapshot>> {
+    load_rules_snapshot_arc_cached(cfg, cache, cqr_model.cloned().map(Arc::new)).await
 }
 
 /// Fetches `GET /api/rules` payload (shared scatter pool, Pareto flags, initial default detail).

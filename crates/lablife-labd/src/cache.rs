@@ -1,11 +1,11 @@
 //! Stat-validated caching, read-only SQLite `PoolCache`, schema capability caching, and
 //! `spawn_blocking` multi-MB JSON parsing for `lablife-labd`.
 
+use crate::cache_pool::lock_unpoison;
 pub use crate::cache_pool::{
     CachedSqlitePool, FileStamp, InodeId, PoolCache, SqliteSchemaCaps, SqliteWalStamp,
     resolve_candidate, stat_file, stat_sqlite_wal,
 };
-use crate::cache_pool::lock_unpoison;
 use crate::config::LabdConfig;
 use crate::error::LabdResult;
 use crate::icon_api::CachedIconIndex;
@@ -13,10 +13,12 @@ use crate::solo::{SoloDatasetDbSnap, WaveArchRaw};
 use crate::solo_overlay::SoloAudienceOverlay;
 use axum::body::Bytes;
 use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
+use lablife_jury::HumanRoleRatingsStore;
 use lablife_lab::OnDemandSurrogateEngine;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 struct StatCacheHit<T> {
@@ -213,14 +215,27 @@ impl<T: Send + Sync + 'static> StatFileCache<T> {
     }
 }
 
+static NEXT_RULES_SNAPSHOT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Cached `/api/rules` snapshot: pre-serialized `Bytes` for zero-copy `/api/rules` hits plus
 /// pre-sliced 240-record `overview_ruleset` for `/api/overview`.
 pub struct RulesSnapshot {
+    pub snap_id: u64,
+    pub cacheable: bool,
     pub raw_json: Bytes,
     pub overview_ruleset: Value,
 }
 
 impl RulesSnapshot {
+    pub(crate) fn new(raw_json: Bytes, overview_ruleset: Value, cacheable: bool) -> Arc<Self> {
+        Arc::new(Self {
+            snap_id: NEXT_RULES_SNAPSHOT_ID.fetch_add(1, Ordering::Relaxed),
+            cacheable,
+            raw_json,
+            overview_ruleset,
+        })
+    }
+
     pub(crate) fn empty() -> LabdResult<Arc<Self>> {
         let payload = serde_json::json!({
             "ready": false, "epoch": "mp", "availableEpochs": [], "bayesianRun": null,
@@ -234,6 +249,8 @@ impl RulesSnapshot {
             "candidates": [], "initialDetails": {},
         });
         Ok(Arc::new(Self {
+            snap_id: 0,
+            cacheable: true,
             raw_json: Bytes::from(serde_json::to_vec(&payload)?),
             overview_ruleset,
         }))
@@ -256,10 +273,38 @@ pub struct RulesSnapshotKey {
     pub cqr_model_stamp: Option<(PathBuf, FileStamp)>,
 }
 
+/// Complete invalidation key for pre-serialized `GET /api/solo?dataset=<key>` `Bytes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoloResponseCacheKey {
+    pub dataset: String,
+    pub dbs: Vec<(&'static str, PathBuf, SqliteWalStamp)>,
+    pub overlay_stamps: Vec<(PathBuf, FileStamp)>,
+    pub rules_report_stamp: Option<(PathBuf, FileStamp)>,
+}
+
+/// Complete invalidation key for pre-serialized `GET /api/overview` `Bytes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverviewCacheKey {
+    pub rules_snap_id: u64,
+    pub has_cqr_model: bool,
+    pub priority_stamp: Option<FileStamp>,
+    pub sweep_config_stamp: Option<FileStamp>,
+    pub sweep_status_stamp: Option<FileStamp>,
+    pub manifest_stamp: Option<FileStamp>,
+    pub solo_rules_report_stamp: Option<FileStamp>,
+    pub page_stamps: Vec<(String, FileStamp)>,
+    pub ratings_stamp: Option<FileStamp>,
+    pub audience_stamps: Vec<(PathBuf, FileStamp)>,
+    pub has_frontier_audience_file: bool,
+}
+
 type RoleStudioCacheEntry = (Vec<Option<(PathBuf, FileStamp)>>, Bytes);
 type SoloWaveMap = HashMap<String, WaveArchRaw>;
 type SoloWaveCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloWaveMap>)>;
 type SoloDatasetCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloDatasetDbSnap>)>;
+type SoloResponseCacheMap = HashMap<String, (SoloResponseCacheKey, Bytes)>;
+
+const MAX_SOLO_RESPONSE_ENTRIES: usize = 32;
 
 /// Central stat- and `publishSeq`-validated cache attached to `LabdState`.
 #[derive(Default)]
@@ -270,11 +315,15 @@ pub struct LabdCache {
     pub icon_index: StatFileCache<CachedIconIndex>,
     pub writers_room: StatFileCache<Value>,
     pub solo_overlay: StatFileCache<SoloAudienceOverlay>,
+    pub ratings_store: StatFileCache<HumanRoleRatingsStore>,
+    rules_rebuild_lock: tokio::sync::Mutex<()>,
     surrogate: StdMutex<Option<(SurrogateCacheKey, Arc<OnDemandSurrogateEngine>)>>,
     rules_snapshot: StdMutex<Option<(RulesSnapshotKey, Arc<RulesSnapshot>)>>,
+    overview_bytes: StdMutex<Option<(OverviewCacheKey, Bytes)>>,
     role_studio_bytes: StdMutex<Option<RoleStudioCacheEntry>>,
     solo_waves: StdMutex<SoloWaveCacheMap>,
     solo_datasets: StdMutex<SoloDatasetCacheMap>,
+    solo_response_bytes: StdMutex<SoloResponseCacheMap>,
 }
 
 impl LabdCache {
@@ -316,8 +365,40 @@ impl LabdCache {
             .map(|(_, v)| Arc::clone(v))
     }
 
+    pub async fn lock_rules_rebuild(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.rules_rebuild_lock.lock().await
+    }
+
     pub fn set_rules_snapshot(&self, key: RulesSnapshotKey, snap: Arc<RulesSnapshot>) {
         *lock_unpoison(&self.rules_snapshot) = Some((key, snap));
+    }
+
+    #[must_use]
+    pub fn get_overview_bytes(&self, key: &OverviewCacheKey) -> Option<Bytes> {
+        lock_unpoison(&self.overview_bytes)
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    pub fn set_overview_bytes(&self, key: OverviewCacheKey, bytes: Bytes) {
+        *lock_unpoison(&self.overview_bytes) = Some((key, bytes));
+    }
+
+    #[must_use]
+    pub fn get_solo_response_bytes(&self, key: &SoloResponseCacheKey) -> Option<Bytes> {
+        lock_unpoison(&self.solo_response_bytes)
+            .get(&key.dataset)
+            .filter(|(k, _)| k == key)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    pub fn set_solo_response_bytes(&self, key: SoloResponseCacheKey, bytes: Bytes) {
+        let mut guard = lock_unpoison(&self.solo_response_bytes);
+        if !guard.contains_key(&key.dataset) && guard.len() >= MAX_SOLO_RESPONSE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key.dataset.clone(), (key, bytes));
     }
 
     #[must_use]

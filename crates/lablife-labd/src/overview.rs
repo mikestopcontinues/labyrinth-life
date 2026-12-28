@@ -1,363 +1,26 @@
-//! Overview aggregator, discovery loops, ablations, sweep config editor, and priority queue
-//! endpoints matching `apps/lllab` contracts verbatim.
+//! Overview aggregator, discovery loops, and ablations endpoints matching `apps/lllab`
+//! contracts verbatim (re-exporting sweep config & priority queue helpers from `sweep_api`).
 
 use crate::audience_api::{
     load_overview_audience_summary_cached, load_rater_overview_stats_cached,
 };
-use crate::cache::LabdCache;
-use crate::config::{
-    LabdConfig, format_bytes, read_json_with_stat, safe_resolve, write_json_atomic,
-};
+use crate::cache::{FileStamp, LabdCache, OverviewCacheKey, stat_file};
+use crate::config::{LabdConfig, format_bytes, read_json_with_stat, safe_resolve};
 use crate::error::{LabdError, LabdResult};
-use crate::manifest::{load_manifest, load_manifest_cached};
-use crate::rules::load_rules_snapshot_cached;
+use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached};
+use crate::rules::load_rules_snapshot_arc_cached;
+use crate::solo::SOLO_RULES_REPORT_FILENAME;
+pub use crate::sweep_api::{
+    PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_priority_requests,
+    load_priority_requests_cached, load_sweep_data, load_sweep_data_cached, save_sweep_config,
+};
 use axum::body::Bytes;
-use jiff::Timestamp;
 use lablife_audience::BggCqrModelV3;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-
-pub const PRIORITY_REQUESTS_FILENAME: &str = "priority-requests.json";
-const MAX_PENDING_PRIORITY: usize = 24;
-
-fn default_sweep_config() -> Value {
-    json!({
-        "schemaVersion": 1,
-        "updatedAt": "2026-12-27T00:00:00Z",
-        "updatedBy": "default",
-        "axes": {
-            "board": ["open", "pm9"],
-            "turn_order": ["choice"],
-            "hazards": ["physical-only"],
-            "void_rule": ["optional-swap"],
-            "hazard_move": ["stop", "ricochet"],
-            "luck": ["draw2-keep3", "draw3-keep3"],
-            "sanctuary_slot": ["know-how", "luck"],
-            "sanctuary_mode": ["self-or-perim", "self-and-perim"],
-            "command": ["hijack3", "canon3"],
-            "know_how_override": ["remove-only"],
-            "deck_exhaustion": ["reshuffle"],
-            "move_steps": ["5"],
-            "power_use": ["optional"],
-            "fresh_hex": ["once-per-turn", "off"],
-            "goal_swap": ["draw2-pick1", "blind-top"],
-            "market_mode": ["blind-deck", "open-2", "open-3"],
-            "chapters_mode": ["off", "midlife-50", "three-act-33-66"],
-            "side_hustle_mode": ["off", "luck-only", "know-how-only", "greed-only"],
-            "greed_reinvention": ["off", "on"],
-            "last_lap_finale": ["off", "on"],
-            "mid_stride_play": ["off", "on"],
-            "creativity_mode": ["board-only"],
-            "faith_mode": ["own-goal-only"],
-            "two_player_mode": ["standard", "twin-explorers-sum"],
-        },
-        "targetRange": {
-            "min": 10,
-            "max": 30,
-            "coarseStep": 3,
-        },
-        "constraints": {
-            "requireCoherent": true,
-        },
-        "sampler": {
-            "batchGames": 1900,
-            "maxCellN": 120,
-            "frontierAlpha": 0.55,
-            "openWeight": 0.80,
-        },
-    })
-}
-
-/// `GET /api/sweep`
-#[must_use]
-pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
-    let cfg_hit = read_json_with_stat(&cfg.sweep_config_path());
-    let status_hit =
-        safe_resolve(&cfg.data_dir, "sweep-status.json").and_then(|p| read_json_with_stat(&p));
-    let (config, config_exists, config_mtime) = match cfg_hit {
-        Some((v, _, iso)) => (v, true, Some(iso)),
-        None => (default_sweep_config(), false, None),
-    };
-    let (status, status_mtime) = match status_hit {
-        Some((v, _, iso)) => (Some(v), Some(iso)),
-        None => (None, None),
-    };
-    json!({
-        "config": config,
-        "configExists": config_exists,
-        "configMtimeIso": config_mtime,
-        "status": status,
-        "statusMtimeIso": status_mtime,
-        "dataDir": cfg.data_dir.display().to_string(),
-    })
-}
-
-/// `POST /api/sweep`
-pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value> {
-    let Some(obj) = input.as_object_mut() else {
-        return Err(LabdError::BadRequest(
-            "sweep config must be a JSON object".to_owned(),
-        ));
-    };
-    obj.remove("targetLadders");
-    if let Some(axes) = obj.get_mut("axes").and_then(Value::as_object_mut) {
-        axes.remove("target_ladders");
-        let optional_defaults = std::iter::once(("move_steps", "5")).chain(
-            lablife_core::AxisId::ALL
-                .into_iter()
-                .filter(|axis| axis.optional_in_sweep())
-                .map(|axis| (axis.sweep_key(), axis.rules_default())),
-        );
-        for (k, def) in optional_defaults {
-            let empty = axes
-                .get(k)
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty);
-            if empty {
-                axes.insert(k.to_owned(), json!([def]));
-            }
-        }
-    }
-    obj.insert("schemaVersion".to_owned(), json!(1));
-    obj.insert("updatedAt".to_owned(), json!(Timestamp::now().to_string()));
-    obj.insert("updatedBy".to_owned(), json!("lllab-sweep-ui"));
-
-    let parsed_cfg: lablife_lab::surrogate::SweepConfig = serde_json::from_value(input)
-        .map_err(|e| LabdError::BadRequest(format!("invalid sweep config schema: {e}")))?;
-    let space = lablife_lab::surrogate::CartesianSpace::from_sweep_config(parsed_cfg.clone())
-        .map_err(LabdError::BadRequest)?;
-    let total_configs = space.total_configs;
-
-    let target = cfg.sweep_config_path();
-    write_json_atomic(&target, &parsed_cfg)?;
-    let canonical = serde_json::to_value(&parsed_cfg)?;
-    Ok(json!({
-        "ok": true,
-        "config": canonical,
-        "totalConfigs": total_configs,
-    }))
-}
-
-fn canonicalize_and_validate_priority_axes(
-    axes_raw: &Value,
-) -> LabdResult<(lablife_audience::RulesetAxes, Value)> {
-    let raw_axes: lablife_audience::RulesetAxes = serde_json::from_value(axes_raw.clone())
-        .map_err(|e| LabdError::BadRequest(format!("invalid priority axes schema: {e}")))?;
-
-    // Validate raw non-empty values strictly BEFORE normalizing omitted defaults so unknown
-    // Wave-A/B strings or incoherent combinations (e.g. blind-deck + board-or-market) fail 400.
-    lablife_audience::try_build_ruleset_from_axes(&raw_axes)
-        .map_err(|e| LabdError::BadRequest(format!("incoherent priority axes: {e}")))?;
-
-    let axes =
-        lablife_lab::surrogate::NormalizedAxes::from_axes(&raw_axes).to_canonical_ruleset_axes();
-    let val = serde_json::to_value(&axes)?;
-    Ok((axes, val))
-}
-
-fn semantic_priority_cell_key_from_value(
-    axes: &Value,
-    players: i64,
-    target: i64,
-) -> Option<String> {
-    let parsed: lablife_audience::RulesetAxes = serde_json::from_value(axes.clone()).ok()?;
-    Some(lablife_lab::surrogate::semantic_cell_key(
-        &parsed,
-        players as usize,
-        target as i16,
-    ))
-}
-
-fn parse_priority_requests_bytes(raw: &[u8]) -> Result<Vec<Value>, String> {
-    let val: Value = serde_json::from_slice(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    val.get("requests")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| "missing or non-array `requests` field".to_owned())
-}
-
-fn write_unique_corrupt_backup(path: &Path, raw: &[u8]) -> LabdResult<PathBuf> {
-    use std::io::Write;
-    let now_ms = Timestamp::now().as_millisecond();
-    let mut suffix = 0u64;
-    loop {
-        let candidate = if suffix == 0 {
-            PathBuf::from(format!("{}.corrupt.{now_ms}.bak", path.display()))
-        } else {
-            PathBuf::from(format!("{}.corrupt.{now_ms}.{suffix}.bak", path.display()))
-        };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                file.write_all(raw).map_err(|source| LabdError::Io {
-                    path: candidate.display().to_string(),
-                    source,
-                })?;
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && suffix < 10_000 => {
-                suffix += 1;
-            }
-            Err(source) => {
-                return Err(LabdError::Io {
-                    path: candidate.display().to_string(),
-                    source,
-                });
-            }
-        }
-    }
-}
-
-fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
-    let raw = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(LabdError::Io {
-                path: path.display().to_string(),
-                source,
-            });
-        }
-    };
-    match parse_priority_requests_bytes(&raw) {
-        Ok(reqs) => Ok(reqs),
-        Err(detail) => {
-            let backup_path = write_unique_corrupt_backup(path, &raw)?;
-            tracing::warn!(
-                path = %path.display(),
-                backup = %backup_path.display(),
-                detail = %detail,
-                "existing priority-requests.json is corrupt; preserved backup before resetting queue"
-            );
-            Ok(Vec::new())
-        }
-    }
-}
-
-/// `GET /api/priority`
-#[must_use]
-pub fn load_priority_requests(cfg: &LabdConfig) -> Vec<Value> {
-    let path = cfg.priority_requests_path();
-    let raw = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(source) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %source,
-                "priority-requests.json unreadable; returning empty queue on read"
-            );
-            return Vec::new();
-        }
-    };
-    match parse_priority_requests_bytes(&raw) {
-        Ok(reqs) => reqs,
-        Err(detail) => {
-            tracing::warn!(
-                path = %path.display(),
-                detail = %detail,
-                "priority-requests.json is corrupt; returning empty queue on read"
-            );
-            Vec::new()
-        }
-    }
-}
-
-/// `POST /api/priority/batch`
-pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<Value> {
-    if inputs.is_empty() || inputs.len() > MAX_PENDING_PRIORITY {
-        return Err(LabdError::BadRequest(format!(
-            "priority batch must contain 1..={MAX_PENDING_PRIORITY} entries"
-        )));
-    }
-    let target_path = cfg.priority_requests_path();
-    let mut existing = load_priority_requests_for_write(&target_path)?;
-    let now_ms = Timestamp::now().as_millisecond();
-    let now_iso = Timestamp::now().to_string();
-
-    let mut touched = Vec::with_capacity(inputs.len());
-    let mut added_count = 0usize;
-    let mut dedup_count = 0usize;
-
-    for (i, item) in inputs.iter().enumerate() {
-        let Some(axes_raw) = item.get("axes") else {
-            return Err(LabdError::BadRequest(
-                "priority item missing `axes`".to_owned(),
-            ));
-        };
-        let players = item
-            .get("players")
-            .and_then(Value::as_i64)
-            .filter(|p| (2..=5).contains(p))
-            .ok_or_else(|| LabdError::BadRequest("players must be in 2..=5".to_owned()))?;
-        let target = item
-            .get("target")
-            .and_then(Value::as_i64)
-            .filter(|t| (3..=50).contains(t))
-            .ok_or_else(|| LabdError::BadRequest("target must be in 3..=50".to_owned()))?;
-        let min_games = item
-            .get("minGames")
-            .and_then(Value::as_i64)
-            .unwrap_or(16)
-            .clamp(4, 360);
-
-        let (parsed_axes, axes) = canonicalize_and_validate_priority_axes(axes_raw)?;
-        let cell_key = lablife_lab::surrogate::semantic_cell_key(
-            &parsed_axes,
-            players as usize,
-            target as i16,
-        );
-
-        if let Some(pos) = existing.iter().position(|r| {
-            let ra = r.get("axes").unwrap_or(&Value::Null);
-            let rp = r.get("players").and_then(Value::as_i64).unwrap_or(0);
-            let rt = r.get("target").and_then(Value::as_i64).unwrap_or(0);
-            semantic_priority_cell_key_from_value(ra, rp, rt).as_deref() == Some(cell_key.as_str())
-        }) {
-            let prev_mg = existing[pos]
-                .get("minGames")
-                .and_then(Value::as_i64)
-                .unwrap_or(16);
-            if let Some(m) = existing[pos].as_object_mut() {
-                m.insert("axes".to_owned(), axes);
-                m.insert("minGames".to_owned(), json!(prev_mg.max(min_games)));
-                m.insert("requestedAt".to_owned(), json!(now_iso.clone()));
-            }
-            touched.push(existing[pos].clone());
-            dedup_count += 1;
-        } else {
-            let created = json!({
-                "id": format!("req-{now_ms}-{i}-{players}p-{target}"),
-                "axes": axes,
-                "players": players,
-                "target": target,
-                "minGames": min_games,
-                "requestedAt": now_iso,
-            });
-            existing.push(created.clone());
-            touched.push(created);
-            added_count += 1;
-        }
-    }
-
-    if existing.len() > MAX_PENDING_PRIORITY {
-        let drop_n = existing.len() - MAX_PENDING_PRIORITY;
-        existing.drain(0..drop_n);
-    }
-
-    write_json_atomic(&target_path, &json!({ "version": 1, "requests": existing }))?;
-
-    Ok(json!({
-        "requests": touched,
-        "addedCount": added_count,
-        "deduplicatedCount": dedup_count,
-        "pendingCount": existing.len(),
-    }))
-}
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
 
 fn assemble_loops_data(cfg: &LabdConfig, manifest: &Value) -> Value {
     let loops_hit = safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
@@ -437,6 +100,90 @@ pub fn load_ablations_data(cfg: &LabdConfig) -> Value {
     })
 }
 
+const OVERVIEW_AUDIENCE_CANDIDATES: [&str; 5] = [
+    "all-120-roles-deck-audit.json",
+    "working-baseline-v1-audit.json",
+    "user-role-selections-live.json",
+    "icon-permutation-study.json",
+    "human-role-calibration-pool.json",
+];
+
+fn probe_overview_pages(cfg: &LabdConfig) -> Vec<(String, FileStamp)> {
+    let pages_dir = cfg.data_dir.join("pages");
+    let Ok(rd) = std::fs::read_dir(&pages_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".metadata.json")
+            || !Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            continue;
+        }
+        if let Some((stamp, _)) = stat_file(&entry.path()) {
+            out.push((name, stamp));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn has_any_frontier_audience_file(cfg: &LabdConfig) -> bool {
+    let drop_aud = cfg.data_dir.join("audience");
+    let same_dir = cfg.audience_dir == drop_aud;
+    for &name in FRONTIER_AUDIENCE_FILES {
+        if safe_resolve(&drop_aud, name).is_some_and(|p| stat_file(&p).is_some()) {
+            return true;
+        }
+        if !same_dir
+            && safe_resolve(&cfg.audience_dir, name).is_some_and(|p| stat_file(&p).is_some())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn probe_overview_cache_key(
+    cfg: &LabdConfig,
+    rules_snap_id: u64,
+    has_cqr_model: bool,
+) -> OverviewCacheKey {
+    let mut seen_aud = HashSet::new();
+    let mut audience_stamps = Vec::new();
+    for name in OVERVIEW_AUDIENCE_CANDIDATES {
+        for (_, path) in cfg.audience_candidate_paths(name) {
+            if seen_aud.insert(path.clone())
+                && let Some((stamp, _)) = stat_file(&path)
+            {
+                audience_stamps.push((path, stamp));
+            }
+        }
+    }
+    OverviewCacheKey {
+        rules_snap_id,
+        has_cqr_model,
+        priority_stamp: stat_file(&cfg.priority_requests_path()).map(|(st, _)| st),
+        sweep_config_stamp: stat_file(&cfg.sweep_config_path()).map(|(st, _)| st),
+        sweep_status_stamp: safe_resolve(&cfg.data_dir, "sweep-status.json")
+            .and_then(|p| stat_file(&p))
+            .map(|(st, _)| st),
+        manifest_stamp: safe_resolve(&cfg.data_dir, "manifest.json")
+            .and_then(|p| stat_file(&p))
+            .map(|(st, _)| st),
+        solo_rules_report_stamp: safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
+            .and_then(|p| stat_file(&p))
+            .map(|(st, _)| st),
+        page_stamps: probe_overview_pages(cfg),
+        ratings_stamp: stat_file(&cfg.ratings_store_path()).map(|(st, _)| st),
+        audience_stamps,
+        has_frontier_audience_file: has_cqr_model || has_any_frontier_audience_file(cfg),
+    }
+}
+
 #[derive(Serialize)]
 struct OverviewWire<'a> {
     ruleset: &'a Value,
@@ -446,18 +193,28 @@ struct OverviewWire<'a> {
     reports: Value,
 }
 
-/// `GET /api/overview` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
-pub async fn load_overview_bytes_cached(
+/// `GET /api/overview` returning pre-serialized JSON `Bytes` cached in `LabdCache`, avoiding
+/// sync `std::fs` on Tokio workers and skipping 700 KB re-serialization on warm hits.
+pub async fn load_overview_bytes_arc_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
-    cqr_model: Option<&BggCqrModelV3>,
+    cqr_model: Option<Arc<BggCqrModelV3>>,
 ) -> LabdResult<Bytes> {
-    let prio_count = load_priority_requests(cfg).len();
-    let rules_snap = load_rules_snapshot_cached(cfg, cache, cqr_model).await?;
-    let sweep = load_sweep_data(cfg);
-    let audience = load_overview_audience_summary_cached(cfg, cache).await;
-    let rater = load_rater_overview_stats_cached(cfg, cache).await;
-    let manifest = load_manifest_cached(cfg, cache, cqr_model.is_some()).await;
+    let has_cqr = cqr_model.is_some();
+    let rules_snap = load_rules_snapshot_arc_cached(cfg, cache, cqr_model).await?;
+    let pre_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+    if let Some(hit) = cache.get_overview_bytes(&pre_key) {
+        return Ok(hit);
+    }
+
+    let (prio_reqs, sweep, audience, rater, manifest) = tokio::join!(
+        load_priority_requests_cached(cfg, cache),
+        load_sweep_data_cached(cfg, cache),
+        load_overview_audience_summary_cached(cfg, cache),
+        load_rater_overview_stats_cached(cfg, cache),
+        load_manifest_cached(cfg, cache, has_cqr),
+    );
+    let prio_count = prio_reqs.len();
 
     let pages = manifest
         .get("pages")
@@ -472,21 +229,45 @@ pub async fn load_overview_bytes_cached(
         .filter(|p| p.get("section").and_then(Value::as_str) == Some("audience"))
         .count();
 
-    let wire = OverviewWire {
-        ruleset: &rules_snap.overview_ruleset,
-        sweep: json!({
-            "config": sweep.get("config"),
-            "status": sweep.get("status"),
-            "pendingPriorityCount": prio_count,
-        }),
-        audience,
-        rater,
-        reports: json!({
-            "rulesCount": rules_count,
-            "audienceCount": audience_count,
-        }),
-    };
-    Ok(Bytes::from(serde_json::to_vec(&wire)?))
+    let sweep_slice = json!({
+        "config": sweep.get("config"),
+        "status": sweep.get("status"),
+        "pendingPriorityCount": prio_count,
+    });
+    let reports = json!({
+        "rulesCount": rules_count,
+        "audienceCount": audience_count,
+    });
+    let rules_snap_ser = Arc::clone(&rules_snap);
+    let bytes = tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
+        let wire = OverviewWire {
+            ruleset: &rules_snap_ser.overview_ruleset,
+            sweep: sweep_slice,
+            audience,
+            rater,
+            reports,
+        };
+        Ok(Bytes::from(serde_json::to_vec(&wire)?))
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("overview serialize task failed: {e}")))??;
+
+    if rules_snap.cacheable {
+        let post_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+        if post_key == pre_key {
+            cache.set_overview_bytes(post_key, bytes.clone());
+        }
+    }
+    Ok(bytes)
+}
+
+/// `GET /api/overview` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
+pub async fn load_overview_bytes_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> LabdResult<Bytes> {
+    load_overview_bytes_arc_cached(cfg, cache, cqr_model.cloned().map(Arc::new)).await
 }
 
 /// `GET /api/overview` backed by cached `RulesSnapshot`, `IconIndex`, and `StatFileCache`.
