@@ -1,94 +1,22 @@
+import {
+  AXIS_OPTION_WIRE_PATCHES,
+  resolveAxisOptionOrDefault,
+  type SweepAxisKey,
+} from '@lablife/contract';
 import type { ConfigAxes } from './schemas';
 
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
 
-function mapTurnOrder(val: ConfigAxes['turn_order']): string {
-  switch (val) {
-    case 'choice':
-      return 'choice-per-turn';
-    case 'move-first':
-      return 'move-then-play';
-    case 'play-then-move':
-      return 'play-then-move';
-  }
-  return val satisfies never;
-}
-
-function mapHazardMove(val: ConfigAxes['hazard_move']): string {
-  switch (val) {
-    case 'stop':
-      return 'stop-on-hazard';
-    case 'ricochet':
-      return 'ricochet';
-    case 'ricochet-walls-stop-void':
-      return 'ricochet-walls-stop-void';
-  }
-  return val satisfies never;
-}
-
-function mapLuckMode(val: ConfigAxes['luck']): string {
-  switch (val) {
-    case 'replace-hand':
-      return 'discard-and-draw';
-    case 'draw2-keep3':
-      return 'draw2-keep3';
-    case 'draw3-keep3':
-      return 'draw3-keep3';
-    case 'top-deck-power':
-      return 'top-deck-power';
-    case 'sanctuary':
-      return 'sanctuary';
-  }
-  return val satisfies never;
-}
-
-function mapSanctuaryMode(val: ConfigAxes['sanctuary_mode']): string {
-  switch (val) {
-    case 'none':
-      return 'perimeter-only';
-    case 'perim-only':
-      return 'perimeter-only';
-    case 'self-only':
-      return 'self-only';
-    case 'self-and-perim':
-      return 'self-and-perimeter';
-    case 'perim-inhab':
-      return 'perimeter-and-inhabitants';
-    case 'self-or-perim':
-      return 'self-or-perimeter';
-  }
-  return val satisfies never;
-}
-
-function mapCommand(val: ConfigAxes['command']): readonly [mode: string, steps: number] {
-  switch (val) {
-    case 'canon5':
-      return ['canonical', 5];
-    case 'canon3':
-      return ['canonical', 3];
-    case 'pos5':
-      return ['positional-only', 5];
-    case 'pos3':
-      return ['positional-only', 3];
-    case 'hijack3':
-      return ['hijack-score', 3];
-  }
-  return val satisfies never;
-}
-
-function mapMarketMode(val: ConfigAxes['market_mode']): string {
-  switch (val) {
-    case 'open-2':
-      return 'open2';
-    case 'open-3':
-      return 'open3';
-    default:
-      return 'blind-deck';
+function applyAxisPatch(rules: Map<string, string>, axis: SweepAxisKey, value: string): void {
+  const patch = AXIS_OPTION_WIRE_PATCHES[axis][value];
+  if (!patch) return;
+  for (const [wireKey, wireVal] of Object.entries(patch)) {
+    rules.set(wireKey, wireVal === null ? 'null' : String(wireVal));
   }
 }
 
 /**
- * Builds a deep link into `apps/playtest` (`/play`) preloaded with validated `rulesetCatalog`
+ * Builds a deep link into `apps/playtest` (`/play`) preloaded with Rust-derived `rulesetCatalog`
  * override tokens and target points so Mike can immediately playtest any candidate from LLLab.
  */
 export function buildPlaytestHref(
@@ -104,95 +32,90 @@ export function buildPlaytestHref(
     origin ??
     (typeof envUrl === 'string' && envUrl.length > 0 ? envUrl : undefined) ??
     DEFAULT_PLAYTEST_ORIGIN;
-  const rules: string[] = [];
 
-  if (axes.board === 'pm18') {
-    rules.push('infinitePlaymat:true', 'boardRadiusLimit:3', 'playmatRimMode:full18-loops');
-  } else if (axes.board === 'pm9') {
-    rules.push('infinitePlaymat:true', 'boardRadiusLimit:3', 'playmatRimMode:half9-loops');
-  } else {
-    rules.push('infinitePlaymat:false', 'boardRadiusLimit:null');
-  }
-
-  rules.push(`turnOrderMode:${mapTurnOrder(axes.turn_order)}`);
-  rules.push(`optionalPower:${axes.power_use === 'optional' ? 'true' : 'false'}`);
-
-  if (axes.hazards === 'physical-only') {
-    rules.push('mismatchPoints:0', 'deadEndPenalty:-1', 'voidPoints:-1');
-  } else if (axes.hazards === 'canonical') {
-    rules.push('mismatchPoints:-1', 'deadEndPenalty:-1', 'voidPoints:0');
-  } else if (axes.hazards === 'mismatch-only') {
-    rules.push('mismatchPoints:-1', 'deadEndPenalty:0', 'voidPoints:0');
-  } else {
-    rules.push('mismatchPoints:-1', 'deadEndPenalty:-1', 'voidPoints:-1');
-  }
-
-  const effMarket = mapMarketMode(axes.market_mode);
+  const rules = new Map<string, string>();
+  const effMarket = resolveAxisOptionOrDefault('market_mode', axes.market_mode);
   const rawGoalSwap =
-    axes.void_rule === 'optional-swap' ? axes.goal_swap || 'blind-top' : 'blind-top';
+    axes.void_rule === 'optional-swap'
+      ? resolveAxisOptionOrDefault('goal_swap', axes.goal_swap)
+      : 'blind-top';
   const effGoalSwap =
     effMarket !== 'blind-deck' && rawGoalSwap === 'crossroads3' ? 'draw2-pick1' : rawGoalSwap;
-  rules.push(
-    `voidBehavior:${axes.void_rule === 'optional-swap' ? 'optional-swap' : 'replace-goal'}`,
-  );
-  rules.push(`goalSwapMode:${effGoalSwap}`);
-  rules.push(`freshHexMode:${axes.fresh_hex || 'off'}`);
-  rules.push(`hazardMoveMode:${mapHazardMove(axes.hazard_move)}`);
+  const effCreativity =
+    effMarket !== 'blind-deck' && axes.creativity_mode === 'board-or-market'
+      ? 'board-or-market'
+      : 'board-only';
+  const twoPlayerMode = resolveAxisOptionOrDefault('two_player_mode', axes.two_player_mode);
 
-  const nonSanctuaryLuck = axes.luck === 'sanctuary' ? 'draw3-keep3' : mapLuckMode(axes.luck);
-  if (axes.sanctuary_slot === 'deviance') {
-    rules.push(`luckMode:${nonSanctuaryLuck}`);
-    rules.push('devianceMode:sanctuary');
-    rules.push(
-      `knowHowMode:${axes.know_how_override === 'remove-only' ? 'remove-only' : 'remove-and-draw'}`,
-    );
-    rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
-  } else if (axes.sanctuary_slot === 'know-how') {
-    rules.push(`luckMode:${nonSanctuaryLuck}`);
-    rules.push('devianceMode:swap-cards', 'knowHowMode:sanctuary');
-    rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
-  } else if (axes.sanctuary_slot === 'luck') {
-    rules.push('luckMode:sanctuary', 'devianceMode:swap-cards');
-    rules.push(
-      `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,
-    );
-    rules.push(`sanctuaryMode:${mapSanctuaryMode(axes.sanctuary_mode)}`);
-  } else {
-    rules.push(`luckMode:${nonSanctuaryLuck}`);
-    rules.push('devianceMode:swap-cards');
-    rules.push(
-      `knowHowMode:${axes.know_how_override === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only'}`,
-    );
+  applyAxisPatch(rules, 'board', axes.board);
+  applyAxisPatch(rules, 'turn_order', axes.turn_order);
+  applyAxisPatch(rules, 'power_use', resolveAxisOptionOrDefault('power_use', axes.power_use));
+  applyAxisPatch(rules, 'hazards', axes.hazards);
+  applyAxisPatch(rules, 'void_rule', axes.void_rule);
+  applyAxisPatch(rules, 'goal_swap', effGoalSwap);
+  applyAxisPatch(rules, 'fresh_hex', resolveAxisOptionOrDefault('fresh_hex', axes.fresh_hex));
+  applyAxisPatch(rules, 'hazard_move', axes.hazard_move);
+
+  // Coupled Sanctuary × Luck × Know-How coherence (strict single-Sanctuary invariant)
+  const nonSanctuaryLuck = axes.luck === 'sanctuary' ? 'draw3-keep3' : axes.luck;
+  applyAxisPatch(rules, 'sanctuary_slot', axes.sanctuary_slot);
+  if (axes.sanctuary_slot !== 'luck') {
+    applyAxisPatch(rules, 'luck', nonSanctuaryLuck);
+  }
+  if (axes.sanctuary_slot !== 'know-how') {
+    const khVal =
+      axes.sanctuary_slot === 'deviance'
+        ? axes.know_how_override === 'remove-only'
+          ? 'remove-only'
+          : 'remove-and-draw'
+        : axes.know_how_override === 'remove-and-draw'
+          ? 'remove-and-draw'
+          : 'remove-only';
+    applyAxisPatch(rules, 'know_how_override', khVal);
+  }
+  if (axes.sanctuary_slot !== 'none') {
+    const smVal = axes.sanctuary_mode === 'none' ? 'perim-only' : axes.sanctuary_mode;
+    applyAxisPatch(rules, 'sanctuary_mode', smVal);
   }
 
-  const [cmdMode, cmdSteps] = mapCommand(axes.command);
-  rules.push(`commandMode:${cmdMode}`, `commandSteps:${String(cmdSteps)}`);
-
-  if (axes.deck_exhaustion === 'no-reshuffle-sd' || axes.deck_exhaustion === 'sudden-death-only') {
-    rules.push('deckExhaustionMode:sudden-death-only');
-  } else if (axes.deck_exhaustion === 'no-reshuffle-draw') {
-    rules.push('deckExhaustionMode:no-reshuffle-draw');
-  } else {
-    rules.push('deckExhaustionMode:reshuffle-then-sudden-death');
-  }
-
-  rules.push(`marketMode:${effMarket}`);
-  rules.push(`chaptersMode:${axes.chapters_mode || 'off'}`);
-  rules.push(`sideHustleMode:${axes.side_hustle_mode || 'off'}`);
-  rules.push(`greedReinvention:${axes.greed_reinvention === 'on' ? 'true' : 'false'}`);
-  rules.push(`lastLapFinale:${axes.last_lap_finale === 'on' ? 'true' : 'false'}`);
-  rules.push(`midStridePlay:${axes.mid_stride_play === 'on' ? 'true' : 'false'}`);
-  rules.push(
-    `creativityMode:${axes.creativity_mode === 'board-or-market' && axes.market_mode && axes.market_mode !== 'blind-deck' ? 'board-or-market' : 'board-only'}`,
+  applyAxisPatch(rules, 'command', axes.command);
+  applyAxisPatch(
+    rules,
+    'deck_exhaustion',
+    resolveAxisOptionOrDefault('deck_exhaustion', axes.deck_exhaustion),
   );
-  rules.push(
-    `faithMode:${axes.faith_mode === 'table-goal-fallback' ? 'table-goal-fallback' : 'own-goal-only'}`,
+  applyAxisPatch(rules, 'market_mode', effMarket);
+  applyAxisPatch(
+    rules,
+    'chapters_mode',
+    resolveAxisOptionOrDefault('chapters_mode', axes.chapters_mode),
   );
-  const twoPlayerMode = axes.two_player_mode || 'standard';
-  rules.push(`twoPlayerMode:${twoPlayerMode}`);
+  applyAxisPatch(
+    rules,
+    'side_hustle_mode',
+    resolveAxisOptionOrDefault('side_hustle_mode', axes.side_hustle_mode),
+  );
+  applyAxisPatch(
+    rules,
+    'greed_reinvention',
+    resolveAxisOptionOrDefault('greed_reinvention', axes.greed_reinvention),
+  );
+  applyAxisPatch(
+    rules,
+    'last_lap_finale',
+    resolveAxisOptionOrDefault('last_lap_finale', axes.last_lap_finale),
+  );
+  applyAxisPatch(
+    rules,
+    'mid_stride_play',
+    resolveAxisOptionOrDefault('mid_stride_play', axes.mid_stride_play),
+  );
+  applyAxisPatch(rules, 'creativity_mode', effCreativity);
+  applyAxisPatch(rules, 'faith_mode', resolveAxisOptionOrDefault('faith_mode', axes.faith_mode));
+  applyAxisPatch(rules, 'two_player_mode', twoPlayerMode);
 
   const params = new URLSearchParams();
-  params.set('rules', rules.join(','));
+  params.set('rules', Array.from(rules.entries(), ([key, val]) => `${key}:${val}`).join(','));
   const isTwin2p = twoPlayerMode !== 'standard';
   if (isTwin2p) {
     params.set('players', '2');

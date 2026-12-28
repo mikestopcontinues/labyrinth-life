@@ -2,11 +2,13 @@ use lablife_core::{
     AxisAssignment, AxisId, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R,
     CARD_OUTER_R, CreativityMode, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay,
     KnowHowMode, LuckMode, ManifestError, MarketMode, ModelManifest, Power, RULESET_SCHEMA_VERSION,
-    ReplayError, RoleCandidate, RulesetConfig, RulesetError, RulesetSpec, Seed, allowed_tile_loops,
-    build_static_card_geometry, canonical_axis_catalog, canonical_theme_catalog, compute_spec_hash,
-    generate_deck, generate_tokens_css, power_theme_meta,
+    ReplayError, RoleCandidate, RulesetConfig, RulesetError, RulesetFieldControl, RulesetSpec,
+    RulesetTunableDefaults, Seed, WireRulesetConfig, allowed_tile_loops,
+    build_static_card_geometry, canonical_axis_catalog, canonical_ruleset_field_catalog,
+    canonical_theme_catalog, compute_spec_hash, generate_deck, generate_tokens_css,
+    power_theme_meta,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 fn synthetic_roles(powers: &[&str], per_pair: usize, prefix: &str) -> Vec<RoleCandidate> {
     let mut out = Vec::new();
@@ -303,4 +305,145 @@ fn manifest_from_json_str_validates_schema_and_sha256() {
         ModelManifest::from_json_str(bad_sha),
         Err(ManifestError::InvalidSha256 { .. })
     ));
+}
+
+#[test]
+fn axis_catalog_and_50_field_ruleset_catalog_maintain_1_to_1_parity() {
+    // 1. Axis catalog parity against AxisId methods, aliases, in_sweep flags, and apply_axis_value
+    let axis_cat = canonical_axis_catalog();
+    assert_eq!(axis_cat.axes.len(), AxisId::ALL.len());
+    let seen_ids: HashSet<AxisId> = axis_cat.axes.iter().map(|a| a.id).collect();
+    assert_eq!(seen_ids.len(), AxisId::ALL.len());
+
+    for spec in &axis_cat.axes {
+        assert_eq!(spec.short_key, spec.id.short_key());
+        assert_eq!(spec.sweep_key, spec.id.sweep_key());
+        assert_eq!(spec.group, spec.id.group());
+        assert_eq!(spec.sweep_group, spec.id.sweep_group());
+        assert_eq!(spec.optional_in_sweep, spec.id.optional_in_sweep());
+        assert_eq!(spec.rules_default, spec.id.rules_default());
+        assert_eq!(AxisId::from_sweep_key(spec.sweep_key), Some(spec.id));
+        assert_eq!(AxisId::from_id(spec.sweep_key), Some(spec.id));
+        assert_eq!(
+            spec.id.normalize_option(spec.default_value),
+            Some(spec.default_value),
+            "default_value must be canonical for {:?}",
+            spec.id
+        );
+        assert_eq!(
+            spec.id.normalize_option(spec.rules_default),
+            Some(spec.rules_default),
+            "rules_default must be canonical for {:?}",
+            spec.id
+        );
+        for opt in &spec.options {
+            assert_eq!(
+                spec.id.normalize_option(opt.value),
+                Some(opt.value),
+                "option value must normalize to itself: {:?}::{}",
+                spec.id,
+                opt.value
+            );
+            assert_eq!(
+                spec.id.is_sweep_option(opt.value),
+                opt.in_sweep,
+                "is_sweep_option mismatch for {:?}::{}",
+                spec.id,
+                opt.value
+            );
+            for &alias in &opt.aliases {
+                assert_eq!(
+                    spec.id.normalize_option(alias),
+                    Some(opt.value),
+                    "alias mismatch for {:?}::{} -> {}",
+                    spec.id,
+                    alias,
+                    opt.value
+                );
+                let mut cfg = RulesetConfig::canonical();
+                lablife_core::apply_axis_value(&mut cfg, spec.id, alias).expect("apply alias");
+            }
+            let mut cfg = RulesetConfig::canonical();
+            lablife_core::apply_axis_value(&mut cfg, spec.id, opt.value).expect("apply option");
+
+            // Regression guard: CommandMode::PositionalOnly only waives negative deltas, not matches.
+            if spec.id == AxisId::Command && (opt.value == "pos3" || opt.value == "pos5") {
+                assert!(!opt.description.to_lowercase().contains("zero score"));
+                assert!(!opt.hint.to_lowercase().contains("zero score"));
+                assert!(opt.description.to_lowercase().contains("scores"));
+            }
+        }
+    }
+
+    // 2. 50-field RulesetFieldCatalog parity against WireRulesetConfig & RulesetConfig::canonical()
+    let field_cat = canonical_ruleset_field_catalog();
+    assert_eq!(field_cat.fields.len(), 50);
+    assert_eq!(
+        field_cat.canonical_defaults,
+        RulesetTunableDefaults::canonical()
+    );
+
+    let wire = WireRulesetConfig::from_core(
+        &RulesetConfig::canonical(),
+        "canonical",
+        "Canonical",
+        "desc",
+        BTreeMap::new(),
+    );
+    assert_eq!(wire.to_core(), RulesetConfig::canonical());
+
+    let wire_obj = serde_json::to_value(&wire)
+        .expect("serialize WireRulesetConfig")
+        .as_object()
+        .expect("wire object")
+        .clone();
+    let non_tunable: HashSet<&str> = ["id", "name", "description", "targetPointsByPlayerCount"]
+        .into_iter()
+        .collect();
+    let wire_tunable_keys: HashSet<String> = wire_obj
+        .keys()
+        .filter(|k| !non_tunable.contains(k.as_str()))
+        .cloned()
+        .collect();
+    let catalog_keys: HashSet<String> = field_cat
+        .fields
+        .iter()
+        .map(|f| f.wire_key.to_owned())
+        .collect();
+    assert_eq!(catalog_keys, wire_tunable_keys);
+
+    let defaults_obj = serde_json::to_value(&field_cat.canonical_defaults)
+        .expect("serialize defaults")
+        .as_object()
+        .expect("defaults object")
+        .clone();
+    let default_keys: HashSet<String> = defaults_obj.keys().cloned().collect();
+    assert_eq!(default_keys, wire_tunable_keys);
+
+    // Every Select option value must deserialize cleanly into WireRulesetConfig.
+    for field in &field_cat.fields {
+        if let RulesetFieldControl::Select { options } = &field.control {
+            for opt in options {
+                let mut patched = wire_obj.clone();
+                patched.insert(
+                    field.wire_key.to_owned(),
+                    serde_json::Value::String(opt.value.to_owned()),
+                );
+                let parsed: WireRulesetConfig = serde_json::from_value(serde_json::Value::Object(
+                    patched,
+                ))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "failed to deserialize {}={} into WireRulesetConfig: {e}",
+                        field.wire_key, opt.value
+                    )
+                });
+                let _ = parsed.to_core();
+                if field.wire_key == "commandMode" && opt.value == "positional-only" {
+                    assert!(!opt.description.to_lowercase().contains("zero score"));
+                    assert!(opt.description.to_lowercase().contains("scores matches"));
+                }
+            }
+        }
+    }
 }

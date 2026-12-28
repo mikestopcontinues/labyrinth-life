@@ -1,45 +1,11 @@
+import { RULESET_FIELD_CATALOG, type AxisGroup, type AxisGroupMeta } from '@lablife/contract';
 import type { RulesetConfig } from './types';
 
-export type RulesetVariationGroup =
-  | 'turn-setup'
-  | 'movement-hazards'
-  | 'powers'
-  | 'scoring-endgame'
-  | 'table-playmat';
+export type RulesetVariationGroup = AxisGroup;
+export type RulesetVariationGroupMeta = AxisGroupMeta;
 
-export type RulesetVariationGroupMeta = {
-  readonly id: RulesetVariationGroup;
-  readonly label: string;
-  readonly description: string;
-};
-
-export const RULESET_VARIATION_GROUPS: readonly RulesetVariationGroupMeta[] = [
-  {
-    id: 'turn-setup',
-    label: 'Turn & Setup',
-    description: 'Turn sequence, opening hand size, and card-play pacing.',
-  },
-  {
-    id: 'movement-hazards',
-    label: 'Movement & Hazards',
-    description: 'Explorer steps, dead-ends, voids, goal swaps, and fresh-hex scoring.',
-  },
-  {
-    id: 'powers',
-    label: 'Powers',
-    description: 'Power variants, Sanctuary protection, chains, and optional power activation.',
-  },
-  {
-    id: 'scoring-endgame',
-    label: 'Scoring & Endgame',
-    description: 'Points per match/hazard, score floor, reshuffles, and deck exhaustion.',
-  },
-  {
-    id: 'table-playmat',
-    label: 'Table & Play Mat',
-    description: 'Open table vs. 37-hex Play Mat, rim loops, radius limits, and maze connectivity.',
-  },
-];
+export const RULESET_VARIATION_GROUPS: readonly RulesetVariationGroupMeta[] =
+  RULESET_FIELD_CATALOG.groups;
 
 export type NonTunableRulesetKey = 'id' | 'name' | 'description' | 'targetPointsByPlayerCount';
 export type TunableRulesetKey = Exclude<keyof RulesetConfig, NonTunableRulesetKey>;

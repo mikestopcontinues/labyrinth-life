@@ -11,18 +11,25 @@ use lablife_core::{
     HazardMoveMode, HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode, LuckRule,
     MarketMode, ModelId, OverdriveMode, PlacementOverflowMode, PlaymatRimMode, Portal, Power,
     PowerChainMode, PowerRules, PowerSpec, PowerThemeMeta, PowerTone, RULESET_SCHEMA_VERSION,
-    RoleCandidate, RulesetConfig, RulesetSpec, SanctuaryMode, ScoringRules, Seed, SideHustleMode,
-    SpecHash, StaticCardGeometry, StealthScoring, ThemeCatalog, TilePos, TileType, TurnOrderChoice,
-    TurnOrderMode, TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck,
-    build_static_card_geometry, canonical_axis_catalog, canonical_theme_catalog,
+    RoleCandidate, RulesetConfig, RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec,
+    RulesetSelectOptionSpec, RulesetSpec, RulesetTunableDefaults, SanctuaryMode, ScoringRules,
+    Seed, SideHustleMode, SpecHash, StaticCardGeometry, StealthScoring, SweepAxisGroup,
+    ThemeCatalog, TilePos, TileType, TurnOrderChoice, TurnOrderMode, TurnRules, TwoPlayerMode,
+    VoidBehavior, VoidOnEmptyDeck, WireRulesetConfig, apply_axis_value, build_static_card_geometry,
+    canonical_axis_catalog, canonical_ruleset_field_catalog, canonical_theme_catalog,
     generate_tokens_css,
 };
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
 #[derive(Parser)]
-#[command(name = "lablife-codegen", about = "Emit canonical TS contracts, card geometry, theme catalog, and CSS tokens from lablife-core")]
+#[command(
+    name = "lablife-codegen",
+    about = "Emit canonical TS contracts, card geometry, theme catalog, and CSS tokens from lablife-core"
+)]
 struct Args {
     /// Target directory for generated contract files.
     #[arg(long, default_value = "packages/contract/src/generated")]
@@ -71,7 +78,7 @@ fn render_types_ts() -> String {
     push_ts::<DeckCard>(&mut out, &cfg);
     push_ts::<GeneratedDeck>(&mut out, &cfg);
 
-    // Ruleset enums & nested algebraic RulesetSpec + flat RulesetConfig
+    // Ruleset enums, nested algebraic RulesetSpec, flat RulesetConfig, and wire contracts
     push_ts::<AvatarAbility>(&mut out, &cfg);
     push_ts::<TurnOrderMode>(&mut out, &cfg);
     push_ts::<TurnOrderChoice>(&mut out, &cfg);
@@ -112,15 +119,22 @@ fn render_types_ts() -> String {
     push_ts::<AvatarRules>(&mut out, &cfg);
     push_ts::<RulesetSpec>(&mut out, &cfg);
     push_ts::<RulesetConfig>(&mut out, &cfg);
+    push_ts::<WireRulesetConfig>(&mut out, &cfg);
+    push_ts::<RulesetTunableDefaults>(&mut out, &cfg);
     push_ts::<GameReplay<String>>(&mut out, &cfg);
 
-    // Axes, Theme, and Card Geometry
+    // Axes, 50-field Ruleset Catalog, Theme, and Card Geometry
     push_ts::<AxisId>(&mut out, &cfg);
     push_ts::<AxisGroup>(&mut out, &cfg);
+    push_ts::<SweepAxisGroup>(&mut out, &cfg);
     push_ts::<AxisGroupMeta>(&mut out, &cfg);
     push_ts::<AxisOptionSpec>(&mut out, &cfg);
     push_ts::<AxisSpec>(&mut out, &cfg);
     push_ts::<AxisCatalog>(&mut out, &cfg);
+    push_ts::<RulesetSelectOptionSpec>(&mut out, &cfg);
+    push_ts::<RulesetFieldControl>(&mut out, &cfg);
+    push_ts::<RulesetFieldSpec>(&mut out, &cfg);
+    push_ts::<RulesetFieldCatalog>(&mut out, &cfg);
     push_ts::<PowerTone>(&mut out, &cfg);
     push_ts::<PowerThemeMeta>(&mut out, &cfg);
     push_ts::<ThemeCatalog>(&mut out, &cfg);
@@ -128,6 +142,189 @@ fn render_types_ts() -> String {
     push_ts::<StaticCardGeometry>(&mut out, &cfg);
 
     out
+}
+
+fn owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] {
+    match axis {
+        AxisId::Board => {
+            if option_value == "open" {
+                &["infinitePlaymat", "boardRadiusLimit"]
+            } else {
+                &["infinitePlaymat", "boardRadiusLimit", "playmatRimMode"]
+            }
+        }
+        AxisId::TurnOrder => &["turnOrderMode"],
+        AxisId::Hazards => &["mismatchPoints", "deadEndPenalty", "voidPoints"],
+        AxisId::VoidRule => &["voidBehavior"],
+        AxisId::HazardMove => &["hazardMoveMode"],
+        AxisId::Luck => &["luckMode"],
+        AxisId::SanctuarySlot => &["devianceMode", "knowHowMode", "luckMode"],
+        AxisId::SanctuaryMode => {
+            if option_value == "none" {
+                &[]
+            } else {
+                &["sanctuaryMode"]
+            }
+        }
+        AxisId::KnowHowOverride => &["knowHowMode"],
+        AxisId::Command => &["commandMode", "commandSteps"],
+        AxisId::DeckExhaustion => &["deckExhaustionMode"],
+        AxisId::PowerUse => &["optionalPower"],
+        AxisId::FreshHex => &["freshHexMode"],
+        AxisId::GoalSwap => &["goalSwapMode"],
+        AxisId::Chapters => &["chaptersMode"],
+        AxisId::SideHustle => &["sideHustleMode"],
+        AxisId::GreedReinvention => &["greedReinvention"],
+        AxisId::LastLap => &["lastLapFinale"],
+        AxisId::MidStride => &["midStridePlay"],
+        AxisId::Market => &["marketMode"],
+        AxisId::Creativity => &["creativityMode"],
+        AxisId::Faith => &["faithMode"],
+        AxisId::TwoPlayerMode => &["twoPlayerMode"],
+    }
+}
+
+fn render_axis_catalog_ts() -> Result<String> {
+    let catalog = canonical_axis_catalog();
+
+    let mut option_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut sweep_option_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut alias_map: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    let mut wire_patches: BTreeMap<&str, BTreeMap<&str, Map<String, Value>>> = BTreeMap::new();
+
+    for axis in &catalog.axes {
+        let all_vals: Vec<&str> = axis.options.iter().map(|o| o.value).collect();
+        let sweep_vals: Vec<&str> = axis
+            .options
+            .iter()
+            .filter(|o| o.in_sweep)
+            .map(|o| o.value)
+            .collect();
+        option_values.insert(axis.sweep_key, all_vals);
+        sweep_option_values.insert(axis.sweep_key, sweep_vals);
+
+        let mut aliases: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut axis_patches: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
+        for opt in &axis.options {
+            aliases.insert(opt.value, opt.value);
+            for &alias in &opt.aliases {
+                aliases.insert(alias, opt.value);
+            }
+
+            let mut cfg = RulesetConfig::canonical();
+            apply_axis_value(&mut cfg, axis.id, opt.value)
+                .map_err(|e| anyhow::anyhow!("codegen apply_axis_value failed: {e}"))?;
+            let wire_val = serde_json::to_value(RulesetTunableDefaults::from_core(&cfg))?;
+            let wire_obj = wire_val
+                .as_object()
+                .context("RulesetTunableDefaults must serialize as object")?;
+            let mut patch = Map::new();
+            for &key in owned_wire_keys(axis.id, opt.value) {
+                let v = wire_obj
+                    .get(key)
+                    .with_context(|| format!("missing wire key {key} in RulesetTunableDefaults"))?;
+                patch.insert(key.to_owned(), v.clone());
+            }
+            axis_patches.insert(opt.value, patch);
+        }
+        alias_map.insert(axis.id.id(), aliases);
+        wire_patches.insert(axis.sweep_key, axis_patches);
+    }
+
+    let mut out = String::from(
+        "// AUTO-GENERATED by `lablife-codegen` from `lablife-core`. DO NOT EDIT BY HAND.\n\
+         import type { AxisCatalog, AxisId, AxisSpec } from './types';\n\n",
+    );
+    let _ = writeln!(
+        out,
+        "export const AXIS_CATALOG: AxisCatalog = {};\n",
+        serde_json::to_string_pretty(&catalog)?
+    );
+    let _ = writeln!(
+        out,
+        "export const AXIS_OPTION_VALUES = {} as const;\n",
+        serde_json::to_string_pretty(&option_values)?
+    );
+    let _ = writeln!(
+        out,
+        "export const SWEEP_AXIS_OPTION_VALUES = {} as const;\n",
+        serde_json::to_string_pretty(&sweep_option_values)?
+    );
+    out.push_str("export type SweepAxisKey = keyof typeof AXIS_OPTION_VALUES;\n\n");
+    out.push_str(
+        "export const AXIS_BY_SWEEP_KEY: Readonly<Record<SweepAxisKey, AxisSpec>> = Object.fromEntries(\n\
+         \x20 AXIS_CATALOG.axes.map((axis) => [axis.sweepKey, axis]),\n\
+         ) as Readonly<Record<SweepAxisKey, AxisSpec>>;\n\n",
+    );
+    let _ = writeln!(
+        out,
+        "export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string, string>>>> = {};\n",
+        serde_json::to_string_pretty(&alias_map)?
+    );
+    let _ = writeln!(
+        out,
+        "export const AXIS_OPTION_WIRE_PATCHES: Readonly<\n\
+         \x20 Record<SweepAxisKey, Readonly<Record<string, Readonly<Record<string, string | number | boolean | null>>>>>\n\
+         > = {};\n",
+        serde_json::to_string_pretty(&wire_patches)?
+    );
+    Ok(out)
+}
+
+fn render_ruleset_field_catalog_ts() -> Result<String> {
+    let catalog = canonical_ruleset_field_catalog();
+
+    let mut enum_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut numeric_bounds: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
+
+    for field in &catalog.fields {
+        match &field.control {
+            RulesetFieldControl::Select { options } => {
+                enum_values.insert(field.wire_key, options.iter().map(|o| o.value).collect());
+            }
+            RulesetFieldControl::Number { min, max, .. }
+            | RulesetFieldControl::NullableNumber { min, max, .. } => {
+                let mut bounds = Map::new();
+                bounds.insert("min".to_owned(), Value::from(*min));
+                bounds.insert("max".to_owned(), Value::from(*max));
+                numeric_bounds.insert(field.wire_key, bounds);
+            }
+            RulesetFieldControl::Boolean | RulesetFieldControl::PowerList => {}
+        }
+    }
+
+    let mut out = String::from(
+        "// AUTO-GENERATED by `lablife-codegen` from `lablife-core`. DO NOT EDIT BY HAND.\n\
+         import type { RulesetFieldCatalog, RulesetFieldSpec, RulesetTunableDefaults } from './types';\n\n",
+    );
+    let _ = writeln!(
+        out,
+        "export const RULESET_FIELD_CATALOG: RulesetFieldCatalog = {};\n",
+        serde_json::to_string_pretty(&catalog)?
+    );
+    let fields_by_key: BTreeMap<&str, &RulesetFieldSpec> =
+        catalog.fields.iter().map(|f| (f.wire_key, f)).collect();
+    let _ = writeln!(
+        out,
+        "export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetTunableDefaults, RulesetFieldSpec>> = {};\n",
+        serde_json::to_string_pretty(&fields_by_key)?
+    );
+    let _ = writeln!(
+        out,
+        "export const RULESET_ENUM_VALUES = {} as const;\n",
+        serde_json::to_string_pretty(&enum_values)?
+    );
+    let _ = writeln!(
+        out,
+        "export const RULESET_NUMERIC_BOUNDS = {} as const;\n",
+        serde_json::to_string_pretty(&numeric_bounds)?
+    );
+    let _ = writeln!(
+        out,
+        "export const CANONICAL_RULESET_DEFAULTS: Readonly<RulesetTunableDefaults> = {};\n",
+        serde_json::to_string_pretty(&catalog.canonical_defaults)?
+    );
+    Ok(out)
 }
 
 fn write_or_check(path: &Path, expected: &str, check: bool) -> Result<bool> {
@@ -163,19 +360,16 @@ fn main() -> Result<()> {
          export const THEME_CATALOG: ThemeCatalog = {};\n",
         serde_json::to_string_pretty(&canonical_theme_catalog())?
     );
-    let axis_catalog_ts = format!(
-        "// AUTO-GENERATED by `lablife-codegen` from `lablife-core`. DO NOT EDIT BY HAND.\n\
-         import type {{ AxisCatalog }} from './types';\n\n\
-         export const AXIS_CATALOG: AxisCatalog = {};\n",
-        serde_json::to_string_pretty(&canonical_axis_catalog())?
-    );
+    let axis_catalog_ts = render_axis_catalog_ts()?;
+    let ruleset_field_catalog_ts = render_ruleset_field_catalog_ts()?;
     let tokens_css = generate_tokens_css();
 
-    let outputs: [(&str, &str); 5] = [
+    let outputs: [(&str, &str); 6] = [
         ("types.ts", &types_ts),
         ("cardGeometry.ts", &card_geometry_ts),
         ("themeCatalog.ts", &theme_catalog_ts),
         ("axisCatalog.ts", &axis_catalog_ts),
+        ("rulesetFieldCatalog.ts", &ruleset_field_catalog_ts),
         ("tokens.css", &tokens_css),
     ];
 

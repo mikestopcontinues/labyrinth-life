@@ -27,7 +27,7 @@ pub mod theme;
 
 pub use axes::{
     AxisAssignment, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec, AxisSpec,
-    apply_axis_value, canonical_axis_catalog,
+    SweepAxisGroup, apply_axis_value, canonical_axis_catalog, hazard_channels,
 };
 pub use card_geometry::{
     CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R, CARD_OUTER_R,
@@ -57,9 +57,11 @@ pub use ruleset::{
     DevianceMode, FaithMode, FreshHexMode, GoalSwapMode, HazardMoveMode, HazardRules,
     KnowHowAction, KnowHowMode, LuckMode, LuckRule, MarketMode, OverdriveMode,
     PlacementOverflowMode, PlaymatRimMode, PlaymatSpec, PowerChainMode, PowerRules,
-    RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE,
+    RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetFieldCatalog, RulesetFieldControl,
+    RulesetFieldSpec, RulesetSelectOptionSpec, RulesetSpec, RulesetTunableDefaults, STEPS_PER_MOVE,
     SanctuaryMode, ScoringRules, SideHustleMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
     TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, WireRulesetConfig,
+    canonical_ruleset_field_catalog,
 };
 pub use theme::{
     CANONICAL_CORRIDOR_HEX, CANONICAL_CORRIDOR_OKLCH, CANONICAL_INK_HEX, CANONICAL_SEAT_COLORS,

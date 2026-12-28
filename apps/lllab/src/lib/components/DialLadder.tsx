@@ -1,3 +1,4 @@
+import { OPTIONAL_SWEEP_AXIS_KEYS } from '@lablife/contract';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import {
@@ -20,21 +21,7 @@ export interface DialLadderProps {
   onHover?: (key: string | null) => void;
 }
 
-const V10_OPTIONAL_AXES = new Set([
-  'move_steps',
-  'power_use',
-  'fresh_hex',
-  'goal_swap',
-  'market_mode',
-  'chapters_mode',
-  'side_hustle_mode',
-  'greed_reinvention',
-  'last_lap_finale',
-  'mid_stride_play',
-  'creativity_mode',
-  'faith_mode',
-  'two_player_mode',
-]);
+const V10_OPTIONAL_AXES = new Set<string>(['move_steps', ...OPTIONAL_SWEEP_AXIS_KEYS]);
 
 export function DialLadder(props: DialLadderProps) {
   const higherIsBetter = createMemo(

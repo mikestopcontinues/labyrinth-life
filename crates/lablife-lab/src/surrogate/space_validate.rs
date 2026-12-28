@@ -1,6 +1,7 @@
 //! Validation & stride helpers for [`super::CartesianSpace`].
 
 use super::types::SweepSamplerConfig;
+use lablife_core::AxisId;
 use std::collections::HashSet;
 
 const fn gcd(mut a: usize, mut b: usize) -> usize {
@@ -34,26 +35,25 @@ pub(super) fn dedup_strings(xs: &[String]) -> Vec<String> {
     out
 }
 
-pub(super) fn validate_optional_axis(
+pub(super) fn validate_sweep_axis_values(
     raw: &[String],
-    default_val: &str,
-    axis_name: &str,
-    allowed: &[&str],
-    normalize: fn(&str) -> &'static str,
+    axis: AxisId,
 ) -> Result<Vec<String>, String> {
-    if raw.is_empty() {
-        return Ok(vec![default_val.to_owned()]);
-    }
+    let mut out = Vec::with_capacity(raw.len());
     for s in raw {
-        if !allowed.contains(&s.as_str()) {
-            return Err(format!("unknown {axis_name}: {s}"));
-        }
+        let norm = axis
+            .normalize_sweep_option(s)
+            .ok_or_else(|| format!("unknown {}: {s}", axis.sweep_key()))?;
+        out.push(norm.to_owned());
     }
-    Ok(dedup_strings(
-        &raw.iter()
-            .map(|s| normalize(s).to_owned())
-            .collect::<Vec<_>>(),
-    ))
+    Ok(dedup_strings(&out))
+}
+
+pub(super) fn validate_optional_axis(raw: &[String], axis: AxisId) -> Result<Vec<String>, String> {
+    if raw.is_empty() {
+        return Ok(vec![axis.rules_default().to_owned()]);
+    }
+    validate_sweep_axis_values(raw, axis)
 }
 
 pub(super) fn validate_sampler_config(sampler: &SweepSamplerConfig) -> Result<(), String> {

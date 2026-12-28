@@ -103,21 +103,13 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
     obj.remove("targetLadders");
     if let Some(axes) = obj.get_mut("axes").and_then(Value::as_object_mut) {
         axes.remove("target_ladders");
-        for (k, def) in [
-            ("move_steps", "5"),
-            ("power_use", "mandatory"),
-            ("fresh_hex", "off"),
-            ("goal_swap", "blind-top"),
-            ("market_mode", "blind-deck"),
-            ("chapters_mode", "off"),
-            ("side_hustle_mode", "off"),
-            ("greed_reinvention", "off"),
-            ("last_lap_finale", "off"),
-            ("mid_stride_play", "off"),
-            ("creativity_mode", "board-only"),
-            ("faith_mode", "own-goal-only"),
-            ("two_player_mode", "standard"),
-        ] {
+        let optional_defaults = std::iter::once(("move_steps", "5")).chain(
+            lablife_core::AxisId::ALL
+                .into_iter()
+                .filter(|axis| axis.optional_in_sweep())
+                .map(|axis| (axis.sweep_key(), axis.rules_default())),
+        );
+        for (k, def) in optional_defaults {
             let empty = axes
                 .get(k)
                 .and_then(Value::as_array)

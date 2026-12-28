@@ -1,11 +1,16 @@
+mod catalog;
 mod spec;
 mod wire;
 
+pub use catalog::{
+    RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec, RulesetSelectOptionSpec,
+    canonical_ruleset_field_catalog,
+};
 pub use spec::{
     AvatarRules, BoardTopology, DeckRules, DefenseSlot, HazardRules, KnowHowAction, LuckRule,
     PowerRules, RulesetSpec, ScoringRules, TurnRules,
 };
-pub use wire::WireRulesetConfig;
+pub use wire::{RulesetTunableDefaults, WireRulesetConfig};
 
 use crate::id::INFINITE_PLAYMAT_RADIUS;
 use crate::power::Power;
@@ -29,7 +34,9 @@ pub enum RulesetError {
     #[error("illegal ruleset: initial_hand_size must be 3..=7, got {0}")]
     InvalidInitialHandSize(u8),
 
-    #[error("illegal ruleset: OpenMarket cannot be combined with Crossroads3 duplicate face-up river")]
+    #[error(
+        "illegal ruleset: OpenMarket cannot be combined with Crossroads3 duplicate face-up river"
+    )]
     MarketAndCrossroadsConflict,
 
     #[error("illegal ruleset: creativity_mode=board-or-market requires an active OpenMarket")]

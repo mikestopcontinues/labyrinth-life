@@ -1,4 +1,5 @@
-import { CANONICAL_ONLINE_RULESET, CANONICAL_RULESET } from './ruleset';
+import { CANONICAL_RULESET_DEFAULTS } from '@lablife/contract';
+import { CANONICAL_ONLINE_RULESET } from './ruleset';
 import { ALL_TUNABLE_RULESET_KEYS, RULESET_VARIATION_CATALOG } from './rulesetCatalogData';
 import type { RulesetVariationGroup, TunableRulesetKey } from './rulesetCatalogTypes';
 import type { RulesetConfig } from './types';
@@ -81,62 +82,7 @@ export const getEffectiveRulesetValue = (
 ): RulesetConfig[TunableRulesetKey] => {
   const val = rs[key];
   if (val !== undefined) return val;
-  switch (key) {
-    case 'playmatRimMode':
-      return 'full18-loops';
-    case 'overdriveMode':
-      return 'none';
-    case 'devianceMode':
-      return 'swap-cards';
-    case 'knowHowMode':
-      return 'remove-only';
-    case 'sanctuaryMode':
-      return 'self-or-perimeter';
-    case 'luckMode':
-      return 'discard-and-draw';
-    case 'commandMode':
-      return 'canonical';
-    case 'voidBehavior':
-      return 'replace-goal';
-    case 'hazardMoveMode':
-      return 'stop-on-hazard';
-    case 'voidPoints':
-      return 0;
-    case 'luckDrawCount':
-      return 3;
-    case 'turnOrderMode':
-      return 'move-then-play';
-    case 'boardModifyScope':
-    case 'placementScope':
-      return 'any-board';
-    case 'sabotageCooldownTurns':
-    case 'avatarAbilityCharges':
-      return 0;
-    case 'avatarSinglePowerGoal':
-    case 'optionalPower':
-      return false;
-    case 'freshHexMode':
-      return 'off';
-    case 'goalSwapMode':
-      return 'blind-top';
-    case 'greedReinvention':
-    case 'lastLapFinale':
-    case 'midStridePlay':
-      return false;
-    case 'chaptersMode':
-    case 'sideHustleMode':
-      return 'off';
-    case 'marketMode':
-      return 'blind-deck';
-    case 'creativityMode':
-      return 'board-only';
-    case 'faithMode':
-      return 'own-goal-only';
-    case 'twoPlayerMode':
-      return 'standard';
-    default:
-      return CANONICAL_RULESET[key];
-  }
+  return CANONICAL_RULESET_DEFAULTS[key];
 };
 
 const valuesEqual = (a: unknown, b: unknown): boolean => {

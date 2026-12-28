@@ -1,17 +1,15 @@
 use super::features::build_feature_plan_spec;
-use super::keys::{
-    effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
-    effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
-    effective_know_how, effective_last_lap_finale, effective_market_mode,
-    effective_mid_stride_play, effective_power_use, effective_side_hustle_mode,
-    effective_two_player_mode, is_zero_void_hazard,
-};
+use super::keys::{effective_creativity_mode, effective_know_how, is_zero_void_hazard};
 pub(super) use super::space_validate::dedup_strings;
-use super::space_validate::{pick_coprime_stride, validate_optional_axis, validate_sampler_config};
+use super::space_validate::{
+    pick_coprime_stride, validate_optional_axis, validate_sampler_config,
+    validate_sweep_axis_values,
+};
 use super::types::{
     BoardId, FeaturePlanDomains, FeaturePlanSpec, HazardVoidPair, SkCombo, SweepConfig,
     TargetRangeConfig,
 };
+use lablife_core::AxisId;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
@@ -73,52 +71,14 @@ impl CartesianSpace {
             return Err("SweepConfig must include at least 1 board".to_owned());
         }
 
-        let turns = dedup_strings(&sweep_cfg.axes.turn_order);
-        let hmoves = dedup_strings(&sweep_cfg.axes.hazard_move);
-        let raw_lucks = dedup_strings(&sweep_cfg.axes.luck);
-        let cmds = dedup_strings(&sweep_cfg.axes.command);
-        let decks: Vec<String> = dedup_strings(
-            &sweep_cfg
-                .axes
-                .deck_exhaustion
-                .iter()
-                .map(|d| effective_deck_exhaustion(d).to_owned())
-                .collect::<Vec<_>>(),
-        );
+        let turns = validate_sweep_axis_values(&sweep_cfg.axes.turn_order, AxisId::TurnOrder)?;
+        let hmoves = validate_sweep_axis_values(&sweep_cfg.axes.hazard_move, AxisId::HazardMove)?;
+        let raw_lucks = validate_sweep_axis_values(&sweep_cfg.axes.luck, AxisId::Luck)?;
+        let cmds = validate_sweep_axis_values(&sweep_cfg.axes.command, AxisId::Command)?;
+        let decks =
+            validate_sweep_axis_values(&sweep_cfg.axes.deck_exhaustion, AxisId::DeckExhaustion)?;
         if turns.is_empty() || hmoves.is_empty() || cmds.is_empty() || decks.is_empty() {
             return Err("SweepConfig has an empty required axis".to_owned());
-        }
-
-        for t in &turns {
-            if !matches!(t.as_str(), "move-first" | "play-then-move" | "choice") {
-                return Err(format!("unknown turn_order: {t}"));
-            }
-        }
-        for h in &hmoves {
-            if !matches!(h.as_str(), "ricochet" | "ricochet-walls-stop-void" | "stop") {
-                return Err(format!("unknown hazard_move: {h}"));
-            }
-        }
-        for l in &raw_lucks {
-            if !matches!(
-                l.as_str(),
-                "draw2-keep3" | "draw3-keep3" | "replace-hand" | "top-deck-power" | "sanctuary"
-            ) {
-                return Err(format!("unknown luck: {l}"));
-            }
-        }
-        for c in &cmds {
-            if !matches!(c.as_str(), "canon5" | "canon3" | "pos3" | "pos5" | "hijack3") {
-                return Err(format!("unknown command: {c}"));
-            }
-        }
-        for d in &sweep_cfg.axes.deck_exhaustion {
-            if !matches!(
-                d.as_str(),
-                "" | "reshuffle" | "reshuffle-sd" | "no-reshuffle-sd"
-            ) {
-                return Err(format!("unknown deck_exhaustion: {d}"));
-            }
         }
 
         let move_steps = if sweep_cfg.axes.move_steps.is_empty() {
@@ -131,116 +91,25 @@ impl CartesianSpace {
             }
             vec!["5".to_owned()]
         };
-        let power_uses = validate_optional_axis(
-            &sweep_cfg.axes.power_use,
-            "mandatory",
-            "power_use",
-            &["", "mandatory", "optional"],
-            effective_power_use,
-        )?;
-        let fresh_hexes = validate_optional_axis(
-            &sweep_cfg.axes.fresh_hex,
-            "off",
-            "fresh_hex",
-            &["", "off", "once-per-turn", "exclude-turn-start"],
-            effective_fresh_hex,
-        )?;
-        let goal_swap_list = if sweep_cfg.axes.goal_swap.is_empty() {
-            vec!["blind-top".to_owned()]
-        } else {
-            for s in &sweep_cfg.axes.goal_swap {
-                if !matches!(s.as_str(), "" | "blind-top" | "draw2-pick1" | "crossroads3") {
-                    return Err(format!("unknown goal_swap: {s}"));
-                }
-            }
-            dedup_strings(
-                &sweep_cfg
-                    .axes
-                    .goal_swap
-                    .iter()
-                    .map(|s| effective_goal_swap("optional-swap", s).to_owned())
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let market_list = validate_optional_axis(
-            &sweep_cfg.axes.market_mode,
-            "blind-deck",
-            "market_mode",
-            &["", "blind-deck", "open2", "open-2", "open3", "open-3"],
-            effective_market_mode,
-        )?;
-        let creativity_list = if sweep_cfg.axes.creativity_mode.is_empty() {
-            vec!["board-only".to_owned()]
-        } else {
-            for s in &sweep_cfg.axes.creativity_mode {
-                if !matches!(s.as_str(), "" | "board-only" | "board-or-market") {
-                    return Err(format!("unknown creativity_mode: {s}"));
-                }
-            }
-            dedup_strings(
-                &sweep_cfg
-                    .axes
-                    .creativity_mode
-                    .iter()
-                    .map(|s| {
-                        if s == "board-or-market" {
-                            "board-or-market".to_owned()
-                        } else {
-                            "board-only".to_owned()
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let chapters_modes = validate_optional_axis(
-            &sweep_cfg.axes.chapters_mode,
-            "off",
-            "chapters_mode",
-            &["", "off", "midlife-50", "late-twist-66", "three-act-33-66"],
-            effective_chapters_mode,
-        )?;
-        let side_hustle_modes = validate_optional_axis(
-            &sweep_cfg.axes.side_hustle_mode,
-            "off",
-            "side_hustle_mode",
-            &["", "off", "luck-only", "know-how-only", "greed-only"],
-            effective_side_hustle_mode,
-        )?;
-        let greed_reinventions = validate_optional_axis(
-            &sweep_cfg.axes.greed_reinvention,
-            "off",
-            "greed_reinvention",
-            &["", "off", "on"],
-            effective_greed_reinvention,
-        )?;
-        let last_lap_finales = validate_optional_axis(
-            &sweep_cfg.axes.last_lap_finale,
-            "off",
-            "last_lap_finale",
-            &["", "off", "on", "earliest-tie"],
-            effective_last_lap_finale,
-        )?;
-        let mid_stride_plays = validate_optional_axis(
-            &sweep_cfg.axes.mid_stride_play,
-            "off",
-            "mid_stride_play",
-            &["", "off", "on"],
-            effective_mid_stride_play,
-        )?;
-        let faith_modes = validate_optional_axis(
-            &sweep_cfg.axes.faith_mode,
-            "own-goal-only",
-            "faith_mode",
-            &["", "own-goal-only", "table-goal-fallback"],
-            effective_faith_mode,
-        )?;
-        let two_player_modes = validate_optional_axis(
-            &sweep_cfg.axes.two_player_mode,
-            "standard",
-            "two_player_mode",
-            &["", "standard", "twin-explorers-min", "twin-explorers-sum"],
-            effective_two_player_mode,
-        )?;
+        let power_uses = validate_optional_axis(&sweep_cfg.axes.power_use, AxisId::PowerUse)?;
+        let fresh_hexes = validate_optional_axis(&sweep_cfg.axes.fresh_hex, AxisId::FreshHex)?;
+        let goal_swap_list = validate_optional_axis(&sweep_cfg.axes.goal_swap, AxisId::GoalSwap)?;
+        let market_list = validate_optional_axis(&sweep_cfg.axes.market_mode, AxisId::Market)?;
+        let creativity_list =
+            validate_optional_axis(&sweep_cfg.axes.creativity_mode, AxisId::Creativity)?;
+        let chapters_modes =
+            validate_optional_axis(&sweep_cfg.axes.chapters_mode, AxisId::Chapters)?;
+        let side_hustle_modes =
+            validate_optional_axis(&sweep_cfg.axes.side_hustle_mode, AxisId::SideHustle)?;
+        let greed_reinventions =
+            validate_optional_axis(&sweep_cfg.axes.greed_reinvention, AxisId::GreedReinvention)?;
+        let last_lap_finales =
+            validate_optional_axis(&sweep_cfg.axes.last_lap_finale, AxisId::LastLap)?;
+        let mid_stride_plays =
+            validate_optional_axis(&sweep_cfg.axes.mid_stride_play, AxisId::MidStride)?;
+        let faith_modes = validate_optional_axis(&sweep_cfg.axes.faith_mode, AxisId::Faith)?;
+        let two_player_modes =
+            validate_optional_axis(&sweep_cfg.axes.two_player_mode, AxisId::TwoPlayerMode)?;
 
         validate_sampler_config(&sweep_cfg.sampler)?;
 
@@ -260,19 +129,13 @@ impl CartesianSpace {
         // - `optional-swap` + zero-void filtered when `require_coherent`
         // - `OpenMarket` (`open-2`/`open-3`) structurally excludes `goal_swap == "crossroads3"`
         // - `creativity_mode == "board-or-market"` strictly requires `OpenMarket`
+        let hazards_list = validate_sweep_axis_values(&sweep_cfg.axes.hazards, AxisId::Hazards)?;
+        let void_rules_list =
+            validate_sweep_axis_values(&sweep_cfg.axes.void_rule, AxisId::VoidRule)?;
         let mut hazard_void_pairs = Vec::new();
         let mut hv_map = HashMap::new();
-        for hazards in dedup_strings(&sweep_cfg.axes.hazards) {
-            if !matches!(
-                hazards.as_str(),
-                "canonical" | "all-three" | "mismatch-only" | "physical-only"
-            ) {
-                return Err(format!("unknown hazards: {hazards}"));
-            }
-            for void_rule in dedup_strings(&sweep_cfg.axes.void_rule) {
-                if !matches!(void_rule.as_str(), "optional-swap" | "auto-replace") {
-                    return Err(format!("unknown void_rule: {void_rule}"));
-                }
+        for hazards in hazards_list {
+            for void_rule in &void_rules_list {
                 let coherent = !(void_rule == "optional-swap" && is_zero_void_hazard(&hazards));
                 if sweep_cfg.constraints.require_coherent && !coherent {
                     continue;
@@ -325,6 +188,8 @@ impl CartesianSpace {
         // Coherent (luck, sanctuary_slot, sanctuary_mode, know_how_override) factor:
         // - `sanctuary_slot == "luck"` pairs exclusively with `luck == "sanctuary"`
         // - non-`luck` sanctuary slots pair exclusively with non-`sanctuary` luck modes
+        let slots_list =
+            validate_sweep_axis_values(&sweep_cfg.axes.sanctuary_slot, AxisId::SanctuarySlot)?;
         let non_sanc_lucks: Vec<String> = raw_lucks
             .iter()
             .filter(|l| l.as_str() != "sanctuary")
@@ -335,34 +200,38 @@ impl CartesianSpace {
         } else {
             dedup_strings(&sweep_cfg.axes.sanctuary_mode)
         };
-        let has_none_slot = sweep_cfg.axes.sanctuary_slot.iter().any(|s| s == "none");
-        let has_active_slot = sweep_cfg.axes.sanctuary_slot.iter().any(|s| s != "none");
-        let mut sm_list = Vec::with_capacity(raw_sm_list.len());
+        let has_none_slot = slots_list.iter().any(|s| s == "none");
+        let has_active_slot = slots_list.iter().any(|s| s != "none");
+        let mut sm_raw_norm = Vec::with_capacity(raw_sm_list.len());
         for sm in &raw_sm_list {
             if sm == "none" && has_none_slot {
                 continue;
             }
-            if !matches!(
-                sm.as_str(),
-                "perim-only" | "perim-inhab" | "self-and-perim" | "self-only" | "self-or-perim"
-            ) {
-                return Err(format!("unknown sanctuary_mode: {sm}"));
-            }
-            sm_list.push(sm.clone());
+            let norm = AxisId::SanctuaryMode
+                .normalize_sweep_option(sm)
+                .ok_or_else(|| format!("unknown sanctuary_mode: {sm}"))?;
+            sm_raw_norm.push(norm.to_owned());
         }
+        let sm_list = dedup_strings(&sm_raw_norm);
         if has_active_slot && sm_list.is_empty() {
             return Err("active sanctuary_slot requires a non-none sanctuary_mode".to_owned());
         }
         let kh_list = if sweep_cfg.axes.know_how_override.is_empty() {
             vec!["remove-only".to_owned()]
         } else {
-            dedup_strings(&sweep_cfg.axes.know_how_override)
-        };
-        for kh in &kh_list {
-            if !matches!(kh.as_str(), "" | "remove-only" | "remove-and-draw") {
-                return Err(format!("unknown know_how_override: {kh}"));
+            let mut out = Vec::with_capacity(sweep_cfg.axes.know_how_override.len());
+            for kh in &sweep_cfg.axes.know_how_override {
+                if kh.is_empty() {
+                    out.push(String::new());
+                } else {
+                    let norm = AxisId::KnowHowOverride
+                        .normalize_sweep_option(kh)
+                        .ok_or_else(|| format!("unknown know_how_override: {kh}"))?;
+                    out.push(norm.to_owned());
+                }
             }
-        }
+            dedup_strings(&out)
+        };
         let sm_slug = |m: &str| match m {
             "perim-only" => "po",
             "perim-inhab" => "pi",
@@ -398,7 +267,7 @@ impl CartesianSpace {
                 combo_key,
             });
         };
-        for slot in dedup_strings(&sweep_cfg.axes.sanctuary_slot) {
+        for slot in slots_list {
             match slot.as_str() {
                 "luck" => {
                     for sm in &sm_list {
@@ -479,7 +348,12 @@ impl CartesianSpace {
             )
         };
         let collect_sk = |f: fn(&SkCombo) -> &str| {
-            dedup_strings(&sk_combos.iter().map(|s| f(s).to_owned()).collect::<Vec<_>>())
+            dedup_strings(
+                &sk_combos
+                    .iter()
+                    .map(|s| f(s).to_owned())
+                    .collect::<Vec<_>>(),
+            )
         };
         let active_hazards = collect_hv(|p| &p.hazards);
         let active_voids = collect_hv(|p| &p.void_rule);

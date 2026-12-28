@@ -1,6 +1,6 @@
 use super::types::{BoardId, TargetLadderOption};
 use lablife_audience::{RulesetAxes, count_rules_weight, try_build_ruleset_from_axes};
-use lablife_core::TurnOrderMode;
+use lablife_core::{AxisId, TurnOrderMode, hazard_channels};
 use std::fmt::Write as _;
 
 const fn baseline_target_points(
@@ -72,107 +72,71 @@ pub fn effective_move_steps(_ms: &str) -> &'static str {
 
 #[must_use]
 pub fn effective_power_use(pu: &str) -> &'static str {
-    if pu == "optional" {
-        "optional"
-    } else {
-        "mandatory"
-    }
+    AxisId::PowerUse.normalize_or_default(pu)
 }
 
 #[must_use]
 pub fn effective_fresh_hex(fh: &str) -> &'static str {
-    match fh {
-        "once-per-turn" => "once-per-turn",
-        "exclude-turn-start" => "exclude-turn-start",
-        _ => "off",
-    }
+    AxisId::FreshHex.normalize_or_default(fh)
 }
 
 #[must_use]
 pub fn effective_goal_swap(void_rule: &str, gs: &str) -> &'static str {
     if void_rule != "optional-swap" {
-        return "blind-top";
+        return AxisId::GoalSwap.rules_default();
     }
-    match gs {
-        "draw2-pick1" => "draw2-pick1",
-        "crossroads3" => "crossroads3",
-        _ => "blind-top",
-    }
+    AxisId::GoalSwap.normalize_or_default(gs)
 }
 
 #[must_use]
 pub fn effective_market_mode(m: &str) -> &'static str {
-    match m {
-        "open2" | "open-2" => "open-2",
-        "open3" | "open-3" => "open-3",
-        _ => "blind-deck",
-    }
+    AxisId::Market.normalize_or_default(m)
 }
 
 #[must_use]
 pub fn effective_chapters_mode(c: &str) -> &'static str {
-    match c {
-        "midlife-50" => "midlife-50",
-        "late-twist-66" => "late-twist-66",
-        "three-act-33-66" => "three-act-33-66",
-        _ => "off",
-    }
+    AxisId::Chapters.normalize_or_default(c)
 }
 
 #[must_use]
 pub fn effective_side_hustle_mode(s: &str) -> &'static str {
-    match s {
-        "luck-only" => "luck-only",
-        "know-how-only" => "know-how-only",
-        "greed-only" => "greed-only",
-        _ => "off",
-    }
+    AxisId::SideHustle.normalize_or_default(s)
 }
 
 #[must_use]
 pub fn effective_greed_reinvention(g: &str) -> &'static str {
-    if g == "on" { "on" } else { "off" }
+    AxisId::GreedReinvention.normalize_or_default(g)
 }
 
 #[must_use]
 pub fn effective_last_lap_finale(l: &str) -> &'static str {
-    if matches!(l, "on" | "earliest-tie") {
-        "on"
-    } else {
-        "off"
-    }
+    AxisId::LastLap.normalize_or_default(l)
 }
 
 #[must_use]
 pub fn effective_mid_stride_play(m: &str) -> &'static str {
-    if m == "on" { "on" } else { "off" }
+    AxisId::MidStride.normalize_or_default(m)
 }
 
 #[must_use]
 pub fn effective_creativity_mode(market_mode: &str, c: &str) -> &'static str {
-    if effective_market_mode(market_mode) != "blind-deck" && c == "board-or-market" {
+    if effective_market_mode(market_mode) != "blind-deck"
+        && AxisId::Creativity.normalize_option(c) == Some("board-or-market")
+    {
         "board-or-market"
     } else {
-        "board-only"
+        AxisId::Creativity.rules_default()
     }
 }
 
 #[must_use]
 pub fn effective_faith_mode(f: &str) -> &'static str {
-    if f == "table-goal-fallback" {
-        "table-goal-fallback"
-    } else {
-        "own-goal-only"
-    }
+    AxisId::Faith.normalize_or_default(f)
 }
 
 #[must_use]
 pub fn effective_two_player_mode(tp: &str) -> &'static str {
-    match tp {
-        "twin-explorers-min" => "twin-explorers-min",
-        "twin-explorers-sum" => "twin-explorers-sum",
-        _ => "standard",
-    }
+    AxisId::TwoPlayerMode.normalize_or_default(tp)
 }
 
 #[must_use]
@@ -434,17 +398,14 @@ pub fn semantic_cell_key(axes: &RulesetAxes, players: usize, target: i16) -> Str
 
 #[must_use]
 pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i16; 7] {
-    let to_enum = match turn_order {
-        "move-first" => TurnOrderMode::MoveThenPlay,
-        "play-then-move" => TurnOrderMode::PlayThenMove,
+    let to_norm = AxisId::TurnOrder.normalize_option(turn_order);
+    let to_enum = match to_norm {
+        Some("move-first") => TurnOrderMode::MoveThenPlay,
+        Some("play-then-move") => TurnOrderMode::PlayThenMove,
         _ => TurnOrderMode::ChoicePerTurn,
     };
-    let (mp, de, vp) = match hazards {
-        "physical-only" => (0, -1, -1),
-        "mismatch-only" => (-1, 0, 0),
-        "all-three" => (-1, -1, -1),
-        _ => (-1, -1, 0),
-    };
+    let (nm, nd, nv) = hazard_channels(hazards).unwrap_or((1, 1, 0));
+    let (mp, de, vp) = (-i16::from(nm), -i16::from(nd), -i16::from(nv));
     let max_t = if offset > 0 { 20 } else { 18 };
     let mut out = [0i16; 7];
     for (p, slot) in out.iter_mut().enumerate().skip(2) {

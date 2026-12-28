@@ -175,19 +175,33 @@ faith_mode: FaithMode,
  */
 two_player_mode: TwoPlayerMode, };
 
+export type WireRulesetConfig = { id: string, name: string, description: string, commandSteps: number, matchPoints: number, mismatchPoints: number, deadEndPenalty: number, voidPoints: number, allowNegativeScores: boolean, initialHandSize: number, luckDrawCount: number, targetPointsByPlayerCount: { [key in string]: number }, connectivityMode: ConnectivityMode, reorientMustFlip: boolean, powerChainMode: PowerChainMode, maxChainDepth: number | null, commandCanWinOnOtherTurn: boolean, stealthScoring: StealthScoring, stealthAllowRevisitCard: boolean, deckExhaustionMode: DeckExhaustionMode, voidOnEmptyDeck: VoidOnEmptyDeck, greedChainLimit: number | null, deadlockMode: DeadlockMode, placementOverflowMode: PlacementOverflowMode, infinitePlaymat: boolean, playmatRimMode: PlaymatRimMode, overdriveMode: OverdriveMode, devianceMode: DevianceMode, knowHowMode: KnowHowMode, sanctuaryMode: SanctuaryMode, luckMode: LuckMode, commandMode: CommandMode, voidBehavior: VoidBehavior, hazardMoveMode: HazardMoveMode, boardRadiusLimit: number | null, disabledPowers: Array<Power>, turnOrderMode: TurnOrderMode, boardModifyScope: BoardModifyScope, placementScope: BoardModifyScope, sabotageCooldownTurns: number, avatarSinglePowerGoal: boolean, avatarAbilityCharges: number, optionalPower: boolean, freshHexMode: FreshHexMode, goalSwapMode: GoalSwapMode, greedReinvention: boolean, chaptersMode: ChaptersMode, sideHustleMode: SideHustleMode, lastLapFinale: boolean, midStridePlay: boolean, marketMode: MarketMode, creativityMode: CreativityMode, faithMode: FaithMode, twoPlayerMode: TwoPlayerMode, };
+
+export type RulesetTunableDefaults = { commandSteps: number, matchPoints: number, mismatchPoints: number, deadEndPenalty: number, voidPoints: number, allowNegativeScores: boolean, initialHandSize: number, luckDrawCount: number, connectivityMode: ConnectivityMode, reorientMustFlip: boolean, powerChainMode: PowerChainMode, maxChainDepth: number | null, commandCanWinOnOtherTurn: boolean, stealthScoring: StealthScoring, stealthAllowRevisitCard: boolean, deckExhaustionMode: DeckExhaustionMode, voidOnEmptyDeck: VoidOnEmptyDeck, greedChainLimit: number | null, deadlockMode: DeadlockMode, placementOverflowMode: PlacementOverflowMode, infinitePlaymat: boolean, playmatRimMode: PlaymatRimMode, overdriveMode: OverdriveMode, devianceMode: DevianceMode, knowHowMode: KnowHowMode, sanctuaryMode: SanctuaryMode, luckMode: LuckMode, commandMode: CommandMode, voidBehavior: VoidBehavior, hazardMoveMode: HazardMoveMode, boardRadiusLimit: number | null, disabledPowers: Array<Power>, turnOrderMode: TurnOrderMode, boardModifyScope: BoardModifyScope, placementScope: BoardModifyScope, sabotageCooldownTurns: number, avatarSinglePowerGoal: boolean, avatarAbilityCharges: number, optionalPower: boolean, freshHexMode: FreshHexMode, goalSwapMode: GoalSwapMode, greedReinvention: boolean, chaptersMode: ChaptersMode, sideHustleMode: SideHustleMode, lastLapFinale: boolean, midStridePlay: boolean, marketMode: MarketMode, creativityMode: CreativityMode, faithMode: FaithMode, twoPlayerMode: TwoPlayerMode, };
+
 export type GameReplay<A> = { rulesetSchemaVersion: number, seed: Seed, playerCount: number, targetPoints: number, ruleset: RulesetSpec, actions: Array<A>, };
 
 export type AxisId = "board" | "turn-order" | "hazards" | "void-rule" | "hazard-move" | "luck" | "sanctuary-slot" | "sanctuary-mode" | "know-how-override" | "command" | "deck-exhaustion" | "power-use" | "fresh-hex" | "goal-swap" | "chapters" | "side-hustle" | "greed-reinvention" | "last-lap" | "mid-stride" | "market" | "creativity" | "faith" | "two-player-mode";
 
 export type AxisGroup = "turn-setup" | "movement-hazards" | "powers" | "scoring-endgame" | "table-playmat";
 
+export type SweepAxisGroup = "turn" | "hazards" | "void" | "powers" | "endgame";
+
 export type AxisGroupMeta = { id: AxisGroup, label: string, description: string, };
 
-export type AxisOptionSpec = { value: string, label: string, description: string, };
+export type AxisOptionSpec = { value: string, label: string, compactLabel?: string, hint: string, description: string, vector?: string, powerSwatch?: Power, sweepCore: boolean, inSweep: boolean, aliases: Array<string>, };
 
-export type AxisSpec = { id: AxisId, shortKey: string, group: AxisGroup, label: string, description: string, defaultValue: string, options: Array<AxisOptionSpec>, };
+export type AxisSpec = { id: AxisId, shortKey: string, sweepKey: string, group: AxisGroup, sweepGroup: SweepAxisGroup, label: string, shortLabel: string, description: string, defaultValue: string, rulesDefault: string, optionalInSweep: boolean, powerSwatch?: Power, options: Array<AxisOptionSpec>, };
 
 export type AxisCatalog = { groups: Array<AxisGroupMeta>, axes: Array<AxisSpec>, };
+
+export type RulesetSelectOptionSpec = { value: string, label: string, description: string, };
+
+export type RulesetFieldControl = { "control": "select", options: Array<RulesetSelectOptionSpec>, } | { "control": "boolean" } | { "control": "number", min: number, max: number, step?: number, unit?: string, } | { "control": "nullable-number", min: number, max: number, nullLabel: string, unit?: string, } | { "control": "power-list" };
+
+export type RulesetFieldSpec = { wireKey: string, group: AxisGroup, label: string, description: string, control: RulesetFieldControl, };
+
+export type RulesetFieldCatalog = { groups: Array<AxisGroupMeta>, fields: Array<RulesetFieldSpec>, canonicalDefaults: RulesetTunableDefaults, };
 
 export type PowerTone = "bold" | "pastel";
 

@@ -1,9 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import {
   AXIS_BY_ID,
+  AXIS_BY_SWEEP_KEY,
   AXIS_CATALOG,
+  AXIS_OPTION_VALUES,
+  AXIS_OPTION_WIRE_PATCHES,
   CANONICAL_CORRIDOR_COLOR,
   CANONICAL_POWER_META,
+  CANONICAL_RULESET_DEFAULTS,
   CANONICAL_SEAT_COLORS,
   CARD_DEFAULT_INNER_RADIUS,
   CARD_DEFAULT_OUTER_RADIUS,
@@ -13,11 +17,20 @@ import {
   decodeCompactRulesetParams,
   EIGHT_SHOWCASE_PAIRS,
   encodeCompactRulesetParams,
+  getAxisOption,
   getStaticCardCorridorPaths,
   HUE_PAIRED_ORDER,
+  normalizeAxisOption,
+  OPTIONAL_SWEEP_AXIS_KEYS,
   PRINT_CARD_LAYOUT,
+  resolveAxisOptionOrDefault,
+  resolveAxisSpec,
+  RULESET_ENUM_VALUES,
+  RULESET_FIELD_CATALOG,
+  RULESET_NUMERIC_BOUNDS,
   RULESET_SCHEMA_VERSION,
   STANDARD_CARD_LAYOUT,
+  SWEEP_AXIS_OPTION_VALUES,
 } from './index';
 
 describe('@lablife/contract generated single-source-of-truth', () => {
@@ -138,13 +151,63 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     });
     expect(withInvalid.get('bd')).toBeNull();
 
-    const dirty = new URLSearchParams('kit=bad%20kit!&ch=bogus&unknown=1&last-lap=earliest-tie');
+    const dirty = new URLSearchParams(
+      'kit=bad%20kit!&ch=bogus&unknown=1&last-lap=earliest-tie&hz=phys0&mk=open2&cm=hijack-3&to=play-first',
+    );
     const clean = decodeCompactRulesetParams(dirty, 'kit1');
     expect(clean).toEqual({
       kit: 'kit1',
       overrides: {
-        'last-lap': 'earliest-tie',
+        'last-lap': 'on',
+        hazards: 'physical-only',
+        market: 'open-2',
+        command: 'hijack3',
+        'turn-order': 'play-then-move',
       },
     });
+  });
+
+  test('exposes canonical alias normalization, 50-field ruleset catalog, and accurate PositionalOnly copy', () => {
+    expect(AXIS_CATALOG.axes).toHaveLength(23);
+    expect(OPTIONAL_SWEEP_AXIS_KEYS).toHaveLength(12);
+    expect(resolveAxisSpec('market_mode')?.id).toBe('market');
+    expect(resolveAxisSpec('mk')?.sweepKey).toBe('market_mode');
+    expect(resolveAxisSpec('nonexistent')).toBeUndefined();
+
+    expect(normalizeAxisOption('hazards', 'phys0')).toBe('physical-only');
+    expect(normalizeAxisOption('market_mode', 'open2')).toBe('open-2');
+    expect(normalizeAxisOption('last_lap_finale', 'earliest-tie')).toBe('on');
+    expect(normalizeAxisOption('unknown-axis', 'x')).toBeUndefined();
+    expect(normalizeAxisOption('board', 'bogus')).toBeUndefined();
+
+    const pos3 = getAxisOption('command', 'positional-3');
+    expect(pos3?.value).toBe('pos3');
+    expect(pos3?.description.toLowerCase()).not.toContain('zero score');
+    expect(pos3?.description.toLowerCase()).toContain('scores');
+    expect(getAxisOption('unknown-axis', 'pos3')).toBeUndefined();
+    expect(getAxisOption('command', 'bogus')).toBeUndefined();
+
+    expect(resolveAxisOptionOrDefault('market_mode', undefined)).toBe('blind-deck');
+    expect(resolveAxisOptionOrDefault('market_mode', 'open3')).toBe('open-3');
+    expect(resolveAxisOptionOrDefault('market_mode', 'bogus')).toBe('blind-deck');
+
+    expect(AXIS_OPTION_VALUES.command).toEqual(['canon5', 'pos5', 'canon3', 'pos3', 'hijack3']);
+    expect(SWEEP_AXIS_OPTION_VALUES.sanctuary_mode).not.toContain('none');
+    expect(AXIS_OPTION_VALUES.sanctuary_mode).toContain('none');
+    expect(AXIS_BY_SWEEP_KEY.hazards.sweepKey).toBe('hazards');
+    expect(AXIS_OPTION_WIRE_PATCHES.command['hijack3']).toEqual({
+      commandMode: 'hijack-score',
+      commandSteps: 3,
+    });
+
+    expect(RULESET_FIELD_CATALOG.fields).toHaveLength(50);
+    expect(Object.keys(CANONICAL_RULESET_DEFAULTS)).toHaveLength(50);
+    expect(RULESET_ENUM_VALUES.commandMode).toEqual([
+      'canonical',
+      'positional-only',
+      'hijack-score',
+    ]);
+    expect(RULESET_NUMERIC_BOUNDS.commandSteps).toEqual({ min: 1, max: 12 });
+    expect(CANONICAL_RULESET_DEFAULTS.commandSteps).toBe(5);
   });
 });

@@ -1,8 +1,24 @@
 import * as v from 'valibot';
-import { AXIS_CATALOG } from './generated/axisCatalog';
-import type { AxisId, AxisSpec } from './generated/types';
+import {
+  AXIS_BY_SWEEP_KEY,
+  AXIS_CATALOG,
+  AXIS_OPTION_ALIASES,
+  AXIS_OPTION_VALUES,
+  AXIS_OPTION_WIRE_PATCHES,
+  SWEEP_AXIS_OPTION_VALUES,
+  type SweepAxisKey,
+} from './generated/axisCatalog';
+import type { AxisId, AxisOptionSpec, AxisSpec } from './generated/types';
 
-export { AXIS_CATALOG };
+export {
+  AXIS_BY_SWEEP_KEY,
+  AXIS_CATALOG,
+  AXIS_OPTION_ALIASES,
+  AXIS_OPTION_VALUES,
+  AXIS_OPTION_WIRE_PATCHES,
+  SWEEP_AXIS_OPTION_VALUES,
+  type SweepAxisKey,
+};
 
 export const AXIS_BY_ID: Readonly<Record<string, AxisSpec>> = Object.fromEntries(
   AXIS_CATALOG.axes.map((axis) => [axis.id, axis]),
@@ -11,6 +27,51 @@ export const AXIS_BY_ID: Readonly<Record<string, AxisSpec>> = Object.fromEntries
 export const AXIS_BY_SHORT_KEY: Readonly<Record<string, AxisSpec>> = Object.fromEntries(
   AXIS_CATALOG.axes.map((axis) => [axis.shortKey, axis]),
 );
+
+const AXIS_BY_SWEEP_KEY_LOOKUP: Readonly<Record<string, AxisSpec>> = Object.fromEntries(
+  AXIS_CATALOG.axes.map((axis) => [axis.sweepKey, axis]),
+);
+
+export const OPTIONAL_SWEEP_AXIS_KEYS: readonly string[] = AXIS_CATALOG.axes
+  .filter((axis) => axis.optionalInSweep)
+  .map((axis) => axis.sweepKey);
+
+/**
+ * Resolves an `AxisSpec` by canonical kebab-case `id`, 2-char `shortKey`, or snake_case `sweepKey`.
+ */
+export function resolveAxisSpec(axisKey: string): AxisSpec | undefined {
+  return AXIS_BY_ID[axisKey] ?? AXIS_BY_SWEEP_KEY_LOOKUP[axisKey] ?? AXIS_BY_SHORT_KEY[axisKey];
+}
+
+/**
+ * Normalizes a canonical option value or documented alias (e.g. `phys0` -> `physical-only`,
+ * `open2` -> `open-2`, `earliest-tie` -> `on`) via the Rust-generated alias table.
+ */
+export function normalizeAxisOption(axisKey: string, raw: string): string | undefined {
+  const axis = resolveAxisSpec(axisKey);
+  if (!axis) return undefined;
+  return AXIS_OPTION_ALIASES[axis.id][raw];
+}
+
+/**
+ * Resolves the canonical `AxisOptionSpec` for a value or alias on the given axis.
+ */
+export function getAxisOption(axisKey: string, raw: string): AxisOptionSpec | undefined {
+  const axis = resolveAxisSpec(axisKey);
+  if (!axis) return undefined;
+  const canonical = AXIS_OPTION_ALIASES[axis.id][raw];
+  if (canonical === undefined) return undefined;
+  return axis.options.find((opt) => opt.value === canonical);
+}
+
+/**
+ * Normalizes an optional axis value or falls back to the Rust-canonical `rulesDefault`.
+ */
+export function resolveAxisOptionOrDefault(axisKey: SweepAxisKey, raw: string | undefined): string {
+  const axis = AXIS_BY_SWEEP_KEY[axisKey];
+  if (!raw) return axis.rulesDefault;
+  return AXIS_OPTION_ALIASES[axis.id][raw] ?? axis.rulesDefault;
+}
 
 export type CompactRulesetDiff = {
   readonly kit: string;
@@ -39,7 +100,8 @@ const kitSchema = v.pipe(
 
 /**
  * Encodes a preset kit + sparse axis overrides into compact, human-readable URL query params
- * (e.g. `?kit=pm9&ch=midlife-50`), eliding overrides only when they match the kit's baseline default.
+ * (e.g. `?kit=pm9&ch=midlife-50`), normalizing aliases and eliding overrides only when they match
+ * the kit's baseline default.
  */
 export function encodeCompactRulesetParams(
   diff: CompactRulesetDiff,
@@ -50,16 +112,20 @@ export function encodeCompactRulesetParams(
   const defaultKit = options?.defaultKit ?? 'kit1';
   const baselineDefaults = options?.baselineDefaults;
   for (const axis of AXIS_CATALOG.axes) {
-    const val = diff.overrides[axis.id];
+    const rawVal = diff.overrides[axis.id];
+    if (rawVal === undefined) continue;
+    const val = normalizeAxisOption(axis.id, rawVal);
     if (val === undefined) continue;
-    const valid = axis.options.some((opt) => opt.value === val);
-    if (!valid) continue;
-    const baselineDefault =
+    const rawBaseline =
       baselineDefaults !== undefined
         ? baselineDefaults[axis.id]
         : diff.kit === defaultKit
           ? axis.defaultValue
           : undefined;
+    const baselineDefault =
+      rawBaseline !== undefined
+        ? (normalizeAxisOption(axis.id, rawBaseline) ?? rawBaseline)
+        : undefined;
     if (baselineDefault !== undefined && val === baselineDefault) {
       continue;
     }
@@ -70,7 +136,7 @@ export function encodeCompactRulesetParams(
 
 /**
  * Decodes and Valibot-validates compact URL query params (`?kit=pm9&ch=midlife-50`),
- * dropping unknown keys or out-of-domain values cleanly without throwing.
+ * normalizing legacy aliases cleanly and dropping unknown keys or out-of-domain values without throwing.
  */
 export function decodeCompactRulesetParams(
   params: URLSearchParams,
@@ -82,10 +148,11 @@ export function decodeCompactRulesetParams(
 
   for (const [key, val] of params.entries()) {
     if (key === 'kit') continue;
-    const axis = AXIS_BY_SHORT_KEY[key] ?? AXIS_BY_ID[key];
+    const axis = resolveAxisSpec(key);
     if (!axis) continue;
-    if (axis.options.some((opt) => opt.value === val)) {
-      overrides[axis.id] = val;
+    const canonical = normalizeAxisOption(axis.id, val);
+    if (canonical !== undefined) {
+      overrides[axis.id] = canonical;
     }
   }
 

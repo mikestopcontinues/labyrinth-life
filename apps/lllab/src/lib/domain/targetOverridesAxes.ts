@@ -1,4 +1,22 @@
+import {
+  normalizeAxisOption,
+  SWEEP_AXIS_OPTION_VALUES,
+  type SweepAxisKey,
+} from '@lablife/contract';
 import type { ConfigAxes } from './schemas';
+
+type SweepVal<K extends SweepAxisKey> = (typeof SWEEP_AXIS_OPTION_VALUES)[K][number];
+
+function resolveSweepVal<K extends SweepAxisKey>(
+  key: K,
+  raw: string | undefined,
+  fallback: SweepVal<K>,
+): SweepVal<K> {
+  const normalized = raw ? normalizeAxisOption(key, raw) : undefined;
+  if (!normalized) return fallback;
+  const allowed: readonly SweepVal<K>[] = SWEEP_AXIS_OPTION_VALUES[key];
+  return allowed.find((val) => val === normalized) ?? fallback;
+}
 
 export function effectiveKnowHow(
   slot: string,
@@ -17,75 +35,46 @@ export function effectiveMoveSteps(_ms?: string): '5' {
   return '5';
 }
 
-export function effectivePowerUse(pu?: string): 'mandatory' | 'optional' {
-  return pu === 'optional' ? 'optional' : 'mandatory';
+export const effectivePowerUse = (pu?: string): SweepVal<'power_use'> =>
+  resolveSweepVal('power_use', pu, 'mandatory');
+
+export const effectiveFreshHex = (fh?: string): SweepVal<'fresh_hex'> =>
+  resolveSweepVal('fresh_hex', fh, 'off');
+
+export function effectiveGoalSwap(voidRule: string, gs?: string): SweepVal<'goal_swap'> {
+  return voidRule !== 'optional-swap' ? 'blind-top' : resolveSweepVal('goal_swap', gs, 'blind-top');
 }
 
-export function effectiveFreshHex(fh?: string): 'off' | 'once-per-turn' | 'exclude-turn-start' {
-  if (fh === 'once-per-turn') return 'once-per-turn';
-  if (fh === 'exclude-turn-start') return 'exclude-turn-start';
-  return 'off';
-}
+export const effectiveMarketMode = (m?: string): SweepVal<'market_mode'> =>
+  resolveSweepVal('market_mode', m, 'blind-deck');
 
-export function effectiveGoalSwap(
-  voidRule: string,
-  gs?: string,
-): 'blind-top' | 'draw2-pick1' | 'crossroads3' {
-  if (voidRule !== 'optional-swap') return 'blind-top';
-  if (gs === 'draw2-pick1') return 'draw2-pick1';
-  if (gs === 'crossroads3') return 'crossroads3';
-  return 'blind-top';
-}
+export const effectiveChaptersMode = (c?: string): SweepVal<'chapters_mode'> =>
+  resolveSweepVal('chapters_mode', c, 'off');
 
-export function effectiveMarketMode(m?: string): 'blind-deck' | 'open-2' | 'open-3' {
-  if (m === 'open-2') return 'open-2';
-  if (m === 'open-3') return 'open-3';
-  return 'blind-deck';
-}
+export const effectiveSideHustleMode = (s?: string): SweepVal<'side_hustle_mode'> =>
+  resolveSweepVal('side_hustle_mode', s, 'off');
 
-export function effectiveChaptersMode(
-  c?: string,
-): 'off' | 'midlife-50' | 'late-twist-66' | 'three-act-33-66' {
-  if (c === 'midlife-50' || c === 'late-twist-66' || c === 'three-act-33-66') return c;
-  return 'off';
-}
+export const effectiveGreedReinvention = (g?: string): SweepVal<'greed_reinvention'> =>
+  resolveSweepVal('greed_reinvention', g, 'off');
 
-export function effectiveSideHustleMode(
-  s?: string,
-): 'off' | 'luck-only' | 'know-how-only' | 'greed-only' {
-  if (s === 'luck-only' || s === 'know-how-only' || s === 'greed-only') return s;
-  return 'off';
-}
+export const effectiveLastLapFinale = (l?: string): SweepVal<'last_lap_finale'> =>
+  resolveSweepVal('last_lap_finale', l, 'off');
 
-export function effectiveGreedReinvention(g?: string): 'off' | 'on' {
-  return g === 'on' ? 'on' : 'off';
-}
-
-export function effectiveLastLapFinale(l?: string): 'off' | 'on' {
-  return l === 'on' ? 'on' : 'off';
-}
-
-export function effectiveMidStridePlay(m?: string): 'off' | 'on' {
-  return m === 'on' ? 'on' : 'off';
-}
+export const effectiveMidStridePlay = (m?: string): SweepVal<'mid_stride_play'> =>
+  resolveSweepVal('mid_stride_play', m, 'off');
 
 export function effectiveCreativityMode(
   marketMode: string,
   c?: string,
-): 'board-only' | 'board-or-market' {
+): SweepVal<'creativity_mode'> {
   return marketMode !== 'blind-deck' && c === 'board-or-market' ? 'board-or-market' : 'board-only';
 }
 
-export function effectiveFaithMode(f?: string): 'own-goal-only' | 'table-goal-fallback' {
-  return f === 'table-goal-fallback' ? 'table-goal-fallback' : 'own-goal-only';
-}
+export const effectiveFaithMode = (f?: string): SweepVal<'faith_mode'> =>
+  resolveSweepVal('faith_mode', f, 'own-goal-only');
 
-export function effectiveTwoPlayerMode(
-  tp?: string,
-): 'standard' | 'twin-explorers-min' | 'twin-explorers-sum' {
-  if (tp === 'twin-explorers-min' || tp === 'twin-explorers-sum') return tp;
-  return 'standard';
-}
+export const effectiveTwoPlayerMode = (tp?: string): SweepVal<'two_player_mode'> =>
+  resolveSweepVal('two_player_mode', tp, 'standard');
 
 /**
  * Normalizes a `ConfigAxes` object into a plain JSON-safe object (zero `undefined` fields)

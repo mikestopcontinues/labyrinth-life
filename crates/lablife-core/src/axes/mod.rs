@@ -1,13 +1,12 @@
+mod apply;
 mod catalog;
 
+pub use apply::{apply_axis_value, hazard_channels};
 pub use catalog::canonical_axis_catalog;
 
-use crate::id::{ConfigKey, INFINITE_PLAYMAT_RADIUS};
-use crate::ruleset::{
-    ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode, FaithMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
-    RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
-};
+use crate::id::ConfigKey;
+use crate::power::Power;
+use crate::ruleset::RulesetConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -126,8 +125,43 @@ impl AxisId {
         }
     }
 
+    /// Canonical `snake_case` key matching `RulesetAxes`, `SweepAxes`, `mp-sweep.sqlite`, and `LLLab`.
+    pub const fn sweep_key(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::TurnOrder => "turn_order",
+            Self::Hazards => "hazards",
+            Self::VoidRule => "void_rule",
+            Self::HazardMove => "hazard_move",
+            Self::Luck => "luck",
+            Self::SanctuarySlot => "sanctuary_slot",
+            Self::SanctuaryMode => "sanctuary_mode",
+            Self::KnowHowOverride => "know_how_override",
+            Self::Command => "command",
+            Self::DeckExhaustion => "deck_exhaustion",
+            Self::PowerUse => "power_use",
+            Self::FreshHex => "fresh_hex",
+            Self::GoalSwap => "goal_swap",
+            Self::Chapters => "chapters_mode",
+            Self::SideHustle => "side_hustle_mode",
+            Self::GreedReinvention => "greed_reinvention",
+            Self::LastLap => "last_lap_finale",
+            Self::MidStride => "mid_stride_play",
+            Self::Market => "market_mode",
+            Self::Creativity => "creativity_mode",
+            Self::Faith => "faith_mode",
+            Self::TwoPlayerMode => "two_player_mode",
+        }
+    }
+
     pub fn from_id(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.id() == s || a.short_key() == s)
+        Self::ALL
+            .into_iter()
+            .find(|a| a.id() == s || a.short_key() == s || a.sweep_key() == s)
+    }
+
+    pub fn from_sweep_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.sweep_key() == s)
     }
 
     pub const fn group(self) -> AxisGroup {
@@ -154,6 +188,276 @@ impl AxisId {
             | Self::Faith => AxisGroup::Powers,
         }
     }
+
+    pub const fn sweep_group(self) -> SweepAxisGroup {
+        match self {
+            Self::Board
+            | Self::TurnOrder
+            | Self::PowerUse
+            | Self::FreshHex
+            | Self::MidStride
+            | Self::TwoPlayerMode => SweepAxisGroup::Turn,
+            Self::Hazards | Self::HazardMove => SweepAxisGroup::Hazards,
+            Self::VoidRule | Self::GoalSwap | Self::Market => SweepAxisGroup::Void,
+            Self::Luck
+            | Self::Command
+            | Self::SanctuarySlot
+            | Self::SanctuaryMode
+            | Self::KnowHowOverride
+            | Self::SideHustle
+            | Self::GreedReinvention
+            | Self::Creativity
+            | Self::Faith => SweepAxisGroup::Powers,
+            Self::DeckExhaustion | Self::Chapters | Self::LastLap => SweepAxisGroup::Endgame,
+        }
+    }
+
+    /// True for optional V10/Wave-A/B sweep axes that default cleanly to `rules_default()` when
+    /// omitted from a `SweepConfig` or `RulesetAxes` payload.
+    pub const fn optional_in_sweep(self) -> bool {
+        matches!(
+            self,
+            Self::PowerUse
+                | Self::FreshHex
+                | Self::GoalSwap
+                | Self::Market
+                | Self::Chapters
+                | Self::SideHustle
+                | Self::GreedReinvention
+                | Self::LastLap
+                | Self::MidStride
+                | Self::Creativity
+                | Self::Faith
+                | Self::TwoPlayerMode
+        )
+    }
+
+    /// Canonical baseline value used for printed-rules weight accounting, empty-segment defaults,
+    /// and optional sweep-axis initialization.
+    pub const fn rules_default(self) -> &'static str {
+        match self {
+            Self::Board => "open",
+            Self::TurnOrder => "move-first",
+            Self::Hazards => "canonical",
+            Self::VoidRule => "auto-replace",
+            Self::HazardMove => "stop",
+            Self::Luck => "replace-hand",
+            Self::SanctuarySlot | Self::SanctuaryMode => "none",
+            Self::KnowHowOverride => "remove-only",
+            Self::Command => "canon5",
+            Self::DeckExhaustion => "reshuffle",
+            Self::PowerUse => "mandatory",
+            Self::FreshHex
+            | Self::Chapters
+            | Self::SideHustle
+            | Self::GreedReinvention
+            | Self::LastLap
+            | Self::MidStride => "off",
+            Self::GoalSwap => "blind-top",
+            Self::Market => "blind-deck",
+            Self::Creativity => "board-only",
+            Self::Faith => "own-goal-only",
+            Self::TwoPlayerMode => "standard",
+        }
+    }
+
+    /// Normalizes a canonical option value or documented legacy/URL alias to the canonical sweep
+    /// spelling. Returns `None` for unrecognized values.
+    #[must_use]
+    pub fn normalize_option(self, raw: &str) -> Option<&'static str> {
+        match self {
+            Self::Board => match raw {
+                "open" => Some("open"),
+                "pm9" => Some("pm9"),
+                "pm18" => Some("pm18"),
+                _ => None,
+            },
+            Self::TurnOrder => match raw {
+                "choice" | "choice-per-turn" => Some("choice"),
+                "move-first" | "move-then-play" => Some("move-first"),
+                "play-then-move" | "play-first" => Some("play-then-move"),
+                _ => None,
+            },
+            Self::Hazards => match raw {
+                "physical-only" | "phys0" => Some("physical-only"),
+                "canonical" | "canon" => Some("canonical"),
+                "mismatch-only" => Some("mismatch-only"),
+                "all-three" => Some("all-three"),
+                _ => None,
+            },
+            Self::VoidRule => match raw {
+                "optional-swap" => Some("optional-swap"),
+                "auto-replace" | "replace-goal" => Some("auto-replace"),
+                "keep-goal" => Some("keep-goal"),
+                _ => None,
+            },
+            Self::HazardMove => match raw {
+                "stop" | "stop-on-hazard" => Some("stop"),
+                "ricochet" => Some("ricochet"),
+                "ricochet-walls-stop-void" | "ricochet-wall" => Some("ricochet-walls-stop-void"),
+                _ => None,
+            },
+            Self::Luck => match raw {
+                "draw3-keep3" => Some("draw3-keep3"),
+                "draw2-keep3" => Some("draw2-keep3"),
+                "replace-hand" | "discard-draw" | "discard-and-draw" => Some("replace-hand"),
+                "top-deck-power" => Some("top-deck-power"),
+                "sanctuary" => Some("sanctuary"),
+                _ => None,
+            },
+            Self::SanctuarySlot => match raw {
+                "none" => Some("none"),
+                "know-how" => Some("know-how"),
+                "luck" => Some("luck"),
+                "deviance" => Some("deviance"),
+                _ => None,
+            },
+            Self::SanctuaryMode => match raw {
+                "none" => Some("none"),
+                "self-only" => Some("self-only"),
+                "perim-only" | "perimeter-only" => Some("perim-only"),
+                "self-and-perim" | "self-and-perimeter" => Some("self-and-perim"),
+                "perim-inhab" | "perimeter-and-inhabitants" => Some("perim-inhab"),
+                "self-or-perim" | "self-or-perimeter" => Some("self-or-perim"),
+                _ => None,
+            },
+            Self::KnowHowOverride => match raw {
+                "" | "default" => Some("default"),
+                "remove-only" => Some("remove-only"),
+                "remove-and-draw" => Some("remove-and-draw"),
+                _ => None,
+            },
+            Self::Command => match raw {
+                "canon5" | "canonical" => Some("canon5"),
+                "canon3" => Some("canon3"),
+                "pos5" => Some("pos5"),
+                "pos3" | "positional-3" => Some("pos3"),
+                "hijack3" | "hijack-3" => Some("hijack3"),
+                _ => None,
+            },
+            Self::DeckExhaustion => match raw {
+                "" | "reshuffle" | "reshuffle-sd" | "reshuffle-then-sudden-death" => {
+                    Some("reshuffle")
+                }
+                "no-reshuffle-sd" => Some("no-reshuffle-sd"),
+                "sudden-death-only" => Some("sudden-death-only"),
+                "no-reshuffle-draw" => Some("no-reshuffle-draw"),
+                _ => None,
+            },
+            Self::PowerUse => match raw {
+                "" | "mandatory" => Some("mandatory"),
+                "optional" => Some("optional"),
+                _ => None,
+            },
+            Self::FreshHex => match raw {
+                "" | "off" => Some("off"),
+                "once-per-turn" => Some("once-per-turn"),
+                "exclude-turn-start" | "exclude-start" => Some("exclude-turn-start"),
+                _ => None,
+            },
+            Self::GoalSwap => match raw {
+                "" | "blind-top" => Some("blind-top"),
+                "draw2-pick1" => Some("draw2-pick1"),
+                "crossroads3" => Some("crossroads3"),
+                _ => None,
+            },
+            Self::Chapters => match raw {
+                "" | "off" => Some("off"),
+                "midlife-50" => Some("midlife-50"),
+                "late-twist-66" => Some("late-twist-66"),
+                "three-act-33-66" => Some("three-act-33-66"),
+                _ => None,
+            },
+            Self::SideHustle => match raw {
+                "" | "off" => Some("off"),
+                "luck-only" => Some("luck-only"),
+                "know-how-only" => Some("know-how-only"),
+                "greed-only" => Some("greed-only"),
+                _ => None,
+            },
+            Self::GreedReinvention => match raw {
+                "" | "off" | "false" => Some("off"),
+                "on" | "true" => Some("on"),
+                _ => None,
+            },
+            Self::LastLap => match raw {
+                "" | "off" | "false" => Some("off"),
+                "on" | "true" | "earliest-tie" => Some("on"),
+                _ => None,
+            },
+            Self::MidStride => match raw {
+                "" | "off" | "false" => Some("off"),
+                "on" | "true" => Some("on"),
+                _ => None,
+            },
+            Self::Market => match raw {
+                "" | "blind-deck" => Some("blind-deck"),
+                "open-2" | "open2" => Some("open-2"),
+                "open-3" | "open3" => Some("open-3"),
+                _ => None,
+            },
+            Self::Creativity => match raw {
+                "" | "board-only" => Some("board-only"),
+                "board-or-market" => Some("board-or-market"),
+                _ => None,
+            },
+            Self::Faith => match raw {
+                "" | "own-goal-only" => Some("own-goal-only"),
+                "table-goal-fallback" => Some("table-goal-fallback"),
+                _ => None,
+            },
+            Self::TwoPlayerMode => match raw {
+                "" | "standard" => Some("standard"),
+                "twin-explorers-min" => Some("twin-explorers-min"),
+                "twin-explorers-sum" => Some("twin-explorers-sum"),
+                _ => None,
+            },
+        }
+    }
+
+    /// Returns true if a canonical option value is selectable inside `SweepConfig` grids.
+    #[must_use]
+    pub fn is_sweep_option(self, canonical: &str) -> bool {
+        match self {
+            Self::VoidRule => canonical != "keep-goal",
+            Self::SanctuaryMode => canonical != "none",
+            Self::KnowHowOverride => canonical != "default",
+            Self::DeckExhaustion => matches!(canonical, "reshuffle" | "no-reshuffle-sd"),
+            Self::Board
+            | Self::TurnOrder
+            | Self::Hazards
+            | Self::HazardMove
+            | Self::Luck
+            | Self::SanctuarySlot
+            | Self::Command
+            | Self::PowerUse
+            | Self::FreshHex
+            | Self::GoalSwap
+            | Self::Chapters
+            | Self::SideHustle
+            | Self::GreedReinvention
+            | Self::LastLap
+            | Self::MidStride
+            | Self::Market
+            | Self::Creativity
+            | Self::Faith
+            | Self::TwoPlayerMode => self.normalize_option(canonical) == Some(canonical),
+        }
+    }
+
+    /// Normalizes `raw` and checks that the resulting canonical option is valid in `SweepConfig`.
+    #[must_use]
+    pub fn normalize_sweep_option(self, raw: &str) -> Option<&'static str> {
+        let canonical = self.normalize_option(raw)?;
+        self.is_sweep_option(canonical).then_some(canonical)
+    }
+
+    /// Normalizes `raw` to its canonical option value, falling back to `self.rules_default()`.
+    #[must_use]
+    pub fn normalize_or_default(self, raw: &str) -> &'static str {
+        self.normalize_option(raw)
+            .unwrap_or_else(|| self.rules_default())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -165,6 +469,17 @@ pub enum AxisGroup {
     Powers,
     ScoringEndgame,
     TablePlaymat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum SweepAxisGroup {
+    Turn,
+    Hazards,
+    Void,
+    Powers,
+    Endgame,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -182,7 +497,20 @@ pub struct AxisGroupMeta {
 pub struct AxisOptionSpec {
     pub value: &'static str,
     pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub compact_label: Option<&'static str>,
+    pub hint: &'static str,
     pub description: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub vector: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub power_swatch: Option<Power>,
+    pub sweep_core: bool,
+    pub in_sweep: bool,
+    pub aliases: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,10 +519,18 @@ pub struct AxisOptionSpec {
 pub struct AxisSpec {
     pub id: AxisId,
     pub short_key: &'static str,
+    pub sweep_key: &'static str,
     pub group: AxisGroup,
+    pub sweep_group: SweepAxisGroup,
     pub label: &'static str,
+    pub short_label: &'static str,
     pub description: &'static str,
     pub default_value: &'static str,
+    pub rules_default: &'static str,
+    pub optional_in_sweep: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub power_swatch: Option<Power>,
     pub options: Vec<AxisOptionSpec>,
 }
 
@@ -249,7 +585,9 @@ impl AxisAssignment {
         }
         for part in key.split('|') {
             let Some((k, v)) = part.split_once('=') else {
-                return Err(format!("invalid axis segment '{part}' (expected key=value)"));
+                return Err(format!(
+                    "invalid axis segment '{part}' (expected key=value)"
+                ));
             };
             let Some(axis) = AxisId::from_id(k) else {
                 return Err(format!("unknown axis key '{k}'"));
@@ -266,263 +604,4 @@ impl AxisAssignment {
         }
         Ok(())
     }
-}
-
-pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> Result<(), String> {
-    match axis {
-        AxisId::Board => match value {
-            "open" => {
-                cfg.infinite_playmat = false;
-                cfg.board_radius_limit = None;
-            }
-            "pm9" => {
-                cfg.infinite_playmat = true;
-                cfg.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                cfg.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-            }
-            "pm18" => {
-                cfg.infinite_playmat = true;
-                cfg.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                cfg.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-            }
-            _ => return Err(format!("unknown board value '{value}'")),
-        },
-        AxisId::TurnOrder => {
-            cfg.turn_order_mode = match value {
-                "choice" | "choice-per-turn" => TurnOrderMode::ChoicePerTurn,
-                "move-first" | "move-then-play" => TurnOrderMode::MoveThenPlay,
-                "play-first" | "play-then-move" => TurnOrderMode::PlayThenMove,
-                _ => return Err(format!("unknown turn-order value '{value}'")),
-            };
-        }
-        AxisId::Hazards => match value {
-            "phys0" => {
-                cfg.match_points = 3;
-                cfg.mismatch_points = 0;
-                cfg.dead_end_penalty = -1;
-                cfg.void_points = -1;
-            }
-            "canon" => {
-                cfg.match_points = 2;
-                cfg.mismatch_points = -1;
-                cfg.dead_end_penalty = -1;
-                cfg.void_points = 0;
-            }
-            _ => return Err(format!("unknown hazards value '{value}'")),
-        },
-        AxisId::VoidRule => {
-            cfg.void_behavior = match value {
-                "optional-swap" => VoidBehavior::OptionalSwap,
-                "replace-goal" => VoidBehavior::ReplaceGoal,
-                "keep-goal" => VoidBehavior::KeepGoal,
-                _ => return Err(format!("unknown void-rule value '{value}'")),
-            };
-        }
-        AxisId::HazardMove => {
-            cfg.hazard_move_mode = match value {
-                "stop" | "stop-on-hazard" => HazardMoveMode::StopOnHazard,
-                "ricochet" => HazardMoveMode::Ricochet,
-                "ricochet-wall" | "ricochet-walls-stop-void" => {
-                    HazardMoveMode::RicochetWallsStopVoid
-                }
-                _ => return Err(format!("unknown hazard-move value '{value}'")),
-            };
-        }
-        AxisId::Luck => {
-            cfg.luck_mode = match value {
-                "draw3-keep3" => LuckMode::Draw3Keep3,
-                "draw2-keep3" => LuckMode::Draw2Keep3,
-                "discard-draw" | "discard-and-draw" => LuckMode::DiscardAndDraw,
-                "top-deck-power" => LuckMode::TopDeckPower,
-                "sanctuary" => {
-                    if cfg.deviance_mode == DevianceMode::Sanctuary {
-                        cfg.deviance_mode = DevianceMode::SwapCards;
-                    }
-                    if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                        cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                    }
-                    LuckMode::Sanctuary
-                }
-                _ => return Err(format!("unknown luck value '{value}'")),
-            };
-        }
-        AxisId::SanctuarySlot => match value {
-            "deviance" => {
-                cfg.deviance_mode = DevianceMode::Sanctuary;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            "know-how" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                cfg.know_how_mode = KnowHowMode::Sanctuary;
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            "luck" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                cfg.luck_mode = LuckMode::Sanctuary;
-            }
-            "none" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            _ => return Err(format!("unknown sanctuary-slot value '{value}'")),
-        },
-        AxisId::SanctuaryMode => {
-            cfg.sanctuary_mode = match value {
-                "perim-inhab" | "perimeter-and-inhabitants" => {
-                    SanctuaryMode::PerimeterAndInhabitants
-                }
-                "perim-only" | "perimeter-only" => SanctuaryMode::PerimeterOnly,
-                "self-or-perim" | "self-or-perimeter" => SanctuaryMode::SelfOrPerimeter,
-                "self-and-perim" | "self-and-perimeter" => SanctuaryMode::SelfAndPerimeter,
-                "self-only" => SanctuaryMode::SelfOnly,
-                _ => return Err(format!("unknown sanctuary-mode value '{value}'")),
-            };
-        }
-        AxisId::KnowHowOverride => match value {
-            "remove-only" => {
-                if cfg.know_how_mode != KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-            }
-            "remove-and-draw" => {
-                if cfg.know_how_mode != KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveAndDraw;
-                }
-            }
-            _ => return Err(format!("unknown know-how-override value '{value}'")),
-        },
-        AxisId::Command => match value {
-            "canonical" => {
-                cfg.command_mode = CommandMode::Canonical;
-                cfg.command_steps = 5;
-            }
-            "hijack-3" | "hijack3" => {
-                cfg.command_mode = CommandMode::HijackScore;
-                cfg.command_steps = 3;
-            }
-            "positional-3" | "pos3" => {
-                cfg.command_mode = CommandMode::PositionalOnly;
-                cfg.command_steps = 3;
-            }
-            _ => return Err(format!("unknown command value '{value}'")),
-        },
-        AxisId::DeckExhaustion => {
-            cfg.deck_exhaustion_mode = match value {
-                "reshuffle-sd" | "reshuffle-then-sudden-death" => {
-                    DeckExhaustionMode::ReshuffleThenSuddenDeath
-                }
-                "no-reshuffle-sd" | "sudden-death-only" => DeckExhaustionMode::SuddenDeathOnly,
-                "reshuffle" | "reshuffle-discard" => DeckExhaustionMode::ReshuffleDiscard,
-                _ => return Err(format!("unknown deck-exhaustion value '{value}'")),
-            };
-        }
-        AxisId::PowerUse => {
-            cfg.optional_power = match value {
-                "mandatory" => false,
-                "optional" => true,
-                _ => return Err(format!("unknown power-use value '{value}'")),
-            };
-        }
-        AxisId::FreshHex => {
-            cfg.fresh_hex_mode = match value {
-                "off" => FreshHexMode::Off,
-                "once-per-turn" => FreshHexMode::OncePerTurn,
-                "exclude-start" | "exclude-turn-start" => FreshHexMode::ExcludeTurnStart,
-                _ => return Err(format!("unknown fresh-hex value '{value}'")),
-            };
-        }
-        AxisId::GoalSwap => {
-            cfg.goal_swap_mode = match value {
-                "blind-top" => GoalSwapMode::BlindTop,
-                "draw2-pick1" => GoalSwapMode::Draw2Pick1,
-                "crossroads3" => GoalSwapMode::Crossroads3,
-                _ => return Err(format!("unknown goal-swap value '{value}'")),
-            };
-        }
-        AxisId::Chapters => {
-            cfg.chapters_mode = match value {
-                "off" => ChaptersMode::Off,
-                "midlife-50" => ChaptersMode::Midlife50,
-                "late-twist-66" => ChaptersMode::LateTwist66,
-                "three-act-33-66" => ChaptersMode::ThreeAct33_66,
-                _ => return Err(format!("unknown chapters value '{value}'")),
-            };
-        }
-        AxisId::SideHustle => {
-            cfg.side_hustle_mode = match value {
-                "off" => SideHustleMode::Off,
-                "luck-only" => SideHustleMode::LuckOnly,
-                "know-how-only" => SideHustleMode::KnowHowOnly,
-                "greed-only" => SideHustleMode::GreedOnly,
-                _ => return Err(format!("unknown side-hustle value '{value}'")),
-            };
-        }
-        AxisId::GreedReinvention => {
-            cfg.greed_reinvention = match value {
-                "off" | "false" => false,
-                "on" | "true" => true,
-                _ => return Err(format!("unknown greed-reinvention value '{value}'")),
-            };
-        }
-        AxisId::LastLap => {
-            cfg.last_lap_finale = match value {
-                "off" | "false" => false,
-                "on" | "true" | "earliest-tie" => true,
-                _ => return Err(format!("unknown last-lap value '{value}'")),
-            };
-        }
-        AxisId::MidStride => {
-            cfg.mid_stride_play = match value {
-                "off" | "false" => false,
-                "on" | "true" => true,
-                _ => return Err(format!("unknown mid-stride value '{value}'")),
-            };
-        }
-        AxisId::Market => {
-            cfg.market_mode = match value {
-                "blind-deck" => MarketMode::BlindDeck,
-                "open-2" | "open2" => MarketMode::Open2,
-                "open-3" | "open3" => MarketMode::Open3,
-                _ => return Err(format!("unknown market value '{value}'")),
-            };
-        }
-        AxisId::Creativity => {
-            cfg.creativity_mode = match value {
-                "board-only" => CreativityMode::BoardOnly,
-                "board-or-market" => CreativityMode::BoardOrMarket,
-                _ => return Err(format!("unknown creativity value '{value}'")),
-            };
-        }
-        AxisId::Faith => {
-            cfg.faith_mode = match value {
-                "own-goal-only" => FaithMode::OwnGoalOnly,
-                "table-goal-fallback" => FaithMode::TableGoalFallback,
-                _ => return Err(format!("unknown faith value '{value}'")),
-            };
-        }
-        AxisId::TwoPlayerMode => {
-            cfg.two_player_mode = match value {
-                "standard" => TwoPlayerMode::Standard,
-                "twin-explorers-min" => TwoPlayerMode::TwinExplorersMin,
-                "twin-explorers-sum" => TwoPlayerMode::TwinExplorersSum,
-                _ => return Err(format!("unknown two-player-mode value '{value}'")),
-            };
-        }
-    }
-    Ok(())
 }
