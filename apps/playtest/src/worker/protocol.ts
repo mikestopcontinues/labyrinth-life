@@ -2,7 +2,6 @@ import {
   POWER_NAMES,
   type AiDifficulty,
   type GameAction,
-  type GameState,
   type PowerStats,
   type RulesetConfig,
   type SimulationReport,
@@ -16,7 +15,7 @@ export type AiWorkerRequest =
   | {
       readonly type: 'choose-ai-action';
       readonly requestId: number;
-      readonly state: GameState;
+      readonly replayJson: string;
       readonly difficulty: AiDifficulty;
       readonly rngSeed: string;
     }

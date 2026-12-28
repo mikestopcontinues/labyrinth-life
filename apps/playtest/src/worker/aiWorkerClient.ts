@@ -1,10 +1,4 @@
-import type {
-  AiDifficulty,
-  GameAction,
-  GameState,
-  RulesetConfig,
-  SimulationReport,
-} from '@lablife/engine';
+import type { AiDifficulty, GameAction, RulesetConfig, SimulationReport } from '@lablife/engine';
 import {
   isAlphaZeroDifficulty,
   type AiWorkerRequest,
@@ -22,7 +16,7 @@ export type WorkerLike = {
 };
 
 export type ChooseAiActionParams = {
-  readonly state: GameState;
+  readonly replayJson: string;
   readonly difficulty: AiDifficulty;
   readonly rngSeed: string;
 };
@@ -210,7 +204,7 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
       w.postMessage({
         type: 'choose-ai-action',
         requestId,
-        state: params.state,
+        replayJson: params.replayJson,
         difficulty: params.difficulty,
         rngSeed: params.rngSeed,
       });

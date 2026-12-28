@@ -11,6 +11,7 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
 
 export interface UseAiTurnSchedulerOptions {
   readonly state: Accessor<GameState>;
+  readonly toReplayJson: () => string;
   readonly actingPlayer: Accessor<PlayerState | null>;
   readonly aiSpeed: Accessor<AiSpeed>;
   readonly isReplayMode: Accessor<boolean>;
@@ -64,9 +65,10 @@ export function useAiTurnScheduler(options: UseAiTurnSchedulerOptions) {
     const rngSeed = `ui-ai:${curr.seed}:${curr.turn}:${curr.events.length}:${aiTurnSeq++}`;
 
     try {
+      const replayJson = options.toReplayJson();
       const res = await getAiWorkerClient().chooseAiAction(
         {
-          state: curr,
+          replayJson,
           difficulty: actor.control,
           rngSeed,
         },

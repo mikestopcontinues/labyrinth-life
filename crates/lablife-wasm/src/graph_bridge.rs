@@ -1,11 +1,12 @@
 use crate::wire::{
-    coord_key, parse_coord_key, validate_board_cards, validate_card_id, wire_board_to_core,
-    wire_cards_to_slice, WireCardDef, WireExplorerState, WirePlacedCard, WireTilePos,
+    WireCardDef, WireExplorerState, WirePlacedCard, WireTilePos, coord_key, parse_coord_key,
+    validate_board_cards, validate_card_id, wire_board_to_core, wire_cards_to_slice,
 };
 use lablife_core::Portal;
 use lablife_rules::graph::{
-    get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
-    is_board_connectivity_valid, step_explorer, StepOutcome,
+    StealthDestination, StepOutcome, get_all_board_tiles, get_card_tiles,
+    get_path_connected_neighbors, get_stealth_shortcuts, is_board_connectivity_valid,
+    step_explorer,
 };
 use lablife_rules::types::{CardDef, ConnectivityMode, PlaymatRimMode, PlaymatSpec};
 use serde::Serialize;
@@ -15,21 +16,23 @@ use wasm_bindgen::prelude::*;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-enum WireStepOutcome {
+pub(crate) enum WireStepOutcome {
     #[serde(rename_all = "camelCase")]
     Move {
         next: WireExplorerState,
         entered_card_key: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Choice { options: Vec<WireStepOption> },
+    Choice {
+        options: Vec<WireStepOption>,
+    },
     DeadEnd,
     Void,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireStepOption {
+pub(crate) struct WireStepOption {
     branch: Portal,
     next: WireExplorerState,
     entered_card_key: Option<String>,
@@ -37,9 +40,43 @@ struct WireStepOption {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireStealthDest {
+pub(crate) struct WireStealthDest {
     dest: WireTilePos,
     entered_card_keys: Vec<String>,
+}
+
+pub(crate) fn step_outcome_to_wire(outcome: &StepOutcome) -> WireStepOutcome {
+    match outcome {
+        StepOutcome::Move {
+            next,
+            entered_coord,
+        } => WireStepOutcome::Move {
+            next: WireExplorerState::from_core(*next),
+            entered_card_key: entered_coord.map(coord_key),
+        },
+        StepOutcome::Choice { options } => WireStepOutcome::Choice {
+            options: options
+                .iter()
+                .map(|o| WireStepOption {
+                    branch: o.branch,
+                    next: WireExplorerState::from_core(o.next),
+                    entered_card_key: o.entered_coord.map(coord_key),
+                })
+                .collect(),
+        },
+        StepOutcome::DeadEnd => WireStepOutcome::DeadEnd,
+        StepOutcome::Void => WireStepOutcome::Void,
+    }
+}
+
+pub(crate) fn stealth_dests_to_wire(dests: Vec<StealthDestination>) -> Vec<WireStealthDest> {
+    dests
+        .into_iter()
+        .map(|s| WireStealthDest {
+            dest: WireTilePos::from_core(s.dest),
+            entered_card_keys: s.entered_coords.into_iter().map(coord_key).collect(),
+        })
+        .collect()
 }
 
 fn parse_validated_board_and_cards(
@@ -94,27 +131,7 @@ pub fn wasm_step_explorer(
     let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
     let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
 
-    let out = match step_explorer(&board, &cards, ex, pm) {
-        StepOutcome::Move {
-            next,
-            entered_coord,
-        } => WireStepOutcome::Move {
-            next: WireExplorerState::from_core(next),
-            entered_card_key: entered_coord.map(coord_key),
-        },
-        StepOutcome::Choice { options } => WireStepOutcome::Choice {
-            options: options
-                .into_iter()
-                .map(|o| WireStepOption {
-                    branch: o.branch,
-                    next: WireExplorerState::from_core(o.next),
-                    entered_card_key: o.entered_coord.map(coord_key),
-                })
-                .collect(),
-        },
-        StepOutcome::DeadEnd => WireStepOutcome::DeadEnd,
-        StepOutcome::Void => WireStepOutcome::Void,
-    };
+    let out = step_outcome_to_wire(&step_explorer(&board, &cards, ex, pm));
     serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -130,13 +147,12 @@ pub fn wasm_get_stealth_shortcuts(
         serde_json::from_str(pos_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let pos = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
 
-    let res: Vec<WireStealthDest> = get_stealth_shortcuts(&board, &cards, pos, allow_revisit_card)
-        .into_iter()
-        .map(|s| WireStealthDest {
-            dest: WireTilePos::from_core(s.dest),
-            entered_card_keys: s.entered_coords.into_iter().map(coord_key).collect(),
-        })
-        .collect();
+    let res = stealth_dests_to_wire(get_stealth_shortcuts(
+        &board,
+        &cards,
+        pos,
+        allow_revisit_card,
+    ));
     serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -206,5 +222,7 @@ pub fn wasm_is_board_connectivity_valid(
         touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
     }
     let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
-    Ok(is_board_connectivity_valid(&board, &cards, &touched, mode, pm))
+    Ok(is_board_connectivity_valid(
+        &board, &cards, &touched, mode, pm,
+    ))
 }

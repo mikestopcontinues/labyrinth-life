@@ -1,9 +1,6 @@
 import {
   CANONICAL_RULESET,
-  chooseAiAction,
-  createAiRng,
-  createGame,
-  getLegalActions,
+  GameSessionClient,
   initEngine,
   PLAYER_COLORS,
   RULESET_PRESETS,
@@ -31,8 +28,14 @@ const createInProcessWorker = () => {
   const handler = createAiWorkerHandler({
     ensureEngineReady: () => initEngine(),
     hasWeights: () => false,
-    chooseAction: (state, difficulty, rngSeed) =>
-      chooseAiAction(state, difficulty, createAiRng(rngSeed), 0),
+    chooseAction: (replayJson, difficulty, rngSeed) => {
+      const session = GameSessionClient.fromReplay(replayJson);
+      try {
+        return session.chooseAiAction(difficulty, rngSeed, 0);
+      } finally {
+        session.dispose();
+      }
+    },
     runSimChunk: runSimulation,
     postMessage: (response) => {
       if (terminated) return;
@@ -96,9 +99,9 @@ describe('playtest AI worker', () => {
     );
   });
 
-  it('executes chooseAiAction asynchronously and returns a legal GameAction', async () => {
+  it('executes chooseAiAction asynchronously via compact replayJson and returns a legal GameAction', async () => {
     const client = createAiWorkerClient(() => createInProcessWorker().worker);
-    const state = createGame({
+    const session = GameSessionClient.create({
       seed: 'worker-turn-1',
       players: [
         { name: 'AI 1', control: 'medium', color: PLAYER_COLORS[0]! },
@@ -106,16 +109,20 @@ describe('playtest AI worker', () => {
       ],
       ruleset: RULESET_PRESETS[0],
     });
-
-    const res = await client.chooseAiAction({
-      state,
-      difficulty: 'medium',
-      rngSeed: 'worker-turn-1:0',
-    });
-    const legal = getLegalActions(state);
-    expect(legal).toContainEqual(res.action);
-    expect(res.elapsedMs).toBeGreaterThanOrEqual(0);
-    client.dispose();
+    try {
+      const replayJson = session.toReplayJson();
+      const res = await client.chooseAiAction({
+        replayJson,
+        difficulty: 'medium',
+        rngSeed: 'worker-turn-1:0',
+      });
+      const legal = session.legalActions();
+      expect(legal).toContainEqual(res.action);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(0);
+    } finally {
+      session.dispose();
+      client.dispose();
+    }
   });
 
   it('streams Balance Lab progress across A & B rulesets and returns both reports', async () => {
@@ -186,7 +193,7 @@ describe('playtest AI worker', () => {
       addEventListener: () => {},
     }));
 
-    const state = createGame({
+    const session = GameSessionClient.create({
       seed: 'worker-az-cancel',
       players: [
         { name: 'AZ 1', control: 'az-expert', color: PLAYER_COLORS[0]! },
@@ -194,10 +201,12 @@ describe('playtest AI worker', () => {
       ],
       ruleset: RULESET_PRESETS[0],
     });
+    const replayJson = session.toReplayJson();
+    session.dispose();
 
     const controller = new AbortController();
     const promise = client.chooseAiAction(
-      { state, difficulty: 'az-expert', rngSeed: 'az-abort' },
+      { replayJson, difficulty: 'az-expert', rngSeed: 'az-abort' },
       controller.signal,
     );
     expect(posted).toBe(1);
@@ -212,15 +221,21 @@ describe('playtest AI worker', () => {
     const handler = createAiWorkerHandler({
       ensureEngineReady: () => initEngine(),
       hasWeights: () => false,
-      chooseAction: (state, difficulty, rngSeed) =>
-        chooseAiAction(state, difficulty, createAiRng(rngSeed), 0),
+      chooseAction: (replayJson, difficulty, rngSeed) => {
+        const session = GameSessionClient.fromReplay(replayJson);
+        try {
+          return session.chooseAiAction(difficulty, rngSeed, 0);
+        } finally {
+          session.dispose();
+        }
+      },
       runSimChunk: runSimulation,
       postMessage: (response) => {
         responses.push(response);
       },
     });
 
-    const state = createGame({
+    const session = GameSessionClient.create({
       seed: 'worker-late-cancel',
       players: [
         { name: 'AI 1', control: 'easy', color: PLAYER_COLORS[0]! },
@@ -228,11 +243,13 @@ describe('playtest AI worker', () => {
       ],
       ruleset: RULESET_PRESETS[0],
     });
+    const replayJson = session.toReplayJson();
+    session.dispose();
 
     await handler.handleMessage({
       type: 'choose-ai-action',
       requestId: 42,
-      state,
+      replayJson,
       difficulty: 'easy',
       rngSeed: 'late-1',
     });
@@ -245,7 +262,7 @@ describe('playtest AI worker', () => {
     await handler.handleMessage({
       type: 'choose-ai-action',
       requestId: 42,
-      state,
+      replayJson,
       difficulty: 'easy',
       rngSeed: 'late-2',
     });

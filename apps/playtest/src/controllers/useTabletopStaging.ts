@@ -1,16 +1,11 @@
 import {
-  applyAction,
   flipFacing,
-  getAllBoardTiles,
-  getEffectivePlaymatRadius,
-  getEffectivePlaymatRimMode,
-  getStealthShortcuts,
-  stepExplorer,
   tilePosEqual,
   type CoordKey,
   type EdgeIdx,
   type Facing,
   type GameAction,
+  type GameSessionClient,
   type GameState,
   type HexCoord,
   type PlayerState,
@@ -41,6 +36,7 @@ const EMPTY_PLACEMENT_INFO: PlacementInfo = {
 };
 
 export interface UseTabletopStagingOptions {
+  readonly session: Accessor<GameSessionClient>;
   readonly state: Accessor<GameState>;
   readonly actingPlayer: Accessor<PlayerState | null>;
   readonly isHumanTurn: Accessor<boolean>;
@@ -103,6 +99,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
   const turnOrderPreview = createMemo(() => {
     const s = options.state();
+    const sess = options.session();
     if (
       options.isReplayMode() ||
       options.hasPolicyViolations() ||
@@ -111,28 +108,28 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
     ) {
       return null;
     }
-    const moveRes = applyAction(s, { type: 'choose-turn-order', order: 'move-first' });
-    const playRes = applyAction(s, { type: 'choose-turn-order', order: 'play-first' });
+    const moveRes = sess.previewAction({ type: 'choose-turn-order', order: 'move-first' });
+    let playActions: readonly GameAction[] = [];
+    try {
+      playActions = sess.previewLegalActions({ type: 'choose-turn-order', order: 'play-first' });
+    } catch {
+      playActions = [];
+    }
     return {
       moveState: moveRes.ok ? moveRes.value : null,
-      playState: playRes.ok ? playRes.value : null,
+      playActions,
     };
   });
 
   const currentMoveStep = createMemo(() => {
     const s = options.state();
-    if (s.phase.kind !== 'move') return null;
+    const sess = options.session();
+    if (options.isReplayMode() || s.phase.kind !== 'move') return null;
     const mover = s.players[s.phase.move.targetPlayerId];
     if (!mover?.explorer) return null;
     return {
       mover,
-      step: stepExplorer(
-        s.board,
-        s.cardsById,
-        mover.explorer,
-        getEffectivePlaymatRadius(s.ruleset),
-        getEffectivePlaymatRimMode(s.ruleset),
-      ),
+      step: sess.stepExplorer(mover.explorer),
     };
   });
 
@@ -145,7 +142,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       legalActions: options.legalActions(),
       selectedHandCardId: selectedHandCardId(),
       selectedBoardKey1: selectedBoardKey1(),
-      chooseOrderPlayState: turnOrderPreview()?.playState ?? null,
+      chooseOrderPlayActions: turnOrderPreview()?.playActions ?? [],
     });
   });
 
@@ -199,12 +196,13 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
   const tileHighlights = createMemo<TileHighlight[]>(() => {
     const s = options.state();
+    const sess = options.session();
     if (options.isReplayMode() || options.hasPolicyViolations() || !options.isHumanTurn()) {
       return [];
     }
 
     if (s.phase.kind === 'setup-explorer') {
-      return getAllBoardTiles(s.board, s.cardsById).map((pos) => ({
+      return sess.getAllBoardTiles().map((pos) => ({
         pos,
         kind: 'explorer-start' as const,
         onSelect: () => {
@@ -223,13 +221,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       if (!simMove || simMove.phase.kind !== 'move') return [];
       const mover = simMove.players[simMove.phase.move.targetPlayerId];
       if (!mover?.explorer) return [];
-      const step = stepExplorer(
-        simMove.board,
-        simMove.cardsById,
-        mover.explorer,
-        getEffectivePlaymatRadius(simMove.ruleset),
-        getEffectivePlaymatRimMode(simMove.ruleset),
-      );
+      const step = sess.stepExplorer(mover.explorer);
       const startMove = (branch?: Portal) => {
         options.dispatchSequence([
           { type: 'choose-turn-order', order: 'move-first' },
@@ -253,20 +245,22 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
     if (s.phase.kind === 'resolve-power' && s.phase.pending.power === 'stealth') {
       const active = s.players[s.activePlayerIndex];
       if (!active?.explorer) return [];
-      return getStealthShortcuts(s.board, s.cardsById, active.explorer.pos, {
-        allowRevisitCard: s.ruleset.stealthAllowRevisitCard,
-      }).map((sc) => ({
-        pos: sc.dest,
-        kind: 'stealth' as const,
-        onSelect: () => {
-          const curr = stealthDraft();
-          if (curr && tilePosEqual(curr.pos, sc.dest)) {
-            setStealthDraft({ pos: sc.dest, facing: flipFacing(curr.facing) });
-          } else {
-            setStealthDraft({ pos: sc.dest, facing: 'out' });
-          }
-        },
-      }));
+      return sess
+        .getStealthShortcuts(active.explorer.pos, {
+          allowRevisitCard: s.ruleset.stealthAllowRevisitCard,
+        })
+        .map((sc) => ({
+          pos: sc.dest,
+          kind: 'stealth' as const,
+          onSelect: () => {
+            const curr = stealthDraft();
+            if (curr && tilePosEqual(curr.pos, sc.dest)) {
+              setStealthDraft({ pos: sc.dest, facing: flipFacing(curr.facing) });
+            } else {
+              setStealthDraft({ pos: sc.dest, facing: 'out' });
+            }
+          },
+        }));
     }
 
     return [];

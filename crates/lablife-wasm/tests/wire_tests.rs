@@ -1,17 +1,18 @@
 use lablife_core::{
     DeckGenerationConfig, GameReplay, Portal, RULESET_SCHEMA_VERSION, default_canonical_deck,
 };
+use lablife_rules::GameSession;
 use lablife_rules::engine::get_legal_actions;
 use lablife_rules::types::{
     Facing, GameAction, GameOverReason, GamePhase, OverdriveMode, RulesetConfig, TwoPlayerMode,
 };
-use lablife_rules::GameSession;
 use lablife_wasm::wire::{
     WireCardDef, WireGameAction, WireGameState, WireRulesetConfig, WireTilePos, core_state_to_wire,
     wire_state_to_core,
 };
 use lablife_wasm::{
-    choose_ai_action_checked, create_session_from_request_json, wire_replay_to_canonical_json,
+    WasmGameSession, choose_ai_action_checked, create_session_from_request_json,
+    wire_replay_to_canonical_json,
 };
 use std::collections::BTreeMap;
 
@@ -351,4 +352,109 @@ fn wire_replay_to_canonical_json_round_trips_into_game_session() {
     })
     .to_string();
     assert!(wire_replay_to_canonical_json(&bad_act).is_err());
+}
+
+#[test]
+fn wasm_game_session_state_preview_rewind_and_graph_queries_match_stateless() {
+    let mut ws = sample_wire_state(OverdriveMode::None, 0);
+    ws.ruleset.turn_order_mode = lablife_rules::types::TurnOrderMode::ChoicePerTurn;
+    let req_json = serde_json::json!({
+        "seed": "session-parity-rust",
+        "players": [
+            { "name": "Alice", "control": "human", "color": "#e05347" },
+            { "name": "Bob", "control": "medium", "color": "#0f9aa8" }
+        ],
+        "targetPoints": 10,
+        "ruleset": ws.ruleset,
+        "deck": null,
+        "deckConfig": null
+    })
+    .to_string();
+
+    let mut session = WasmGameSession::from_request_json_inner(&req_json).expect("create session");
+    let full_state_json = session.state_json_inner(true).expect("full state");
+    let slim_state_json = session.state_json_inner(false).expect("slim state");
+    let full_state: WireGameState = serde_json::from_str(&full_state_json).expect("parse full");
+    let slim_state: WireGameState = serde_json::from_str(&slim_state_json).expect("parse slim");
+    assert_eq!(full_state.cards_by_id.len(), 120);
+    assert!(slim_state.cards_by_id.is_empty());
+    assert!(
+        slim_state_json.len() * 5 < full_state_json.len(),
+        "expected slim state ({}) to be <20% of full state ({})",
+        slim_state_json.len(),
+        full_state_json.len()
+    );
+    assert_eq!(full_state.events.len(), 1);
+    assert_eq!(full_state.events[0].kind, "game-start");
+    assert_eq!(full_state.events[0].seq, 1);
+
+    // Advance through all 6 setup actions (2 goals, 2 placements, 2 explorers) to ChooseTurnOrder
+    let mut checkpoints: Vec<String> = vec![slim_state_json];
+    for _ in 0..6 {
+        let legal_raw = session.legal_actions_json_inner(0).expect("legal actions");
+        let legal: Vec<WireGameAction> = serde_json::from_str(&legal_raw).expect("parse legal");
+        assert!(!legal.is_empty());
+        let act_json = serde_json::to_string(&legal[0]).expect("serialize act");
+        let applied_raw = session
+            .apply_action_and_state_inner(&act_json, false)
+            .expect("apply");
+        let val: serde_json::Value = serde_json::from_str(&applied_raw).expect("parse apply");
+        assert_eq!(val["ok"], true);
+        checkpoints.push(session.state_json_inner(false).expect("checkpoint state"));
+    }
+
+    assert_eq!(session.action_count(), 6);
+
+    // Preview choose-turn-order without mutating live session
+    let before_preview = session.state_json_inner(false).expect("before preview");
+    let move_first_json = r#"{"type":"choose-turn-order","order":"move-first"}"#;
+    let play_first_json = r#"{"type":"choose-turn-order","order":"play-first"}"#;
+    let preview_raw = session
+        .preview_action_inner(move_first_json, false)
+        .expect("preview");
+    let preview_val: serde_json::Value = serde_json::from_str(&preview_raw).expect("parse preview");
+    assert_eq!(preview_val["ok"], true);
+    assert_eq!(preview_val["value"]["phase"]["kind"], "move");
+    assert_eq!(
+        session.state_json_inner(false).expect("after preview"),
+        before_preview
+    );
+    assert_eq!(session.action_count(), 6);
+
+    let play_legal_raw = session
+        .preview_legal_actions_inner(play_first_json, 0)
+        .expect("preview legal");
+    let play_legal: Vec<WireGameAction> =
+        serde_json::from_str(&play_legal_raw).expect("parse preview legal");
+    assert!(!play_legal.is_empty());
+    assert_eq!(session.action_count(), 6);
+
+    // Session-backed graph queries work directly on in-memory board + cards
+    let tiles_raw = session
+        .all_board_tiles_inner(None)
+        .expect("all board tiles");
+    let tiles: Vec<WireTilePos> = serde_json::from_str(&tiles_raw).expect("parse tiles");
+    assert!(!tiles.is_empty());
+    let neighbors_raw = session
+        .path_connected_neighbors_inner("0,0", None)
+        .expect("neighbors");
+    let neighbors: Vec<String> = serde_json::from_str(&neighbors_raw).expect("parse neighbors");
+    assert_ne!(neighbors, Vec::<String>::new());
+    assert!(
+        session
+            .is_board_connectivity_valid_inner(r#"["0,0"]"#, None, None)
+            .expect("connectivity")
+    );
+
+    // Rewind deterministically to action 2, then 0, and reject out-of-range
+    assert!(session.rewind_to_inner(7, false).is_err());
+    assert_eq!(session.action_count(), 6);
+
+    let rewound_2 = session.rewind_to_inner(2, false).expect("rewind 2");
+    assert_eq!(session.action_count(), 2);
+    assert_eq!(rewound_2, checkpoints[2]);
+
+    let rewound_0 = session.rewind_to_inner(0, false).expect("rewind 0");
+    assert_eq!(session.action_count(), 0);
+    assert_eq!(rewound_0, checkpoints[0]);
 }

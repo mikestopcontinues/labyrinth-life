@@ -1,4 +1,3 @@
-import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import {
   CANONICAL_ONLINE_RULESET,
   diffRulesetFromBase,
@@ -6,17 +5,14 @@ import {
   getDefaultTargetPoints,
   ONLINE_RULESET_POLICY,
   POWER_NAMES,
-  serializeCanonicalReplay,
   TILE_TYPES,
   type CardDef,
-  type GameAction,
-  type GameState,
   type OnlinePolicyViolation,
   type PlayerConfig,
   type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
-import { getLogicalPlayerCount, type HistoryEntry } from '../playHelpers';
+import type { HistoryEntry } from '../playHelpers';
 import {
   buildPlayersFromSearch,
   collectResolvedViolations,
@@ -145,22 +141,12 @@ export type SaveReplayOutcome =
   | { readonly ok: false; readonly error: string };
 
 export const saveOrDownloadReplay = async (params: {
-  readonly state: GameState;
   readonly seed: string;
-  readonly recordedActions: readonly GameAction[];
+  readonly getReplayJson: () => string;
 }): Promise<SaveReplayOutcome> => {
-  const wirePayload = {
-    rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-    seed: params.seed,
-    playerCount: getLogicalPlayerCount(params.state),
-    targetPoints: params.state.targetPoints,
-    ruleset: params.state.ruleset,
-    actions: params.recordedActions,
-  };
-
   let canonicalJson: string;
   try {
-    canonicalJson = serializeCanonicalReplay(wirePayload);
+    canonicalJson = params.getReplayJson();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

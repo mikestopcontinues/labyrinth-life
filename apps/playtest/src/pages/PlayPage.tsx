@@ -52,6 +52,7 @@ function PlayTabletop() {
 
   const ai = useAiTurnScheduler({
     state: session.state,
+    toReplayJson: session.toReplayJson,
     actingPlayer: session.actingPlayer,
     aiSpeed: session.aiSpeed,
     isReplayMode: session.isReplayMode,
@@ -63,6 +64,7 @@ function PlayTabletop() {
   });
 
   const staging = useTabletopStaging({
+    session: session.gameSession,
     state: session.state,
     actingPlayer: session.actingPlayer,
     isHumanTurn: session.isHumanTurn,

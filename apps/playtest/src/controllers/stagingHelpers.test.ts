@@ -85,7 +85,7 @@ describe('stagingHelpers', () => {
         legalActions: actions,
         selectedHandCardId: null,
         selectedBoardKey1: null,
-        chooseOrderPlayState: null,
+        chooseOrderPlayActions: [],
       }).coords,
     ).toEqual([]);
 
@@ -94,7 +94,7 @@ describe('stagingHelpers', () => {
       legalActions: actions,
       selectedHandCardId: 10,
       selectedBoardKey1: null,
-      chooseOrderPlayState: null,
+      chooseOrderPlayActions: [],
     });
     expect(info.coords).toEqual([{ q: 1, r: 0 }]);
     expect(info.validRotationsFor({ q: 1, r: 0 })).toEqual([0, 2]);
@@ -112,12 +112,12 @@ describe('stagingHelpers', () => {
       legalActions: brawnActions,
       selectedHandCardId: null,
       selectedBoardKey1: '0,0',
-      chooseOrderPlayState: null,
+      chooseOrderPlayActions: [],
     });
     expect(brawnInfo.coords).toEqual([{ q: 2, r: 0 }]);
     expect(brawnInfo.validRotationsFor({ q: 2, r: 0 })).toEqual([1, 4]);
 
-    // Choose-turn-order returns empty when chooseOrderPlayState or selectedHandCardId is missing
+    // Choose-turn-order returns empty when chooseOrderPlayActions is empty, and indexes matching actions when present
     const chooseState = makeBaseState({ phase: { kind: 'choose-turn-order' } });
     expect(
       computePlacementInfo({
@@ -125,9 +125,19 @@ describe('stagingHelpers', () => {
         legalActions: [],
         selectedHandCardId: 10,
         selectedBoardKey1: null,
-        chooseOrderPlayState: null,
+        chooseOrderPlayActions: [],
       }).coords,
     ).toEqual([]);
+
+    const chooseInfo = computePlacementInfo({
+      state: chooseState,
+      legalActions: [],
+      selectedHandCardId: 10,
+      selectedBoardKey1: null,
+      chooseOrderPlayActions: actions,
+    });
+    expect(chooseInfo.coords).toEqual([{ q: 1, r: 0 }]);
+    expect(chooseInfo.validRotationsFor({ q: 1, r: 0 })).toEqual([0, 2]);
   });
 
   it('computes staged board card rotations for logic and creativity', () => {

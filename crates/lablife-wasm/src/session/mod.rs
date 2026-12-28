@@ -1,0 +1,521 @@
+mod graph;
+
+use crate::wire::{
+    WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
+    core_state_to_wire, wire_cards_to_slice,
+};
+use crate::{
+    CreateGameRequest, DEFAULT_MODEL_SLOT, WireResult, choose_ai_action_checked,
+    invalid_action_err_json, map_engine_error,
+};
+use lablife_core::{DeckGenerationConfig, hash_seed};
+use lablife_rules::engine::{apply_action, get_legal_actions, validate_invariants};
+use lablife_rules::types::{CardDef, GameAction, GameState, default_canonical_deck};
+use lablife_rules::{GameSession, synthesize_turn_events};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use wasm_bindgen::prelude::*;
+
+type PlayerMeta = (String, String, String);
+type DeckCardsAndRoles = (
+    Arc<[CardDef]>,
+    BTreeMap<String, WireCardDef>,
+    HashMap<u16, String>,
+);
+
+fn make_init_event(player_count: usize, target_points: i16, ruleset_id: &str) -> WireGameEvent {
+    WireGameEvent {
+        seq: 1,
+        turn: 0,
+        player_id: 0,
+        kind: "game-start".to_string(),
+        summary: format!(
+            "Started {player_count}-player game (target {target_points} pts, ruleset: {ruleset_id})."
+        ),
+        power: None,
+        fizzled: None,
+        points_delta: None,
+    }
+}
+
+fn cards_and_roles_from_wire(raw_deck: Vec<WireCardDef>) -> Result<DeckCardsAndRoles, String> {
+    let mut by_id = BTreeMap::new();
+    let mut role_names = HashMap::with_capacity(raw_deck.len());
+    for c in raw_deck {
+        role_names.insert(c.id, c.role_name.clone());
+        by_id.insert(c.id.to_string(), c);
+    }
+    let arr = wire_cards_to_slice(&by_id)?;
+    Ok((arr, by_id, role_names))
+}
+
+fn cards_and_roles_from_canonical(
+    seed: &str,
+    cfg: DeckGenerationConfig,
+) -> Result<DeckCardsAndRoles, String> {
+    let (arr, _) = default_canonical_deck(seed, cfg)?;
+    let mut by_id = BTreeMap::new();
+    let mut role_names = HashMap::with_capacity(arr.len());
+    for c in arr.iter() {
+        let wc = WireCardDef::from(c);
+        role_names.insert(wc.id, wc.role_name.clone());
+        by_id.insert(wc.id.to_string(), wc);
+    }
+    Ok((arr, by_id, role_names))
+}
+
+/// Pure-Rust builder backing `WasmGameSession::new` (shared with native host tests).
+pub fn create_session_from_request_json(request_json: &str) -> Result<GameSession, String> {
+    Ok(WasmGameSession::from_request_json_inner(request_json)?.inner)
+}
+
+/// Stateful WASM handle over `lablife_rules::GameSession` eliminating per-click full-state JSON
+/// marshaling and exposing 1-click schema-versioned `GameReplay` export/import, non-mutating
+/// previews, deterministic rewind, and zero-card-copy graph queries.
+#[wasm_bindgen]
+pub struct WasmGameSession {
+    pub(super) inner: GameSession,
+    seed: String,
+    wire_ruleset: WireRulesetConfig,
+    player_meta: Vec<PlayerMeta>,
+    cards_by_id: BTreeMap<String, WireCardDef>,
+    prebuilt_deck: Arc<[CardDef]>,
+    role_names: HashMap<u16, String>,
+    init_event: WireGameEvent,
+}
+
+impl WasmGameSession {
+    /// Pure-Rust constructor testable on native host targets without `JsValue`.
+    pub fn from_request_json_inner(request_json: &str) -> Result<Self, String> {
+        let req: CreateGameRequest =
+            serde_json::from_str(request_json).map_err(|e| e.to_string())?;
+        if !(2..=6).contains(&req.players.len()) {
+            return Err(format!(
+                "Player count must be between 2 and 6 (received {})",
+                req.players.len()
+            ));
+        }
+        let player_meta: Vec<PlayerMeta> = req
+            .players
+            .iter()
+            .map(|p| (p.name.clone(), p.control.clone(), p.color.clone()))
+            .collect();
+        let player_names: Vec<String> = req.players.iter().map(|p| p.name.clone()).collect();
+        let (prebuilt_deck, cards_by_id, role_names) = if let Some(raw_deck) = req.deck {
+            cards_and_roles_from_wire(raw_deck)?
+        } else {
+            let cfg = req
+                .deck_config
+                .as_ref()
+                .map_or_default(DeckGenerationConfig::from);
+            cards_and_roles_from_canonical(&req.seed, cfg)?
+        };
+        let init_event = make_init_event(req.players.len(), req.target_points, &req.ruleset.id);
+        let inner = GameSession::new(
+            req.seed.clone(),
+            player_names,
+            req.target_points,
+            req.ruleset.to_core(),
+            Some(Arc::clone(&prebuilt_deck)),
+            role_names.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self {
+            inner,
+            seed: req.seed,
+            wire_ruleset: req.ruleset,
+            player_meta,
+            cards_by_id,
+            prebuilt_deck,
+            role_names,
+            init_event,
+        })
+    }
+
+    /// Pure-Rust replay constructor testable on native host targets without `JsValue`.
+    pub fn from_replay_with_options_inner(
+        replay_json: &str,
+        players_json: Option<&str>,
+        deck_json: Option<&str>,
+    ) -> Result<Self, String> {
+        let replay: lablife_core::GameReplay<GameAction> =
+            serde_json::from_str(replay_json).map_err(|e| e.to_string())?;
+        replay.validate().map_err(|e| e.to_string())?;
+
+        let player_meta: Vec<PlayerMeta> = if let Some(raw_players) = players_json {
+            let wire_players: Vec<WirePlayerConfig> =
+                serde_json::from_str(raw_players).map_err(|e| e.to_string())?;
+            if wire_players.len() != usize::from(replay.player_count) {
+                return Err(format!(
+                    "Player metadata count ({}) does not match replay playerCount ({})",
+                    wire_players.len(),
+                    replay.player_count
+                ));
+            }
+            wire_players
+                .into_iter()
+                .map(|p| (p.name, p.control, p.color))
+                .collect()
+        } else {
+            (0..replay.player_count)
+                .map(|i| {
+                    (
+                        format!("Player {}", i + 1),
+                        "human".to_owned(),
+                        "#888888".to_owned(),
+                    )
+                })
+                .collect()
+        };
+
+        let (prebuilt_deck, cards_by_id, role_names) = if let Some(raw_deck) = deck_json {
+            let wire_cards: Vec<WireCardDef> =
+                serde_json::from_str(raw_deck).map_err(|e| e.to_string())?;
+            cards_and_roles_from_wire(wire_cards)?
+        } else {
+            cards_and_roles_from_canonical(replay.seed.as_str(), DeckGenerationConfig::default())?
+        };
+
+        let core_ruleset = replay.ruleset.to_config();
+        let target_map = BTreeMap::from([(replay.player_count.to_string(), replay.target_points)]);
+        let wire_ruleset =
+            WireRulesetConfig::from_core(&core_ruleset, "replay", "Replay", "", target_map);
+        let init_event = make_init_event(
+            usize::from(replay.player_count),
+            replay.target_points,
+            &wire_ruleset.id,
+        );
+
+        let logical_names: Vec<String> = player_meta.iter().map(|(n, _, _)| n.clone()).collect();
+        let mut inner = GameSession::new(
+            replay.seed.clone(),
+            logical_names,
+            replay.target_points,
+            core_ruleset,
+            Some(Arc::clone(&prebuilt_deck)),
+            role_names.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        for &action in &replay.actions {
+            inner.apply(action).map_err(|e| e.to_string())?;
+        }
+
+        Ok(Self {
+            inner,
+            seed: replay.seed.into_inner(),
+            wire_ruleset,
+            player_meta,
+            cards_by_id,
+            prebuilt_deck,
+            role_names,
+            init_event,
+        })
+    }
+
+    fn wire_events(&self) -> Vec<WireGameEvent> {
+        let mut out = Vec::with_capacity(self.inner.events().len() + 1);
+        out.push(self.init_event.clone());
+        for ev in self.inner.events() {
+            let mut shifted = ev.clone();
+            shifted.seq += 1;
+            out.push(shifted);
+        }
+        out
+    }
+
+    fn build_wire_state(
+        &self,
+        state: &GameState,
+        events: Vec<WireGameEvent>,
+        include_cards: bool,
+    ) -> WireGameState {
+        let cards_by_id = if include_cards {
+            self.cards_by_id.clone()
+        } else {
+            BTreeMap::new()
+        };
+        core_state_to_wire(
+            state,
+            self.seed.clone(),
+            self.wire_ruleset.clone(),
+            &self.player_meta,
+            cards_by_id,
+            events,
+        )
+    }
+
+    pub fn state_json_inner(&self, include_cards: bool) -> Result<String, String> {
+        let ws = self.build_wire_state(self.inner.state(), self.wire_events(), include_cards);
+        serde_json::to_string(&ws).map_err(|e| e.to_string())
+    }
+
+    pub fn apply_action_and_state_inner(
+        &mut self,
+        action_json: &str,
+        include_cards: bool,
+    ) -> Result<String, String> {
+        let wire_act: WireGameAction = match serde_json::from_str(action_json) {
+            Ok(a) => a,
+            Err(e) => return invalid_action_err_json(e.to_string()),
+        };
+        let core_act = match wire_act.to_core() {
+            Ok(a) => a,
+            Err(e) => return invalid_action_err_json(e),
+        };
+        match self.inner.apply(core_act) {
+            Ok(_delta) => {
+                let next_wire =
+                    self.build_wire_state(self.inner.state(), self.wire_events(), include_cards);
+                serde_json::to_string(&WireResult::Ok {
+                    ok: true,
+                    value: next_wire,
+                })
+                .map_err(|e| e.to_string())
+            }
+            Err(e) => serde_json::to_string(&WireResult::<()>::Err {
+                ok: false,
+                error: map_engine_error(e),
+            })
+            .map_err(|err| err.to_string()),
+        }
+    }
+
+    pub fn preview_action_inner(
+        &self,
+        action_json: &str,
+        include_cards: bool,
+    ) -> Result<String, String> {
+        let wire_act: WireGameAction = match serde_json::from_str(action_json) {
+            Ok(a) => a,
+            Err(e) => return invalid_action_err_json(e.to_string()),
+        };
+        let core_act = match wire_act.to_core() {
+            Ok(a) => a,
+            Err(e) => return invalid_action_err_json(e),
+        };
+        match apply_action(self.inner.state(), core_act) {
+            Ok(next_core) => {
+                let mut events = self.wire_events();
+                let mut next_seq = events.last().map_or(1, |e| e.seq + 1);
+                let delta = synthesize_turn_events(
+                    self.inner.state(),
+                    &next_core,
+                    core_act,
+                    self.inner.player_names(),
+                    &self.role_names,
+                    &mut next_seq,
+                );
+                events.extend(delta);
+                let next_wire = self.build_wire_state(&next_core, events, include_cards);
+                serde_json::to_string(&WireResult::Ok {
+                    ok: true,
+                    value: next_wire,
+                })
+                .map_err(|e| e.to_string())
+            }
+            Err(e) => serde_json::to_string(&WireResult::<()>::Err {
+                ok: false,
+                error: map_engine_error(e),
+            })
+            .map_err(|err| err.to_string()),
+        }
+    }
+
+    pub fn preview_legal_actions_inner(
+        &self,
+        action_json: &str,
+        max_actions: usize,
+    ) -> Result<String, String> {
+        let wire_act: WireGameAction =
+            serde_json::from_str(action_json).map_err(|e| e.to_string())?;
+        let core_act = wire_act.to_core()?;
+        let next_core = apply_action(self.inner.state(), core_act).map_err(|e| e.to_string())?;
+        let limit = if max_actions == 0 {
+            usize::MAX
+        } else {
+            max_actions
+        };
+        let acts: Vec<WireGameAction> = get_legal_actions(&next_core, limit)
+            .into_iter()
+            .map(WireGameAction::from_core)
+            .collect();
+        serde_json::to_string(&acts).map_err(|e| e.to_string())
+    }
+
+    pub fn rewind_to_inner(
+        &mut self,
+        action_count: usize,
+        include_cards: bool,
+    ) -> Result<String, String> {
+        let current_count = self.inner.action_log().len();
+        if action_count > current_count {
+            return Err(format!(
+                "Cannot rewind to action_count {action_count}: session has only {current_count} recorded actions."
+            ));
+        }
+        if action_count < current_count {
+            let logical_names: Vec<String> =
+                self.player_meta.iter().map(|(n, _, _)| n.clone()).collect();
+            let mut rebuilt = GameSession::new(
+                self.seed.clone(),
+                logical_names,
+                self.inner.state().target_points,
+                self.wire_ruleset.to_core(),
+                Some(Arc::clone(&self.prebuilt_deck)),
+                self.role_names.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            for &act in &self.inner.action_log()[..action_count] {
+                rebuilt.apply(act).map_err(|e| e.to_string())?;
+            }
+            self.inner = rebuilt;
+        }
+        self.state_json_inner(include_cards)
+    }
+
+    pub fn legal_actions_json_inner(&self, max_actions: usize) -> Result<String, String> {
+        let limit = if max_actions == 0 {
+            usize::MAX
+        } else {
+            max_actions
+        };
+        let acts: Vec<WireGameAction> = self
+            .inner
+            .legal_actions(limit)
+            .into_iter()
+            .map(WireGameAction::from_core)
+            .collect();
+        serde_json::to_string(&acts).map_err(|e| e.to_string())
+    }
+}
+
+#[wasm_bindgen]
+impl WasmGameSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(request_json: &str) -> Result<Self, JsValue> {
+        Self::from_request_json_inner(request_json).map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn from_replay_json(replay_json: &str) -> Result<Self, JsValue> {
+        Self::from_replay_with_options_inner(replay_json, None, None)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn from_replay_with_options_json(
+        replay_json: &str,
+        players_json: Option<String>,
+        deck_json: Option<String>,
+    ) -> Result<Self, JsValue> {
+        Self::from_replay_with_options_inner(
+            replay_json,
+            players_json.as_deref(),
+            deck_json.as_deref(),
+        )
+        .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn state_json(&self, include_cards: bool) -> Result<String, JsValue> {
+        self.state_json_inner(include_cards)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn apply_action_json(&mut self, action_json: &str) -> Result<String, JsValue> {
+        let wire_act: WireGameAction =
+            serde_json::from_str(action_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let core_act = wire_act.to_core().map_err(|e| JsValue::from_str(&e))?;
+        let delta = self
+            .inner
+            .apply(core_act)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&delta).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn apply_action_and_state_json(
+        &mut self,
+        action_json: &str,
+        include_cards: bool,
+    ) -> Result<String, JsValue> {
+        self.apply_action_and_state_inner(action_json, include_cards)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn preview_action_json(
+        &self,
+        action_json: &str,
+        include_cards: bool,
+    ) -> Result<String, JsValue> {
+        self.preview_action_inner(action_json, include_cards)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn preview_legal_actions_json(
+        &self,
+        action_json: &str,
+        max_actions: usize,
+    ) -> Result<String, JsValue> {
+        self.preview_legal_actions_inner(action_json, max_actions)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn rewind_to(
+        &mut self,
+        action_count: usize,
+        include_cards: bool,
+    ) -> Result<String, JsValue> {
+        self.rewind_to_inner(action_count, include_cards)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn action_count(&self) -> usize {
+        self.inner.action_log().len()
+    }
+
+    pub fn legal_actions_json(&self, max_actions: usize) -> Result<String, JsValue> {
+        self.legal_actions_json_inner(max_actions)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn events_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(self.inner.events()).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn to_replay_json(&self) -> Result<String, JsValue> {
+        let replay = self
+            .inner
+            .to_replay()
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&replay).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn is_game_over(&self) -> bool {
+        self.inner.is_game_over()
+    }
+
+    pub fn validate_invariants_json(&self) -> Result<String, JsValue> {
+        let violations = validate_invariants(self.inner.state());
+        serde_json::to_string(&violations).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn choose_ai_action_json(
+        &self,
+        difficulty: &str,
+        rng_seed: &str,
+        alphazero_sims: u32,
+        model_slot: Option<String>,
+    ) -> Result<String, JsValue> {
+        let mut rng_state = hash_seed(rng_seed);
+        let slot = model_slot.as_deref().unwrap_or(DEFAULT_MODEL_SLOT);
+        let act = choose_ai_action_checked(
+            self.inner.state(),
+            difficulty,
+            &mut rng_state,
+            alphazero_sims,
+            slot,
+        )
+        .map_err(JsValue::from_str)?;
+        serde_json::to_string(&WireGameAction::from_core(act))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}

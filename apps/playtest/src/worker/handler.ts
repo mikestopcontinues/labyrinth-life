@@ -1,7 +1,6 @@
 import type {
   AiDifficulty,
   GameAction,
-  GameState,
   RulesetConfig,
   SimulationOptions,
   SimulationReport,
@@ -17,7 +16,7 @@ export type AiWorkerHandlerDeps = {
   readonly ensureEngineReady: (needAlphaZeroWeights?: boolean) => Promise<void>;
   readonly hasWeights: () => boolean;
   readonly chooseAction: (
-    state: GameState,
+    replayJson: string,
     difficulty: AiDifficulty,
     rngSeed: string,
   ) => GameAction;
@@ -125,7 +124,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
           return;
         }
         const t0 = now();
-        const action = deps.chooseAction(req.state, req.difficulty, req.rngSeed);
+        const action = deps.chooseAction(req.replayJson, req.difficulty, req.rngSeed);
         const elapsedMs = now() - t0;
         deps.postMessage({
           type: 'ai-action-result',

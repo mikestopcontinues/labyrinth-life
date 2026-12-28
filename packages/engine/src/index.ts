@@ -15,6 +15,7 @@ export * from './hex';
 export * from './deck';
 export * from './graph';
 export * from './engine';
+export * from './session';
 export * from './ai';
 export * from './simulate';
 export * from './trace';

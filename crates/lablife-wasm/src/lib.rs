@@ -106,19 +106,19 @@ pub(crate) struct CreateGameRequest {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireEngineError {
-    code: &'static str,
-    message: String,
+pub(crate) struct WireEngineError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum WireResult<T> {
+pub(crate) enum WireResult<T> {
     Ok { ok: bool, value: T },
     Err { ok: bool, error: WireEngineError },
 }
 
-fn map_engine_error(e: EngineError) -> WireEngineError {
+pub(crate) fn map_engine_error(e: EngineError) -> WireEngineError {
     match e {
         EngineError::GameOver => WireEngineError {
             code: "GAME_OVER",
@@ -377,7 +377,7 @@ pub fn wasm_get_legal_actions(state_json: &str, limit: u32) -> Result<String, Js
     serde_json::to_string(&acts).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-fn invalid_action_err_json(message: String) -> Result<String, JsValue> {
+pub(crate) fn invalid_action_err_json(message: String) -> Result<String, String> {
     serde_json::to_string(&WireResult::<()>::Err {
         ok: false,
         error: WireEngineError {
@@ -385,7 +385,7 @@ fn invalid_action_err_json(message: String) -> Result<String, JsValue> {
             message,
         },
     })
-    .map_err(|err| JsValue::from_str(&err.to_string()))
+    .map_err(|err| err.to_string())
 }
 
 #[wasm_bindgen]
@@ -394,12 +394,14 @@ pub fn wasm_apply_action(state_json: &str, action_json: &str) -> Result<String, 
         serde_json::from_str(state_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let wa: WireGameAction = match serde_json::from_str(action_json) {
         Ok(a) => a,
-        Err(e) => return invalid_action_err_json(e.to_string()),
+        Err(e) => {
+            return invalid_action_err_json(e.to_string()).map_err(|err| JsValue::from_str(&err));
+        }
     };
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let core_action = match wa.to_core() {
         Ok(a) => a,
-        Err(e) => return invalid_action_err_json(e),
+        Err(e) => return invalid_action_err_json(e).map_err(|err| JsValue::from_str(&err)),
     };
 
     match apply_action(&core, core_action) {

@@ -3,19 +3,34 @@
 
 /**
  * Stateful WASM handle over `lablife_rules::GameSession` eliminating per-click full-state JSON
- * marshaling and exposing 1-click schema-versioned `GameReplay` export/import.
+ * marshaling and exposing 1-click schema-versioned `GameReplay` export/import, non-mutating
+ * previews, deterministic rewind, and zero-card-copy graph queries.
  */
 export class WasmGameSession {
     free(): void;
     [Symbol.dispose](): void;
+    action_count(): number;
+    all_board_tiles_json(board_override_json?: string | null): string;
+    apply_action_and_state_json(action_json: string, include_cards: boolean): string;
     apply_action_json(action_json: string): string;
+    card_tiles_json(placed_json: string): string;
     choose_ai_action_json(difficulty: string, rng_seed: string, alphazero_sims: number, model_slot?: string | null): string;
     events_json(): string;
     static from_replay_json(replay_json: string): WasmGameSession;
+    static from_replay_with_options_json(replay_json: string, players_json?: string | null, deck_json?: string | null): WasmGameSession;
+    is_board_connectivity_valid(touched_json: string, mode_json?: string | null, board_override_json?: string | null): boolean;
     is_game_over(): boolean;
     legal_actions_json(max_actions: number): string;
     constructor(request_json: string);
+    path_connected_neighbors_json(key: string, board_override_json?: string | null): string;
+    preview_action_json(action_json: string, include_cards: boolean): string;
+    preview_legal_actions_json(action_json: string, max_actions: number): string;
+    rewind_to(action_count: number, include_cards: boolean): string;
+    state_json(include_cards: boolean): string;
+    stealth_shortcuts_json(pos_json: string, allow_revisit_card?: boolean | null, board_override_json?: string | null): string;
+    step_explorer_json(explorer_json: string, board_override_json?: string | null): string;
     to_replay_json(): string;
+    validate_invariants_json(): string;
 }
 
 export function wasm_apply_action(state_json: string, action_json: string): string;
@@ -92,14 +107,28 @@ export interface InitOutput {
     readonly wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
     readonly wasm_wire_replay_to_canonical_json: (a: number, b: number) => [number, number, number, number];
+    readonly wasmgamesession_action_count: (a: number) => number;
+    readonly wasmgamesession_all_board_tiles_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmgamesession_apply_action_and_state_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmgamesession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmgamesession_card_tiles_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmgamesession_choose_ai_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly wasmgamesession_events_json: (a: number) => [number, number, number, number];
     readonly wasmgamesession_from_replay_json: (a: number, b: number) => [number, number, number];
+    readonly wasmgamesession_from_replay_with_options_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly wasmgamesession_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly wasmgamesession_is_game_over: (a: number) => number;
     readonly wasmgamesession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
     readonly wasmgamesession_new: (a: number, b: number) => [number, number, number];
+    readonly wasmgamesession_path_connected_neighbors_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmgamesession_preview_action_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmgamesession_preview_legal_actions_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmgamesession_rewind_to: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmgamesession_state_json: (a: number, b: number) => [number, number, number, number];
+    readonly wasmgamesession_stealth_shortcuts_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly wasmgamesession_step_explorer_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmgamesession_to_replay_json: (a: number) => [number, number, number, number];
+    readonly wasmgamesession_validate_invariants_json: (a: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

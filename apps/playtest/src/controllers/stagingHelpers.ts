@@ -1,6 +1,5 @@
 import {
   coordKey,
-  getLegalActions,
   type CoordKey,
   type EdgeIdx,
   type Facing,
@@ -8,7 +7,7 @@ import {
   type GameState,
   type HexCoord,
   type Portal,
-  type stepExplorer,
+  type StepOutcome,
   type TilePos,
 } from '@lablife/engine';
 import type { PlacementPreview, TileHighlight } from '../components/HexBoard';
@@ -66,19 +65,21 @@ export const computePlacementInfo = (args: {
   readonly legalActions: readonly GameAction[];
   readonly selectedHandCardId: number | null;
   readonly selectedBoardKey1: CoordKey | null;
-  readonly chooseOrderPlayState: GameState | null;
+  readonly chooseOrderPlayActions: readonly GameAction[];
 }): PlacementInfo => {
   const {
     state: s,
     legalActions,
     selectedHandCardId,
     selectedBoardKey1,
-    chooseOrderPlayState,
+    chooseOrderPlayActions,
   } = args;
 
   if (s.phase.kind === 'choose-turn-order') {
-    if (selectedHandCardId === null || !chooseOrderPlayState) return EMPTY_PLACEMENT_INFO;
-    const matching = getLegalActions(chooseOrderPlayState).filter(
+    if (selectedHandCardId === null || chooseOrderPlayActions.length === 0) {
+      return EMPTY_PLACEMENT_INFO;
+    }
+    const matching = chooseOrderPlayActions.filter(
       (a): a is Extract<GameAction, { type: 'play-card' }> =>
         a.type === 'play-card' && a.cardId === selectedHandCardId,
     );
@@ -291,7 +292,7 @@ export const computeDevianceRotationStep = (
 };
 
 export const computeMoveStepHighlights = (
-  step: ReturnType<typeof stepExplorer>,
+  step: StepOutcome,
   explorerPos: TilePos,
   onStep: (branch?: Portal) => void,
 ): TileHighlight[] => {
