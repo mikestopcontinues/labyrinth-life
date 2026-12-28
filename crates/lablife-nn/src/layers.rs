@@ -1,7 +1,9 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use crate::error::NnError;
-use crate::f16::{BinaryCursor, write_f16_slice, write_f32, write_f32_slice, write_u32};
+use crate::f16::{
+    BinaryCursor, F16_MAX_FINITE, write_f16_slice, write_f32, write_f32_slice, write_u32,
+};
 use crate::linalg::{fast_gelu, matvec, sgemm_batch};
 use crate::swa::average_slices;
 
@@ -94,6 +96,25 @@ impl FastLinear {
         Ok(())
     }
 
+    /// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
+    /// bias scalar is finite.
+    pub fn validate_f16_finite(&self, name: &str) -> Result<(), String> {
+        if let Some((idx, &v)) = self
+            .w_t
+            .iter()
+            .enumerate()
+            .find(|(_, v)| !v.is_finite() || v.abs() > F16_MAX_FINITE)
+        {
+            return Err(format!(
+                "non-finite or f16-overflow weight {v} in {name}.w_t[{idx}]"
+            ));
+        }
+        if let Some((idx, &v)) = self.b.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(format!("non-finite bias {v} in {name}.b[{idx}]"));
+        }
+        Ok(())
+    }
+
     pub fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
         write_u32(buf, self.in_dim as u32);
         write_u32(buf, self.out_dim as u32);
@@ -180,6 +201,23 @@ impl FastLayerNorm {
                 expected: expected.to_string(),
                 found: format!("({}, {})", self.gamma.len(), self.beta.len()),
             });
+        }
+        Ok(())
+    }
+
+    /// Validates that `eps` is finite and strictly positive, and every `gamma`/`beta` scalar is finite.
+    pub fn validate_finite(&self, name: &str) -> Result<(), String> {
+        if !self.eps.is_finite() || self.eps <= 0.0 {
+            return Err(format!(
+                "invalid non-finite/non-positive eps {} in {name}",
+                self.eps
+            ));
+        }
+        if let Some((idx, &v)) = self.gamma.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(format!("non-finite gamma {v} in {name}.gamma[{idx}]"));
+        }
+        if let Some((idx, &v)) = self.beta.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(format!("non-finite beta {v} in {name}.beta[{idx}]"));
         }
         Ok(())
     }
@@ -318,6 +356,17 @@ impl FastResBlock {
         self.ln2.check_dim(&format!("{prefix}.ln2"), hidden_dim)?;
         self.film_fc.check_dims(&format!("{prefix}.film_fc"), rule_hidden_dim, hidden_dim * 2)?;
         self.fc2.check_dims(&format!("{prefix}.fc2"), hidden_dim, hidden_dim)?;
+        Ok(())
+    }
+
+    /// Validates that all five sublayers (`ln1`, `fc1`, `ln2`, `film_fc`, `fc2`) are finite and `f16`-safe.
+    pub fn validate_f16_finite(&self, prefix: &str) -> Result<(), String> {
+        self.ln1.validate_finite(&format!("{prefix}.ln1"))?;
+        self.fc1.validate_f16_finite(&format!("{prefix}.fc1"))?;
+        self.ln2.validate_finite(&format!("{prefix}.ln2"))?;
+        self.film_fc
+            .validate_f16_finite(&format!("{prefix}.film_fc"))?;
+        self.fc2.validate_f16_finite(&format!("{prefix}.fc2"))?;
         Ok(())
     }
 

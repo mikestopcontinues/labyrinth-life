@@ -1,5 +1,6 @@
 //! Crash-safe atomic file persistence helpers shared across research and training pipelines.
 
+use anyhow::Context;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,40 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Atomically persists a file at `path` by invoking `write_fn` on a unique sibling temporary path
+/// (`unique_sibling_tmp_path(path, suffix)`), `sync_all()`-ing the written temp file, and renaming
+/// it over `path`. Always removes the temp file on any error so failures never leave partial
+/// targets or orphaned temps.
+pub fn atomic_write_with_tmp<F>(path: &Path, suffix: &str, write_fn: F) -> anyhow::Result<()>
+where
+    F: FnOnce(&Path) -> anyhow::Result<()>,
+{
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent dir {}", parent.display()))?;
+    }
+    let tmp = unique_sibling_tmp_path(path, suffix);
+    let write_res = (|| -> anyhow::Result<()> {
+        write_fn(&tmp)?;
+        std::fs::File::open(&tmp)
+            .and_then(|f| f.sync_all())
+            .with_context(|| format!("fsync temp {}", tmp.display()))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err)
+            .with_context(|| format!("rename temp {} to {}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
 /// Atomically serializes `value` as JSON (pretty or compact) and persists it to `path`.
 pub fn atomic_write_json<T: Serialize + ?Sized>(
     path: &Path,
@@ -105,6 +140,74 @@ mod tests {
         let tmp_bpk = unique_sibling_tmp_path(&dir.join("best.bpk"), ".bpk");
         assert!(tmp_bpk.to_string_lossy().ends_with(".bpk"));
         assert!(tmp_bpk.to_string_lossy().contains(".tmp."));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_with_tmp_commits_cleanly_and_cleans_up_without_clobbering_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "lablife-lab-atomic-tmp-fn-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = dir.join("nested/checkpoint.bpk");
+
+        atomic_write_with_tmp(&target, ".bpk", |tmp| {
+            assert!(tmp.to_string_lossy().ends_with(".bpk"));
+            std::fs::write(tmp, b"v1-good-checkpoint")?;
+            Ok(())
+        })
+        .expect("initial atomic write with tmp");
+        assert_eq!(
+            std::fs::read(&target).expect("read v1"),
+            b"v1-good-checkpoint"
+        );
+
+        // Simulated partial write followed by failure must remove temp file and preserve target.
+        let mut observed_tmp = None;
+        let err = atomic_write_with_tmp(&target, ".bpk", |tmp| {
+            observed_tmp = Some(tmp.to_path_buf());
+            std::fs::write(tmp, b"corrupt-partial")?;
+            anyhow::bail!("simulated serialization failure");
+        })
+        .expect_err("failing closure must return error");
+        assert!(err.to_string().contains("simulated serialization failure"));
+        assert!(
+            !observed_tmp.expect("tmp path recorded").exists(),
+            "temp file must be cleaned up on write error"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("re-read v1"),
+            b"v1-good-checkpoint",
+            "existing target must remain byte-for-byte intact on error"
+        );
+
+        // Closure that returns Ok without writing tmp must fail at fsync and preserve target.
+        let missing_err = atomic_write_with_tmp(&target, ".bpk", |_tmp| Ok(()))
+            .expect_err("missing temp file must fail at fsync");
+        assert!(missing_err.to_string().contains("fsync temp"));
+        assert_eq!(
+            std::fs::read(&target).expect("re-read v1 after missing tmp"),
+            b"v1-good-checkpoint"
+        );
+
+        // Subsequent successful write replaces target cleanly with zero leftover temps.
+        atomic_write_with_tmp(&target, ".bpk", |tmp| {
+            std::fs::write(tmp, b"v2-good-checkpoint")?;
+            Ok(())
+        })
+        .expect("v2 replace");
+        assert_eq!(
+            std::fs::read(&target).expect("read v2"),
+            b"v2-good-checkpoint"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("nested"))
+            .expect("readdir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -13,7 +13,9 @@ pub mod row;
 pub mod store;
 pub mod surrogate;
 
-pub use atomic_io::{atomic_write_bytes, atomic_write_json, unique_sibling_tmp_path};
+pub use atomic_io::{
+    atomic_write_bytes, atomic_write_json, atomic_write_with_tmp, unique_sibling_tmp_path,
+};
 
 pub use on_demand::{
     OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine,

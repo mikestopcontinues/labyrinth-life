@@ -14,7 +14,7 @@ use burn::optim::AdamWConfig;
 use burn::prelude::*;
 use eval_gate::{compute_oos_brier_by_arch, evaluate_four_archetypes, print_arch_line};
 use gpu_step::run_gpu_train_epoch;
-use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json, unique_sibling_tmp_path};
+use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json, atomic_write_with_tmp};
 use lablife_lab::provenance::RunMetadata;
 use lablife_solo_ai::SoloFastNet;
 use rand::SeedableRng;
@@ -110,31 +110,12 @@ struct SoloRoundMetrics {
 /// Atomically persists a Burn `.bpk` checkpoint via a unique sibling temp `.bpk` path
 /// (`save_file` -> `sync_all` -> `rename`), cleaning up the temp file on any error.
 pub(super) fn save_bpk_atomic(model: &SoloNet, path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = unique_sibling_tmp_path(path, ".bpk");
-    let save_res = (|| -> Result<()> {
+    atomic_write_with_tmp(path, ".bpk", |tmp| {
         model
             .clone()
-            .save_file(&tmp)
-            .map_err(|e| anyhow::anyhow!("save bpk {}: {e}", tmp.display()))?;
-        std::fs::File::open(&tmp)
-            .and_then(|f| f.sync_all())
-            .with_context(|| format!("fsync bpk {}", tmp.display()))?;
-        Ok(())
-    })();
-    if let Err(err) = save_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err).with_context(|| format!("rename bpk to {}", path.display()));
-    }
-    Ok(())
+            .save_file(tmp)
+            .map_err(|e| anyhow::anyhow!("save bpk {}: {e}", tmp.display()))
+    })
 }
 
 /// Returns the LR warmup step count for `round`: warms up on Round 1 AND on the first round

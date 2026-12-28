@@ -280,4 +280,92 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-5, "softmax sum drifted: {sum} for {logits:?}");
         }
     }
+
+    #[test]
+    fn layer_validators_accept_valid_and_reject_nonfinite_overflow_and_bad_eps() {
+        // FastLinear: valid at exact ±F16_MAX_FINITE bounds
+        let mut lin = FastLinear::xavier_deterministic(4, 3, 7);
+        lin.w_t[0] = F16_MAX_FINITE;
+        lin.w_t[1] = -F16_MAX_FINITE;
+        assert!(lin.validate_f16_finite("fc").is_ok());
+
+        for &bad_w in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, F16_MAX_FINITE + 1.0, -70_000.0] {
+            let mut l = FastLinear::zeros(2, 2);
+            l.w_t[3] = bad_w;
+            let err = l
+                .validate_f16_finite("proj")
+                .expect_err("bad weight must fail");
+            assert!(err.contains("proj.w_t[3]"), "unexpected err: {err}");
+        }
+        for &bad_b in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut l = FastLinear::zeros(2, 2);
+            l.b[1] = bad_b;
+            let err = l
+                .validate_f16_finite("proj")
+                .expect_err("bad bias must fail");
+            assert!(err.contains("proj.b[1]"), "unexpected err: {err}");
+        }
+
+        // FastLayerNorm: valid identity vs bad eps / gamma / beta
+        let ln = FastLayerNorm::identity(4);
+        assert!(ln.validate_finite("ln").is_ok());
+        for &bad_eps in &[0.0, -1e-5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad = FastLayerNorm::identity(4);
+            bad.eps = bad_eps;
+            let err = bad
+                .validate_finite("ln_eps")
+                .expect_err("non-positive or non-finite eps must fail");
+            assert!(err.contains("ln_eps"), "unexpected err: {err}");
+        }
+        let mut bad_g = FastLayerNorm::identity(4);
+        bad_g.gamma[2] = f32::INFINITY;
+        assert!(
+            bad_g
+                .validate_finite("ln_g")
+                .expect_err("inf gamma")
+                .contains("ln_g.gamma[2]")
+        );
+        let mut bad_beta = FastLayerNorm::identity(4);
+        bad_beta.beta[1] = f32::NAN;
+        assert!(
+            bad_beta
+                .validate_finite("ln_b")
+                .expect_err("nan beta")
+                .contains("ln_b.beta[1]")
+        );
+
+        // FastResBlock: delegates across all 5 sublayers
+        let make_block = || FastResBlock {
+            ln1: FastLayerNorm::identity(4),
+            fc1: FastLinear::xavier_deterministic(4, 4, 1),
+            ln2: FastLayerNorm::identity(4),
+            film_fc: FastLinear::zeros(2, 8),
+            fc2: FastLinear::xavier_deterministic(4, 4, 2),
+        };
+        assert!(make_block().validate_f16_finite("res[0]").is_ok());
+
+        let mut b1 = make_block();
+        b1.ln1.eps = 0.0;
+        assert!(b1.validate_f16_finite("res[0]").expect_err("ln1").contains("res[0].ln1"));
+
+        let mut b2 = make_block();
+        b2.fc1.w_t[0] = 65_520.0;
+        assert!(b2.validate_f16_finite("res[1]").expect_err("fc1").contains("res[1].fc1.w_t[0]"));
+
+        let mut b3 = make_block();
+        b3.ln2.eps = f32::NAN;
+        assert!(b3.validate_f16_finite("res[2]").expect_err("ln2").contains("res[2].ln2"));
+
+        let mut b4 = make_block();
+        b4.film_fc.w_t[5] = f32::NAN;
+        assert!(
+            b4.validate_f16_finite("res[3]")
+                .expect_err("film_fc")
+                .contains("res[3].film_fc.w_t[5]")
+        );
+
+        let mut b5 = make_block();
+        b5.fc2.b[2] = f32::NEG_INFINITY;
+        assert!(b5.validate_f16_finite("res[4]").expect_err("fc2").contains("res[4].fc2.b[2]"));
+    }
 }

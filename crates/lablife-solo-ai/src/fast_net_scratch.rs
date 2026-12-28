@@ -2,65 +2,36 @@
 
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SoloFastLayerNorm,
-    SoloFastLinear, SoloFastNet, f16_to_f32, f32_to_f16,
+    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SoloFastNet,
 };
 
-fn check_linear_finite(name: &str, lin: &SoloFastLinear) -> Result<(), String> {
-    if let Some((idx, &v)) = lin
-        .w_t
-        .iter()
-        .enumerate()
-        .find(|(_, v)| !v.is_finite() || !f16_to_f32(f32_to_f16(**v)).is_finite())
-    {
-        return Err(format!("non-finite or f16-overflow weight in {name}.w_t[{idx}] = {v}"));
-    }
-    if let Some((idx, &v)) = lin.b.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite bias in {name}.b[{idx}] = {v}"));
-    }
-    Ok(())
-}
-
-fn check_ln_finite(name: &str, ln: &SoloFastLayerNorm) -> Result<(), String> {
-    if let Some((idx, &v)) = ln.gamma.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite gamma in {name}.gamma[{idx}] = {v}"));
-    }
-    if let Some((idx, &v)) = ln.beta.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite beta in {name}.beta[{idx}] = {v}"));
-    }
-    Ok(())
-}
-
 /// Verifies every parameter tensor in `SoloFastNet` is finite in `f32` (and representable as
-/// finite `f16` for weight matrices serialized into `LLNN`).
+/// finite `f16` for weight matrices serialized into `LLNN`) and every `LayerNorm` has positive
+/// finite `eps`.
 pub(crate) fn validate_solo_fast_net_finite(net: &SoloFastNet) -> Result<(), String> {
-    check_linear_finite("rule_fc1", &net.rule_fc1)?;
-    check_linear_finite("rule_fc2", &net.rule_fc2)?;
-    check_linear_finite("in_fc", &net.in_fc)?;
-    check_ln_finite("in_ln", &net.in_ln)?;
+    net.rule_fc1.validate_f16_finite("rule_fc1")?;
+    net.rule_fc2.validate_f16_finite("rule_fc2")?;
+    net.in_fc.validate_f16_finite("in_fc")?;
+    net.in_ln.validate_finite("in_ln")?;
     for (i, blk) in net.res_blocks.iter().enumerate() {
-        check_ln_finite(&format!("res[{i}].ln1"), &blk.ln1)?;
-        check_linear_finite(&format!("res[{i}].fc1"), &blk.fc1)?;
-        check_ln_finite(&format!("res[{i}].ln2"), &blk.ln2)?;
-        check_linear_finite(&format!("res[{i}].film_fc"), &blk.film_fc)?;
-        check_linear_finite(&format!("res[{i}].fc2"), &blk.fc2)?;
+        blk.validate_f16_finite(&format!("res[{i}]"))?;
     }
-    check_ln_finite("trunk_ln", &net.trunk_ln)?;
-    check_linear_finite("val_fc1", &net.val_fc1)?;
-    check_linear_finite("val_fc2", &net.val_fc2)?;
-    check_linear_finite("state_to_act", &net.state_to_act)?;
-    check_linear_finite("act_fc1", &net.act_fc1)?;
-    check_ln_finite("act_ln1", &net.act_ln1)?;
-    check_linear_finite("act_film_fc", &net.act_film_fc)?;
-    check_ln_finite("attn_ln", &net.attn_ln)?;
-    check_linear_finite("attn_qkv", &net.attn_qkv)?;
-    check_linear_finite("attn_out", &net.attn_out)?;
-    check_ln_finite("act_ffn_ln", &net.act_ffn_ln)?;
-    check_linear_finite("act_ffn1", &net.act_ffn1)?;
-    check_linear_finite("act_ffn2", &net.act_ffn2)?;
-    check_linear_finite("act_score", &net.act_score)?;
-    check_linear_finite("act_out", &net.act_out)?;
-    check_linear_finite("act_skip", &net.act_skip)?;
+    net.trunk_ln.validate_finite("trunk_ln")?;
+    net.val_fc1.validate_f16_finite("val_fc1")?;
+    net.val_fc2.validate_f16_finite("val_fc2")?;
+    net.state_to_act.validate_f16_finite("state_to_act")?;
+    net.act_fc1.validate_f16_finite("act_fc1")?;
+    net.act_ln1.validate_finite("act_ln1")?;
+    net.act_film_fc.validate_f16_finite("act_film_fc")?;
+    net.attn_ln.validate_finite("attn_ln")?;
+    net.attn_qkv.validate_f16_finite("attn_qkv")?;
+    net.attn_out.validate_f16_finite("attn_out")?;
+    net.act_ffn_ln.validate_finite("act_ffn_ln")?;
+    net.act_ffn1.validate_f16_finite("act_ffn1")?;
+    net.act_ffn2.validate_f16_finite("act_ffn2")?;
+    net.act_score.validate_f16_finite("act_score")?;
+    net.act_out.validate_f16_finite("act_out")?;
+    net.act_skip.validate_f16_finite("act_skip")?;
     Ok(())
 }
 
@@ -126,5 +97,40 @@ impl SoloFastWorkspace {
             skip_logits: [0.0; MAX_CANDIDATE_ACTIONS],
             scores: [0.0; MAX_CANDIDATE_ACTIONS],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fast_net::SoloFastNet;
+
+    #[test]
+    fn solo_validate_finite_delegates_to_lablife_nn_and_checks_ln_eps() {
+        let net = SoloFastNet::deterministic_random(17);
+        assert!(net.validate_finite().is_ok());
+
+        let mut bad_eps = SoloFastNet::deterministic_random(17);
+        bad_eps.res_blocks[1].ln2.eps = 0.0;
+        let err = bad_eps
+            .validate_finite()
+            .expect_err("zero LayerNorm eps must fail");
+        assert!(err.contains("res[1].ln2"), "got: {err}");
+
+        let mut nan_eps = SoloFastNet::deterministic_random(17);
+        nan_eps.trunk_ln.eps = f32::NAN;
+        assert!(
+            nan_eps
+                .validate_finite()
+                .expect_err("NaN LayerNorm eps must fail")
+                .contains("trunk_ln")
+        );
+
+        let mut ovf = SoloFastNet::deterministic_random(17);
+        ovf.act_skip.w_t[0] = lablife_nn::F16_MAX_FINITE + 1.0;
+        assert!(
+            ovf.validate_finite()
+                .expect_err("f16-overflow weight must fail")
+                .contains("act_skip.w_t[0]")
+        );
     }
 }

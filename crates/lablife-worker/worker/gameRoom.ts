@@ -7,7 +7,6 @@ import { DurableObject } from 'cloudflare:workers';
 import { apply_room_meta_event_json, create_room_meta_json } from '../pkg/lablife_worker.js';
 import {
   NO_STORE_HEADERS,
-  isSendableWebSocketCloseCode,
   jsonResponse,
   parseTrustedJson,
   parseWasmError,
@@ -24,6 +23,13 @@ import {
   verifyTokenHash,
   type WsAttachment,
 } from './roomAuth.js';
+import {
+  broadcastWsSnapshot,
+  closeWsSafely,
+  dispatchRoomWsMessage,
+  hasTokenQueryParam,
+  sendWsSnapshotOrClose,
+} from './roomWs.js';
 
 export const MAX_ROOM_BODY_BYTES = 16 * 1024;
 export const DEFAULT_ROOM_EVENTS_LIMIT = 500;
@@ -171,34 +177,21 @@ export class GameRoom extends DurableObject<Env> {
     return rows.length > 0;
   }
 
-  private sendWsJson(ws: WebSocket, payload: unknown): void {
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // Ignore already-closed sockets
-    }
-  }
-
-  private sendWsError(ws: WebSocket, status: number, error: string): void {
-    this.sendWsJson(ws, { type: 'room-error', status, error });
+  private computeRoomMutation(meta: RoomMetaRow, eventJson: string): RoomMutation {
+    return parseTrustedJson<RoomMutation>(
+      apply_room_meta_event_json(
+        meta.room_id,
+        meta.seed,
+        meta.max_players,
+        meta.seats_json,
+        BigInt(meta.action_seq),
+        eventJson,
+      ),
+    );
   }
 
   private broadcastSnapshot(snapshot: RoomSnapshot, excludeWs?: WebSocket): void {
-    const frame = JSON.stringify({ type: 'room-snapshot', snapshot });
-    for (const ws of this.ctx.getWebSockets()) {
-      if (excludeWs !== undefined && ws === excludeWs) {
-        continue;
-      }
-      try {
-        ws.send(frame);
-      } catch {
-        try {
-          ws.close(1011, 'broadcast failed');
-        } catch {
-          // Ignore already-closed sockets
-        }
-      }
-    }
+    broadcastWsSnapshot(this.ctx.getWebSockets(), snapshot, excludeWs);
   }
 
   private async executeJoin(eventJson: string, joiningWs?: WebSocket): Promise<RoomRpcResult> {
@@ -222,16 +215,7 @@ export class GameRoom extends DurableObject<Env> {
       }
     }
     try {
-      const mutation = parseTrustedJson<RoomMutation>(
-        apply_room_meta_event_json(
-          meta.room_id,
-          meta.seed,
-          meta.max_players,
-          meta.seats_json,
-          BigInt(meta.action_seq),
-          eventJson,
-        ),
-      );
+      const mutation = this.computeRoomMutation(meta, eventJson);
       if (mutation.kind !== 'seats-updated') {
         return { ok: false, status: 500, error: 'Unexpected room mutation for join' };
       }
@@ -277,16 +261,7 @@ export class GameRoom extends DurableObject<Env> {
 
   private applyAuthorizedMutation(meta: RoomMetaRow, eventJson: string): RoomRpcResult {
     try {
-      const mutation = parseTrustedJson<RoomMutation>(
-        apply_room_meta_event_json(
-          meta.room_id,
-          meta.seed,
-          meta.max_players,
-          meta.seats_json,
-          BigInt(meta.action_seq),
-          eventJson,
-        ),
-      );
+      const mutation = this.computeRoomMutation(meta, eventJson);
 
       // Persist atomically to SQLite FIRST before broadcasting to connected clients.
       this.ctx.storage.transactionSync(() => {
@@ -433,15 +408,12 @@ export class GameRoom extends DurableObject<Env> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426, NO_STORE_HEADERS);
     }
-    const url = new URL(request.url);
-    for (const key of url.searchParams.keys()) {
-      if (key.toLowerCase().includes('token')) {
-        return jsonResponse(
-          { error: 'Seat tokens must not be passed in URL query parameters' },
-          400,
-          NO_STORE_HEADERS,
-        );
-      }
+    if (hasTokenQueryParam(new URL(request.url))) {
+      return jsonResponse(
+        { error: 'Seat tokens must not be passed in URL query parameters' },
+        400,
+        NO_STORE_HEADERS,
+      );
     }
     if (this.loadMeta() === null) {
       return jsonResponse({ error: 'Room not initialized' }, 404, NO_STORE_HEADERS);
@@ -477,163 +449,36 @@ export class GameRoom extends DurableObject<Env> {
     server.serializeAttachment(attachment);
     const snap = this.getSnapshot();
     if (snap.ok) {
-      try {
-        server.send(JSON.stringify({ type: 'room-snapshot', snapshot: snap.snapshot }));
-      } catch {
-        try {
-          server.close(1011, 'initial snapshot send failed');
-        } catch {
-          // Ignore already-closed sockets
-        }
-      }
+      sendWsSnapshotOrClose(server, snap.snapshot, 'initial snapshot send failed');
     }
     return new Response(null, { status: 101, webSocket: client });
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const exceedsCap =
-      typeof message === 'string'
-        ? message.length > MAX_ROOM_BODY_BYTES ||
-          new TextEncoder().encode(message).byteLength > MAX_ROOM_BODY_BYTES
-        : message.byteLength > MAX_ROOM_BODY_BYTES;
-    if (exceedsCap) {
-      this.sendWsError(
-        ws,
-        413,
-        `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
-      );
-      return;
-    }
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    const frame = parseIncomingRoomFrame(text);
-
-    if (frame.kind === 'invalid') {
-      this.sendWsError(ws, 400, frame.error);
-      return;
-    }
-
-    if (frame.kind === 'ws-auth') {
-      if (frame.seatIndex === null || frame.seatToken === null) {
-        this.sendWsError(ws, 400, 'auth requires integer seatIndex and string seatToken');
-        return;
-      }
-      const trimmedToken = frame.seatToken.trim();
-      if (trimmedToken.length === 0) {
-        this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
-        return;
-      }
-      if (this.pendingAuthSockets.has(ws)) {
-        this.sendWsError(ws, 409, 'Authentication or join already in progress for this WebSocket');
-        return;
-      }
-      const preAttachment = parseWsAttachment(ws.deserializeAttachment());
-      if (preAttachment.role === 'human' && preAttachment.seatIndex !== frame.seatIndex) {
-        this.sendWsError(ws, 409, 'WebSocket is already authenticated to another seat');
-        return;
-      }
-      this.pendingAuthSockets.add(ws);
-      try {
-        const providedHash = await hashSeatToken(trimmedToken);
+    await dispatchRoomWsMessage(ws, message, this.pendingAuthSockets, {
+      maxBodyBytes: MAX_ROOM_BODY_BYTES,
+      isRoomInitialized: () => this.loadMeta() !== null,
+      getSnapshotOrNull: () => {
+        const meta = this.loadMeta();
+        return meta === null ? null : this.snapshotFromMeta(meta);
+      },
+      verifySeatTokenHash: (seatIndex, providedHash) =>
+        this.verifySeatTokenHash(seatIndex, providedHash),
+      executeJoin: (eventJson, joiningWs) => this.executeJoin(eventJson, joiningWs),
+      applyAuthorizedWsEvent: (seatIndex, eventJson) => {
         const meta = this.loadMeta();
         if (meta === null) {
-          this.sendWsError(ws, 404, 'Room not initialized');
-          return;
+          return { ok: false, status: 404, error: 'Room not initialized' };
         }
-        const postAttachment = parseWsAttachment(ws.deserializeAttachment());
-        if (postAttachment.role === 'human' && postAttachment.seatIndex !== frame.seatIndex) {
-          this.sendWsError(ws, 409, 'WebSocket is already authenticated to another seat');
-          return;
+        if (!this.hasSeatToken(seatIndex)) {
+          return { ok: false, status: 403, error: 'Forbidden: seat token not found' };
         }
-        if (!this.verifySeatTokenHash(frame.seatIndex, providedHash)) {
-          this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
-          return;
-        }
-        ws.serializeAttachment({
-          role: 'human',
-          seatIndex: frame.seatIndex,
-        } satisfies WsAttachment);
-        this.sendWsJson(ws, {
-          type: 'auth-ok',
-          seatIndex: frame.seatIndex,
-          snapshot: this.snapshotFromMeta(meta),
-        });
-      } finally {
-        this.pendingAuthSockets.delete(ws);
-      }
-      return;
-    }
-
-    const attachment = parseWsAttachment(ws.deserializeAttachment());
-
-    if (frame.kind === 'join') {
-      if (this.pendingAuthSockets.has(ws)) {
-        this.sendWsError(ws, 409, 'Authentication or join already in progress for this WebSocket');
-        return;
-      }
-      if (attachment.role === 'human') {
-        this.sendWsError(ws, 409, 'WebSocket is already authenticated to a seat');
-        return;
-      }
-      this.pendingAuthSockets.add(ws);
-      try {
-        const joined = await this.executeJoin(text, ws);
-        if (!joined.ok || joined.seatIndex === undefined || joined.seatToken === undefined) {
-          this.sendWsError(ws, joined.status, joined.error ?? 'Join failed');
-          return;
-        }
-        this.sendWsJson(ws, {
-          type: 'seat-joined',
-          seatIndex: joined.seatIndex,
-          seatToken: joined.seatToken,
-          snapshot: joined.snapshot,
-        });
-      } finally {
-        this.pendingAuthSockets.delete(ws);
-      }
-      return;
-    }
-
-    // Seat-authenticated WS mutation (`submit-action`, `leave`, `reconnect`).
-    if (attachment.role !== 'human' || attachment.seatIndex === null) {
-      this.sendWsError(ws, 401, 'Unauthorized: authenticate as a seat before mutating room state');
-      return;
-    }
-    if (frame.seatIndex === null) {
-      this.sendWsError(ws, 400, 'seatIndex must be an integer between 0 and 255');
-      return;
-    }
-    if (attachment.seatIndex !== frame.seatIndex) {
-      this.sendWsError(ws, 403, 'Forbidden: cannot act for another seat');
-      return;
-    }
-    const meta = this.loadMeta();
-    if (meta === null) {
-      this.sendWsError(ws, 404, 'Room not initialized');
-      return;
-    }
-    if (!this.hasSeatToken(attachment.seatIndex)) {
-      this.sendWsError(ws, 403, 'Forbidden: seat token not found');
-      return;
-    }
-    const outcome = this.applyAuthorizedMutation(meta, text);
-    if (!outcome.ok) {
-      this.sendWsError(ws, outcome.status, outcome.error ?? 'Room event failed');
-    }
+        return this.applyAuthorizedMutation(meta, eventJson);
+      },
+    });
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    try {
-      if (isSendableWebSocketCloseCode(code)) {
-        ws.close(code, reason);
-      } else {
-        ws.close();
-      }
-    } catch {
-      try {
-        ws.close();
-      } catch {
-        // Ignore already-closed sockets
-      }
-    }
+    closeWsSafely(ws, code, reason);
   }
 }
