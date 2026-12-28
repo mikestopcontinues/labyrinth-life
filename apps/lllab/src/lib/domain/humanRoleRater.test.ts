@@ -2,12 +2,27 @@ import { describe, expect, it } from 'vitest';
 import {
   computeHumanPpiCalibrationSummary,
   emptyHumanRoleRatingsStore,
+  humanRaterCategory,
+  humanSyntacticFrame,
   normalizeRaterSlug,
   removeHumanRoleRating,
   selectSessionDeckForRater,
   upsertHumanRoleRating,
   type CalibrationPoolRole,
+  type HumanRoleRatingsStore,
 } from './humanRoleRater';
+
+function mustUpsert(
+  store: HumanRoleRatingsStore,
+  input: Parameters<typeof upsertHumanRoleRating>[1],
+): HumanRoleRatingsStore {
+  const res = upsertHumanRoleRating(store, input);
+  expect(res.ok).toBe(true);
+  if (!res.ok) {
+    throw new Error(`Unexpected upsert failure: ${res.error.kind} (${res.error.message})`);
+  }
+  return res.value;
+}
 
 function makeMockPool(count = 48): CalibrationPoolRole[] {
   const registers = [
@@ -59,7 +74,7 @@ describe('humanRoleRater domain logic', () => {
   it('normalizes rater slugs and upserts/revises/removes ratings immutably', () => {
     expect(normalizeRaterSlug('  Mike D. ')).toBe('mike-d');
     const s0 = emptyHumanRoleRatingsStore('2026-12-22T00:00:00Z');
-    const s1 = upsertHumanRoleRating(s0, {
+    const s1 = mustUpsert(s0, {
       raterName: 'Mike',
       roleKey: 'base-001::role-1',
       cardId: 'base-001',
@@ -71,9 +86,10 @@ describe('humanRoleRater domain logic', () => {
     expect(s0.ratings).toHaveLength(0);
     expect(s1.ratings).toHaveLength(1);
     expect(s1.ratings[0]?.rating1To5).toBe(4);
+    expect(s1.ratings[0]?.responseMs).toBe(1234);
 
     // Revising in place keeps length 1
-    const s2 = upsertHumanRoleRating(s1, {
+    const s2 = mustUpsert(s1, {
       raterName: 'mike ',
       roleKey: 'base-001::role-1',
       cardId: 'base-001',
@@ -84,9 +100,89 @@ describe('humanRoleRater domain logic', () => {
     });
     expect(s2.ratings).toHaveLength(1);
     expect(s2.ratings[0]?.rating1To5).toBe(5);
+    expect(s2.ratings[0]?.responseMs).toBe(800);
 
     const s3 = removeHumanRoleRating(s2, 'Mike', 'base-001::role-1');
     expect(s3.ratings).toHaveLength(0);
+  });
+
+  it('returns typed Result errors instead of throwing for invalid rater names or ratings, and sanitizes responseMs', () => {
+    const store = emptyHumanRoleRatingsStore('2026-12-22T00:00:00Z');
+    const baseInput = {
+      raterName: 'Mike',
+      roleKey: 'base-001::role-1',
+      cardId: 'base-001',
+      flatName: 'role-1',
+      rating1To5: 3,
+      nowIso: '2026-12-22T00:01:00Z',
+    };
+
+    for (const badName of ['', '   ', '\t\n', '---', '!!!']) {
+      const res = upsertHumanRoleRating(store, { ...baseInput, raterName: badName });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.kind).toBe('empty-rater-name');
+        expect(res.error.message).toContain('empty');
+      }
+    }
+
+    for (const badRating of [
+      0,
+      -3,
+      6,
+      99,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      const res = upsertHumanRoleRating(store, { ...baseInput, rating1To5: badRating });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.kind).toBe('invalid-rating');
+        if (res.error.kind === 'invalid-rating') {
+          expect(Object.is(res.error.rating, badRating)).toBe(true);
+        }
+      }
+    }
+
+    // Non-finite responseMs is omitted rather than emitting NaN/Infinity; negative values clamp to 0
+    for (const badMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const next = mustUpsert(store, { ...baseInput, responseMs: badMs });
+      expect(next.ratings[0]?.responseMs).toBeUndefined();
+      expect('responseMs' in (next.ratings[0] ?? {})).toBe(false);
+    }
+
+    const negMs = mustUpsert(store, { ...baseInput, responseMs: -42.7 });
+    expect(negMs.ratings[0]?.responseMs).toBe(0);
+
+    expect(store.ratings).toHaveLength(0);
+  });
+
+  it('formats syntactic frames and handles empty ratings / exhausted decks cleanly', () => {
+    expect(humanSyntacticFrame('compact_archetype_np')).toContain('Short title');
+    expect(humanSyntacticFrame('unknown_custom_frame')).toBe('unknown custom frame');
+    expect(humanRaterCategory('genitive_of_title')).toContain('of');
+    expect(humanRaterCategory('sly_and_mischievous')).toBeTruthy();
+
+    const pool = makeMockPool(4);
+    const emptyStore = emptyHumanRoleRatingsStore('2026-12-22T00:00:00Z');
+    const emptySummary = computeHumanPpiCalibrationSummary({ pool, store: emptyStore });
+    expect(emptySummary.totalRatingsCount).toBe(0);
+    expect(emptySummary.deconfoundedCraftVsFamiliarity).toBeNull();
+
+    let filled = emptyStore;
+    for (const role of pool) {
+      filled = mustUpsert(filled, {
+        raterName: 'Mike',
+        roleKey: role.roleKey,
+        cardId: role.cardId,
+        flatName: role.flatName,
+        rating1To5: 4,
+      });
+    }
+    const done = selectSessionDeckForRater({ pool, store: filled, raterName: 'Mike' });
+    expect(done.remainingUnratedInPoolCount).toBe(0);
+    expect(done.sessionRoles).toEqual([]);
   });
 
   it('defaults to all unrated roles in one continuous stream with all 8 shared anchors in the front third', () => {
@@ -108,7 +204,7 @@ describe('humanRoleRater domain logic', () => {
 
     // If a rater leaves after 45 cards and returns later, they resume with only the remaining 75 unrated roles
     for (const role of full.sessionRoles.slice(0, 45)) {
-      store = upsertHumanRoleRating(store, {
+      store = mustUpsert(store, {
         raterName: 'Alvaro',
         roleKey: role.roleKey,
         cardId: role.cardId,
@@ -142,7 +238,7 @@ describe('humanRoleRater domain logic', () => {
         const role = pool[i]!;
         const rating =
           i === 0 ? 1 : i === 1 ? 5 : Math.min(5, Math.max(1, 3 + offset + (i % 3) - 1));
-        store = upsertHumanRoleRating(store, {
+        store = mustUpsert(store, {
           raterName: name,
           roleKey: role.roleKey,
           cardId: role.cardId,
@@ -198,7 +294,7 @@ describe('humanRoleRater domain logic', () => {
 
     for (let i = 0; i < 24; i++) {
       const role = pool[i]!;
-      store = upsertHumanRoleRating(store, {
+      store = mustUpsert(store, {
         raterName: 'Mike',
         roleKey: role.roleKey,
         cardId: role.cardId,
@@ -206,7 +302,7 @@ describe('humanRoleRater domain logic', () => {
         rating1To5: mikeRatings[i]!,
         nowIso: `2026-12-24T01:${String(i).padStart(2, '0')}:00Z`,
       });
-      store = upsertHumanRoleRating(store, {
+      store = mustUpsert(store, {
         raterName: 'Alvaro',
         roleKey: role.roleKey,
         cardId: role.cardId,

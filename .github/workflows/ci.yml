@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check:
+    name: Rust Clippy, Tests & Codegen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-check
+
+      - name: Clippy (Linux-compatible workspace crates)
+        run: cargo clippy --workspace --exclude lablife-train --exclude lablife-solo-train --all-targets -- -D warnings
+
+      - name: Clippy (lablife-wasm, wasm32 + simd128)
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+        run: cargo clippy -p lablife-wasm --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Clippy (lablife-worker, wasm32)
+        run: cargo clippy -p lablife-worker --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test workspace (release)
+        run: cargo test --release --workspace --exclude lablife-train --exclude lablife-solo-train
+
+      - name: Verify @lablife/contract codegen parity
+        run: pnpm codegen:check
+
+  web-check:
+    name: Web Lint, Arch, Specs, Unit Tests & Builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check TLA+ formal specifications
+        run: pnpm spec:check
+
+      - name: Run workspace check (fmt, lint, typecheck, arch, unit tests & V8 coverage)
+        run: pnpm check
+
+      - name: Build Playtest SPA
+        run: pnpm playtest:build
+
+      - name: Build LLLab SPA
+        run: pnpm lllab:build
+
+  worker-check:
+    name: Cloudflare Worker WASM, Types & Local workerd E2E
+    runs-on: ubuntu-latest
+    env:
+      WRANGLER_HIDE_BANNER: 'true'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: worker-check
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Playtest assets and Worker WASM
+        run: pnpm worker:build
+
+      - name: Verify generated Wrangler worker types
+        run: pnpm worker:types:check
+
+      - name: Type-check Cloudflare Worker TypeScript
+        run: pnpm worker:typecheck
+
+      - name: Dry-run Wrangler deployment bundle
+        run: pnpm worker:dry-run
+
+      - name: Run end-to-end local workerd integration tests
+        run: pnpm worker:test
+
+  e2e-check:
+    name: Playwright E2E (Playtest & LLLab)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e-check
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Ensure Playwright Chromium and OS dependencies
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Build LLLab static SPA bundle
+        run: pnpm lllab:build
+
+      - name: Build lablife-labd release binary
+        run: cargo build --release --bin lablife-labd
+
+      - name: Run Playtest E2E suite
+        env:
+          CI: '1'
+        run: pnpm playtest:e2e --workers=2 --trace=retain-on-failure --output=test-results/playtest
+
+      - name: Run LLLab E2E suite
+        env:
+          CI: '1'
+        run: pnpm lllab:e2e --workers=2 --trace=retain-on-failure --output=test-results/lllab
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore

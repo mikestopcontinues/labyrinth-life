@@ -138,12 +138,7 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          '**/*.test.ts',
-          '**/*.test.tsx',
-          '**/*.mock.ts',
-          'apps/lllab/src/lib/domain/humanRoleRater.ts',
-        ],
+        files: ['**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
         rules: {
           'labyrinth/no-throw-in-pure': 'off',
         },
