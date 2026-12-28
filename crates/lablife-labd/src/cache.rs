@@ -491,10 +491,12 @@ impl RulesSnapshot {
             "ready": false, "epoch": "mp", "availableEpochs": [], "bayesianRun": null,
             "model": null, "sourceFile": null, "records": [], "topPeakKey": null,
             "initialDetails": {}, "activeSweepConfig": null, "generatedAt": null,
+            "snapshotVersion": null,
         });
         let overview_ruleset = serde_json::json!({
             "ready": false, "epoch": "mp", "model": null, "generatedAt": null,
-            "bayesianRun": null, "defaultKey": null, "candidates": [], "initialDetails": {},
+            "snapshotVersion": null, "bayesianRun": null, "defaultKey": null,
+            "candidates": [], "initialDetails": {},
         });
         Ok(Arc::new(Self {
             raw_json: Bytes::from(serde_json::to_vec(&payload)?),

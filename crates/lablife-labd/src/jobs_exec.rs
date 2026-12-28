@@ -9,10 +9,66 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::oneshot;
+
+const MIN_POST_EXIT_DRAIN_BUDGET: Duration = Duration::from_millis(250);
+const MAX_POST_EXIT_DRAIN_BUDGET: Duration = Duration::from_secs(5);
+
+struct PipeReader {
+    handle: tokio::task::JoinHandle<()>,
+    buf: Arc<Mutex<Vec<u8>>>,
+}
+
+fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(mut reader: R) -> PipeReader {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_task = Arc::clone(&buf);
+    let handle = tokio::spawn(async move {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf_task
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
+    });
+    PipeReader { handle, buf }
+}
+
+async fn finish_pipe_reader(
+    reader: Option<PipeReader>,
+    budget: Duration,
+    stream_name: &'static str,
+    job_id: &str,
+) -> Vec<u8> {
+    let Some(mut pr) = reader else {
+        return Vec::new();
+    };
+    if tokio::time::timeout(budget, &mut pr.handle).await.is_err() {
+        pr.handle.abort();
+        let _ = pr.handle.await;
+        tracing::warn!(
+            job_id,
+            stream = stream_name,
+            budget_ms = budget.as_millis(),
+            "aborted post-exit pipe drain after deadline (inherited grandchild kept pipe open)"
+        );
+    }
+    std::mem::take(
+        &mut *pr
+            .buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
 
 pub const DEFAULT_ROLE_JOB_TIMEOUT_SECS: u64 = 1800;
 
@@ -283,25 +339,14 @@ pub(crate) async fn run_jury_subprocess(
         }
     };
 
-    let stdout_task = child.stdout.take().map(|mut s| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf).await;
-            buf
-        })
-    });
-    let stderr_task = child.stderr.take().map(|mut s| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf).await;
-            buf
-        })
-    });
+    let stdout_task = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_task = child.stderr.take().map(spawn_pipe_reader);
 
     let status_path = prepared.status_tmp.as_ref().map(TempFileGuard::path);
     let mut status_poll = tokio::time::interval(Duration::from_millis(400));
     status_poll.tick().await;
-    let deadline = tokio::time::sleep(timeout);
+    let deadline_at = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::sleep_until(deadline_at);
     tokio::pin!(deadline);
 
     let wait_outcome = loop {
@@ -356,19 +401,19 @@ pub(crate) async fn run_jury_subprocess(
         WaitOutcome::Exited(st) => st,
         WaitOutcome::Cancelled => {
             if let Some(t) = stdout_task {
-                t.abort();
+                t.handle.abort();
             }
             if let Some(t) = stderr_task {
-                t.abort();
+                t.handle.abort();
             }
             return JuryExecOutcome::Cancelled;
         }
         WaitOutcome::TimedOut => {
             if let Some(t) = stdout_task {
-                t.abort();
+                t.handle.abort();
             }
             if let Some(t) = stderr_task {
-                t.abort();
+                t.handle.abort();
             }
             let detail = if timeout.subsec_millis() == 0 {
                 format!("lablife-jury timed out after {}s", timeout.as_secs())
@@ -379,14 +424,14 @@ pub(crate) async fn run_jury_subprocess(
         }
     };
 
-    let stdout = match stdout_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let stderr = match stderr_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
+    let drain_budget = remaining
+        .max(MIN_POST_EXIT_DRAIN_BUDGET)
+        .min(MAX_POST_EXIT_DRAIN_BUDGET);
+    let (stdout, stderr) = tokio::join!(
+        finish_pipe_reader(stdout_task, drain_budget, "stdout", job_id),
+        finish_pipe_reader(stderr_task, drain_budget, "stderr", job_id),
+    );
 
     match wait_status {
         Ok(st) if st.success() => JuryExecOutcome::Succeeded { stdout },

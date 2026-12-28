@@ -22,7 +22,7 @@ use lablife_core::Power;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -312,9 +312,13 @@ async fn run_gen_roles_inner(
     .await?;
     let ordered_seeds = interleave_seeds_across_writers(&seeds);
 
+    let allowed_card_ids: HashSet<&str> = pod_specs.iter().map(|s| s.card_id.as_str()).collect();
     let mut planned_by_card: BTreeMap<String, usize> = BTreeMap::new();
     let mut work_items: Vec<PlannedSeedWork> = Vec::new();
     for seed in ordered_seeds {
+        if !allowed_card_ids.contains(seed.card_id.as_str()) {
+            continue;
+        }
         let planned = planned_by_card.entry(seed.card_id.clone()).or_insert(0);
         if *planned >= target_per_card {
             continue;
@@ -478,13 +482,16 @@ async fn collect_writer_seeds(
         return Ok(Vec::new());
     }
     let total_chunks = chunks.len();
-    let mut chunk_requests: Vec<(usize, JudgeRequest)> = Vec::with_capacity(total_chunks);
+    let mut chunk_requests: Vec<(usize, HashSet<String>, JudgeRequest)> =
+        Vec::with_capacity(total_chunks);
     for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let pod_label = format!("queued-pod-{}-of-{total_chunks}", chunk_idx + 1);
         let writer_prompt =
             build_queued_writer_pod_prompt(chunk, active_flats, &pod_label, target_per_card)?;
+        let chunk_allowed: HashSet<String> = chunk.iter().map(|s| s.card_id.clone()).collect();
         chunk_requests.push((
             chunk_idx,
+            chunk_allowed,
             JudgeRequest {
                 model: panel_cfg.fable.1.clone(),
                 system_prompt: "You are a Labyrinth Life role writer returning strict JSON."
@@ -509,7 +516,7 @@ async fn collect_writer_seeds(
 
     let sem = Arc::new(Semaphore::new(WRITER_POD_CONCURRENCY));
     let mut join_set: JoinSet<JuryResult<(usize, Vec<RawWriterSeed>)>> = JoinSet::new();
-    for (chunk_idx, writer_req) in chunk_requests {
+    for (chunk_idx, chunk_allowed, writer_req) in chunk_requests {
         let sem = Arc::clone(&sem);
         let fable = Arc::clone(&panel_cfg.fable.0);
         join_set.spawn(async move {
@@ -531,7 +538,8 @@ async fn collect_writer_seeds(
                 if let (Some(cid), Some(line)) = (
                     item.get("cardId").and_then(Value::as_str),
                     item.get("rawLine").and_then(Value::as_str),
-                ) {
+                ) && chunk_allowed.contains(cid)
+                {
                     chunk_seeds.push(RawWriterSeed {
                         card_id: cid.to_owned(),
                         writer: "fable-5.2".to_owned(),

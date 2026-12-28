@@ -1,4 +1,4 @@
-import { createRoot, createSignal, flush } from 'solid-js';
+import { createMemo, createRoot, createSignal, flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JointConfigDetail } from '~/lib/domain/schemas';
 
@@ -8,7 +8,11 @@ vi.mock('~/lib/client/api', () => ({
   fetchConfigDetails: (...args: unknown[]) => fetchConfigDetailsMock(...args),
 }));
 
-import { useConfigDetails } from './configDetails';
+import {
+  isDossierDetailPending,
+  resolveDossierDisplayDetail,
+  useConfigDetails,
+} from './configDetails';
 
 function makeDetail(key: string, sampleN: number): JointConfigDetail {
   return {
@@ -352,6 +356,113 @@ describe('useConfigDetails', () => {
       setWanted(['cfg-b']);
       flush();
       expect(lookup.lastError()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('tracks reactive isPending across fetch lifecycle and clears stale detail when next snapshotVersion settles missing', async () => {
+    let resolveV1!: (val: Record<string, JointConfigDetail>) => void;
+    let resolveV2!: (val: Record<string, JointConfigDetail>) => void;
+    fetchConfigDetailsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Record<string, JointConfigDetail>>((resolve) => {
+            resolveV1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Record<string, JointConfigDetail>>((resolve) => {
+            resolveV2 = resolve;
+          }),
+      );
+
+    const { lookup, setVersion, dispose } = createRoot((d) => {
+      const [version, setVer] = createSignal('p1:main/wal:cqr-v1');
+      const l = useConfigDetails(
+        () => ({}),
+        () => ['cfg-live'],
+        () => 'mp',
+        version,
+      );
+      return { lookup: l, setVersion: setVer, dispose: d };
+    });
+
+    try {
+      flush();
+      expect(lookup.isPending(null)).toBe(false);
+      expect(lookup.isPending('cfg-live')).toBe(true);
+
+      resolveV1({ 'cfg-live': makeDetail('cfg-live', 24) });
+      await flushMicrotasks();
+      flush();
+      expect(lookup.isPending('cfg-live')).toBe(false);
+      expect(lookup('cfg-live')?.cells[0]?.n).toBe(24);
+
+      // Live CQR/snapshotVersion bump triggers re-fetch; if v2 returns empty (missing), stale v1 detail clears
+      setVersion('p1:main/wal:cqr-v2');
+      flush();
+      expect(lookup.isPending('cfg-live')).toBe(true);
+      expect(lookup('cfg-live')?.cells[0]?.n).toBe(24);
+
+      resolveV2({});
+      await flushMicrotasks();
+      flush();
+      expect(lookup.isPending('cfg-live')).toBe(false);
+      expect(lookup.isNotFound('cfg-live')).toBe(true);
+      expect(lookup('cfg-live')).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('prevents ConfigDossier cross-config stale detail misattribution once fetch settles missing or fails', () => {
+    const detailA = makeDetail('cfg-a', 40);
+    const detailB = makeDetail('cfg-b', 16);
+
+    const { displayDetail, isPending, setState, dispose } = createRoot((d) => {
+      const [state, setS] = createSignal<{
+        recordKey: string;
+        detail: JointConfigDetail | null;
+        pending: boolean;
+      }>({ recordKey: 'cfg-a', detail: detailA, pending: false });
+
+      const dd = createMemo<JointConfigDetail | null>((prev) =>
+        resolveDossierDisplayDetail(state().detail, prev, state().recordKey, state().pending),
+      );
+      const ip = createMemo(() => isDossierDetailPending(dd(), state().recordKey, state().pending));
+      return { displayDetail: dd, isPending: ip, setState: setS, dispose: d };
+    });
+
+    try {
+      flush();
+      expect(displayDetail()?.key).toBe('cfg-a');
+      expect(isPending()).toBe(false);
+
+      // Switching to cfg-b while fetch is active keeps cfg-a momentarily with aria-busy active
+      setState({ recordKey: 'cfg-b', detail: null, pending: true });
+      flush();
+      expect(displayDetail()?.key).toBe('cfg-a');
+      expect(isPending()).toBe(true);
+
+      // Once cfg-b settles as 404/missing/error (pending=false, detail=null), cfg-a MUST clear immediately
+      setState({ recordKey: 'cfg-b', detail: null, pending: false });
+      flush();
+      expect(displayDetail()).toBeNull();
+      expect(isPending()).toBe(false);
+
+      // Switching to cfg-b with resolved detail shows cfg-b cleanly and never leaves pending stuck
+      setState({ recordKey: 'cfg-b', detail: detailB, pending: false });
+      flush();
+      expect(displayDetail()?.key).toBe('cfg-b');
+      expect(isPending()).toBe(false);
+
+      // Even if a stale detail with a mismatched key is passed once pending=false, it is rejected
+      setState({ recordKey: 'cfg-c', detail: detailB, pending: false });
+      flush();
+      expect(displayDetail()).toBeNull();
+      expect(isPending()).toBe(false);
     } finally {
       dispose();
     }

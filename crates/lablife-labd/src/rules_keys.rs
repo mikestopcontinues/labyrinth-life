@@ -1,12 +1,37 @@
 //! Centralized config-key delegation (`lablife_lab::surrogate`), Pareto frontier computation,
 //! and bounded UI summary stratification over typed `JointSummaryRecord` values.
 
+use crate::cache::{FileStamp, RulesSnapshotKey};
 use crate::rules_model::JointSummaryRecord;
 pub use lablife_lab::surrogate::{
     enumerate_active_one_edit_keys, format_opt_config_key, parse_config_key_axes,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+fn format_file_stamp(st: FileStamp) -> String {
+    format!(
+        "{:x}:{}:{}.{}",
+        st.inode.ino, st.len, st.mtime_sec, st.mtime_nsec
+    )
+}
+
+/// Deterministic version token changing whenever SQLite `publishSeq`, DB/WAL stat identity,
+/// or the live `bgg-cqr-runtime-model.json` fingerprint/stat identity changes.
+#[must_use]
+pub(crate) fn format_rules_snapshot_version(key: &RulesSnapshotKey) -> String {
+    let main = format_file_stamp(key.wal_stamp.main);
+    let wal = key
+        .wal_stamp
+        .wal
+        .map_or_else(|| "none".to_owned(), format_file_stamp);
+    let cqr_fp = key.cqr_model_fp.as_deref().unwrap_or("none");
+    let cqr_st = key
+        .cqr_model_stamp
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), |(_, st)| format_file_stamp(*st));
+    format!("p{}:{main}/{wal}:{cqr_fp}@{cqr_st}", key.publish_seq)
+}
 
 /// Typed 2D Pareto frontier maximizing `(ai.eb5 || ai.eb246)` and `(cqrBgg || coalition)`.
 #[must_use]

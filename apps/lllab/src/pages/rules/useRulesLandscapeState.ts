@@ -227,18 +227,20 @@ export function useRulesLandscapeState() {
     );
   }
 
+  const datasetVersion = createMemo(() => data().snapshotVersion ?? data().generatedAt ?? null);
+
   createEffect(
     () => ({
       ready: data().ready,
       sourceFile: data().sourceFile,
       epoch: data().epoch,
-      genAt: data().generatedAt,
+      ver: datasetVersion(),
       ak: activeKey(),
       bk: baselineKey(),
       retrySeq: detailRetrySeq(),
     }),
-    ({ ready, sourceFile, epoch, genAt, ak, bk }) => {
-      const datasetSig = `${epoch ?? ''}:${genAt ?? ''}`;
+    ({ ready, sourceFile, epoch, ver, ak, bk }) => {
+      const datasetSig = `${epoch ?? ''}:${ver ?? ''}`;
       if (datasetSig !== lastNeighborhoodDatasetSig) {
         lastNeighborhoodDatasetSig = datasetSig;
         neighborhoodSeq += 1;
@@ -294,7 +296,14 @@ export function useRulesLandscapeState() {
               for (const r of prev) byKey.set(r.key, r);
               let changed = false;
               for (const r of res.records) {
-                const existing = byKey.get(r.key) ?? baseByKey.get(r.key);
+                const baseRec = baseByKey.get(r.key);
+                if (
+                  baseRec &&
+                  !(baseRec.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')
+                ) {
+                  continue;
+                }
+                const existing = byKey.get(r.key);
                 if (
                   !existing ||
                   existing.bayes?.source === 'surrogate' ||
@@ -342,11 +351,20 @@ export function useRulesLandscapeState() {
     () =>
       data().sourceFile === 'mp-sweep.sqlite' ? [] : [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
-    () =>
-      detailRetrySeq() > 0
-        ? `${data().generatedAt ?? ''}:r${detailRetrySeq()}`
-        : data().generatedAt,
+    () => {
+      const ver = datasetVersion();
+      return detailRetrySeq() > 0 ? `${ver ?? ''}:r${detailRetrySeq()}` : ver;
+    },
   );
+
+  const selectedDetailPending = createMemo(() => {
+    const rec = selectedRecord();
+    if (!rec) return false;
+    if (detailFor(rec.key)?.key === rec.key) return false;
+    return data().sourceFile === 'mp-sweep.sqlite'
+      ? neighborhoodPending()
+      : detailFor.isPending(rec.key);
+  });
 
   const detailLoadError = createMemo(() => neighborhoodError() ?? detailFor.lastError());
 
@@ -362,7 +380,7 @@ export function useRulesLandscapeState() {
 
   const gpuQueue = usePriorityGpuQueue(() => ({
     ready: data().ready,
-    genAt: data().generatedAt,
+    genAt: datasetVersion(),
   }));
 
   const effectiveSelected = createMemo(() => {
@@ -505,6 +523,7 @@ export function useRulesLandscapeState() {
     setRequireGatePass,
     stepBackDepth,
     neighborhoodPending,
+    selectedDetailPending,
     filter,
     index,
     selectedRecord,

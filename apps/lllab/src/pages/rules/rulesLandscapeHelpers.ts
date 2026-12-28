@@ -101,7 +101,7 @@ export function mergeNeighborhoodRecords(
   const byKey = new Map(baseByKey);
   for (const r of extra) {
     const existing = byKey.get(r.key);
-    if (!existing || existing.bayes?.source === 'surrogate' || r.bayes?.source === 'measured') {
+    if (!existing || (existing.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')) {
       byKey.set(r.key, r);
     }
   }

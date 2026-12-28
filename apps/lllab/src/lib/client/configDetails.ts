@@ -15,6 +15,7 @@ type SettledFailureEntry =
 
 export interface ConfigDetailsLookup {
   (key: string | null | undefined): JointConfigDetail | null;
+  readonly isPending: (key: string | null | undefined) => boolean;
   readonly isNotFound: (key: string | null | undefined) => boolean;
   readonly errorFor: (key: string | null | undefined) => string | null;
   readonly lastError: () => string | null;
@@ -37,6 +38,7 @@ export function useConfigDetails(
   const [settledFailures, setSettledFailures] = createSignal<Record<string, SettledFailureEntry>>(
     {},
   );
+  const [pendingKeys, setPendingKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [lastError, setLastError] = createSignal<string | null>(null);
   const inFlight = new Set<string>();
 
@@ -51,6 +53,13 @@ export function useConfigDetails(
       return cached.detail;
     }
     return initial ?? cached?.detail ?? null;
+  };
+
+  const isPending = (key: string | null | undefined): boolean => {
+    if (!key) return false;
+    const ep = getEpoch?.() ?? undefined;
+    const curVer = getVersion?.() ?? '';
+    return pendingKeys().has(`${cacheKey(ep, key)}@${curVer}`);
   };
 
   const isNotFound = (key: string | null | undefined): boolean => {
@@ -106,7 +115,13 @@ export function useConfigDetails(
         if (!hasWantedError) setLastError(null);
         return;
       }
-      for (const k of missing) inFlight.add(`${cacheKey(ep, k)}@${curVer}`);
+      const flightKeys = missing.map((k) => `${cacheKey(ep, k)}@${curVer}`);
+      for (const fk of flightKeys) inFlight.add(fk);
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        for (const fk of flightKeys) next.add(fk);
+        return next;
+      });
       void fetchConfigDetails(missing, ep ?? null)
         .then((fetched) => {
           const latestEpoch = untrack(() => getEpoch?.() ?? undefined);
@@ -123,13 +138,22 @@ export function useConfigDetails(
             }
           }
 
-          if (foundKeys.length > 0) {
+          if (foundKeys.length > 0 || missingKeys.length > 0) {
             setExtra((prev) => {
+              let changed = false;
               const next = { ...prev };
               for (const k of foundKeys) {
                 next[cacheKey(ep, k)] = { version: curVer, detail: fetched[k]! };
+                changed = true;
               }
-              return next;
+              for (const k of missingKeys) {
+                const ck = cacheKey(ep, k);
+                if (ck in next) {
+                  delete next[ck];
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
             });
           }
 
@@ -186,10 +210,44 @@ export function useConfigDetails(
           });
         })
         .finally(() => {
-          for (const k of missing) inFlight.delete(`${cacheKey(ep, k)}@${curVer}`);
+          for (const fk of flightKeys) inFlight.delete(fk);
+          setPendingKeys((prev) => {
+            const next = new Set(prev);
+            for (const fk of flightKeys) next.delete(fk);
+            return next;
+          });
         });
     },
   );
 
-  return Object.assign(lookupFn, { isNotFound, errorFor, lastError, clearError });
+  return Object.assign(lookupFn, { isPending, isNotFound, errorFor, lastError, clearError });
+}
+
+/**
+ * Resolves the detail object to render in `ConfigDossier`: returns `detail` when it matches
+ * `recordKey`, retains `prev` ONLY while `detailPending` is `true` so page height stays stable
+ * mid-click, and returns `null` once a missing/404/error fetch settles so stale data from a
+ * previous config is never misattributed under the newly selected config's header.
+ */
+export function resolveDossierDisplayDetail(
+  detail: JointConfigDetail | null | undefined,
+  prev: JointConfigDetail | null | undefined,
+  recordKey: string,
+  detailPending: boolean | undefined,
+): JointConfigDetail | null {
+  if (detail && detail.key === recordKey) return detail;
+  if (detailPending) return prev ?? null;
+  return null;
+}
+
+/**
+ * Returns `true` only while `detailPending` is active and the displayed detail does not yet
+ * belong to `recordKey` (preventing stuck `aria-busy` once a missing/error fetch settles).
+ */
+export function isDossierDetailPending(
+  displayDetail: JointConfigDetail | null,
+  recordKey: string,
+  detailPending: boolean | undefined,
+): boolean {
+  return Boolean(detailPending) && displayDetail?.key !== recordKey;
 }

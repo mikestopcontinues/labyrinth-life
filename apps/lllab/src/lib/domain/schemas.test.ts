@@ -234,6 +234,18 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
 
     const parsed = v.parse(JointDatasetSchema, sampleMp);
     expect(parsed.epoch).toBe('mp-bayesian');
+    expect(parsed.snapshotVersion).toBeUndefined();
+
+    const parsedWithVer = v.parse(JointDatasetSchema, {
+      ...sampleMp,
+      snapshotVersion: 'p7:abc:123/none:fp@st',
+    });
+    expect(parsedWithVer.snapshotVersion).toBe('p7:abc:123/none:fp@st');
+    const parsedNullVer = v.parse(JointDatasetSchema, {
+      ...sampleMp,
+      snapshotVersion: null,
+    });
+    expect(parsedNullVer.snapshotVersion).toBeNull();
     expect(parsed.bayesianRun?.activeGridSize).toBe(540);
     expect(parsed.records[0]?.key.split('|')).toHaveLength(25);
     expect(parsed.records[0]?.axes.market_mode).toBe('open-3');

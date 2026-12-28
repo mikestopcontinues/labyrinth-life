@@ -85,6 +85,7 @@ export interface RulesPayload {
   readonly initialDetails: Readonly<Record<string, JointConfigDetail>>;
   readonly activeSweepConfig: SweepConfig | null;
   readonly generatedAt: string | null;
+  readonly snapshotVersion?: string | null;
 }
 
 export interface CqrCalibrationSummary {
@@ -154,6 +155,7 @@ export interface OverviewPayload {
     readonly epoch: DatasetEpoch;
     readonly model: string | null;
     readonly generatedAt: string | null;
+    readonly snapshotVersion?: string | null;
     readonly bayesianRun: BayesianRun | null;
     readonly defaultKey: string | null;
     readonly candidates: readonly JointRecord[];

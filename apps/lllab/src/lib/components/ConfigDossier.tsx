@@ -1,5 +1,6 @@
 import { ArrowRight, Pin } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
+import { isDossierDetailPending, resolveDossierDisplayDetail } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { COHORT_ORDER, getCohortMeta } from '~/lib/domain/cohorts';
 import {
@@ -32,6 +33,7 @@ export interface ConfigDossierProps {
   record: JointRecord;
   baseline?: JointRecord | null;
   detail?: JointConfigDetail | null;
+  detailPending?: boolean;
   baselineDetail?: JointConfigDetail | null;
   targetOverrideSummary?: TargetOverrideSummary | null;
   targetOverrides?: TargetOverrideMap;
@@ -61,14 +63,13 @@ function bucketLabel(bucket: string): string {
 
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
-  // Retain the last loaded detail while the newly selected config's detail fetches so the
-  // 2P-5P breakdown and cohort sections never collapse the page height mid-click.
-  const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
-    if (props.detail) return props.detail;
-    return prev ?? null;
-  });
-  const isDetailPending = createMemo(
-    () => Boolean(displayDetail()) && props.detail?.key !== props.record.key,
+  // Retain the last loaded detail ONLY while the newly selected config's detail is actively
+  // fetching so page height doesn't collapse mid-click; clear immediately once settled missing/error.
+  const displayDetail = createMemo<JointConfigDetail | null>((prev) =>
+    resolveDossierDisplayDetail(props.detail, prev, props.record.key, props.detailPending),
+  );
+  const isDetailPending = createMemo(() =>
+    isDossierDetailPending(displayDetail(), props.record.key, props.detailPending),
   );
   const has5p = createMemo(() => hasFull5PlayerCounts(props.record));
   const targetVal = createMemo(() => readRecordAxisValue(props.record, 'target_offset'));
