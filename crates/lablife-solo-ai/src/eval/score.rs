@@ -1,0 +1,349 @@
+use crate::agents::SoloAgentTier;
+use crate::eval::{SoloEvalSummary, SoloGameResult};
+use lablife_rules::types::Power;
+use lablife_solo::config::SoloConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Measured paired CRN ablation impact for one rule ablation (e.g., `dead-cc`, `no-erosion`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoloAblationSignal {
+    pub kind: String,
+    pub win_delta: f32,
+    pub prog_delta: f32,
+    pub play_card_jsd: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoloScoreBreakdown {
+    pub total: f32,
+    pub sk: f32,
+    pub dr: f32,
+    pub tn: f32,
+    pub ae: f32,
+    pub sf: f32,
+    pub mn: f32,
+    pub pass_phase0: bool,
+    pub notes: String,
+}
+
+pub fn summarize_results(
+    cfg: &SoloConfig,
+    tier: SoloAgentTier,
+    results: &[SoloGameResult],
+) -> SoloEvalSummary {
+    let n = results.len().max(1) as f32;
+    let mut win_cnt = 0u32;
+    let mut turns_sum = 0.0f32;
+    let mut prog_sum = 0.0f32;
+    let mut zero_sum = 0.0f32;
+    let mut rotary_sum = 0.0f32;
+    let mut stall_sum = 0.0f32;
+    let mut total_scoring_entries = 0u32;
+    let mut total_unique_coords = 0u32;
+    let mut cc_off = 0u32;
+    let mut cc_pick = 0u32;
+    let mut sanc_sum = 0u32;
+    let mut clutch_cnt = 0u32;
+    let mut wd_sum = 0.0f32;
+    let mut q_gap_sum = 0.0f32;
+    let mut noprog_sum = 0.0f32;
+    let mut defeat_reasons = BTreeMap::new();
+    let mut power_offered = [0u32; 16];
+    let mut power_picked = [0u32; 16];
+    let mut mode_sums: BTreeMap<String, f64> = BTreeMap::new();
+
+    for r in results {
+        if r.won {
+            win_cnt += 1;
+        }
+        if let Some(ref dr) = r.defeat_reason {
+            *defeat_reasons.entry(dr.clone()).or_insert(0) += 1;
+        }
+        turns_sum += r.turns as f32;
+        prog_sum += r.progress_norm;
+        zero_sum += r.zero_exit_rate;
+        rotary_sum += r.pure_rotary_rate;
+        stall_sum += r.stall_rotary_rate;
+        total_scoring_entries += r.scoring_entries;
+        total_unique_coords += r.unique_scored_coords_cnt;
+        cc_off += r.charm_cmd_offered;
+        cc_pick += r.charm_cmd_picked;
+        sanc_sum += r.sanctuary_uses;
+        if r.clutch {
+            clutch_cnt += 1;
+        }
+        wd_sum += r.walking_dead_frac;
+        q_gap_sum += r.avg_q_gap;
+        noprog_sum += r.max_no_progress_streak as f32;
+        for i in 0..16 {
+            power_offered[i] += r.power_offered[i];
+            power_picked[i] += r.power_picked[i];
+        }
+        for (k, v) in &r.mode_metrics {
+            *mode_sums.entry(k.clone()).or_insert(0.0) += *v;
+        }
+    }
+
+    let mut mode_metrics: BTreeMap<String, f64> = mode_sums
+        .into_iter()
+        .map(|(k, v)| (k, v / f64::from(n)))
+        .collect();
+
+    // Aggregate repeat-scoring ratio (never penalizes 0-score games for "0 unique coords"!).
+    let unique_coord_ratio = if total_scoring_entries <= 1 {
+        1.0
+    } else {
+        (total_unique_coords as f32 / total_scoring_entries as f32).clamp(0.0, 1.0)
+    };
+
+    // Normalized Shannon entropy across expected live powers (14 for DeadCC/Strip91, else 16)
+    // + min pick rate + worst-3 conditional pick rates (Audit Loop 2 L2!).
+    let cc_disabled = matches!(
+        cfg.common.charm_command,
+        lablife_solo::config::CharmCommandTreatment::DeadCharmCommand
+            | lablife_solo::config::CharmCommandTreatment::StripDeck91
+    );
+    let expected_live: u32 = if cc_disabled { 14 } else { 16 };
+    let mut min_rate = 1.0f32;
+    let mut live_rates: Vec<f32> = Vec::with_capacity(16);
+    let total_picks: u32 = power_picked.iter().sum();
+    let mut shannon = 0.0f64;
+    for i in 0..16 {
+        let is_cc = i == Power::Charm.index() || i == Power::Command.index();
+        let is_expected_live = !(cc_disabled && is_cc);
+        if is_expected_live {
+            if power_offered[i] > 0 {
+                let r = power_picked[i] as f32 / power_offered[i] as f32;
+                min_rate = min_rate.min(r);
+                live_rates.push(r);
+            } else if results.len() >= 16 {
+                min_rate = 0.0;
+                live_rates.push(0.0);
+            }
+        }
+        if power_picked[i] > 0 && total_picks > 0 {
+            let p = f64::from(power_picked[i]) / f64::from(total_picks);
+            shannon -= p * p.ln();
+        }
+    }
+    if live_rates.is_empty() {
+        min_rate = 0.0;
+    }
+    live_rates.sort_by(f32::total_cmp);
+    let worst3_avg = if live_rates.is_empty() {
+        0.0
+    } else {
+        let k3 = live_rates.len().min(3);
+        live_rates[..k3].iter().copied().sum::<f32>() / k3 as f32
+    };
+    let power_entropy_norm = (shannon / f64::from(expected_live).ln()).clamp(0.0, 1.0);
+    mode_metrics.insert("power_entropy_norm".into(), power_entropy_norm);
+    mode_metrics.insert("worst3_power_pick_rate".into(), f64::from(worst3_avg));
+    let sanc_idx = Power::KnowHow.index();
+    let sanc_pick_rate = if power_offered[sanc_idx] > 0 {
+        f64::from(power_picked[sanc_idx]) / f64::from(power_offered[sanc_idx])
+    } else {
+        0.0
+    };
+    mode_metrics.insert("sanctuary_pick_rate".into(), sanc_pick_rate);
+
+    SoloEvalSummary {
+        config_id: cfg.config_id(),
+        archetype: cfg.archetype.key().to_string(),
+        label: cfg.label.clone(),
+        agent_tier: tier.as_str().to_string(),
+        num_games: results.len() as u32,
+        win_rate: win_cnt as f32 / n,
+        avg_turns: turns_sum / n,
+        avg_progress_norm: prog_sum / n,
+        zero_exit_rate: zero_sum / n,
+        pure_rotary_rate: rotary_sum / n,
+        stall_rotary_rate: stall_sum / n,
+        unique_coord_ratio,
+        charm_cmd_pick_rate: if cc_off > 0 {
+            cc_pick as f32 / cc_off as f32
+        } else {
+            0.0
+        },
+        charm_cmd_offer_rate: cc_off as f32 / n,
+        sanctuary_use_rate: sanc_sum as f32 / n,
+        clutch_rate: clutch_cnt as f32 / n,
+        walking_dead_frac: wd_sum / n,
+        avg_q_gap: q_gap_sum / n,
+        avg_max_no_progress: noprog_sum / n,
+        min_power_pick_rate: min_rate,
+        defeat_reasons,
+        power_offered,
+        power_picked,
+        mode_metrics,
+    }
+}
+
+/// Audited `SoloScore` v2 in `[0, 100]` (`SK=25%, DR=20%, TN=20%, AE=15%, SF=10%, MN=10%`):
+/// - `SK`: solvability-gated `rnd_ok`, upgraded 1-turn macro `Greedy`, 35% weight on `Clb32 -> Exp/AZ`,
+///   and penalty for negative inversions.
+/// - `DR`: `Q_best - Q_median` consequence + healthy `Q_gap` + 16-power Shannon entropy + `Charm/Command` band.
+/// - `TN`: dual accessibility (`W_clb32 in [22%, 58%]`) + mastery (`W_best in [50%, 85%]`) +
+///   non-tautological `clutch_rate` + true `hopeless_frac (< 5% p_win)` ONLY.
+/// - `AE`: aggregate repeat-scoring ratio (zero penalty on 0-score losses) + true `stall_rotary_rate <= 8%`.
+/// - `SF`: matched-budget paired CRN Oracle (`Orc128` vs `Exp128`, or `AZ_orc` vs `AZ`) — zero compute confound!
+/// - `MN`: mean causal significance across ALL tested ablations (no 50.0 free pass when un-ablated!).
+pub fn compute_solo_score(
+    rnd: &SoloEvalSummary,
+    grd: &SoloEvalSummary,
+    clb: &SoloEvalSummary,
+    exp: Option<&SoloEvalSummary>,
+    orc: Option<&SoloEvalSummary>,
+    ablations: &[SoloAblationSignal],
+) -> SoloScoreBreakdown {
+    let best = exp.unwrap_or(clb);
+
+    // SK (25%): solvability-gated random floor + monotonic progression across all tiers.
+    let solv_gate = (best.win_rate / 0.35).clamp(0.0, 1.0);
+    let rnd_ok = (1.0 - (rnd.win_rate / 0.15).clamp(0.0, 1.0)) * 25.0 * solv_gate;
+    let grd_lift = ((grd.win_rate - rnd.win_rate) / 0.20).clamp(0.0, 1.0) * 10.0
+        + ((grd.avg_progress_norm - rnd.avg_progress_norm) / 0.20).clamp(0.0, 1.0) * 10.0;
+    let clb_lift = ((clb.win_rate - grd.win_rate) / 0.25).clamp(0.0, 1.0) * 15.0
+        + ((clb.avg_progress_norm - grd.avg_progress_norm) / 0.15).clamp(0.0, 1.0) * 5.0;
+    let sk = if let Some(e) = exp {
+        let exp_lift = ((e.win_rate - clb.win_rate) / 0.22).clamp(0.0, 1.0) * 28.0
+            + ((e.avg_progress_norm - clb.avg_progress_norm) / 0.12).clamp(0.0, 1.0) * 7.0;
+        let inv_pen = ((clb.win_rate - e.win_rate - 0.03).max(0.0) / 0.15).clamp(0.0, 1.0) * 20.0;
+        (rnd_ok + grd_lift + clb_lift + exp_lift - inv_pen).clamp(0.0, 100.0)
+    } else {
+        ((rnd_ok + grd_lift + clb_lift) * (100.0 / 65.0)).clamp(0.0, 100.0)
+    };
+
+    // DR (20%): Charm/Command pick band + decision consequence (Q_best - Q_med) + 16-power entropy!
+    let cc = best.charm_cmd_pick_rate;
+    let cc_score = if (0.28..=0.72).contains(&cc) {
+        35.0
+    } else {
+        (1.0 - ((cc - 0.50).abs() - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0) * 35.0
+    };
+    let q_cons = best
+        .mode_metrics
+        .get("avg_q_consequence")
+        .copied()
+        .unwrap_or(f64::from(best.avg_q_gap)) as f32;
+    let cons_score = (q_cons / 0.18).clamp(0.0, 1.0) * 23.0;
+    // Healthy Q_gap band [0.02, 0.22] rewards real tactical stakes without trivial autopilot blowouts.
+    let gap_score = if (0.02..=0.22).contains(&best.avg_q_gap) {
+        12.0
+    } else if best.avg_q_gap < 0.02 {
+        (best.avg_q_gap / 0.02).clamp(0.0, 1.0) * 12.0
+    } else {
+        (1.0 - ((best.avg_q_gap - 0.22) / 0.35).clamp(0.0, 1.0)) * 12.0
+    };
+    let p_ent = best
+        .mode_metrics
+        .get("power_entropy_norm")
+        .copied()
+        .unwrap_or(0.0) as f32;
+    let div_score = ((p_ent - 0.55) / 0.35).clamp(0.0, 1.0) * 20.0
+        + (best.min_power_pick_rate / 0.20).clamp(0.0, 1.0) * 10.0;
+    let dr = (cc_score + cons_score + gap_score + div_score).clamp(0.0, 100.0);
+
+    // TN (20%): aligned 1P mastery [55%, 85%] + human accessibility [22%, 55%] + turns +
+    // hopeless drag + explicit victory-lap penalty + true live-uncertainty finish + clutch!
+    let w = best.win_rate;
+    let w_score = if (0.55..=0.85).contains(&w) {
+        30.0
+    } else {
+        (1.0 - ((w - 0.70).abs() - 0.15).max(0.0) / 0.40).clamp(0.0, 1.0) * 30.0
+    };
+    let cw = clb.win_rate;
+    let club_access = if (0.22..=0.55).contains(&cw) {
+        25.0
+    } else {
+        (1.0 - ((cw - 0.385).abs() - 0.165).max(0.0) / 0.30).clamp(0.0, 1.0) * 25.0
+    };
+    let turn_score = if (11.0..=22.0).contains(&best.avg_turns) {
+        15.0
+    } else {
+        (1.0 - ((best.avg_turns - 16.5).abs() - 5.5).max(0.0) / 14.0).clamp(0.0, 1.0) * 15.0
+    };
+    let hopeless_score = (1.0 - (best.walking_dead_frac / 0.25).clamp(0.0, 1.0)) * 12.0;
+    let vlap = best
+        .mode_metrics
+        .get("victory_lap_frac")
+        .copied()
+        .unwrap_or(0.0) as f32;
+    let victory_lap_score = (1.0 - (vlap / 0.20).clamp(0.0, 1.0)) * 8.0;
+    let live_finish = best
+        .mode_metrics
+        .get("live_finish_rate")
+        .copied()
+        .unwrap_or(0.0) as f32;
+    let drama_score = (live_finish / 0.45).clamp(0.0, 1.0) * 5.0
+        + (best.clutch_rate / 0.25).clamp(0.0, 1.0) * 5.0;
+    let tn = (w_score
+        + club_access
+        + turn_score
+        + hopeless_score
+        + victory_lap_score
+        + drama_score)
+        .clamp(0.0, 100.0);
+
+    // AE (15%): aggregate unique scored coords + true stall_rotary <= 8% + raw rotary hinge + streaks.
+    let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 40.0;
+    let stall_rot_score = (1.0 - (best.stall_rotary_rate / 0.08).clamp(0.0, 1.0)) * 25.0;
+    let raw_rot_hinge =
+        (1.0 - ((best.pure_rotary_rate - 0.28).max(0.0) / 0.18).clamp(0.0, 1.0)) * 15.0;
+    let noprog_score = (1.0 - (best.avg_max_no_progress / 8.0).clamp(0.0, 1.0)) * 20.0;
+    let ae = (uniq_score + stall_rot_score + raw_rot_hinge + noprog_score).clamp(0.0, 100.0);
+
+    // SF (10%): matched-budget Oracle solvability + blind-luck agency gap!
+    let sf = if let Some(o) = orc {
+        let solv = ((o.win_rate - 0.50) / 0.45).clamp(0.0, 1.0) * 65.0;
+        let luck_gap = (o.win_rate - best.win_rate).max(0.0);
+        let agency = (1.0 - ((luck_gap - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0)) * 35.0;
+        (solv + agency).clamp(0.0, 100.0)
+    } else {
+        (best.win_rate * 50.0).clamp(0.0, 50.0)
+    };
+
+    // MN (10%): mean causal impact across ALL tested ablations (zero free pass if un-ablated,
+    // and 50/50 outcome-shift + PlayCard JSD so pure numeric nerfs with JSD=0 never score 100!).
+    let mn = if ablations.is_empty() {
+        0.0
+    } else {
+        let sum_sig: f32 = ablations
+            .iter()
+            .map(|a| {
+                let outcome = (a.win_delta.abs() / 0.12)
+                    .max(a.prog_delta.abs() / 0.10)
+                    .clamp(0.0, 1.0);
+                let causal_jsd = (a.play_card_jsd / 0.05).clamp(0.0, 1.0);
+                (0.50 * outcome + 0.50 * causal_jsd) * 100.0
+            })
+            .sum();
+        (sum_sig / ablations.len() as f32).clamp(0.0, 100.0)
+    };
+
+    let total = 0.25 * sk + 0.20 * dr + 0.20 * tn + 0.15 * ae + 0.10 * sf + 0.10 * mn;
+    let pass_phase0 = best.avg_progress_norm > 0.35
+        && best.stall_rotary_rate <= 0.08
+        && clb.win_rate >= 0.20
+        && rnd.win_rate <= 0.18;
+    let notes = if orc.is_some() && !ablations.is_empty() {
+        "v2-audited: SK(gated)+DR(Q_cons+entropy)+TN(dual-band+hopeless)+AE(agg)+SF(matched-orc)+MN(mean-CRN)".into()
+    } else if !ablations.is_empty() {
+        "v2-audited: SK+DR+TN+AE+MN(mean-CRN) [matched-oracle pending]".into()
+    } else {
+        "v2-audited: preliminary [ablations & matched-oracle pending]".into()
+    };
+
+    SoloScoreBreakdown {
+        total,
+        sk,
+        dr,
+        tn,
+        ae,
+        sf,
+        mn,
+        pass_phase0,
+        notes,
+    }
+}

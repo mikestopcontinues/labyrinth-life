@@ -7,6 +7,7 @@
 use crate::encoder::{
     ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, SOLO_ENCODER_HASH, STATE_DIM,
 };
+pub use crate::fast_net_scratch::{SoloFastWorkspace, SoloRuleCache};
 pub use lablife_nn::{
     FastLayerNorm as SoloFastLayerNorm, FastLinear as SoloFastLinear,
     FastResBlock as SoloFastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily, f16_to_f32,
@@ -21,8 +22,6 @@ pub const SOLO_ATTN_HEADS: usize = 4;
 pub const SOLO_ATTN_HEAD_DIM: usize = SOLO_ACTION_HIDDEN_DIM / SOLO_ATTN_HEADS; // 32
 pub const SOLO_NUM_RES_BLOCKS: usize = 3;
 
-const SLZ2_MAGIC: &[u8; 4] = b"SLZ2";
-
 pub const SOLO_MODEL_DIMS: ModelDims = ModelDims {
     rule_dim: RULE_DIM,
     state_dim: STATE_DIM,
@@ -32,71 +31,6 @@ pub const SOLO_MODEL_DIMS: ModelDims = ModelDims {
     action_hidden_dim: SOLO_ACTION_HIDDEN_DIM,
     num_blocks: SOLO_NUM_RES_BLOCKS,
 };
-
-/// Precomputed rule embedding & `FiLM` modulation tensors for a fixed `SoloConfig`.
-/// Eliminates ~14% of trunk MACs per evaluation across an entire search tree or game.
-#[derive(Clone, Debug)]
-pub struct SoloRuleCache {
-    pub rule_feat: [f32; RULE_DIM],
-    pub block_films: [[f32; SOLO_HIDDEN_DIM * 2]; SOLO_NUM_RES_BLOCKS],
-    pub act_film: [f32; SOLO_ACTION_HIDDEN_DIM * 2],
-}
-
-/// Reusable heap-backed scratch workspace for `SoloFastNet` evaluations (~7 KB stack footprint so
-/// macOS 512 KB worker threads and `wasm32` 1 MB stacks can never overflow).
-#[derive(Clone, Debug)]
-pub struct SoloFastWorkspace {
-    ha: [f32; SOLO_HIDDEN_DIM],
-    hb: [f32; SOLO_HIDDEN_DIM],
-    s1: [f32; SOLO_HIDDEN_DIM],
-    s2: [f32; SOLO_HIDDEN_DIM],
-    vh: [f32; SOLO_ACTION_HIDDEN_DIM],
-    s_proj: [f32; SOLO_ACTION_HIDDEN_DIM],
-    /// Reusable leaf action-feature scratch buffer for zero-alloc MCTS interior leaf encoding.
-    pub leaf_actions: Box<[[f32; ACTION_DIM]]>,
-    tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    ln_tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    qkv_buf: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 3]]>,
-    attn_concat: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    score_h: Box<[[f32; 64]]>,
-    skip_logits: [f32; MAX_CANDIDATE_ACTIONS],
-    scores: [f32; MAX_CANDIDATE_ACTIONS],
-}
-
-impl Default for SoloFastWorkspace {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SoloFastWorkspace {
-    pub fn new() -> Self {
-        Self {
-            ha: [0.0; SOLO_HIDDEN_DIM],
-            hb: [0.0; SOLO_HIDDEN_DIM],
-            s1: [0.0; SOLO_HIDDEN_DIM],
-            s2: [0.0; SOLO_HIDDEN_DIM],
-            vh: [0.0; SOLO_ACTION_HIDDEN_DIM],
-            s_proj: [0.0; SOLO_ACTION_HIDDEN_DIM],
-            leaf_actions: vec![[0.0; ACTION_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            ln_tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            qkv_buf: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            attn_concat: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            score_h: vec![[0.0; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            skip_logits: [0.0; MAX_CANDIDATE_ACTIONS],
-            scores: [0.0; MAX_CANDIDATE_ACTIONS],
-        }
-    }
-}
 
 /// Output of a single `SoloFastNet` evaluation.
 #[derive(Clone, Debug)]
@@ -114,7 +48,7 @@ pub struct SoloNetEval {
 /// Pure-Rust `wasm32`-safe inference mirror of the `3×256` Solo `FiLM`-Conditioned Pre-LN `ResNet`
 /// with 2-layer Rule MLP, AdaLN-Zero Action-`FiLM` (`act_film_fc`), 4-Head Action-Set Self-Attention,
 /// Direct Action Residual Skip (`act_skip: 112 -> 1`), and Dual `[val_z, val_pwin]` Value Head.
-/// Serializes to canonical `LLNN` (`f16` weights + `SOLO_ENCODER_HASH`, ~1.65 MB) and reads `SLZ2`.
+/// Serializes strictly to and from canonical `LLNN` (`f16` weights + `SOLO_ENCODER_HASH`, ~1.65 MB).
 #[derive(Clone, Debug)]
 pub struct SoloFastNet {
     pub rule_fc1: SoloFastLinear,
@@ -544,7 +478,9 @@ impl SoloFastNet {
         self.in_fc
             .check_dims("in_fc", INPUT_DIM, SOLO_HIDDEN_DIM)
             .map_err(map_err)?;
-        self.in_ln.check_dim("in_ln", SOLO_HIDDEN_DIM).map_err(map_err)?;
+        self.in_ln
+            .check_dim("in_ln", SOLO_HIDDEN_DIM)
+            .map_err(map_err)?;
         for (i, blk) in self.res_blocks.iter().enumerate() {
             blk.check_dims(&format!("res[{i}]"), SOLO_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)
                 .map_err(map_err)?;
@@ -568,13 +504,21 @@ impl SoloFastNet {
             .check_dim("act_ln1", SOLO_ACTION_HIDDEN_DIM)
             .map_err(map_err)?;
         self.act_film_fc
-            .check_dims("act_film_fc", SOLO_RULE_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM * 2)
+            .check_dims(
+                "act_film_fc",
+                SOLO_RULE_HIDDEN_DIM,
+                SOLO_ACTION_HIDDEN_DIM * 2,
+            )
             .map_err(map_err)?;
         self.attn_ln
             .check_dim("attn_ln", SOLO_ACTION_HIDDEN_DIM)
             .map_err(map_err)?;
         self.attn_qkv
-            .check_dims("attn_qkv", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM * 3)
+            .check_dims(
+                "attn_qkv",
+                SOLO_ACTION_HIDDEN_DIM,
+                SOLO_ACTION_HIDDEN_DIM * 3,
+            )
             .map_err(map_err)?;
         self.attn_out
             .check_dims("attn_out", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
@@ -592,31 +536,19 @@ impl SoloFastNet {
             .check_dims("act_score", SOLO_ACTION_HIDDEN_DIM, 64)
             .map_err(map_err)?;
         self.act_out.check_dims("act_out", 64, 1).map_err(map_err)?;
-        self.act_skip.check_dims("act_skip", ACTION_DIM, 1).map_err(map_err)?;
+        self.act_skip
+            .check_dims("act_skip", ACTION_DIM, 1)
+            .map_err(map_err)?;
         Ok(())
     }
 
-    /// Deserializes a canonical `LLNN` (`ModelFamily::SoloAz`) or legacy `SLZ2` checkpoint.
+    /// Deserializes a canonical self-describing `LLNN` (`ModelFamily::SoloAz`) checkpoint.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut cursor = BinaryCursor::new(bytes);
-        let magic = cursor.peek_bytes::<4>().map_err(|e| e.to_string())?;
-        if &magic == LLNN_MAGIC {
-            let hdr = LlnnHeader::read(&mut cursor).map_err(|e| e.to_string())?;
-            hdr.validate_exact(ModelFamily::SoloAz, SOLO_MODEL_DIMS, SOLO_ENCODER_HASH)
-                .map_err(|e| e.to_string())?;
-            return Self::read_layers(&mut cursor, hdr.dims.num_blocks);
-        }
-        if &magic == SLZ2_MAGIC {
-            let _ = cursor.read_bytes::<4>().map_err(|e| e.to_string())?;
-            let num_blocks = cursor.read_u32().map_err(|e| e.to_string())? as usize;
-            if num_blocks != SOLO_NUM_RES_BLOCKS {
-                return Err(format!(
-                    "expected {SOLO_NUM_RES_BLOCKS} res blocks, got {num_blocks}"
-                ));
-            }
-            return Self::read_layers(&mut cursor, num_blocks);
-        }
-        Err(format!("invalid solo model magic {magic:?} (expected LLNN or SLZ2)"))
+        let hdr = LlnnHeader::read(&mut cursor).map_err(|e| e.to_string())?;
+        hdr.validate_exact(ModelFamily::SoloAz, SOLO_MODEL_DIMS, SOLO_ENCODER_HASH)
+            .map_err(|e| e.to_string())?;
+        Self::read_layers(&mut cursor, hdr.dims.num_blocks)
     }
 
     /// Computes a Stochastic Weight Average (SWA) in `f32` across checkpoints from the same run.
