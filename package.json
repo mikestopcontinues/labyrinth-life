@@ -20,7 +20,7 @@
     "worker:wasm:build": "cargo build -p lablife-worker --target wasm32-unknown-unknown --profile wasm-size && wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir crates/lablife-worker/pkg target/wasm32-unknown-unknown/wasm-size/lablife_worker.wasm && rm -f crates/lablife-worker/pkg/.gitignore crates/lablife-worker/pkg/package.json && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz crates/lablife-worker/pkg/lablife_worker_bg.wasm -o crates/lablife-worker/pkg/lablife_worker_bg.wasm || true)",
     "worker:types": "wrangler types --config crates/lablife-worker/wrangler.jsonc crates/lablife-worker/worker/worker-configuration.d.ts",
     "worker:types:check": "wrangler types --check --config crates/lablife-worker/wrangler.jsonc crates/lablife-worker/worker/worker-configuration.d.ts",
-    "worker:typecheck": "tsc --noEmit -p crates/lablife-worker/tsconfig.json",
+    "worker:typecheck": "tsc --noEmit -p crates/lablife-worker/tsconfig.worker.json",
     "worker:build": "pnpm playtest:build && pnpm worker:wasm:build",
     "worker:dry-run": "pnpm worker:build && wrangler deploy --config crates/lablife-worker/wrangler.jsonc --dry-run --outdir .wrangler/dry-run",
     "worker:test": "tsx scripts/test-worker-local.ts",

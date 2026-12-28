@@ -358,7 +358,7 @@ impl SoloFastNet {
         ws: &mut SoloFastWorkspace,
         out: &mut Vec<SoloNetEval>,
     ) {
-        debug_assert_eq!(inputs.len(), action_slices.len());
+        assert_eq!(inputs.len(), action_slices.len());
         out.clear();
         let total = inputs.len();
         if total == 0 {
@@ -391,7 +391,7 @@ impl SoloFastNet {
         ws: &mut SoloFastWorkspace,
         out: &mut Vec<SoloNetEval>,
     ) {
-        debug_assert_eq!(inputs.len(), action_slices.len());
+        assert_eq!(inputs.len(), action_slices.len());
         out.clear();
         let total = inputs.len();
         if total == 0 {
@@ -408,20 +408,9 @@ impl SoloFastNet {
                 same_run += 1;
             }
             if same_run >= 2 || max_b == 1 {
-                let cache_hit = bws
-                    .local_rule_cache
-                    .as_ref()
-                    .is_some_and(|c| rule_feat_eq(&c.rule_feat, first_rule));
-                if !cache_hit {
-                    let mut rf = [0.0f32; RULE_DIM];
-                    rf.copy_from_slice(first_rule);
-                    bws.local_rule_cache = Some(self.prepare_rule_cache(&rf));
-                }
-                let rc = bws.local_rule_cache.take().unwrap_or_else(|| {
-                    let mut rf = [0.0f32; RULE_DIM];
-                    rf.copy_from_slice(first_rule);
-                    self.prepare_rule_cache(&rf)
-                });
+                let mut rf = [0.0f32; RULE_DIM];
+                rf.copy_from_slice(first_rule);
+                let rc = self.prepare_rule_cache(&rf);
                 let in_chunk = &inputs[offset..offset + same_run];
                 let act_chunk = &action_slices[offset..offset + same_run];
                 if same_run == 1 {
@@ -431,7 +420,6 @@ impl SoloFastNet {
                     self.eval_trunk_batch(in_chunk, &rc, need_pol, bws);
                     self.finish_policy_batch(same_run, act_chunk, Some(&rc.act_film), bws, out);
                 }
-                bws.local_rule_cache = Some(rc);
                 offset += same_run;
             } else {
                 let mut het = 1usize;

@@ -134,7 +134,6 @@ pub struct SoloFastBatchWorkspace {
     pub(crate) score_h: Box<[[f32; 64]]>,
     pub(crate) skip_logits: Box<[f32]>,
     pub(crate) scores: [f32; MAX_CANDIDATE_ACTIONS],
-    pub(crate) local_rule_cache: Option<SoloRuleCache>,
 }
 
 impl Default for SoloFastBatchWorkspace {
@@ -170,7 +169,6 @@ impl SoloFastBatchWorkspace {
             score_h: vec![[0.0; 64]; MAX_BATCH_TOKENS].into_boxed_slice(),
             skip_logits: vec![0.0; MAX_BATCH_TOKENS].into_boxed_slice(),
             scores: [0.0; MAX_CANDIDATE_ACTIONS],
-            local_rule_cache: None,
         }
     }
 }
