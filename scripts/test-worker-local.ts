@@ -64,12 +64,26 @@ const replayRecordSchema = v.object({
   }),
 });
 
+const roomSeatSchema = v.object({
+  seatIndex: v.number(),
+  playerName: v.string(),
+  connected: v.boolean(),
+});
+
 const roomSnapshotSchema = v.object({
   roomId: v.string(),
   seed: v.string(),
   maxPlayers: v.number(),
-  seats: v.array(v.unknown()),
+  seats: v.array(roomSeatSchema),
   actionSeq: v.number(),
+});
+
+const errorBodySchema = v.object({
+  error: v.string(),
+});
+
+const wsTypeOnlySchema = v.object({
+  type: v.string(),
 });
 
 const roomJoinResponseSchema = v.object({
@@ -187,26 +201,114 @@ function runWrangler(args: readonly string[]): void {
   });
 }
 
+async function pollUntil<T>(
+  check: () => Promise<T | null | undefined | false> | T | null | undefined | false,
+  options: { readonly timeoutMs?: number; readonly intervalMs?: number; readonly label: string },
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const intervalMs = options.intervalMs ?? 25;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    // Sequential polling awaits until the condition holds or deadline expires.
+    // oxlint-disable-next-line no-await-in-loop
+    const value = await check();
+    if (value !== null && value !== undefined && value !== false) {
+      return value;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${String(timeoutMs)}ms waiting for ${options.label}`);
+    }
+    // oxlint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
 async function waitForHealth(
   baseUrl: string,
   proc: ChildProcess,
   logs: readonly string[],
-  deadline = Date.now() + 30_000,
 ): Promise<void> {
-  if (proc.exitCode !== null) {
-    throw new Error(`wrangler dev exited early (code ${String(proc.exitCode)}):\n${logs.join('')}`);
-  }
-  try {
-    const res = await fetch(`${baseUrl}/api/health`);
-    if (res.ok) return;
-  } catch {
-    // Still booting
-  }
-  if (Date.now() >= deadline) {
-    throw new Error(`Timed out waiting for wrangler dev at ${baseUrl}:\n${logs.join('')}`);
-  }
-  await new Promise((r) => setTimeout(r, 250));
-  return waitForHealth(baseUrl, proc, logs, deadline);
+  await pollUntil(
+    async () => {
+      if (proc.exitCode !== null) {
+        throw new Error(
+          `wrangler dev exited early (code ${String(proc.exitCode)}):\n${logs.join('')}`,
+        );
+      }
+      try {
+        const res = await fetch(`${baseUrl}/api/health`);
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+    {
+      timeoutMs: 30_000,
+      intervalMs: 100,
+      label: `wrangler dev health at ${baseUrl}\n${logs.join('')}`,
+    },
+  );
+}
+
+async function waitForRoomAfterWsClose(
+  baseUrl: string,
+  roomId: string,
+  sockets: readonly WebSocket[],
+  expectedActionSeq: number,
+): Promise<void> {
+  await pollUntil(
+    async () => {
+      if (sockets.some((ws) => ws.readyState !== WebSocket.CLOSED)) {
+        return false;
+      }
+      const res = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}`);
+      if (!res.ok) return false;
+      const snap = v.parse(roomSnapshotSchema, await res.json());
+      return snap.actionSeq === expectedActionSeq ? snap : false;
+    },
+    {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      label: `room '${roomId}' DO barrier after WebSocket close (actionSeq=${String(expectedActionSeq)})`,
+    },
+  );
+}
+
+function collectWsUntil(
+  ws: WebSocket,
+  predicate: (raw: string) => boolean,
+  timeoutMs = 10_000,
+): Promise<{ readonly matched: string; readonly all: readonly string[] }> {
+  return new Promise((resolve, reject) => {
+    const received: string[] = [];
+    const timer = setTimeout(() => {
+      ws.removeEventListener('message', onMsg);
+      ws.removeEventListener('error', onErr);
+      reject(
+        new Error(
+          `WebSocket message timeout after ${String(timeoutMs)}ms; received=${JSON.stringify(received)}`,
+        ),
+      );
+    }, timeoutMs);
+    const onMsg = (ev: MessageEvent) => {
+      const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
+      received.push(raw);
+      if (predicate(raw)) {
+        clearTimeout(timer);
+        ws.removeEventListener('message', onMsg);
+        ws.removeEventListener('error', onErr);
+        resolve({ matched: raw, all: received });
+      }
+    };
+    const onErr = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('message', onMsg);
+      ws.removeEventListener('error', onErr);
+      reject(new Error('WebSocket error'));
+    };
+    ws.addEventListener('message', onMsg);
+    ws.addEventListener('error', onErr);
+  });
 }
 
 function nextWsMessage(ws: WebSocket, timeoutMs = 5_000): Promise<string> {
@@ -235,7 +337,7 @@ function closeWsAndWait(ws: WebSocket, code?: number, reason?: string): Promise<
     const timer = setTimeout(() => {
       ws.removeEventListener('close', onClose);
       resolve();
-    }, 2_000);
+    }, 5_000);
     const onClose = () => {
       clearTimeout(timer);
       ws.removeEventListener('close', onClose);
@@ -579,8 +681,14 @@ async function main() {
     });
     assert.equal(missingReplayWildcard.status, 404);
 
-    // Duplicate POST /api/replays returns identical ID and preserves original createdAt in D1
-    await new Promise((r) => setTimeout(r, 20));
+    // Duplicate POST /api/replays returns identical ID and preserves original createdAt in D1.
+    // Wait deterministically for the wall clock to tick past originalCreatedAt so a broken
+    // overwrite cannot hide inside the same millisecond.
+    await pollUntil(() => Date.now() > Date.parse(originalCreatedAt) + 1, {
+      timeoutMs: 5_000,
+      intervalMs: 5,
+      label: 'wall clock to advance past original replay createdAt',
+    });
     const dupReplayPost = await fetch(`${baseUrl}/api/replays`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -594,6 +702,42 @@ async function main() {
     assert.equal(dupReplayGet.status, 200);
     const dupReplayRecord = v.parse(replayRecordSchema, await dupReplayGet.json());
     assert.equal(dupReplayRecord.createdAt, originalCreatedAt);
+
+    // Negative replay paths: malformed JSON (400), rulesetSchemaVersion mismatch (400), illegal ruleset (400), oversize (413)
+    const malformedReplayRes = await fetch(`${baseUrl}/api/replays`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"rulesetSchemaVersion":',
+    });
+    assert.equal(malformedReplayRes.status, 400);
+    v.parse(errorBodySchema, await malformedReplayRes.json());
+
+    const schemaMismatchResults = await Promise.all(
+      [expectedSchemaVersion - 1, expectedSchemaVersion + 1].map(async (badVersion) => {
+        const res = await fetch(`${baseUrl}/api/replays`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rulesetSchemaVersion: badVersion,
+            seed: 'workerd-seed-42',
+            playerCount: 3,
+            targetPoints: 18,
+            ruleset: baseWireRuleset,
+            actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+          }),
+        });
+        return { badVersion, status: res.status, body: await res.json() };
+      }),
+    );
+    for (const { badVersion, status, body } of schemaMismatchResults) {
+      assert.equal(
+        status,
+        400,
+        `Expected 400 for rulesetSchemaVersion=${String(badVersion)}, got ${String(status)}`,
+      );
+      const parsedErr = v.parse(errorBodySchema, body);
+      assert.match(parsedErr.error, /schema|version/i);
+    }
 
     const illegalReplay = await fetch(`${baseUrl}/api/replays`, {
       method: 'POST',
@@ -926,9 +1070,15 @@ async function main() {
     const oversizeWsFrame = parseJsonString(wsErrorFrameSchema, await oversizeWsPromise);
     assert.equal(oversizeWsFrame.status, 413);
 
+    // Malformed JSON over WebSocket must be rejected cleanly with status 400
+    const badJsonWsPromise = nextWsMessage(ws1);
+    ws1.send('{malformed-json');
+    const badJsonWsFrame = parseJsonString(wsErrorFrameSchema, await badJsonWsPromise);
+    assert.equal(badJsonWsFrame.status, 400);
+
     // Close ws1 with no close code (1005) and ws2 with 1000; webSocketClose must not throw TypeError
     await Promise.all([closeWsAndWait(ws1), closeWsAndWait(ws2, 1000, 'done')]);
-    await new Promise((r) => setTimeout(r, 100));
+    await waitForRoomAfterWsClose(baseUrl, 'smoke-room', [ws1, ws2], 2);
 
     // Also test WebSocket join flow in a fresh room (private seat-joined to joiner, token-free room-snapshot to spectator)
     const initWsRoom = await fetch(`${baseUrl}/api/rooms/ws-join-room`, {
@@ -983,7 +1133,7 @@ async function main() {
       closeWsAndWait(wsJoiner, 1000, 'done'),
       closeWsAndWait(wsSpec, 1000, 'done'),
     ]);
-    await new Promise((r) => setTimeout(r, 100));
+    await waitForRoomAfterWsClose(baseUrl, 'ws-join-room', [wsJoiner, wsSpec], 1);
 
     const combinedLogs = logs.join('');
     assert.ok(
@@ -1165,6 +1315,221 @@ async function main() {
     assert.equal(raceSnapRes.status, 200);
     const raceSnap = v.parse(roomSnapshotSchema, await raceSnapRes.json());
     assert.equal(raceSnap.seats.length, 1);
+
+    // Two independent WebSockets racing concurrently for the final open seat in a 2P room:
+    // exactly 1 succeeds with a seat token and exactly 1 fails cleanly (409) with zero corruption.
+    const initFinalRaceRes = await fetch(`${baseUrl}/api/rooms/final-seat-race-room`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 'final-seat-race-seed', maxPlayers: 2 }),
+    });
+    assert.equal(initFinalRaceRes.status, 201);
+    assert.equal(initFinalRaceRes.headers.get('cache-control'), 'no-store');
+
+    const hostJoinRes = await fetch(`${baseUrl}/api/rooms/final-seat-race-room/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'join', playerName: 'HostSeat0' }),
+    });
+    assert.equal(hostJoinRes.status, 200);
+    const hostSeat0Auth = v.parse(roomJoinResponseSchema, await hostJoinRes.json());
+    assert.equal(hostSeat0Auth.seatIndex, 0);
+    assert.equal(hostSeat0Auth.snapshot.seats.length, 1);
+
+    const wsA = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/final-seat-race-room/ws`);
+    const wsB = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/final-seat-race-room/ws`);
+    const [wsAInitRaw, wsBInitRaw] = await Promise.all([nextWsMessage(wsA), nextWsMessage(wsB)]);
+    assert.equal(parseJsonString(wsFrameSchema, wsAInitRaw).snapshot.seats.length, 1);
+    assert.equal(parseJsonString(wsFrameSchema, wsBInitRaw).snapshot.seats.length, 1);
+
+    const isTerminalJoinReply = (raw: string): boolean => {
+      const msgType = parseJsonString(wsTypeOnlySchema, raw).type;
+      return msgType === 'seat-joined' || msgType === 'room-error';
+    };
+    const replyAPromise = collectWsUntil(wsA, isTerminalJoinReply);
+    const replyBPromise = collectWsUntil(wsB, isTerminalJoinReply);
+
+    // Fire both joins simultaneously across two independent WebSockets for the 1 remaining seat
+    wsA.send(JSON.stringify({ type: 'join', playerName: 'RacerA' }));
+    wsB.send(JSON.stringify({ type: 'join', playerName: 'RacerB' }));
+
+    const [resA, resB] = await Promise.all([replyAPromise, replyBPromise]);
+    const contenders = [
+      { label: 'RacerA', ws: wsA, result: resA },
+      { label: 'RacerB', ws: wsB, result: resB },
+    ] as const;
+
+    const winners = contenders.filter(
+      (c) => parseJsonString(wsTypeOnlySchema, c.result.matched).type === 'seat-joined',
+    );
+    const losers = contenders.filter(
+      (c) => parseJsonString(wsTypeOnlySchema, c.result.matched).type === 'room-error',
+    );
+    assert.equal(
+      winners.length,
+      1,
+      `Expected exactly 1 seat-joined winner across concurrent sockets, got A=${resA.matched} B=${resB.matched}`,
+    );
+    assert.equal(
+      losers.length,
+      1,
+      `Expected exactly 1 room-error loser across concurrent sockets, got A=${resA.matched} B=${resB.matched}`,
+    );
+
+    const winner = winners[0];
+    const loser = losers[0];
+    assert.ok(winner !== undefined && loser !== undefined);
+    const winnerFrame = parseJsonString(wsSeatJoinedFrameSchema, winner.result.matched);
+    const loserFrame = parseJsonString(wsErrorFrameSchema, loser.result.matched);
+    assert.equal(winnerFrame.seatIndex, 1);
+    assert.equal(winnerFrame.snapshot.seats.length, 2);
+    assert.notEqual(winnerFrame.seatToken, hostSeat0Auth.seatToken);
+    assert.equal(loserFrame.status, 409);
+
+    // Loser must never receive winner's or host's seat token in any frame (including snapshots)
+    for (const rawFrame of loser.result.all) {
+      assert.ok(
+        !rawFrame.includes(winnerFrame.seatToken) && !rawFrame.includes(hostSeat0Auth.seatToken),
+        'Concurrent WS race leaked seatToken to losing socket',
+      );
+    }
+
+    // Persisted room state has exactly 2 seats: HostSeat0 (seat 0) + winning racer (seat 1)
+    const finalRaceSnapRes = await fetch(`${baseUrl}/api/rooms/final-seat-race-room`);
+    assert.equal(finalRaceSnapRes.status, 200);
+    const finalRaceSnapRaw = await finalRaceSnapRes.text();
+    assert.ok(
+      !finalRaceSnapRaw.includes(winnerFrame.seatToken) &&
+        !finalRaceSnapRaw.includes(hostSeat0Auth.seatToken),
+      'Concurrent WS race leaked seatToken into room snapshot',
+    );
+    const finalRaceSnap = parseJsonString(roomSnapshotSchema, finalRaceSnapRaw);
+    assert.equal(finalRaceSnap.seats.length, 2);
+    assert.deepEqual(
+      finalRaceSnap.seats.map((s) => ({ seatIndex: s.seatIndex, playerName: s.playerName })),
+      [
+        { seatIndex: 0, playerName: 'HostSeat0' },
+        { seatIndex: 1, playerName: winner.label },
+      ],
+    );
+
+    // Loser socket remains an unauthenticated spectator (401), while winner socket can act as seat 1
+    const loserActionPromise = nextWsMessage(loser.ws);
+    loser.ws.send(
+      JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 1,
+        action: { type: 'step-move' },
+      }),
+    );
+    const loserActionErr = parseJsonString(wsErrorFrameSchema, await loserActionPromise);
+    assert.equal(loserActionErr.status, 401);
+
+    const winnerActPromise = nextWsMessage(winner.ws);
+    const loserBroadcastPromise = nextWsMessage(loser.ws);
+    winner.ws.send(
+      JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 1,
+        action: { type: 'step-move' },
+      }),
+    );
+    const [winnerActRaw, loserBroadcastRaw] = await Promise.all([
+      winnerActPromise,
+      loserBroadcastPromise,
+    ]);
+    assert.equal(parseJsonString(wsFrameSchema, winnerActRaw).snapshot.actionSeq, 1);
+    assert.equal(parseJsonString(wsFrameSchema, loserBroadcastRaw).snapshot.actionSeq, 1);
+
+    await Promise.all([
+      closeWsAndWait(wsA, 1000, 'final race done'),
+      closeWsAndWait(wsB, 1000, 'final race done'),
+    ]);
+    await waitForRoomAfterWsClose(baseUrl, 'final-seat-race-room', [wsA, wsB], 1);
+
+    // Negative HTTP room paths: malformed JSON bodies (400) and invalid / path-traversal room IDs (400/404)
+    const [badInitJsonRes, badEventJsonRes] = await Promise.all([
+      fetch(`${baseUrl}/api/rooms/bad-json-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{not-valid-json',
+      }),
+      fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{not-valid-json',
+      }),
+    ]);
+    assert.equal(badInitJsonRes.status, 400);
+    assert.equal(badInitJsonRes.headers.get('cache-control'), 'no-store');
+    v.parse(errorBodySchema, await badInitJsonRes.json());
+    assert.equal(badEventJsonRes.status, 400);
+    assert.equal(badEventJsonRes.headers.get('cache-control'), 'no-store');
+    v.parse(errorBodySchema, await badEventJsonRes.json());
+
+    const invalidRoomIdPaths = [
+      '/api/rooms/..%2F..%2Fetc',
+      '/api/rooms/a..b',
+      '/api/rooms/room%2Fsub',
+      '/api/rooms/bad%20room!',
+      '/api/rooms/%E0%A4%A',
+      `/api/rooms/${'r'.repeat(65)}`,
+    ] as const;
+    const invalidRoomIdResults = await Promise.all(
+      invalidRoomIdPaths.map(async (badPath) => {
+        const res = await fetch(`${baseUrl}${badPath}`);
+        return {
+          badPath,
+          status: res.status,
+          cacheControl: res.headers.get('cache-control'),
+        };
+      }),
+    );
+    for (const { badPath, status, cacheControl } of invalidRoomIdResults) {
+      assert.equal(
+        status,
+        400,
+        `Expected 400 for invalid/traversal room path ${badPath}, got ${String(status)}`,
+      );
+      assert.equal(cacheControl, 'no-store');
+    }
+
+    const postTraversalRoomRes = await fetch(`${baseUrl}/api/rooms/..%2Fescape`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 's1', maxPlayers: 2 }),
+    });
+    assert.equal(postTraversalRoomRes.status, 400);
+    assert.equal(postTraversalRoomRes.headers.get('cache-control'), 'no-store');
+
+    const invalidRoomRouteResults = await Promise.all(
+      [
+        '/api/rooms/%2e%2e',
+        '/api/rooms/',
+        '/api/rooms/smoke-room/events/extra',
+        '/api/rooms/smoke-room/unknown',
+      ].map(async (badPath) => ({
+        badPath,
+        res: await fetch(`${baseUrl}${badPath}`),
+      })),
+    );
+    for (const { badPath, res } of invalidRoomRouteResults) {
+      assert.equal(
+        res.status,
+        404,
+        `Expected 404 for invalid room route ${badPath}, got ${String(res.status)}`,
+      );
+    }
+
+    const finalLogs = logs.join('');
+    assert.ok(
+      !finalLogs.includes('Invalid WebSocket close code'),
+      `Unexpected WebSocket close error in workerd logs:\n${finalLogs}`,
+    );
+    assert.ok(
+      !finalLogs.includes(hostSeat0Auth.seatToken) && !finalLogs.includes(winnerFrame.seatToken),
+      'Concurrent WS race seat token leaked into workerd logs',
+    );
 
     const unknownApi = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(unknownApi.status, 404);
