@@ -1,4 +1,12 @@
+use super::wal::{
+    BayesCellState, BayesWorkerState, commit_batch_to_wal, fast_net_fingerprint,
+    flush_and_compact_state, load_worker_state,
+};
 use super::*;
+use crate::eval::ArenaMatchAccumulator;
+use crate::model::FastNet;
+use crate::v7_lab::{RawCellAccumulator, V7Axes};
+use std::collections::BTreeMap;
 
 fn sample_cell(id: &str, players: usize, target: i16, games: usize) -> BayesCellState {
     let mut cell = BayesCellState {
