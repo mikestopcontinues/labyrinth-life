@@ -179,7 +179,7 @@ pub(super) fn collect_play_card_actions(
     };
     match (&state.config.archetype, &state.mode) {
         (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
-            if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge).1 {
+            if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat).1 {
                 push_t1(ec);
             }
             if let Some((_, Some(nec))) =
@@ -199,6 +199,7 @@ pub(super) fn collect_play_card_actions(
                 &state.board,
                 state.explorer.pos.coord,
                 explorer_sightline_edge(state.explorer),
+                playmat,
             )
             .1
             {
@@ -208,6 +209,7 @@ pub(super) fn collect_play_card_actions(
                 &state.board,
                 oy.partner.pos.coord,
                 explorer_sightline_edge(oy.partner),
+                playmat,
             )
             .1
             {
@@ -221,7 +223,7 @@ pub(super) fn collect_play_card_actions(
             ArchetypeState::UsurpersWake(uw),
         ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
             if let Some(rp) = uw.rival_pawn {
-                if let Some(ec) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge).1 {
+                if let Some(ec) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat).1 {
                     push_t1(ec);
                 }
                 if let Some((_, Some(nec))) =
@@ -239,7 +241,7 @@ pub(super) fn collect_play_card_actions(
             ArchetypeState::ShadowHunt(sh),
         ) => {
             for h in &sh.hunters {
-                if let Some(ec) = sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge).1 {
+                if let Some(ec) = sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge, playmat).1 {
                     push_t1(ec);
                 }
             }

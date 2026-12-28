@@ -1,7 +1,7 @@
 use super::best_connected_explorer_on;
 use crate::types::SoloState;
 use lablife_rules::graph::{resolve_outer_neighbor, StepOption};
-use lablife_rules::hex::{hex_distance, neighbor_coord};
+use lablife_rules::hex::{ccw_edge, cw_edge, hex_distance};
 use lablife_rules::types::{BoardMap, ExplorerState, HexCoord, PlaymatSpec, Portal};
 
 /// Computes Hunter `PathFollow` branch choice over the actual `options: [StepOption; 2]` returned
@@ -33,9 +33,19 @@ pub fn choose_hunter_branch(
         return other_opt.branch;
     }
 
-    // Otherwise options are [Portal::Ccw, Portal::Cw]: compare adjacent neighbor distances, tie -> Cw.
-    let c0 = neighbor_coord(options[0].next.pos.coord, options[0].next.pos.world_edge);
-    let c1 = neighbor_coord(options[1].next.pos.coord, options[1].next.pos.world_edge);
+    // Otherwise options are [Portal::Ccw, Portal::Cw]: `step_explorer` on `Facing::In -> Facing::Out`
+    // keeps `(coord, world_edge)` unchanged, so project the actual next edge (`ccw_edge`/`cw_edge`)
+    // through `resolve_outer_neighbor(..., playmat)` and compare distances, tie -> Cw.
+    let dest_coord = |opt: StepOption| -> HexCoord {
+        let target_edge = match opt.branch {
+            Portal::Ccw => ccw_edge(opt.next.pos.world_edge),
+            Portal::Cw => cw_edge(opt.next.pos.world_edge),
+            Portal::Outer => opt.next.pos.world_edge,
+        };
+        resolve_outer_neighbor(opt.next.pos.coord, target_edge, playmat).0
+    };
+    let c0 = dest_coord(options[0]);
+    let c1 = dest_coord(options[1]);
     let d0 = hex_distance(c0, explorer_coord);
     let d1 = hex_distance(c1, explorer_coord);
     match d0.cmp(&d1) {

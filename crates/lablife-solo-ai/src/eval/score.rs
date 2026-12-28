@@ -140,13 +140,17 @@ pub fn summarize_results(
     let power_entropy_norm = (shannon / f64::from(expected_live).ln()).clamp(0.0, 1.0);
     mode_metrics.insert("power_entropy_norm".into(), power_entropy_norm);
     mode_metrics.insert("worst3_power_pick_rate".into(), f64::from(worst3_avg));
-    let sanc_idx = Power::KnowHow.index();
-    let sanc_pick_rate = if power_offered[sanc_idx] > 0 {
-        f64::from(power_picked[sanc_idx]) / f64::from(power_offered[sanc_idx])
+    let def_idx = Power::KnowHow.index();
+    let def_pick_rate = if power_offered[def_idx] > 0 {
+        f64::from(power_picked[def_idx]) / f64::from(power_offered[def_idx])
     } else {
         0.0
     };
-    mode_metrics.insert("sanctuary_pick_rate".into(), sanc_pick_rate);
+    let def_metric_key = match cfg.common.defense_slot {
+        lablife_solo::config::DefenseSlot::Sanctuary => "sanctuary_pick_rate",
+        lablife_solo::config::DefenseSlot::KnowHow => "know_how_pick_rate",
+    };
+    mode_metrics.insert(def_metric_key.into(), def_pick_rate);
 
     SoloEvalSummary {
         config_id: cfg.config_id(),
@@ -345,5 +349,68 @@ pub fn compute_solo_score(
         mn,
         pass_phase0,
         notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summarize_results;
+    use crate::agents::SoloAgentTier;
+    use crate::eval::SoloGameResult;
+    use lablife_rules::types::Power;
+    use lablife_solo::config::{DefenseSlot, SoloConfig};
+    use std::collections::BTreeMap;
+
+    fn dummy_result(offered_kh: u32, picked_kh: u32) -> SoloGameResult {
+        let mut power_offered = [0u32; 16];
+        let mut power_picked = [0u32; 16];
+        power_offered[Power::KnowHow.index()] = offered_kh;
+        power_picked[Power::KnowHow.index()] = picked_kh;
+        SoloGameResult {
+            seed: "s".into(),
+            won: true,
+            defeat_reason: None,
+            turns: 12,
+            steps: 50,
+            progress_norm: 1.0,
+            zero_exit_rate: 0.0,
+            pure_rotary_rate: 0.0,
+            stall_rotary_rate: 0.0,
+            unique_coord_ratio: 1.0,
+            scoring_entries: 4,
+            unique_scored_coords_cnt: 4,
+            charm_cmd_offered: 2,
+            charm_cmd_picked: 1,
+            sanctuary_uses: 1,
+            power_offered,
+            power_picked,
+            clutch: false,
+            walking_dead_frac: 0.0,
+            solved_ahead_frac: 0.0,
+            avg_q_gap: 0.05,
+            avg_q_consequence: 0.08,
+            max_no_progress_streak: 1,
+            mode_metrics: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn summarize_results_gates_sanctuary_pick_rate_on_defense_slot() {
+        let res = vec![dummy_result(4, 3)];
+
+        let mut cfg_sanc = SoloConfig::patron_tour_baseline();
+        cfg_sanc.common.defense_slot = DefenseSlot::Sanctuary;
+        let sum_sanc = summarize_results(&cfg_sanc, SoloAgentTier::Greedy, &res);
+        assert_eq!(sum_sanc.mode_metrics.get("sanctuary_pick_rate"), Some(&0.75));
+        assert!(!sum_sanc.mode_metrics.contains_key("know_how_pick_rate"));
+
+        let mut cfg_kh = SoloConfig::patron_tour_baseline();
+        cfg_kh.common.defense_slot = DefenseSlot::KnowHow;
+        let sum_kh = summarize_results(&cfg_kh, SoloAgentTier::Greedy, &res);
+        assert_eq!(sum_kh.mode_metrics.get("know_how_pick_rate"), Some(&0.75));
+        assert!(
+            !sum_kh.mode_metrics.contains_key("sanctuary_pick_rate"),
+            "KnowHow slot must NOT emit mislabeled sanctuary_pick_rate"
+        );
     }
 }

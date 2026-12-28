@@ -37,7 +37,7 @@ pub(super) fn compute_nstep_outlook_tracked(
     // ALWAYS re-run overlaid Sightline evaluation (exact bit-for-bit parity!).
     if let Some(fp) = footprint.as_deref_mut() {
         let record_ray_fp = |fp: &mut HexFootprint, origin: HexCoord, edge: u8| {
-            let (ray, ext) = sightline_ray(&state.board, origin, edge);
+            let (ray, ext) = sightline_ray(&state.board, origin, edge, playmat);
             if ray.len() >= 8 {
                 fp.overflow = true;
             }
@@ -128,7 +128,8 @@ pub(super) fn compute_nstep_outlook_tracked(
                     out.best_pawn_sight_pts = out.best_pawn_sight_pts.max(hits);
                     out.best_pawn_ray_len = out.best_pawn_ray_len.max(rlen);
                     out.min_pawn_ray_exp_dist = out.min_pawn_ray_exp_dist.min(md);
-                    if is_on_sightline(&state.board, coord, uw.rival_edge, exp_c).is_none() {
+                    if is_on_sightline(&state.board, coord, uw.rival_edge, exp_c, playmat).is_none()
+                    {
                         out.can_end_safe = true;
                     }
                     if stall {
@@ -157,12 +158,14 @@ pub(super) fn compute_nstep_outlook_tracked(
                     | OtherYouSynergy::CrossTwinResonance
                     | OtherYouSynergy::BandEcho => (2..=3).contains(&hex_distance(coord, other_c)),
                     OtherYouSynergy::TwinSightline => {
+                        let playmat = state.config.common.board.playmat_spec();
                         is_on_sightline_with_overlay(
                             &state.board,
                             coord,
                             explorer_sightline_edge(term_exp),
                             other_c,
                             overlay,
+                            playmat,
                         )
                         .is_some()
                             || is_on_sightline_with_overlay(
@@ -171,6 +174,7 @@ pub(super) fn compute_nstep_outlook_tracked(
                                 explorer_sightline_edge(other_exp),
                                 coord,
                                 overlay,
+                                playmat,
                             )
                             .is_some()
                     }

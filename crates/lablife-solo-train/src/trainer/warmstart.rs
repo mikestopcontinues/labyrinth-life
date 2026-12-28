@@ -107,13 +107,16 @@ pub(super) fn run_round0_warmstart(
             steps_done == 0,
             device,
             rng,
-        );
+        )?;
         pl = c_pl;
         bce = c_bce;
         zm = c_zm;
         aux = c_aux;
         steps_done += this_steps;
         let snap = model.to_fast_net()?;
+        snap.validate_finite().map_err(|e| {
+            anyhow::anyhow!("non-finite weights during Round-00 warm-start at step {steps_done}: {e}")
+        })?;
         let g = evaluate_heldout_gate(&snap, replay, val_start);
         let val_score = g.small_ce * 0.25 + g.large_ce * 0.65 + g.brier.max(0.185) * 1.8;
         let star = if val_score < best_val_score {
@@ -149,8 +152,11 @@ pub(super) fn run_round0_warmstart(
         *model = best_r0_model;
     }
     let gpu_sec = gt0.elapsed().as_secs_f32();
-    save_bpk_atomic(model, &cfg.checkpoint_dir.join("round-00.bpk"))?;
     let r0_fast = model.to_fast_net()?;
+    r0_fast
+        .validate_finite()
+        .map_err(|e| anyhow::anyhow!("refusing to persist non-finite Round-00 checkpoint: {e}"))?;
+    save_bpk_atomic(model, &cfg.checkpoint_dir.join("round-00.bpk"))?;
     write_llnn_atomic(&r0_fast, &cfg.checkpoint_dir.join("round-00.llnn"))?;
 
     let gate = evaluate_heldout_gate(&r0_fast, replay, val_start);

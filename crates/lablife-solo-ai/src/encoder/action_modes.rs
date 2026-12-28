@@ -5,7 +5,7 @@ use crate::encoder::outlook::write_outlook_slice;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
 use crate::encoder::ACTION_DIM;
 use lablife_rules::graph::{step_explorer_with_overlay2, BoardOverlay2, StepOutcome};
-use lablife_rules::hex::{hex_distance, neighbor_coord};
+use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{CardId, Facing, Portal, Power};
 use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
 use lablife_solo::config::{
@@ -249,6 +249,7 @@ pub(super) fn encode_power_charm_pawn(
             next_exp.pos.coord,
             explorer_sightline_edge(next_exp),
             other_exp.pos.coord,
+            state.config.common.board.playmat_spec(),
         )
         .is_some();
         out[83] = f32::from(aligns_sight);
@@ -271,16 +272,18 @@ pub(super) fn encode_power_charm_hunter_dir(
     out[32] = f32::from(hunter_idx);
     out[33] = f32::from(edge) / 5.0;
     let exp_c = state.explorer.pos.coord;
+    let playmat = state.config.common.board.playmat_spec();
     match &state.mode {
         ArchetypeState::ShadowHunt(sh) => {
             if let Some(h) = sh.hunters.get(hunter_idx as usize) {
                 let hc = h.pos.pos.coord;
-                let fwd = neighbor_coord(hc, edge);
+                let fwd = lablife_rules::graph::resolve_outer_neighbor(hc, edge, playmat).0;
                 let cur_d = hex_distance(hc, exp_c);
                 let next_d = hex_distance(fwd, exp_c);
                 out[80] = f32::from(next_d - cur_d) / 2.0;
-                let (ray, _) = sightline_ray(&state.board, hc, edge);
-                out[81] = f32::from(is_on_sightline(&state.board, hc, edge, exp_c).is_some());
+                let (ray, _) = sightline_ray(&state.board, hc, edge, playmat);
+                out[81] =
+                    f32::from(is_on_sightline(&state.board, hc, edge, exp_c, playmat).is_some());
                 let goal_hits = ray
                     .as_slice()
                     .iter()
@@ -307,7 +310,7 @@ pub(super) fn encode_power_charm_hunter_dir(
             } else {
                 (PatronScoring::StrictSightline, 1)
             };
-            let (ray, _) = sightline_ray(&state.board, pc, edge);
+            let (ray, _) = sightline_ray(&state.board, pc, edge, playmat);
             let mut hits = 0usize;
             let mut best_enter_pts = 0u8;
             let mut best_bfs_pts = 0u8;
@@ -392,12 +395,13 @@ pub(super) fn encode_power_charm_hunter_dir(
         ArchetypeState::UsurpersWake(uw) => {
             if let Some(rp) = uw.rival_pawn {
                 let rc = rp.pos.coord;
-                let fwd = neighbor_coord(rc, edge);
+                let fwd = lablife_rules::graph::resolve_outer_neighbor(rc, edge, playmat).0;
                 let cur_d = hex_distance(rc, exp_c);
                 let next_d = hex_distance(fwd, exp_c);
                 out[80] = f32::from(next_d - cur_d) / 2.0;
-                out[81] = f32::from(is_on_sightline(&state.board, rc, edge, exp_c).is_some());
-                let (ray, _) = sightline_ray(&state.board, rc, edge);
+                out[81] =
+                    f32::from(is_on_sightline(&state.board, rc, edge, exp_c, playmat).is_some());
+                let (ray, _) = sightline_ray(&state.board, rc, edge, playmat);
                 let spot_hits = ray
                     .as_slice()
                     .iter()

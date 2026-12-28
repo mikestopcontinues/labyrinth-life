@@ -1,4 +1,7 @@
-use crate::board::{best_connected_explorer_on, is_on_sightline, pick_vista_cw};
+use crate::board::{
+    best_connected_explorer_on, flush_pending_wake_collapses, is_on_sightline, pick_vista_cw,
+    step_sightline_hex,
+};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{ErosionRule, PatronMotion, PatronScoring, SoloArchetypeConfig};
 use crate::modes::record_scored_coord;
@@ -6,6 +9,7 @@ use crate::types::{
     ArchetypeState, PatronTourState, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,
     SoloPhase, SoloState,
 };
+use lablife_rules::graph::resolve_outer_neighbor;
 use lablife_rules::hex::{neighbor_coord, ALL_EDGES};
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec,
@@ -106,7 +110,8 @@ pub fn on_hex_entered_patron_tour(
     if banked_this_turn {
         return false;
     }
-    let Some(dist) = is_on_sightline(&state.board, patron_coord, patron_edge, coord) else {
+    let playmat = state.config.common.board.playmat_spec();
+    let Some(dist) = is_on_sightline(&state.board, patron_coord, patron_edge, coord, playmat) else {
         return false;
     };
     let patron_card_mask = state
@@ -304,25 +309,26 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
             PatronMotion::WanderingCelebrity => {
                 let exp_coord = state.explorer.pos.coord;
                 let playmat = state.config.common.board.playmat_spec();
-                let forward = neighbor_coord(patron_coord, patron_edge);
+                let (forward, fwd_edge) = step_sightline_hex(patron_coord, patron_edge, playmat);
                 if state.board.contains_key(&forward)
                     && forward != exp_coord
                     && let Some(np) =
                         best_connected_explorer_on(&state.board, &state.cards, forward, playmat)
                 {
-                    let next_edge =
-                        if state.board.contains_key(&neighbor_coord(forward, patron_edge)) {
-                            patron_edge
-                        } else {
-                            pick_vista_cw(&state.board, forward, patron_edge)
-                        };
+                    let (ahead, _) = resolve_outer_neighbor(forward, fwd_edge, playmat);
+                    let next_edge = if state.board.contains_key(&ahead) {
+                        fwd_edge
+                    } else {
+                        pick_vista_cw(&state.board, forward, fwd_edge, playmat)
+                    };
                     if let ArchetypeState::PatronTour(pt) = &mut state.mode {
                         pt.patron = np;
                         pt.patron_edge = next_edge;
                     }
+                    flush_pending_wake_collapses(state);
                     stepped_to = Some(forward);
                 } else {
-                    let next_edge = pick_vista_cw(&state.board, patron_coord, patron_edge);
+                    let next_edge = pick_vista_cw(&state.board, patron_coord, patron_edge, playmat);
                     if let ArchetypeState::PatronTour(pt) = &mut state.mode {
                         pt.patron_edge = next_edge;
                     }

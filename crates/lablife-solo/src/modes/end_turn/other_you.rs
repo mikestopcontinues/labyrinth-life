@@ -422,6 +422,7 @@ pub(super) fn end_of_turn_other_you(state: &mut SoloState) -> bool {
         oy.used_cc_this_turn = false;
         oy.swapped_goals_this_turn = false;
         oy.mentor_triggered_this_turn = false;
+        oy.eye_contact_triggered_this_turn = false;
         if tandem_start_hit {
             if want_draw_a {
                 oy.hits_a = oy

@@ -315,6 +315,10 @@ fn extract_game_result(
             mode_metrics.insert("synergy_triggers".into(), f64::from(oy.synergy_triggers));
             mode_metrics.insert("goal_swaps".into(), f64::from(oy.goal_swaps));
             mode_metrics.insert("mentor_triggers".into(), f64::from(oy.mentor_triggers));
+            mode_metrics.insert(
+                "eye_contact_triggers".into(),
+                f64::from(oy.eye_contact_triggers),
+            );
         }
         ArchetypeState::ShadowHunt(sh) => {
             mode_metrics.insert(

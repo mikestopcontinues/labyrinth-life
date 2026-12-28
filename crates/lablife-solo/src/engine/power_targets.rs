@@ -121,7 +121,7 @@ pub(super) fn collect_power_targets(
                 state.config.common.board,
                 anchors.as_slice(),
             );
-            let to_limit = if cap == usize::MAX {
+            let to_limit = if cap == usize::MAX || cap <= 2 {
                 tos.len()
             } else {
                 6.min(tos.len())
@@ -131,42 +131,48 @@ pub(super) fn collect_power_targets(
             } else {
                 2usize
             };
-            for from in froms {
-                let Some(placed) = state.board.get(&from) else {
-                    continue;
-                };
-                for &to in &tos[..to_limit] {
-                    if to == from || state.board.contains_key(&to) {
+            let scan_tos = |to_slice: &[HexCoord], out: &mut Vec<SoloAction>| {
+                for &from in &froms {
+                    let Some(placed) = state.board.get(&from) else {
                         continue;
-                    }
-                    let mut pair_added = 0usize;
-                    for rot in ALL_EDGES {
-                        if has_any_path_connection_at(
-                            &state.board,
-                            &state.cards,
-                            placed.card_id,
-                            to,
-                            rot,
-                            Some(from),
-                            None,
-                            playmat,
-                        ) && brawn_preserves_connectivity(state, from, to, rot, playmat)
-                        {
-                            out.push(SoloAction::PowerBrawn {
-                                from,
+                    };
+                    for &to in to_slice {
+                        if to == from || state.board.contains_key(&to) {
+                            continue;
+                        }
+                        let mut pair_added = 0usize;
+                        for rot in ALL_EDGES {
+                            if has_any_path_connection_at(
+                                &state.board,
+                                &state.cards,
+                                placed.card_id,
                                 to,
-                                rotation: rot,
-                            });
-                            pair_added += 1;
-                            if out.len() >= cap {
-                                return;
-                            }
-                            if pair_added >= rot_cap_per_pair {
-                                break;
+                                rot,
+                                Some(from),
+                                None,
+                                playmat,
+                            ) && brawn_preserves_connectivity(state, from, to, rot, playmat)
+                            {
+                                out.push(SoloAction::PowerBrawn {
+                                    from,
+                                    to,
+                                    rotation: rot,
+                                });
+                                pair_added += 1;
+                                if out.len() >= cap {
+                                    return;
+                                }
+                                if pair_added >= rot_cap_per_pair {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+            };
+            scan_tos(&tos[..to_limit], out);
+            if out.is_empty() && to_limit < tos.len() {
+                scan_tos(&tos[to_limit..], out);
             }
         }
         Power::Deviance => {

@@ -1,7 +1,7 @@
 use lablife_rules::graph::BoardOverlay2;
 use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use lablife_rules::types::HexCoord;
-use lablife_solo::board::{is_on_sightline, sightline_ray};
+use lablife_solo::board::{is_on_sightline, sightline_ray, step_sightline_hex};
 use lablife_solo::config::{
     PatronScoring, ShadowPredatorMode, SoloArchetypeConfig, TwinCollisionRule,
 };
@@ -101,7 +101,14 @@ pub(super) fn coord_is_end_of_move_safe(state: &SoloState, actor: SoloActor, coo
                 }
                 if *predator_mode == ShadowPredatorMode::TheGaze
                     && !h.command_moved_this_turn
-                    && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, coord).is_some()
+                    && is_on_sightline(
+                        &state.board,
+                        h.pos.pos.coord,
+                        h.gaze_edge,
+                        coord,
+                        state.config.common.board.playmat_spec(),
+                    )
+                    .is_some()
                 {
                     return false;
                 }
@@ -118,8 +125,9 @@ pub(super) fn coord_is_end_of_move_safe(state: &SoloState, actor: SoloActor, coo
             if uw.rival_frozen_this_turn || uw.rival_embargoed_this_turn {
                 return true;
             }
+            let playmat = state.config.common.board.playmat_spec();
             uw.rival_pawn.is_none_or(|rp| {
-                is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, coord).is_none()
+                is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, coord, playmat).is_none()
             })
         }
         (
@@ -169,16 +177,27 @@ pub(super) fn patron_best_charm_reachable_pts(
     let taste_mask = pt
         .taste_persona
         .map_or(0u16, |tp| state.card(tp).power_mask());
+    let playmat = state.config.common.board.playmat_spec();
     let mut best = 0u8;
     for e in ALL_EDGES {
-        let mut cur = pc;
+        let mut visited = [HexCoord::ORIGIN; 7];
+        visited[0] = pc;
+        let (mut cur, mut cur_e) = step_sightline_hex(pc, e, playmat);
         for dist in 1..=6u8 {
-            cur = neighbor_coord(cur, e);
+            let v_len = usize::from(dist);
+            if visited[..v_len].contains(&cur) {
+                break;
+            }
             let Some((cid, _)) = overlay.resolve(&state.board, cur) else {
                 break;
             };
-            if !outlook.enters(cur)
-                || state.has_actor_scored_coord_this_turn(SoloActor::Primary, cur)
+            visited[v_len] = cur;
+            let (next_cur, next_e) = step_sightline_hex(cur, cur_e, playmat);
+            let probe = cur;
+            cur = next_cur;
+            cur_e = next_e;
+            if !outlook.enters(probe)
+                || state.has_actor_scored_coord_this_turn(SoloActor::Primary, probe)
             {
                 continue;
             }
@@ -227,7 +246,8 @@ pub(super) fn evaluate_pawn_sightline_at(
     pos_mask: u16,
 ) -> (u8, u8, i16, bool) {
     let exp_c = state.explorer.pos.coord;
-    let (ray, _) = sightline_ray(&state.board, pawn_coord, edge);
+    let playmat = state.config.common.board.playmat_spec();
+    let (ray, _) = sightline_ray(&state.board, pawn_coord, edge, playmat);
     let ray_len = ray.len() as u8;
     let mut best_pts = 0u8;
     let mut min_d = 6i16;

@@ -109,11 +109,13 @@ pub(super) fn write_power_choice_cross_terms(
                         |(o, _)| o,
                     );
                     let f_edge = explorer_sightline_edge(flipped);
+                    let playmat = state.config.common.board.playmat_spec();
                     let aligns_lead = is_on_sightline(
                         &state.board,
                         flipped.pos.coord,
                         f_edge,
                         ctx.lead_exp.pos.coord,
+                        playmat,
                     )
                     .is_some()
                         || (0..lead_o.entered_len as usize).any(|i| {
@@ -122,6 +124,7 @@ pub(super) fn write_power_choice_cross_terms(
                                 flipped.pos.coord,
                                 f_edge,
                                 lead_o.entered_coords[i],
+                                playmat,
                             )
                             .is_some()
                         });
@@ -230,7 +233,12 @@ pub(super) fn write_power_choice_cross_terms(
                     0.25
                 };
             } else if power == Power::Philosophy {
-                let (ray, _) = sightline_ray(&state.board, pc, pt.patron_edge);
+                let (ray, _) = sightline_ray(
+                    &state.board,
+                    pc,
+                    pt.patron_edge,
+                    state.config.common.board.playmat_spec(),
+                );
                 let ray_mask = ray.as_slice().iter().fold(0u16, |acc, &c| {
                     acc | state
                         .board
@@ -256,7 +264,8 @@ pub(super) fn write_power_choice_cross_terms(
             if let Some(rp) = uw.rival_pawn {
                 let rc = rp.pos.coord;
                 let exp_c = state.explorer.pos.coord;
-                let fwd = neighbor_coord(rc, uw.rival_edge);
+                let playmat = state.config.common.board.playmat_spec();
+                let fwd = lablife_rules::graph::resolve_outer_neighbor(rc, uw.rival_edge, playmat).0;
                 let steal_threat = !uw.rival_frozen_this_turn
                     && !uw.rival_embargoed_this_turn
                     && fwd != exp_c
@@ -266,7 +275,7 @@ pub(super) fn write_power_choice_cross_terms(
                         .is_some_and(|p| (state.card(p.card_id).power_mask() & ctx.pos_mask) != 0);
                 let catch_threat = *auditor_spotlight
                     && !state.is_sanctuary_active()
-                    && is_on_sightline(&state.board, rc, uw.rival_edge, exp_c).is_some();
+                    && is_on_sightline(&state.board, rc, uw.rival_edge, exp_c, playmat).is_some();
                 if power == Power::Charm {
                     out[80] = if steal_threat || catch_threat {
                         1.0

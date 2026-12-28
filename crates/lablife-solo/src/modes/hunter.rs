@@ -1,16 +1,16 @@
 use super::queries::active_goal_power_mask;
 use crate::board::{
     choose_hunter_branch, discard_hex_with_stack, find_hunter_relocation,
-    find_hunter_relocation_min_dist, first_valid_explorer_on, is_on_sightline,
-    occupied_or_pinned_coords, solo_step_explorer,
+    find_hunter_relocation_min_dist, first_valid_explorer_on, flush_pending_wake_collapses,
+    is_on_sightline, occupied_or_pinned_coords, solo_step_explorer, step_sightline_hex,
 };
 use crate::cards::draw_top;
 use crate::config::{
     HunterMotion, HunterRelocation, ShadowPredatorMode, SoloArchetypeConfig, StrikeSeverity,
 };
 use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
-use lablife_rules::graph::StepOutcome;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::graph::{resolve_outer_neighbor, StepOutcome};
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::ExplorerState;
 
 /// Helper building occupied coords excluding `hunter_idx` itself so a 2-card board never
@@ -270,6 +270,7 @@ pub(super) fn run_hunter_phase(
                         {
                             state.telemetry.hunter_devours += 1;
                         }
+                        flush_pending_wake_collapses(state);
                         if ec == state.explorer.pos.coord {
                             hit_explorer_prev = Some(h_pos);
                             break;
@@ -336,6 +337,7 @@ pub(super) fn run_hunter_phase(
                             {
                                 state.telemetry.hunter_devours += 1;
                             }
+                            flush_pending_wake_collapses(state);
                         }
                     }
                 }
@@ -392,24 +394,34 @@ pub(super) fn run_hunter_phase(
                 if is_loud_step {
                     // Honor Charm mislead direction first if occupied & free of other hunters!
                     let forced_adj = mislead.and_then(|edge| {
-                        let nc = neighbor_coord(h_coord, edge);
+                        let (nc, cont_e) = step_sightline_hex(h_coord, edge, playmat);
                         (state.board.contains_key(&nc) && !other_hunters.contains(&nc))
-                            .then_some((edge, nc))
+                            .then_some((cont_e, nc))
                     });
                     // Wave-4.5: ClockworkPursue marches straight along Gaze arrow if occupied, else
                     // pivots clockwise to closest occupied neighbor; ALL homing modes break ties
                     // 100% physically clockwise from the Hunter's Gaze arrow (ZERO axial `(q, r)` ties!).
-                    let clockwork_fwd = (motion == HunterMotion::ClockworkPursue).then(|| {
-                        let nc = neighbor_coord(h_coord, h_gaze);
-                        (state.board.contains_key(&nc) && !other_hunters.contains(&nc))
-                            .then_some((h_gaze, nc))
-                    }).flatten();
+                    let clockwork_fwd = (motion == HunterMotion::ClockworkPursue)
+                        .then(|| {
+                            let (nc, cont_e) = step_sightline_hex(h_coord, h_gaze, playmat);
+                            (state.board.contains_key(&nc) && !other_hunters.contains(&nc))
+                                .then_some((cont_e, nc))
+                        })
+                        .flatten();
                     let best_adj = forced_adj.or(clockwork_fwd).or_else(|| {
                         ALL_EDGES
                             .iter()
-                            .map(|&e| (e, neighbor_coord(h_coord, e)))
-                            .filter(|(_, c)| state.board.contains_key(c) && !other_hunters.contains(c))
-                            .min_by_key(|&(e, c)| (hex_distance(c, exp_coord), (e + 6 - h_gaze) % 6))
+                            .map(|&e| {
+                                let (c, cont_e) = step_sightline_hex(h_coord, e, playmat);
+                                (e, cont_e, c)
+                            })
+                            .filter(|(_, _, c)| {
+                                state.board.contains_key(c) && !other_hunters.contains(c)
+                            })
+                            .min_by_key(|&(e, _, c)| {
+                                (hex_distance(c, exp_coord), (e + 6 - h_gaze) % 6)
+                            })
+                            .map(|(_, cont_e, c)| (cont_e, c))
                     });
                     if let Some((step_edge, nc)) = best_adj
                         && let Some(np) = first_valid_explorer_on(&state.board, &state.cards, nc)
@@ -424,7 +436,9 @@ pub(super) fn run_hunter_phase(
                                 sh.hunters[hi].pos = np;
                                 sh.hunters[hi].gaze_edge = h_gaze;
                             }
+                            flush_pending_wake_collapses(state);
                             apply_hunter_strike(state, hi, severity, relocation, Some(h_pos));
+                            flush_pending_wake_collapses(state);
                             if matches!(state.phase, SoloPhase::GameOver { .. }) {
                                 return true;
                             }
@@ -432,6 +446,7 @@ pub(super) fn run_hunter_phase(
                         } else if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
                             sh.hunters[hi].pos = np;
                             sh.hunters[hi].gaze_edge = h_gaze;
+                            flush_pending_wake_collapses(state);
                         }
                     }
                 } else if predator_mode == ShadowPredatorMode::BloodScentGoalProwl {
@@ -455,7 +470,7 @@ pub(super) fn run_hunter_phase(
                     };
                     if let Some(tg) = target_goal_coord {
                         let forced_adj = mislead.and_then(|edge| {
-                            let nc = neighbor_coord(h_coord, edge);
+                            let (nc, _) = resolve_outer_neighbor(h_coord, edge, playmat);
                             (state.board.contains_key(&nc)
                                 && nc != exp_coord
                                 && !other_hunters.contains(&nc))
@@ -464,7 +479,7 @@ pub(super) fn run_hunter_phase(
                         let best_adj = forced_adj.or_else(|| {
                             ALL_EDGES
                                 .iter()
-                                .map(|&e| neighbor_coord(h_coord, e))
+                                .map(|&e| resolve_outer_neighbor(h_coord, e, playmat).0)
                                 .filter(|c| {
                                     state.board.contains_key(c)
                                         && *c != exp_coord
@@ -477,6 +492,7 @@ pub(super) fn run_hunter_phase(
                             && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
                         {
                             sh.hunters[hi].pos = np;
+                            flush_pending_wake_collapses(state);
                         }
                     }
                 }
@@ -516,10 +532,14 @@ pub(super) fn run_hunter_phase(
                                 ..
                             }
                         );
-                        if let Some(dist) = is_on_sightline(&state.board, cur_h_coord, h_gaze, exp_coord) {
+                        if let Some(dist) =
+                            is_on_sightline(&state.board, cur_h_coord, h_gaze, exp_coord, playmat)
+                        {
                             let mut prev_occupied = cur_h_coord;
+                            let mut charge_edge = h_gaze;
                             for _ in 1..dist {
-                                prev_occupied = neighbor_coord(prev_occupied, h_gaze);
+                                (prev_occupied, charge_edge) =
+                                    step_sightline_hex(prev_occupied, charge_edge, playmat);
                             }
                             if !skip_charge
                                 && !sanc
@@ -530,8 +550,11 @@ pub(super) fn run_hunter_phase(
                                 && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
                             {
                                 sh.hunters[hi].pos = charge_pos;
+                                sh.hunters[hi].gaze_edge = charge_edge;
+                                flush_pending_wake_collapses(state);
                             }
                             let landed = apply_hunter_strike(state, hi, severity, relocation, None);
+                            flush_pending_wake_collapses(state);
                             if landed && let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
                                 sh.gaze_strikes += 1;
                             }

@@ -1,7 +1,10 @@
-use crate::board::{best_connected_explorer_on, connected_occupied_component};
+use crate::board::{
+    best_connected_explorer_on, connected_occupied_component, flush_pending_wake_collapses,
+};
 use crate::cards::shares_any_power;
 use crate::types::{ArchetypeState, SoloState, UsurpersWakeState};
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::graph::resolve_outer_neighbor;
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::{BoardMap, CardDef, EdgeIdx, HexCoord, PlaymatSpec};
 
 /// Computes shortest 60° rotation step from `curr` toward `desired` (ties -> CW).
@@ -28,6 +31,7 @@ pub(super) fn bfs_best_seek_edges(
     exp_coord: HexCoord,
     target_mask: u16,
     prefer_edge: EdgeIdx,
+    playmat: Option<PlaymatSpec>,
 ) -> Option<(u8, EdgeIdx)> {
     if target_mask == 0 {
         return None;
@@ -38,14 +42,18 @@ pub(super) fn bfs_best_seek_edges(
     visited[0] = origin;
     let mut len = 1usize;
 
-    // Seed depth-1 occupied neighbors (excluding Explorer's hex).
+    // Seed depth-1 occupied neighbors (excluding Explorer's hex; merge duplicate rim-wrap coords).
     for e in ALL_EDGES {
-        let nc = neighbor_coord(origin, e);
-        if board.contains_key(&nc) && nc != exp_coord && len < visited.len() {
-            visited[len] = nc;
-            first_edge_mask[len] = 1u8 << e;
-            dists[len] = 1;
-            len += 1;
+        let (nc, _) = resolve_outer_neighbor(origin, e, playmat);
+        if board.contains_key(&nc) && nc != exp_coord && nc != origin {
+            if let Some(pos) = visited[1..len].iter().position(|&x| x == nc) {
+                first_edge_mask[1 + pos] |= 1u8 << e;
+            } else if len < visited.len() {
+                visited[len] = nc;
+                first_edge_mask[len] = 1u8 << e;
+                dists[len] = 1;
+                len += 1;
+            }
         }
     }
     let mut head = 1usize;
@@ -73,7 +81,7 @@ pub(super) fn bfs_best_seek_edges(
             continue;
         }
         for e in ALL_EDGES {
-            let nc = neighbor_coord(cur, e);
+            let (nc, _) = resolve_outer_neighbor(cur, e, playmat);
             if !board.contains_key(&nc) || nc == origin {
                 continue;
             }
@@ -143,7 +151,7 @@ pub(super) fn relocate_marooned_rival(
     exp_coord: HexCoord,
     playmat: Option<PlaymatSpec>,
 ) {
-    let (exp_comp, exp_comp_len) = connected_occupied_component(&state.board, exp_coord);
+    let (exp_comp, exp_comp_len) = connected_occupied_component(&state.board, exp_coord, playmat);
     let comp_slice = &exp_comp[..exp_comp_len];
     let needs_moat_rescue = if let ArchetypeState::UsurpersWake(uw) = &state.mode
         && let Some(rp) = uw.rival_pawn
@@ -178,5 +186,6 @@ pub(super) fn relocate_marooned_rival(
         && let ArchetypeState::UsurpersWake(uw) = &mut state.mode
     {
         uw.rival_pawn = Some(np);
+        flush_pending_wake_collapses(state);
     }
 }

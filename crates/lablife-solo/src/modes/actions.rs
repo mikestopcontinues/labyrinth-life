@@ -5,7 +5,8 @@ use crate::config::{
     HunterMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig,
 };
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
-use lablife_rules::hex::{neighbor_coord, ALL_EDGES};
+use lablife_rules::graph::resolve_outer_neighbor;
+use lablife_rules::hex::ALL_EDGES;
 use lablife_rules::types::Facing;
 
 
@@ -111,10 +112,11 @@ fn push_verbatim_pawn_charm(state: &SoloState, out: &mut Vec<SoloAction>) {
                 | HunterMotion::AlwaysOneHexToward
                 | HunterMotion::ScoreTriggeredOneHex
                 | HunterMotion::ClockworkPursue => {
+                    let playmat = state.config.common.board.playmat_spec();
                     for (i, h) in sh.hunters.iter().enumerate() {
                         let hc = h.pos.pos.coord;
                         for edge in ALL_EDGES {
-                            let nc = neighbor_coord(hc, edge);
+                            let (nc, _) = resolve_outer_neighbor(hc, edge, playmat);
                             if state.board.contains_key(&nc) && nc != state.explorer.pos.coord {
                                 out.push(SoloAction::PowerCharmHunterDir {
                                     hunter_idx: i as u8,

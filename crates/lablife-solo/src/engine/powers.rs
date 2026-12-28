@@ -2,7 +2,7 @@ use super::apply::record_power_activation;
 use super::legal_actions::is_power_live;
 use super::turn_flow::advance_after_power;
 use super::{get_actor_explorer, get_actor_explorer_mut, reset_actor_idle};
-use crate::board::{discard_hex_with_stack, occupied_or_pinned_coords};
+use crate::board::{discard_hex_with_stack, flush_pending_wake_collapses, queue_wake_collapse};
 use crate::cards::draw_top;
 use crate::config::{
     CharmCommandTreatment, DualCadence, RivalSanctuaryMode, ShadowPredatorMode,
@@ -189,7 +189,7 @@ pub(super) fn apply_power_resolution(
                 if prev_coord != dest.coord {
                     reset_actor_idle(state, lead);
                 }
-                // Collapse exited triggered hex on Stealth teleport for the active lead actor!
+                // Queue exited triggered hex on Stealth teleport and flush any now-vacated hexes!
                 let exited_trig = match lead {
                     SoloActor::Primary => state.primary_triggered_hex.take(),
                     SoloActor::Partner => {
@@ -203,9 +203,11 @@ pub(super) fn apply_power_resolution(
                 };
                 if let Some(tc) = exited_trig
                     && tc != dest.coord
-                    && !occupied_or_pinned_coords(state).contains(&tc)
                 {
-                    discard_hex_with_stack(state, tc);
+                    queue_wake_collapse(state, tc);
+                }
+                if prev_coord != dest.coord {
+                    flush_pending_wake_collapses(state);
                 }
                 check_other_you_reunion(state);
                 if prev_coord != dest.coord && on_hex_entered(state, lead, dest.coord) {

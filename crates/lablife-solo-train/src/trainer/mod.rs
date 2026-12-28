@@ -137,7 +137,24 @@ pub(super) fn save_bpk_atomic(model: &SoloNet, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns the LR warmup step count for `round`: warms up on Round 1 AND on the first round
+/// after `--resume` (`round == start_round`) because `AdamW` moments start fresh!
+pub(super) fn round_warmup_steps(
+    round: usize,
+    start_round: usize,
+    resumed: bool,
+    steps_run: usize,
+) -> usize {
+    if round == 1 || (resumed && round == start_round) {
+        40.min(steps_run)
+    } else {
+        0
+    }
+}
+
 pub(super) fn write_llnn_atomic(net: &SoloFastNet, path: &Path) -> Result<()> {
+    net.validate_finite()
+        .map_err(|e| anyhow::anyhow!("refusing to persist non-finite LLNN {}: {e}", path.display()))?;
     atomic_write_bytes(path, &net.to_bytes())
         .with_context(|| format!("atomic write LLNN {}", path.display()))?;
     Ok(())
@@ -193,7 +210,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
 
     let mut rng = StdRng::seed_from_u64(42);
 
-    let start_round = if cfg.resume && state_path.exists() {
+    let (start_round, resumed) = if cfg.resume && state_path.exists() {
         let raw = std::fs::read_to_string(&state_path)?;
         tr_state = serde_json::from_str(&raw)?;
         tr_state.last_run = Some(run_meta.clone());
@@ -215,7 +232,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
             tr_state.best_mean_win_rate * 100.0,
             replay.len()
         );
-        tr_state.completed_round + 1
+        (tr_state.completed_round + 1, true)
     } else {
         if state_path.exists() {
             anyhow::bail!(
@@ -252,7 +269,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
                 return Ok(());
             }
         }
-        1
+        (1, false)
     };
 
     let total_t0 = Instant::now();
@@ -300,7 +317,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
             120.min(cfg.train_steps_per_round.max(1)),
             cfg.train_steps_per_round.max(1),
         );
-        let warmup_steps = if round == 1 { 40.min(steps_run) } else { 0 };
+        let warmup_steps = round_warmup_steps(round, start_round, resumed, steps_run);
 
         let tr_t0 = Instant::now();
         let recent_start = replay.len().saturating_sub(new_samples);
@@ -319,11 +336,16 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
             false,
             &device,
             &mut rng,
-        );
+        )?;
         let gpu_sec = tr_t0.elapsed().as_secs_f32();
 
-        save_bpk_atomic(&model, &cfg.checkpoint_dir.join(format!("round-{round:02}.bpk")))?;
         let new_fast = model.to_fast_net()?;
+        new_fast.validate_finite().map_err(|e| {
+            anyhow::anyhow!(
+                "refusing to persist non-finite checkpoint after round {round:02}: {e}"
+            )
+        })?;
+        save_bpk_atomic(&model, &cfg.checkpoint_dir.join(format!("round-{round:02}.bpk")))?;
         write_llnn_atomic(
             &new_fast,
             &cfg.checkpoint_dir.join(format!("round-{round:02}.llnn")),
@@ -438,4 +460,53 @@ fn export_second_half_swa(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{round_warmup_steps, write_llnn_atomic};
+    use lablife_solo_ai::SoloFastNet;
+
+    #[test]
+    fn resume_triggers_warmup_on_first_resumed_round_even_past_round_1() {
+        assert_eq!(round_warmup_steps(1, 1, false, 180), 40);
+        assert_eq!(round_warmup_steps(2, 1, false, 180), 0);
+        assert_eq!(round_warmup_steps(5, 5, true, 180), 40);
+        assert_eq!(round_warmup_steps(5, 5, true, 20), 20);
+        assert_eq!(round_warmup_steps(6, 5, true, 180), 0);
+    }
+
+    #[test]
+    fn write_llnn_atomic_refuses_non_finite_or_f16_overflow_weights() {
+        let dir = std::env::temp_dir().join(format!(
+            "lablife-solo-finite-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let mut net_nan = SoloFastNet::deterministic_random(7);
+        net_nan.val_fc2.w_t[0] = f32::NAN;
+        let p_nan = dir.join("nan.llnn");
+        assert!(write_llnn_atomic(&net_nan, &p_nan).is_err());
+        assert!(!p_nan.exists(), "non-finite LLNN must never be persisted");
+
+        let mut net_inf = SoloFastNet::deterministic_random(7);
+        net_inf.in_ln.gamma[0] = f32::INFINITY;
+        let p_inf = dir.join("inf.llnn");
+        assert!(write_llnn_atomic(&net_inf, &p_inf).is_err());
+        assert!(!p_inf.exists());
+
+        let mut net_f16_ovf = SoloFastNet::deterministic_random(7);
+        net_f16_ovf.act_skip.w_t[0] = 100_000.0;
+        let p_ovf = dir.join("ovf.llnn");
+        assert!(write_llnn_atomic(&net_f16_ovf, &p_ovf).is_err());
+        assert!(!p_ovf.exists());
+
+        let net_ok = SoloFastNet::deterministic_random(7);
+        let p_ok = dir.join("ok.llnn");
+        write_llnn_atomic(&net_ok, &p_ok).expect("valid finite net writes cleanly");
+        assert!(p_ok.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

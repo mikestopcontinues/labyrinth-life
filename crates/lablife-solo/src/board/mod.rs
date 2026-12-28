@@ -3,9 +3,11 @@ mod placement;
 mod sightline;
 
 use crate::types::{ArchetypeState, SoloState};
-use lablife_rules::graph::{step_explorer, StepOutcome};
+use lablife_rules::graph::{resolve_outer_neighbor, step_explorer, StepOutcome};
 use lablife_rules::hex::{neighbor_coord, opposite_edge, ALL_EDGES};
-use lablife_rules::types::{BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord};
+use lablife_rules::types::{
+    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec,
+};
 
 /// Precomputes the exact 6×6 intra-card reachability matrix in local edges:
 /// `reach[entry_local_edge]` has bit `exit_local_edge` set iff an explorer entering at
@@ -24,6 +26,7 @@ pub use placement::{
 pub use sightline::{
     explorer_sightline_edge, is_on_sightline, is_on_sightline_with_overlay, pick_vista_cw,
     predict_next_sightline_ray_with_overlay, sightline_ray, sightline_ray_with_overlay,
+    step_sightline_hex,
 };
 
 /// Fixed-capacity stack set of up to 8 hex coordinates (zero heap allocations in hot MCTS loops!).
@@ -123,6 +126,37 @@ pub fn discard_hex_with_stack(state: &mut SoloState, coord: HexCoord) -> bool {
     true
 }
 
+/// Queues a `WakeCollapse`-triggered hex for collapse once no pawn remains on it.
+pub fn queue_wake_collapse(state: &mut SoloState, coord: HexCoord) {
+    if !state.pending_collapse_coords.contains(&coord) {
+        state.pending_collapse_coords.push(coord);
+    }
+}
+
+/// Collapses every queued `WakeCollapse` hex that is no longer occupied or pinned by any pawn,
+/// retaining shared hexes cleanly until the final pawn exits them.
+pub fn flush_pending_wake_collapses(state: &mut SoloState) {
+    if state.pending_collapse_coords.is_empty() {
+        return;
+    }
+    let occupied = occupied_or_pinned_coords(state);
+    let pending = std::mem::take(&mut state.pending_collapse_coords);
+    let mut remaining = Vec::new();
+    for tc in pending {
+        if !state.board.contains_key(&tc) {
+            continue;
+        }
+        if occupied.contains(&tc) {
+            if !remaining.contains(&tc) {
+                remaining.push(tc);
+            }
+        } else {
+            discard_hex_with_stack(state, tc);
+        }
+    }
+    state.pending_collapse_coords = remaining;
+}
+
 /// Helper to execute one `step_explorer` check against `state.board`.
 #[inline]
 pub fn solo_step_explorer(state: &SoloState, exp: ExplorerState) -> StepOutcome {
@@ -187,8 +221,12 @@ pub fn hex_sector_relative(from: HexCoord, to: HexCoord, ref_edge: EdgeIdx) -> u
 }
 
 /// Zero-alloc stack BFS computing `start`'s connected occupied-hex component on `board`
-/// (used by `on_maze_rival` `WakeCollapse` island moat rescues!).
-pub fn connected_occupied_component(board: &BoardMap, start: HexCoord) -> ([HexCoord; 128], usize) {
+/// respecting optional `playmat` rim wraparound (used by `on_maze_rival` `WakeCollapse` moat rescues!).
+pub fn connected_occupied_component(
+    board: &BoardMap,
+    start: HexCoord,
+    playmat: Option<PlaymatSpec>,
+) -> ([HexCoord; 128], usize) {
     let mut comp = [HexCoord::ORIGIN; 128];
     if !board.contains_key(&start) {
         return (comp, 0);
@@ -200,7 +238,7 @@ pub fn connected_occupied_component(board: &BoardMap, start: HexCoord) -> ([HexC
         let cur = comp[head];
         head += 1;
         for e in ALL_EDGES {
-            let nc = neighbor_coord(cur, e);
+            let (nc, _) = resolve_outer_neighbor(cur, e, playmat);
             if board.contains_key(&nc) && !comp[..len].contains(&nc) && len < comp.len() {
                 comp[len] = nc;
                 len += 1;

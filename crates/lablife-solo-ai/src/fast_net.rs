@@ -390,6 +390,11 @@ impl SoloFastNet {
         self.evaluate_with_rule_cache_ws(input, action_feats, &rule_cache, &mut ws)
     }
 
+    /// Verifies every parameter tensor in this `SoloFastNet` is finite (and `f16`-safe for weights).
+    pub fn validate_finite(&self) -> Result<(), String> {
+        crate::fast_net_scratch::validate_solo_fast_net_finite(self)
+    }
+
     /// Serializes weights to the canonical self-describing `LLNN` envelope (`f16` matrices + `f32`
     /// biases/LayerNorms + `SOLO_ENCODER_HASH`, ~1.65 MB).
     pub fn to_bytes(&self) -> Vec<u8> {

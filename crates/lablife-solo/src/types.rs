@@ -236,6 +236,11 @@ pub struct OtherYouState {
     pub mentor_persona: Option<CardId>,
     pub mentor_triggered_this_turn: bool,
     pub mentor_triggers: u32,
+    /// Wave-4 `TwinSightline`: mutual Eye Contact +2 hit bonus (independent of `mentor_persona`!).
+    #[serde(default)]
+    pub eye_contact_triggered_this_turn: bool,
+    #[serde(default)]
+    pub eye_contact_triggers: u32,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -257,6 +262,16 @@ pub struct HunterPawn {
     pub stunned: bool,
 }
 
+/// Deferred `MoveThenPlay` Dare bonus record resolved cleanly at end-of-turn iff `Power::Command`
+/// was NOT invoked this turn (eliminates lossy multi-dare / bank / bounty clawback!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PendingShadowDare {
+    pub slot_idx: u8,
+    pub goal_id: CardId,
+    pub already_banked: bool,
+    pub bounty_eligible: bool,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShadowHuntState {
@@ -273,6 +288,8 @@ pub struct ShadowHuntState {
     pub dares_scored: u32,
     pub dared_this_turn: bool,
     pub dared_bounty_this_turn: bool,
+    #[serde(default)]
+    pub pending_dares: Vec<PendingShadowDare>,
     pub banked_this_turn: bool,
     pub bounties_scored: u32,
     pub gaze_strikes: u32,
@@ -408,6 +425,9 @@ pub struct SoloState {
     pub last_placed_coord: Option<HexCoord>,
     /// Persists across turns until Pawn exits this hex (`WakeCollapse`, fixes C5!).
     pub primary_triggered_hex: Option<HexCoord>,
+    /// Triggered `WakeCollapse` hexes vacated by one pawn while still occupied/pinned by another;
+    /// collapsed cleanly the moment the final pawn exits!
+    pub pending_collapse_coords: Vec<HexCoord>,
     pub primary_idle_turns: u8,
     pub partner_idle_turns: u8,
     pub primary_last_idle_coord: Option<HexCoord>,

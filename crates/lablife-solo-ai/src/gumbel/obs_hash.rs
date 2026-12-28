@@ -181,6 +181,10 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     h = mix_explorer(h, state.explorer);
     h = mix_opt_coord(h, state.last_placed_coord);
     h = mix_opt_coord(h, state.primary_triggered_hex);
+    h = fnv1a_64_mix(h, state.pending_collapse_coords.len() as u64);
+    for &c in &state.pending_collapse_coords {
+        h = mix_coord(h, c);
+    }
     h = mix_opt_coord(h, state.primary_last_idle_coord);
     h = mix_opt_coord(h, state.partner_last_idle_coord);
     h = fnv1a_64_mix(h, state.turn_scored_coords.len() as u64);
@@ -231,7 +235,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(oy.swapped_goals_this_turn) << 26)
                     | (u64::from(oy.spent_a) << 27)
                     | (u64::from(oy.spent_b) << 28)
-                    | (u64::from(oy.mentor_triggered_this_turn) << 29),
+                    | (u64::from(oy.mentor_triggered_this_turn) << 29)
+                    | (u64::from(oy.eye_contact_triggered_this_turn) << 30),
             );
         }
         ArchetypeState::ShadowHunt(sh) => {
@@ -249,6 +254,16 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(sh.dared_bounty_this_turn) << 34)
                     | (u64::from(sh.banked_this_turn) << 35),
             );
+            h = fnv1a_64_mix(h, sh.pending_dares.len() as u64);
+            for pd in &sh.pending_dares {
+                h = fnv1a_64_mix(
+                    h,
+                    u64::from(pd.slot_idx)
+                        | (u64::from(pd.goal_id) << 8)
+                        | (u64::from(pd.already_banked) << 24)
+                        | (u64::from(pd.bounty_eligible) << 25),
+                );
+            }
             for hunter in &sh.hunters {
                 h = mix_explorer(h, hunter.pos);
                 h = fnv1a_64_mix(

@@ -148,6 +148,7 @@ pub fn create_solo_game(
         turn_scored_coords: Vec::new(),
         last_placed_coord: None,
         primary_triggered_hex: None,
+        pending_collapse_coords: Vec::new(),
         primary_idle_turns: 0,
         partner_idle_turns: 0,
         primary_last_idle_coord: None,

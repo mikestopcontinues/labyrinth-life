@@ -1,4 +1,5 @@
-use lablife_rules::hex::{hex_distance, neighbor_coord};
+use lablife_rules::graph::resolve_outer_neighbor;
+use lablife_rules::hex::hex_distance;
 use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
 use lablife_solo::config::{
     HunterMotion, OtherYouSynergy, PatronScoring, RivalBoardMode, ShadowPredatorMode,
@@ -126,12 +127,14 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             {
                 score -= 0.14;
             }
+            let playmat = state.config.common.board.playmat_spec();
             if *synergy == OtherYouSynergy::TwinSightline {
                 let a_sees_b = is_on_sightline(
                     &state.board,
                     state.explorer.pos.coord,
                     explorer_sightline_edge(state.explorer),
                     oy.partner.pos.coord,
+                    playmat,
                 )
                 .is_some();
                 let b_sees_a = is_on_sightline(
@@ -139,6 +142,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     oy.partner.pos.coord,
                     explorer_sightline_edge(oy.partner),
                     state.explorer.pos.coord,
+                    playmat,
                 )
                 .is_some();
                 if a_sees_b && b_sees_a {
@@ -158,6 +162,9 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 score += ((4 - d).max(0) as f32 / 3.0) * 0.03;
             }
             if oy.mentor_triggered_this_turn {
+                score += 0.04;
+            }
+            if oy.eye_contact_triggered_this_turn {
                 score += 0.04;
             }
         }
@@ -183,13 +190,15 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 score -= 0.10;
             }
             // Audit Loop 3 H4: Wave-2 Gaze LOS, Stun, and Loud-noise awareness for CPU screening!
+            let playmat = state.config.common.board.playmat_spec();
             for h in &sh.hunters {
                 if h.stunned {
                     score += 0.05;
                 } else if *predator_mode == ShadowPredatorMode::TheGaze
                     && !h.command_moved_this_turn
                     && !sanc
-                    && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, exp_c).is_some()
+                    && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, exp_c, playmat)
+                        .is_some()
                 {
                     score -= 0.14;
                 }
@@ -251,11 +260,12 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
                 let exp_c = state.explorer.pos.coord;
+                let playmat = state.config.common.board.playmat_spec();
                 if *auditor_spotlight {
                     // Audit Loop 5 [HIGH-1]: reward Auditor's Sightline illuminating open Contracts
                     // near Explorer (gives CHARM/COMMAND clear pre-move signal!), while strictly
                     // penalizing ending turn inside the beam!
-                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                     let mut spot_matches = 0u8;
                     let mut min_d = 6i16;
                     for &c in ray.as_slice() {
@@ -273,7 +283,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                         && !state.is_sanctuary_active()
                         && !uw.rival_frozen_this_turn
                         && !uw.rival_embargoed_this_turn
-                        && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c)
+                        && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c, playmat)
                             .is_some()
                     {
                         score -= 0.16;
@@ -285,7 +295,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                         && !uw.rival_frozen_this_turn
                         && !state.is_sanctuary_active();
                     if state.turn_moved && rival_will_act {
-                        let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                        let (fwd, _) = resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat);
                         if fwd != exp_c
                             && let Some(fp) = state.board.get(&fwd)
                             && (state.card(fp.card_id).power_mask() & open_mask) != 0
@@ -300,7 +310,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                         && !uw.rival_frozen_this_turn
                         && !state.is_sanctuary_active();
                     if rival_will_act {
-                        let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                        let (fwd, _) = resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat);
                         if fwd != exp_c
                             && let Some(fp) = state.board.get(&fwd)
                             && (state.card(fp.card_id).power_mask() & open_mask) != 0
@@ -367,12 +377,13 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     score += 0.01 * f32::from(*taste_bonus_pts) * f32::from(taste_slots.min(3));
                 }
             }
+            let playmat = state.config.common.board.playmat_spec();
             if *diva_selfie
                 && !pt.patron_locked_this_turn
                 && !pt.patron_command_moved_this_turn
                 && !state.is_sanctuary_active()
             {
-                let fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                let (fwd, _) = resolve_outer_neighbor(pt.patron.pos.coord, pt.patron_edge, playmat);
                 if fwd != state.explorer.pos.coord
                     && let Some(fp) = state.board.get(&fwd)
                 {
@@ -384,7 +395,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     }
                 }
             }
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             let mut ray_matches = 0u8;
             let mut ray_taste_match = false;
             let mut min_d = 6i16;

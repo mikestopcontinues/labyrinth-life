@@ -1,5 +1,6 @@
 use crate::nn_model::SoloNet;
 use crate::selfplay::SoloTrainingSample;
+use anyhow::{Result, bail};
 use burn::optim::{GradientsParams, ModuleOptimizer};
 use burn::prelude::*;
 use lablife_solo_ai::{ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS};
@@ -159,6 +160,21 @@ fn pack_decoupled_solo_batch(
     }
 }
 
+pub(super) fn ensure_finite_losses(
+    step: usize,
+    p_loss: f32,
+    bce_loss: f32,
+    z_mse: f32,
+    aux_loss: f32,
+) -> Result<()> {
+    if !p_loss.is_finite() || !bce_loss.is_finite() || !z_mse.is_finite() || !aux_loss.is_finite() {
+        bail!(
+            "non-finite GPU training loss at step {step}: p_loss={p_loss}, bce_loss={bce_loss}, z_mse={z_mse}, aux_loss={aux_loss}"
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_gpu_train_epoch(
     model: &mut SoloNet,
@@ -175,10 +191,10 @@ pub(super) fn run_gpu_train_epoch(
     ramp_aux: bool,
     device: &Device,
     rng: &mut StdRng,
-) -> (f32, f32, f32, f32) {
+) -> Result<(f32, f32, f32, f32)> {
     let limit = train_limit.min(replay.len());
     if steps_run == 0 || limit == 0 || batch_size == 0 {
-        return (0.0, 0.0, 0.0, 0.0);
+        return Ok((0.0, 0.0, 0.0, 0.0));
     }
     let mut pol_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     let mut rec_pol_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
@@ -196,7 +212,7 @@ pub(super) fn run_gpu_train_epoch(
     let has_recent = recent_start.is_some();
 
     let seed_prefetch: u64 = rng.random();
-    let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| {
+    let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| -> Result<(f32, f32, f32, f32)> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
         let pol_ref = &pol_buckets;
         let rec_ref = has_recent.then_some(&rec_pol_buckets);
@@ -273,25 +289,24 @@ pub(super) fn run_gpu_train_epoch(
             });
 
             if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
-                if let Some(t) = p_acc.take() {
-                    p_loss_sum += t.into_scalar::<f32>();
-                }
-                if let Some(t) = b_acc.take() {
-                    bce_loss_sum += t.into_scalar::<f32>();
-                }
-                if let Some(t) = z_acc.take() {
-                    z_mse_sum += t.into_scalar::<f32>();
-                }
-                if let Some(t) = a_acc.take() {
-                    aux_loss_sum += t.into_scalar::<f32>();
-                }
+                let p_win = p_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                let b_win = b_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                let z_win = z_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                let a_win = a_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                ensure_finite_losses(step_idx + 1, p_win, b_win, z_win, a_win)?;
+                p_loss_sum += p_win;
+                bce_loss_sum += b_win;
+                z_mse_sum += z_win;
+                aux_loss_sum += a_win;
             }
         }
-        (p_loss_sum, bce_loss_sum, z_mse_sum, aux_loss_sum)
-    });
+        Ok((p_loss_sum, bce_loss_sum, z_mse_sum, aux_loss_sum))
+    })?;
 
     let d = steps_run as f32;
-    (p_sum / d, bce_sum / d, z_sum / d, a_sum / d)
+    let avg = (p_sum / d, bce_sum / d, z_sum / d, a_sum / d);
+    ensure_finite_losses(steps_run, avg.0, avg.1, avg.2, avg.3)?;
+    Ok(avg)
 }
 
 fn train_step_packed(
@@ -354,4 +369,18 @@ fn train_step_packed(
     *model = optim.step(lr, model.clone(), grads);
 
     (p_loss, bce_loss, z_mse, aux_loss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_finite_losses;
+
+    #[test]
+    fn ensure_finite_losses_accepts_finite_and_rejects_nan_or_inf() {
+        assert!(ensure_finite_losses(32, 1.2, 0.5, 0.25, 0.1).is_ok());
+        assert!(ensure_finite_losses(32, f32::NAN, 0.5, 0.25, 0.1).is_err());
+        assert!(ensure_finite_losses(32, 1.2, f32::INFINITY, 0.25, 0.1).is_err());
+        assert!(ensure_finite_losses(32, 1.2, 0.5, f32::NEG_INFINITY, 0.1).is_err());
+        assert!(ensure_finite_losses(32, 1.2, 0.5, 0.25, f32::NAN).is_err());
+    }
 }

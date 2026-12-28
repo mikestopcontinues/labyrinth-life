@@ -16,6 +16,7 @@ use std::sync::Arc;
 fn sanitize_counterfactual_state(s_cf: &mut SoloState, ablated: &SoloConfig) {
     if ablated.common.erosion == lablife_solo::config::ErosionRule::None {
         s_cf.primary_triggered_hex = None;
+        s_cf.pending_collapse_coords.clear();
         if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
             oy.partner_triggered_hex = None;
         }

@@ -2,8 +2,10 @@ use crate::agents::value::evaluate_state_lexicographic;
 use crate::encoder::{
     causal_persona_target_mask, exact_entry_points_at, quick_step_branch_score,
 };
-use lablife_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
-use lablife_rules::hex::{hex_distance, neighbor_coord};
+use lablife_rules::graph::{
+    card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask, BoardOverlay2,
+};
+use lablife_rules::hex::hex_distance;
 use lablife_rules::types::HexCoord;
 use lablife_solo::board::{is_on_sightline, sightline_ray};
 use lablife_solo::config::{OtherYouSynergy, PatronScoring, SoloArchetypeConfig};
@@ -119,7 +121,8 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
             _ => {}
         }
     }
-    if let SoloAction::PowerCharmHunterDir { edge, .. } = action {
+    let playmat = state.config.common.board.playmat_spec();
+    if let SoloAction::PowerCharmHunterDir { hunter_idx, edge } = action {
         match (&state.config.archetype, &state.mode) {
             (
                 SoloArchetypeConfig::PatronTour {
@@ -145,7 +148,7 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
                 let taste_mask = pt
                     .taste_persona
                     .map_or(0u16, |tp| state.card(tp).power_mask());
-                let (ray, _) = sightline_ray(&state.board, pc, edge);
+                let (ray, _) = sightline_ray(&state.board, pc, edge, playmat);
                 let mut best_near = 0u8;
                 let mut best_any = 0u8;
                 for (ri, &c) in ray.as_slice().iter().enumerate() {
@@ -208,9 +211,9 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
                 let exp_c = state.explorer.pos.coord;
-                let fwd = neighbor_coord(rp.pos.coord, edge);
+                let (fwd, _) = resolve_outer_neighbor(rp.pos.coord, edge, playmat);
                 if *auditor_spotlight {
-                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, edge);
+                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, edge, playmat);
                     let hits = ray
                         .as_slice()
                         .iter()
@@ -225,7 +228,8 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
                     }
                     if state.turn_moved
                         && !state.is_sanctuary_active()
-                        && is_on_sightline(&state.board, rp.pos.coord, edge, exp_c).is_some()
+                        && is_on_sightline(&state.board, rp.pos.coord, edge, exp_c, playmat)
+                            .is_some()
                     {
                         s -= 0.14;
                     }
@@ -254,15 +258,15 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
                 SoloArchetypeConfig::ShadowHunt { gaze_dare, .. },
                 ArchetypeState::ShadowHunt(sh),
             ) => {
-                if let Some(h) = sh.hunters.first() {
+                if let Some(h) = sh.hunters.get(hunter_idx as usize) {
                     let hc = h.pos.pos.coord;
                     let exp_c = state.explorer.pos.coord;
-                    let hits_exp = is_on_sightline(&state.board, hc, edge, exp_c).is_some();
+                    let hits_exp = is_on_sightline(&state.board, hc, edge, exp_c, playmat).is_some();
                     if state.turn_moved && hits_exp && !state.is_sanctuary_active() {
                         s -= 0.16;
                     } else if *gaze_dare && !state.turn_moved {
                         let gm = lablife_solo::modes::active_goal_power_mask(state);
-                        let (ray, _) = sightline_ray(&state.board, hc, edge);
+                        let (ray, _) = sightline_ray(&state.board, hc, edge, playmat);
                         let near_goals = ray
                             .as_slice()
                             .iter()
@@ -275,7 +279,7 @@ pub(super) fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 
                             .count();
                         s += (near_goals.min(2) as f32) * 0.03;
                     } else {
-                        let fwd = neighbor_coord(hc, edge);
+                        let (fwd, _) = resolve_outer_neighbor(hc, edge, playmat);
                         let cur_d = hex_distance(hc, exp_c);
                         if !state.board.contains_key(&fwd) || hex_distance(fwd, exp_c) > cur_d {
                             s += 0.025;
@@ -356,19 +360,22 @@ fn fast_rollout_play_score(state: &SoloState, card_id: u16, coord: HexCoord, rot
     }
     let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rot);
     s += (wmask.count_ones() as f32) * 0.015;
+    let playmat = state.config.common.board.playmat_spec();
     if let ArchetypeState::PatronTour(pt) = &state.mode {
-        let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+        let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
         if ext == Some(coord) || ray.contains(&coord) {
             s += 0.12;
         }
     } else if let ArchetypeState::UsurpersWake(uw) = &state.mode
         && let Some(rp) = uw.rival_pawn
     {
-        let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+        let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
         if ext == Some(coord) || ray.contains(&coord) {
             s += 0.08;
         }
-        if neighbor_coord(rp.pos.coord, uw.rival_edge) == coord && (cm & gm) != 0 {
+        if resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat).0 == coord
+            && (cm & gm) != 0
+        {
             s -= 0.15;
         }
     }
@@ -487,4 +494,80 @@ pub(super) fn fast_rollout(state: &mut SoloState, steps: usize, rng: &mut SplitM
         }
     }
     rollout_eval_pair(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::greedy_action_score;
+    use lablife_core::DeckGenerationConfig;
+    use lablife_rules::hex::neighbor_coord;
+    use lablife_rules::types::{default_canonical_deck, HexCoord, Power};
+    use lablife_solo::board::best_connected_explorer_on;
+    use lablife_solo::config::{
+        HunterMotion, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig,
+    };
+    use lablife_solo::engine::create_solo_game;
+    use lablife_solo::types::{ArchetypeState, SoloAction, SoloPhase};
+
+    #[test]
+    fn greedy_charm_hunter_dir_scores_distinct_hunters_by_hunter_idx() {
+        let (cards, _) =
+            default_canonical_deck("greedy-hunter-idx-test", DeckGenerationConfig::default())
+                .expect("deck");
+        let mut cfg = SoloConfig::shadow_hunt_baseline();
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            predator_mode,
+            ..
+        } = &mut cfg.archetype
+        {
+            *hunter_count = 2;
+            *hunter_motion = HunterMotion::AlwaysOneHexToward;
+            *predator_mode = ShadowPredatorMode::TheGaze;
+        }
+        let mut st = create_solo_game("greedy-2h", cfg, cards).expect("state");
+        // Explorer sits at (0,0); Hunter 0 at neighbor(0) = (0,-1); Hunter 1 at neighbor(3) = (0,1).
+        // Edge 3 from Hunter 0 aims directly at Explorer (0,0) -> lethal Gaze (-0.16 penalty when turn_moved!).
+        // Edge 3 from Hunter 1 aims away from Explorer into empty space (0,2) -> safe (+0.025 bonus!).
+        st.explorer = best_connected_explorer_on(&st.board, &st.cards, HexCoord::ORIGIN, None)
+            .expect("exp");
+        if let ArchetypeState::ShadowHunt(sh) = &mut st.mode {
+            assert_eq!(sh.hunters.len(), 2);
+            sh.hunters[0].pos =
+                best_connected_explorer_on(&st.board, &st.cards, neighbor_coord(HexCoord::ORIGIN, 0), None)
+                    .expect("h0");
+            sh.hunters[0].gaze_edge = 0; // Start facing away
+            sh.hunters[1].pos =
+                best_connected_explorer_on(&st.board, &st.cards, neighbor_coord(HexCoord::ORIGIN, 3), None)
+                    .expect("h1");
+            sh.hunters[1].gaze_edge = 0; // Start facing Explorer!
+        }
+        st.turn_moved = true;
+        st.phase = SoloPhase::ResolvePower {
+            power: Power::Charm,
+            source_card_id: st.hand[0],
+            is_greed_bonus: false,
+            greed_depth: 0,
+        };
+
+        let s_h0 = greedy_action_score(
+            &st,
+            SoloAction::PowerCharmHunterDir {
+                hunter_idx: 0,
+                edge: 3,
+            },
+        );
+        let s_h1 = greedy_action_score(
+            &st,
+            SoloAction::PowerCharmHunterDir {
+                hunter_idx: 1,
+                edge: 3,
+            },
+        );
+        assert!(
+            s_h1 > s_h0 + 0.10,
+            "turning Hunter 1 away (edge 3, score={s_h1}) must strictly outscore turning Hunter 0 onto Explorer (edge 3, score={s_h0})"
+        );
+    }
 }

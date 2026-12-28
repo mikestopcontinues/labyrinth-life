@@ -62,7 +62,7 @@ pub async fn run_sweep_command(
     threads: usize,
     games_per_tier: u32,
     include_exp128: bool,
-    include_oracle384: bool,
+    include_oracle128: bool,
     run_prefix: String,
     matrix_name: &str,
     stop_flag: &AtomicBool,
@@ -102,7 +102,7 @@ pub async fn run_sweep_command(
         threads,
         games_per_tier,
         include_exp128,
-        include_oracle384,
+        include_oracle128,
         run_prefix,
         matrix_name,
         cfgs,
@@ -119,7 +119,7 @@ async fn run_sweep(
     threads: usize,
     games_per_tier: u32,
     include_exp128: bool,
-    include_oracle384: bool,
+    include_oracle128: bool,
     run_prefix: String,
     matrix_name: &str,
     matrix: Vec<SoloConfig>,
@@ -148,7 +148,7 @@ async fn run_sweep(
     let run_meta = RunMetadata::capture(
         format!("lablife-solo-az sweep --matrix {matrix_name}"),
         &format!(
-            "matrix={matrix_name};games={games_per_tier};exp128={include_exp128};orc384={include_oracle384}"
+            "matrix={matrix_name};games={games_per_tier};exp128={include_exp128};orc128={include_oracle128}"
         ),
         None,
         Some("p15".to_owned()),
@@ -177,7 +177,7 @@ async fn run_sweep(
         "Starting Labyrinth Solo Sweep"
     );
     println!(
-        "=== Labyrinth Solo Sweep | run_id={run_id} | git={} | configs={} | ablations={} | games/tier={games_per_tier} | threads={threads} | exp128={include_exp128} | orc384={include_oracle384} ===",
+        "=== Labyrinth Solo Sweep | run_id={run_id} | git={} | configs={} | ablations={} | games/tier={games_per_tier} | threads={threads} | exp128={include_exp128} | orc128={include_oracle128} ===",
         run_meta.git_sha,
         matrix.len(),
         ablations.len()
@@ -212,7 +212,7 @@ async fn run_sweep(
         } else {
             None
         };
-        let orc = if include_oracle384 {
+        let orc = if include_oracle128 {
             Some(eval_tier_parallel(
                 cfg,
                 &cards,

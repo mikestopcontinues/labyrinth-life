@@ -110,7 +110,12 @@ pub(super) fn primary_nav_target(state: &SoloState) -> Option<HexCoord> {
                 .iter()
                 .flatten()
                 .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
-            let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (ray, ext) = sightline_ray(
+                &state.board,
+                pt.patron.pos.coord,
+                pt.patron_edge,
+                state.config.common.board.playmat_spec(),
+            );
             // Prefer nearest Commission-matching hex inside Patron's Sightline ray, else nearest ray hex / extension!
             ray.as_slice()
                 .iter()
@@ -145,7 +150,12 @@ pub(super) fn primary_nav_target(state: &SoloState) -> Option<HexCoord> {
                     .iter()
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
-                let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                let (ray, _) = sightline_ray(
+                    &state.board,
+                    rp.pos.coord,
+                    uw.rival_edge,
+                    state.config.common.board.playmat_spec(),
+                );
                 ray.as_slice()
                     .iter()
                     .copied()

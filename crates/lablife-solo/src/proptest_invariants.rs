@@ -1401,7 +1401,12 @@ fn wave3_all_four_avenues_invariants_crn_hygiene_and_edge_cases() {
     let mut s_wand = create_solo_game("a5-wand", c_wand, deck.clone()).expect("wand");
     let _ = crate::modes::apply_end_of_turn_archetype(&mut s_wand);
     if let ArchetypeState::PatronTour(pt) = &s_wand.mode {
-        let (ray, _) = crate::board::sightline_ray(&s_wand.board, pt.patron.pos.coord, pt.patron_edge);
+        let (ray, _) = crate::board::sightline_ray(
+            &s_wand.board,
+            pt.patron.pos.coord,
+            pt.patron_edge,
+            s_wand.config.common.board.playmat_spec(),
+        );
         assert!(
             !ray.is_empty(),
             "HIGH-2: WanderingCelebrity must auto-pan off empty void after stepping to rim!"
@@ -1504,7 +1509,12 @@ fn wave35_clockwork_advance_and_patron_burn2_invariants() {
             if rp.pos.coord == HexCoord::ORIGIN {
                 visited_origin = true;
             }
-            let (ray, _) = sightline_ray(&s_cw.board, rp.pos.coord, uw.rival_edge);
+            let (ray, _) = sightline_ray(
+                &s_cw.board,
+                rp.pos.coord,
+                uw.rival_edge,
+                s_cw.config.common.board.playmat_spec(),
+            );
             assert!(
                 !ray.is_empty(),
                 "Turn {t}: ClockworkAdvance aimed Spotlight into empty void from {:?} edge {}!",

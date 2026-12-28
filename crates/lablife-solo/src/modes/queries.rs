@@ -34,6 +34,7 @@ pub fn active_goal_power_mask(state: &SoloState) -> u16 {
 
 /// Objective coordinates anchoring placement / Stealth candidate truncation (fixes M4!).
 pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
+    let playmat = state.config.common.board.playmat_spec();
     let mut anchors = Vec::with_capacity(8);
     anchors.push(state.explorer.pos.coord);
     match &state.mode {
@@ -55,7 +56,7 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
                 ) {
                     // Audit Loop 5 [MEDIUM-2]: anchor `[explorer, rival, ext]` (omitting occupied ray
                     // tiles so off-axis empty cells beside the ray don't crowd Explorer's frontier!).
-                    let (_, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                    let (_, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                     if let Some(ec) = ext {
                         anchors.push(ec);
                     }
@@ -64,7 +65,7 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
         }
         ArchetypeState::PatronTour(pt) => {
             anchors.push(pt.patron.pos.coord);
-            let (_, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (_, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             if let Some(ec) = ext {
                 anchors.push(ec);
             }

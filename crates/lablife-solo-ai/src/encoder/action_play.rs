@@ -95,6 +95,7 @@ pub(super) fn encode_play_card(
         }
     }
     out[83] = direct_lead_escape;
+    let playmat = state.config.common.board.playmat_spec();
     let mut exposure_haz = 0.0f32;
     match (&state.config.archetype, &state.mode) {
         (
@@ -111,6 +112,7 @@ pub(super) fn encode_play_card(
                         h.pos.pos.coord,
                         h.gaze_edge,
                         state.explorer.pos.coord,
+                        playmat,
                     )
                     .is_none()
                     && is_on_sightline_with_overlay(
@@ -119,6 +121,7 @@ pub(super) fn encode_play_card(
                         h.gaze_edge,
                         state.explorer.pos.coord,
                         cand_ov,
+                        playmat,
                     )
                     .is_some()
                 {
@@ -138,17 +141,21 @@ pub(super) fn encode_play_card(
                 let bridges_spot_catch = *auditor_spotlight
                     && state.turn_moved
                     && !state.is_sanctuary_active()
-                    && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c).is_none()
+                    && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c, playmat)
+                        .is_none()
                     && is_on_sightline_with_overlay(
                         &state.board,
                         rp.pos.coord,
                         uw.rival_edge,
                         exp_c,
                         cand_ov,
+                        playmat,
                     )
                     .is_some();
                 let feeds_rival_fwd =
-                    neighbor_coord(rp.pos.coord, uw.rival_edge) == coord && (cm & pos_mask) != 0;
+                    lablife_rules::graph::resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat).0
+                        == coord
+                        && (cm & pos_mask) != 0;
                 if bridges_spot_catch || feeds_rival_fwd {
                     exposure_haz = -1.0;
                 }
@@ -163,7 +170,8 @@ pub(super) fn encode_play_card(
             && !pt.patron_command_moved_this_turn
             && !state.is_sanctuary_active() =>
         {
-            let fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+            let fwd =
+                lablife_rules::graph::resolve_outer_neighbor(pt.patron.pos.coord, pt.patron_edge, playmat).0;
             if coord == fwd && (cm & pos_mask) != 0 {
                 exposure_haz = -1.0;
             }
@@ -230,7 +238,8 @@ pub(super) fn encode_play_card(
             out[92] = f32::from(hex_distance(coord, pt.patron.pos.coord)) / 6.0;
             // `[CRITICAL-3]` Causal Taste-Commission union (not raw taste_persona!).
             out[93] = f32::from((cm & causal_pm) != 0);
-            let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (ray, ext) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             out[94] = f32::from(ray.contains(&coord) || ext == Some(coord));
             if let SoloArchetypeConfig::PatronTour {
                 scoring,
@@ -239,7 +248,12 @@ pub(super) fn encode_play_card(
                 ..
             } = state.config.archetype
             {
-                let patron_fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                let patron_fwd = lablife_rules::graph::resolve_outer_neighbor(
+                    pt.patron.pos.coord,
+                    pt.patron_edge,
+                    playmat,
+                )
+                .0;
                 let eaten_by_diva = diva_selfie
                     && !pt.patron_locked_this_turn
                     && !pt.patron_command_moved_this_turn
@@ -278,7 +292,8 @@ pub(super) fn encode_play_card(
         ArchetypeState::UsurpersWake(uw) => {
             if let Some(rp) = uw.rival_pawn {
                 out[92] = f32::from(hex_distance(coord, rp.pos.coord)) / 6.0;
-                let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                let (ray, ext) =
+                    sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                 out[94] = f32::from(ray.contains(&coord) || ext == Some(coord));
                 if let Some((nray, next_ext)) =
                     predict_next_sightline_ray_with_overlay(state, cand_ov)

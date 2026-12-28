@@ -10,6 +10,7 @@ use crate::modes::record_scored_coord;
 use crate::types::{
     ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
 };
+use lablife_rules::graph::resolve_outer_neighbor;
 use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, HexCoord, PlaymatSpec};
 
@@ -125,15 +126,17 @@ pub fn on_hex_entered_on_maze_rival(
             let Some((_, idx, cid, obs)) = best else {
                 return false;
             };
+            let playmat = state.config.common.board.playmat_spec();
             let in_spot = auditor_spotlight
                 && uw.rival_pawn.is_some_and(|rp| {
-                    is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, coord).is_some()
+                    is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, coord, playmat)
+                        .is_some()
                 });
             // Audit Loop 5 [HIGH-3]: spatially gate Obsessed Deny so Rival is stunned ONLY when
             // actively contested (inside Spotlight for Auditor, or within dist <= 2 / Rival's
             // forward neighbor matching the claimed Contract for Usurper's Court)!
             let contested = uw.rival_pawn.is_some_and(|rp| {
-                let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                let (fwd, _) = resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat);
                 let fwd_matches = state.board.get(&fwd).is_some_and(|p| {
                     (state.cards[(p.card_id as usize) - 1].power_mask()
                         & state.cards[(cid as usize) - 1].power_mask())

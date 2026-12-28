@@ -140,6 +140,8 @@ pub fn setup_archetype(
                     mentor_persona: None,
                     mentor_triggered_this_turn: false,
                     mentor_triggers: 0,
+                    eye_contact_triggered_this_turn: false,
+                    eye_contact_triggers: 0,
                 }),
                 initial_phase,
             ))
@@ -201,6 +203,7 @@ pub fn setup_archetype(
                     dares_scored: 0,
                     dared_this_turn: false,
                     dared_bounty_this_turn: false,
+                    pending_dares: Vec::new(),
                     banked_this_turn: false,
                     bounties_scored: 0,
                     gaze_strikes: 0,

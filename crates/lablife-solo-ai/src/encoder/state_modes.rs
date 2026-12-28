@@ -8,7 +8,7 @@ use crate::encoder::outlook::{
 use crate::encoder::outlook_sim::compute_5step_outlook_tracked;
 use crate::encoder::STATE_DIM;
 use lablife_rules::graph::BoardOverlay2;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::{HexCoord, Power};
 use lablife_solo::board::{
     explorer_sightline_edge, is_on_sightline, predict_next_sightline_ray_with_overlay,
@@ -87,12 +87,14 @@ pub(super) fn write_state_mode_scalars(state: &SoloState, out: &mut [f32; STATE_
             }
         }
         ArchetypeState::PatronTour(pt) => {
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let playmat = state.config.common.board.playmat_spec();
+            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             let in_sight = is_on_sightline(
                 &state.board,
                 pt.patron.pos.coord,
                 pt.patron_edge,
                 state.explorer.pos.coord,
+                playmat,
             )
             .is_some();
             out[160] = f32::from(pt.patron.pos.coord.q) / 6.0;
@@ -117,18 +119,25 @@ pub(super) fn write_state_mode_scalars(state: &SoloState, out: &mut [f32; STATE_
 /// Audit Loop 7 `[CRITICAL-1]`: writes per-archetype spatial scalars strictly into verified
 /// permanently-zero `poison_mask` slots `out[144..152]` without ever touching `out[192..208]`.
 pub(super) fn write_state_spatial_scalars(state: &SoloState, out: &mut [f32; STATE_DIM]) {
+    let playmat = state.config.common.board.playmat_spec();
     match (&state.config.archetype, &state.mode) {
         (_, ArchetypeState::UsurpersWake(uw)) if uw.rival_pawn.is_some() => {
             if let Some(rp) = uw.rival_pawn {
-                let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                 let in_spot = is_on_sightline(
                     &state.board,
                     rp.pos.coord,
                     uw.rival_edge,
                     state.explorer.pos.coord,
+                    playmat,
                 )
                 .is_some();
-                let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                let fwd = lablife_rules::graph::resolve_outer_neighbor(
+                    rp.pos.coord,
+                    uw.rival_edge,
+                    playmat,
+                )
+                .0;
                 let open_mask = uw
                     .slots
                     .iter()
@@ -170,6 +179,7 @@ pub(super) fn write_state_spatial_scalars(state: &SoloState, out: &mut [f32; STA
                 state.explorer.pos.coord,
                 explorer_sightline_edge(state.explorer),
                 pt.patron.pos.coord,
+                playmat,
             )
             .is_some();
             out[147] = f32::from(exp_beam);
@@ -182,6 +192,7 @@ pub(super) fn write_state_spatial_scalars(state: &SoloState, out: &mut [f32; STA
                         h.pos.pos.coord,
                         h.gaze_edge,
                         state.explorer.pos.coord,
+                        playmat,
                     )
                     .is_some()
             });
@@ -257,7 +268,10 @@ pub(super) fn write_state_patron_sightline_extras(
             fwd,
         )) / 5.0;
     }
-    let fwd_c = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+    let playmat = state.config.common.board.playmat_spec();
+    let fwd_c =
+        lablife_rules::graph::resolve_outer_neighbor(pt.patron.pos.coord, pt.patron_edge, playmat)
+            .0;
     let diva_threat = *diva_selfie
         && !pt.patron_locked_this_turn
         && !pt.patron_command_moved_this_turn
@@ -271,7 +285,7 @@ pub(super) fn write_state_patron_sightline_extras(
 
     let pc = pt.patron.pos.coord;
     let exp_c = state.explorer.pos.coord;
-    let (curr_ray, _) = sightline_ray(&state.board, pc, pt.patron_edge);
+    let (curr_ray, _) = sightline_ray(&state.board, pc, pt.patron_edge, playmat);
     let (curr_pts, curr_bfs) = patron_ray_best_pts_and_bfs(
         state,
         pt,
@@ -307,7 +321,7 @@ pub(super) fn write_state_patron_sightline_extras(
             .get(&pc)
             .map_or(0u16, |p| state.card(p.card_id).power_mask());
         for e in ALL_EDGES {
-            let (eray, _) = sightline_ray(&state.board, pc, e);
+            let (eray, _) = sightline_ray(&state.board, pc, e, playmat);
             for (ri, &c) in eray.as_slice().iter().enumerate() {
                 let Some(p) = state.board.get(&c) else {
                     continue;
@@ -399,10 +413,12 @@ pub(super) fn write_state_mode_tail(
                     out[144 + p.index()] = 1.0;
                 }
             }
-            if oy.spent_a || oy.spent_b || oy.mentor_triggered_this_turn {
+            let playmat = state.config.common.board.playmat_spec();
+            let bonus_triggered = oy.mentor_triggered_this_turn || oy.eye_contact_triggered_this_turn;
+            if oy.spent_a || oy.spent_b || bonus_triggered {
                 out[363] = f32::from(oy.spent_a) * 0.5
                     + f32::from(oy.spent_b) * 0.25
-                    + f32::from(oy.mentor_triggered_this_turn) * 0.125;
+                    + f32::from(bonus_triggered) * 0.125;
             }
             // Audit Loop 7 `[CRITICAL-1]`: write `OtherYou` synergy flags into permanently-zero
             // `poison_hits` slots `out[350, 358, 366]` without clobbering `sec_mask` (`[192..208]`)!
@@ -411,6 +427,7 @@ pub(super) fn write_state_mode_tail(
                 state.explorer.pos.coord,
                 explorer_sightline_edge(state.explorer),
                 oy.partner.pos.coord,
+                playmat,
             )
             .is_some();
             let b_sees_a = is_on_sightline(
@@ -418,9 +435,10 @@ pub(super) fn write_state_mode_tail(
                 oy.partner.pos.coord,
                 explorer_sightline_edge(oy.partner),
                 state.explorer.pos.coord,
+                playmat,
             )
             .is_some();
-            out[350] = f32::from(oy.mentor_triggered_this_turn);
+            out[350] = f32::from(bonus_triggered);
             out[358] = f32::from(a_sees_b || b_sees_a);
             out[366] = f32::from(a_sees_b && b_sees_a);
         }
@@ -483,6 +501,7 @@ pub(super) fn write_state_mode_tail(
                         h0.pos.pos.coord,
                         h0.gaze_edge,
                         state.explorer.pos.coord,
+                        state.config.common.board.playmat_spec(),
                     )
                     .is_some(),
                 );
@@ -499,7 +518,12 @@ pub(super) fn write_state_mode_tail(
             ArchetypeState::PatronTour(pt),
         ) => {
             // [364..380]: per-power Commission urgency weighted by Sightline & Taste Persona!
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (ray, _) = sightline_ray(
+                &state.board,
+                pt.patron.pos.coord,
+                pt.patron_edge,
+                state.config.common.board.playmat_spec(),
+            );
             let mut ray_mask = 0u16;
             for &c in ray.as_slice() {
                 if let Some(p) = state.board.get(&c) {

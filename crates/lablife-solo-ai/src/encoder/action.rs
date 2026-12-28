@@ -422,7 +422,12 @@ pub(super) fn encode_solo_action_features_with_ctx(
             out[89] = f32::from((cm & poison_mask) != 0);
             out[90] = f32::from(hex_distance(target, state.explorer.pos.coord)) / 6.0;
             if let ArchetypeState::PatronTour(pt) = &state.mode {
-                let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+                let (ray, ext) = sightline_ray(
+                    &state.board,
+                    pt.patron.pos.coord,
+                    pt.patron_edge,
+                    state.config.common.board.playmat_spec(),
+                );
                 out[94] = f32::from(ray.contains(&target) || ext == Some(target));
             }
             overlay = Some(cand_ov);

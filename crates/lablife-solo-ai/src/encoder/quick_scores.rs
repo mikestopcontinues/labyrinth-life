@@ -7,7 +7,7 @@ use crate::encoder::outlook::patron_best_charm_reachable_pts;
 use crate::encoder::outlook_entry::exact_entry_points_at;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
 use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry};
-use lablife_rules::hex::{hex_distance, neighbor_coord};
+use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{CardId, ExplorerState, HexCoord, Power};
 use lablife_solo::board::{
     explorer_sightline_edge, predict_next_sightline_ray_with_overlay, sightline_ray,
@@ -164,7 +164,12 @@ pub(crate) fn quick_play_card_score_with_ctx(
                     s += 0.03;
                 }
                 if *auditor_spotlight {
-                    let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                    let (ray, ext) = sightline_ray(
+                        &state.board,
+                        rp.pos.coord,
+                        uw.rival_edge,
+                        state.config.common.board.playmat_spec(),
+                    );
                     if ext == Some(coord) || ray.contains(&coord) {
                         s += 0.05;
                     }
@@ -182,8 +187,15 @@ pub(crate) fn quick_play_card_score_with_ctx(
             },
             ArchetypeState::PatronTour(pt),
         ) => {
-            let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
-            let patron_fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+            let playmat = state.config.common.board.playmat_spec();
+            let (ray, ext) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
+            let patron_fwd = lablife_rules::graph::resolve_outer_neighbor(
+                pt.patron.pos.coord,
+                pt.patron_edge,
+                playmat,
+            )
+            .0;
             // Carbon High `[HIGH-4]` + `[solo-v7b]` (`!patron_locked_this_turn` guard!):
             // NEVER reward placing an open Commission directly into Diva's end-of-turn Selfie
             // discard step unless Explorer banks it immediately or Patron is locked!
@@ -301,15 +313,18 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 }
             }
             if *synergy == OtherYouSynergy::TwinSightline {
+                let playmat = state.config.common.board.playmat_spec();
                 let (_, ext_a) = sightline_ray(
                     &state.board,
                     state.explorer.pos.coord,
                     explorer_sightline_edge(state.explorer),
+                    playmat,
                 );
                 let (_, ext_b) = sightline_ray(
                     &state.board,
                     oy.partner.pos.coord,
                     explorer_sightline_edge(oy.partner),
+                    playmat,
                 );
                 if ext_a == Some(coord) || ext_b == Some(coord) {
                     s += 0.04;

@@ -21,7 +21,23 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-type SummaryRow = (String, String, f64, f64, f64, f64, f64, f64);
+type SummaryRow = (String, String, f64, f64, f64, f64, f64, Option<f64>);
+
+async fn load_summary_rows(pool: &sqlx::SqlitePool) -> Result<Vec<SummaryRow>> {
+    let rows: Vec<SummaryRow> = sqlx::query_as(
+        "SELECT c.archetype, c.label, s.total, s.sk, s.dr, s.tn, s.ae,
+                (SELECT win_rate FROM solo_evaluations e
+                 WHERE e.run_id = s.run_id AND e.config_id = s.config_id AND e.agent_tier = 'clb32'
+                 LIMIT 1)
+         FROM solo_scores s
+         JOIN solo_configs c ON c.config_id = s.config_id
+         ORDER BY s.total DESC
+         LIMIT 25",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
 
 /// Resolves the canonical data directory from `LABLIFE_DATA_DIR`, `LLLAB_DATA_DIR`,
 /// or `$HOME/.local/share/lablife` (matching `lablife-labd`).
@@ -59,10 +75,10 @@ enum Command {
         threads: usize,
         #[arg(long, default_value_t = 64)]
         games_per_tier: u32,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
         include_exp128: bool,
-        #[arg(long, default_value_t = true)]
-        include_oracle384: bool,
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+        include_oracle128: bool,
         #[arg(long, default_value = "wave5")]
         run_prefix: String,
         /// Matrix selector: `wave5` (21-cell), `wave55` (7-cell centering), or `wave5-final` (16-cell solo-v7 finalists/ladders).
@@ -171,7 +187,7 @@ async fn main() -> Result<()> {
             threads,
             games_per_tier,
             include_exp128,
-            include_oracle384,
+            include_oracle128,
             run_prefix,
             matrix,
         } => {
@@ -183,7 +199,7 @@ async fn main() -> Result<()> {
                 threads,
                 games_per_tier,
                 include_exp128,
-                include_oracle384,
+                include_oracle128,
                 run_prefix,
                 &matrix,
                 &stop_flag,
@@ -267,6 +283,8 @@ async fn main() -> Result<()> {
             }
             let refs: Vec<&SoloFastNet> = nets.iter().collect();
             let swa = SoloFastNet::average(&refs).map_err(|e| anyhow::anyhow!(e))?;
+            swa.validate_finite()
+                .map_err(|e| anyhow::anyhow!("refusing to persist non-finite SWA LLNN: {e}"))?;
             let out_bytes = swa.to_bytes();
             atomic_write_bytes(&out, &out_bytes)
                 .with_context(|| format!("atomic write SWA LLNN {}", out.display()))?;
@@ -323,25 +341,170 @@ async fn main() -> Result<()> {
         Command::Summary { db } => {
             let db = db.unwrap_or_else(|| default_solo_db("solo-sweep.sqlite"));
             let pool = store::open_solo_db(&db).await?;
-            let rows: Vec<SummaryRow> = sqlx::query_as(
-                "SELECT c.archetype, c.label, s.total, s.sk, s.dr, s.tn, s.ae,
-                        (SELECT win_rate FROM solo_evaluations e
-                         WHERE e.run_id = s.run_id AND e.config_id = s.config_id AND e.agent_tier = 'clb32')
-                 FROM solo_scores s
-                 JOIN solo_configs c ON c.config_id = s.config_id
-                 ORDER BY s.total DESC
-                 LIMIT 25",
-            )
-            .fetch_all(&pool)
-            .await?;
+            let rows = load_summary_rows(&pool).await?;
             for (arch, label, total, sk, dr, tn, ae, w) in rows {
+                let w_str = w.map_or_else(|| " n/a".to_owned(), |v| format!("{:>3.0}%", v * 100.0));
                 println!(
-                    "{arch:<22} | {label:<36} | Solo={total:>5.1} (SK={sk:>4.1} DR={dr:>4.1} TN={tn:>4.1} AE={ae:>4.1}) | W_clb={:>4.0}%",
-                    w * 100.0
+                    "{arch:<22} | {label:<36} | Solo={total:>5.1} (SK={sk:>4.1} DR={dr:>4.1} TN={tn:>4.1} AE={ae:>4.1}) | W_clb={w_str}"
                 );
             }
             store::checkpoint_and_close(pool).await?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lablife_solo::config::SoloConfig;
+    use lablife_solo_ai::{SoloEvalSummary, SoloScoreBreakdown};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sweep_cli_bool_flags_accept_explicit_false() {
+        let defaults = Cli::try_parse_from(["lablife-solo-az", "sweep"]).expect("default sweep");
+        let Command::Sweep {
+            include_exp128,
+            include_oracle128,
+            ..
+        } = defaults.cmd
+        else {
+            panic!("expected Sweep");
+        };
+        assert!(include_exp128);
+        assert!(include_oracle128);
+
+        let disabled = Cli::try_parse_from([
+            "lablife-solo-az",
+            "sweep",
+            "--include-exp128",
+            "false",
+            "--include-oracle128",
+            "false",
+        ])
+        .expect("explicit false sweep flags");
+        let Command::Sweep {
+            include_exp128,
+            include_oracle128,
+            ..
+        } = disabled.cmd
+        else {
+            panic!("expected Sweep");
+        };
+        assert!(!include_exp128);
+        assert!(!include_oracle128);
+
+        let eq_disabled = Cli::try_parse_from([
+            "lablife-solo-az",
+            "sweep",
+            "--include-exp128=false",
+            "--include-oracle128=false",
+        ])
+        .expect("equals false sweep flags");
+        let Command::Sweep {
+            include_exp128,
+            include_oracle128,
+            ..
+        } = eq_disabled.cmd
+        else {
+            panic!("expected Sweep");
+        };
+        assert!(!include_exp128);
+        assert!(!include_oracle128);
+    }
+
+    #[tokio::test]
+    async fn summary_handles_missing_clb32_eval_row_without_crashing() {
+        let dir = std::env::temp_dir().join(format!(
+            "lablife-solo-summary-null-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("partial.sqlite");
+        let pool = store::open_solo_db(&db_path).await.expect("open db");
+        store::insert_run(
+            &pool,
+            "run-partial",
+            "2026-01-01T00:00:00Z",
+            "deadbeef",
+            "test-host",
+            16,
+            "partial run without clb32",
+        )
+        .await
+        .expect("insert_run");
+
+        let cfg_missing = SoloConfig::shadow_hunt_baseline();
+        let cfg_present = SoloConfig::patron_tour_baseline();
+        store::upsert_config(&pool, &cfg_missing)
+            .await
+            .expect("upsert missing");
+        store::upsert_config(&pool, &cfg_present)
+            .await
+            .expect("upsert present");
+
+        let score_hi = SoloScoreBreakdown {
+            total: 84.5,
+            sk: 80.0,
+            dr: 82.0,
+            tn: 88.0,
+            ae: 90.0,
+            sf: 85.0,
+            mn: 75.0,
+            pass_phase0: true,
+            notes: "partial".into(),
+        };
+        let score_lo = SoloScoreBreakdown {
+            total: 72.0,
+            ..score_hi.clone()
+        };
+        store::insert_score(&pool, "run-partial", &cfg_missing.config_id(), &score_hi)
+            .await
+            .expect("score missing");
+        store::insert_score(&pool, "run-partial", &cfg_present.config_id(), &score_lo)
+            .await
+            .expect("score present");
+
+        // Insert `clb32` ONLY for `cfg_present`, leaving `cfg_missing` with NULL `clb32`!
+        let eval_present = SoloEvalSummary {
+            config_id: cfg_present.config_id(),
+            archetype: cfg_present.archetype.key().to_owned(),
+            label: cfg_present.label.clone(),
+            agent_tier: "clb32".to_owned(),
+            num_games: 16,
+            win_rate: 0.45,
+            avg_turns: 15.0,
+            avg_progress_norm: 0.72,
+            zero_exit_rate: 0.05,
+            pure_rotary_rate: 0.04,
+            stall_rotary_rate: 0.01,
+            unique_coord_ratio: 0.9,
+            charm_cmd_pick_rate: 0.45,
+            charm_cmd_offer_rate: 2.0,
+            sanctuary_use_rate: 0.5,
+            clutch_rate: 0.25,
+            walking_dead_frac: 0.05,
+            avg_q_gap: 0.08,
+            avg_max_no_progress: 3.0,
+            min_power_pick_rate: 0.2,
+            defeat_reasons: BTreeMap::new(),
+            power_offered: [10; 16],
+            power_picked: [4; 16],
+            mode_metrics: BTreeMap::new(),
+        };
+        store::insert_eval(&pool, "run-partial", &eval_present)
+            .await
+            .expect("insert_eval");
+
+        let rows = load_summary_rows(&pool).await.expect("summary query");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, cfg_missing.label);
+        assert!(rows[0].7.is_none(), "missing clb32 must decode cleanly as None");
+        assert_eq!(rows[1].1, cfg_present.label);
+        assert!((rows[1].7.expect("present clb32") - 0.45).abs() < 1e-6);
+
+        store::checkpoint_and_close(pool).await.expect("close");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

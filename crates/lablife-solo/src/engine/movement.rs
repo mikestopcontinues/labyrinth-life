@@ -1,16 +1,16 @@
 use super::turn_flow::resume_after_move;
 use super::{get_actor_explorer, get_actor_explorer_mut, reset_actor_idle};
 use crate::board::{
-    deterministic_cursed_branch, discard_hex_with_stack, occupied_or_pinned_coords,
-    solo_step_explorer,
+    deterministic_cursed_branch, discard_hex_with_stack, flush_pending_wake_collapses,
+    occupied_or_pinned_coords, queue_wake_collapse, solo_step_explorer,
 };
 use crate::config::{ShadowPredatorMode, SoloArchetypeConfig};
 use crate::modes::{has_swappable_goal, on_hazard_hit, on_hex_entered, on_restless_violation};
 use crate::types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState,
 };
-use lablife_rules::graph::StepOutcome;
-use lablife_rules::hex::{ALL_EDGES, hex_distance, neighbor_coord};
+use lablife_rules::graph::{resolve_outer_neighbor, StepOutcome};
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::{ExplorerState, HexCoord, Portal};
 
 pub(super) fn resolve_step_move(state: &mut SoloState, branch: Option<Portal>) -> Result<(), String> {
@@ -150,14 +150,14 @@ fn apply_single_step_dest(
             entered_other = true;
             reset_actor_idle(state, actor);
         }
-        // WakeCollapse triggers the moment ANY pawn leaves its previously triggered hex (fixes C5!).
+        // WakeCollapse queues a triggered hex on exit and collapses it the moment no pawn remains
+        // on it — retaining shared hexes cleanly until the final pawn exits!
         match actor {
             SoloActor::Primary => {
                 if let Some(tc) = state.primary_triggered_hex.take()
                     && tc != ec
-                    && !occupied_or_pinned_coords(state).contains(&tc)
                 {
-                    discard_hex_with_stack(state, tc);
+                    queue_wake_collapse(state, tc);
                 }
             }
             SoloActor::Partner => {
@@ -168,9 +168,8 @@ fn apply_single_step_dest(
                 };
                 if let Some(tc) = trig
                     && tc != ec
-                    && !occupied_or_pinned_coords(state).contains(&tc)
                 {
-                    discard_hex_with_stack(state, tc);
+                    queue_wake_collapse(state, tc);
                 }
             }
             SoloActor::Hunter(_) => {
@@ -187,6 +186,7 @@ fn apply_single_step_dest(
             }
             SoloActor::Rival | SoloActor::Patron => {}
         }
+        flush_pending_wake_collapses(state);
 
         let hunter_struck_explorer =
             matches!(actor, SoloActor::Hunter(_)) && ec == state.explorer.pos.coord;
@@ -332,9 +332,10 @@ fn finish_move(
     {
         let hc = h.pos.pos.coord;
         let ec = state.explorer.pos.coord;
+        let playmat = state.config.common.board.playmat_spec();
         if let Some(&away_edge) = ALL_EDGES
             .iter()
-            .max_by_key(|&&e| hex_distance(neighbor_coord(hc, e), ec))
+            .max_by_key(|&&e| hex_distance(resolve_outer_neighbor(hc, e, playmat).0, ec))
         {
             h.gaze_edge = away_edge;
             h.gaze_locked_this_turn = true;

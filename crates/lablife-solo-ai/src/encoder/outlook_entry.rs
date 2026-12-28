@@ -31,12 +31,14 @@ pub(crate) fn exact_entry_points_at(
             if (card_mask & pos_mask) == 0 {
                 return 0;
             }
+            let playmat = state.config.common.board.playmat_spec();
             let Some(dist) = is_on_sightline_with_overlay(
                 &state.board,
                 pt.patron.pos.coord,
                 pt.patron_edge,
                 coord,
                 overlay,
+                playmat,
             ) else {
                 return 0;
             };
@@ -86,6 +88,7 @@ pub(crate) fn exact_entry_points_at(
             if (card_mask & pos_mask) == 0 {
                 return 0;
             }
+            let playmat = state.config.common.board.playmat_spec();
             let in_spot = uw.rival_pawn.is_some_and(|rp| {
                 is_on_sightline_with_overlay(
                     &state.board,
@@ -93,6 +96,7 @@ pub(crate) fn exact_entry_points_at(
                     uw.rival_edge,
                     coord,
                     overlay,
+                    playmat,
                 )
                 .is_some()
             });
@@ -125,6 +129,7 @@ pub(crate) fn exact_entry_points_at(
             if (card_mask & pos_mask) == 0 {
                 return 0;
             }
+            let playmat = state.config.common.board.playmat_spec();
             let dare = if *gaze_dare {
                 sh.hunters.iter().any(|h| {
                     !h.stunned
@@ -134,6 +139,7 @@ pub(crate) fn exact_entry_points_at(
                             h.gaze_edge,
                             coord,
                             overlay,
+                            playmat,
                         )
                         .is_some()
                 })
@@ -163,6 +169,7 @@ pub(crate) fn exact_entry_points_at(
                 oy.partner
             };
             let other_c = other_exp.pos.coord;
+            let playmat = state.config.common.board.playmat_spec();
             let in_synergy = if matches!(
                 state.config.archetype,
                 SoloArchetypeConfig::TheOtherYou {
@@ -176,6 +183,7 @@ pub(crate) fn exact_entry_points_at(
                     explorer_sightline_edge(other_exp),
                     coord,
                     overlay,
+                    playmat,
                 )
                 .is_some()
             } else {
@@ -244,6 +252,7 @@ pub(super) fn score_entered_coord(
     };
     let cm = state.card(cid).power_mask();
     let already_scored = state.has_actor_scored_coord_this_turn(actor, ec);
+    let playmat = state.config.common.board.playmat_spec();
     let hit = match (&state.config.archetype, &state.mode) {
         (
             SoloArchetypeConfig::PatronTour {
@@ -263,6 +272,7 @@ pub(super) fn score_entered_coord(
                     pt.patron_edge,
                     ec,
                     overlay,
+                    playmat,
                 )
             {
                 let patron_mask = overlay
@@ -318,6 +328,7 @@ pub(super) fn score_entered_coord(
                         uw.rival_edge,
                         ec,
                         overlay,
+                        playmat,
                     )
                     .is_some()
                 });
@@ -344,6 +355,7 @@ pub(super) fn score_entered_coord(
                                 h.gaze_edge,
                                 ec,
                                 overlay,
+                                playmat,
                             )
                             .is_some()
                     })
@@ -396,6 +408,7 @@ pub(super) fn score_entered_coord(
                             explorer_sightline_edge(next_exp),
                             other_c,
                             overlay,
+                            playmat,
                         )
                         .is_some();
                         let b_sees_a = is_on_sightline_with_overlay(
@@ -404,6 +417,7 @@ pub(super) fn score_entered_coord(
                             explorer_sightline_edge(other_exp),
                             ec,
                             overlay,
+                            playmat,
                         )
                         .is_some();
                         (a_sees_b || b_sees_a, a_sees_b && b_sees_a)
@@ -418,7 +432,7 @@ pub(super) fn score_entered_coord(
                     && !state.has_actor_scored_coord_this_turn(other_actor, ec)
                     && (cm & other_mask) != 0;
                 let base_hits = u8::from(own_hit) + u8::from(sib_hit);
-                if base_hits > 0 && eye_contact && !oy.mentor_triggered_this_turn {
+                if base_hits > 0 && eye_contact && !oy.eye_contact_triggered_this_turn {
                     base_hits.saturating_add(1)
                 } else {
                     base_hits

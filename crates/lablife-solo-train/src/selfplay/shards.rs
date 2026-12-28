@@ -1,6 +1,6 @@
 //! Canonical self-describing `LLRB` replay shard serialization and strict decoding for 1P Solo.
 
-use super::SoloTrainingSample;
+use super::{SOLO_V7_ARCHETYPE_COUNT, SoloTrainingSample};
 use anyhow::{Context, Result, anyhow, bail};
 use lablife_lab::atomic_io::atomic_write_bytes;
 use lablife_nn::{
@@ -165,6 +165,11 @@ pub fn decode_solo_llrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
         let archetype_idx = cur
             .read_bytes::<1>()
             .map_err(|e| anyhow!("truncated LLRB sample {idx} archetype_idx: {e}"))?[0];
+        if usize::from(archetype_idx) >= SOLO_V7_ARCHETYPE_COUNT {
+            bail!(
+                "corrupt LLRB sample {idx}: archetype_idx={archetype_idx} >= {SOLO_V7_ARCHETYPE_COUNT}"
+            );
+        }
 
         out.push(SoloTrainingSample {
             input_feat,
@@ -349,6 +354,17 @@ mod tests {
         let mut trailing = valid.clone();
         trailing.push(0xAB);
         assert!(decode_solo_llrb(&trailing).is_err());
+
+        // Out-of-bounds archetype_idx (>= SOLO_V7_ARCHETYPE_COUNT)
+        for bad_arch in [SOLO_V7_ARCHETYPE_COUNT as u8, 255u8] {
+            let mut s = sample_fixture();
+            s.archetype_idx = bad_arch;
+            let raw = encode_solo_llrb(&[s]).expect("encode");
+            assert!(
+                decode_solo_llrb(&raw).is_err(),
+                "expected rejection for out-of-bounds archetype_idx={bad_arch}"
+            );
+        }
     }
 
     #[test]

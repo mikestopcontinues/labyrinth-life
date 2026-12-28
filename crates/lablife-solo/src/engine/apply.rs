@@ -282,13 +282,18 @@ pub(super) fn record_power_activation(
     if !is_gaze_dare
         && power == Power::Command
         && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
-        && sh.dared_this_turn
+        && (sh.dared_this_turn || !sh.pending_dares.is_empty())
     {
-        // Audit Loop 3 M2 + Wave-3 DareOnly Bounty clawback: prevent MoveThenPlay Dare+Command loophole!
-        let claw = 1 + i16::from(sh.dared_bounty_this_turn);
+        // Lossless MoveThenPlay Dare+Command prevention: drop all deferred dares/bounties/banks!
+        // Falls back to scalar clawback only when `dared_this_turn` was set directly without `pending_dares`.
+        if sh.pending_dares.is_empty() {
+            let claw = 1 + i16::from(sh.dared_bounty_this_turn);
+            sh.points = (sh.points - claw).max(0);
+        } else {
+            sh.pending_dares.clear();
+        }
         sh.dared_this_turn = false;
         sh.dared_bounty_this_turn = false;
-        sh.points = (sh.points - claw).max(0);
     }
     if matches!(power, Power::Charm | Power::Command)
         && let ArchetypeState::OtherYou(oy) = &mut state.mode
@@ -331,14 +336,20 @@ pub(super) fn record_power_activation(
                 && oy.banked_b.len() < quota
                 && !oy.pending_bank_b
                 && oy.goal_b.is_some();
-            // For CrossTwinResonance, prefer awarding the hit to the OTHER Twin's Goal matched!
-            let prefer_a = if *synergy == OtherYouSynergy::CrossTwinResonance && !*mentor_persona {
-                !oy.lead_is_a
+            // For CrossTwinResonance, ONLY the matched other Twin is eligible (never fall back
+            // to the unmatched Twin when the matched Twin is spent / at quota!).
+            let is_cross_twin = !*mentor_persona && *synergy == OtherYouSynergy::CrossTwinResonance;
+            let (grant_a, grant_b) = if is_cross_twin {
+                if oy.lead_is_a {
+                    (false, can_b)
+                } else {
+                    (can_a, false)
+                }
+            } else if oy.lead_is_a {
+                (can_a, !can_a && can_b)
             } else {
-                oy.lead_is_a
+                (!can_b && can_a, can_b)
             };
-            let grant_a = if prefer_a { can_a } else { !can_b && can_a };
-            let grant_b = if prefer_a { !can_a && can_b } else { can_b };
             if grant_a {
                 oy.hits_a = oy.hits_a.saturating_add(1).min(*goal_entries_to_bank);
                 if oy.hits_a >= *goal_entries_to_bank {
