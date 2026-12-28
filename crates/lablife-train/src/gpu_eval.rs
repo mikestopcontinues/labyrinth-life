@@ -13,6 +13,7 @@ use core::task::{Context, Poll, Waker};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use lablife_ai::encoder::MAX_CANDIDATE_ACTIONS;
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+use lablife_ai::fast_net::softmax_from_logits;
 use lablife_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -61,33 +62,7 @@ fn pad_batch_size_for_kb(kb: usize, actual: usize) -> usize {
     }
 }
 
-#[inline]
-fn softmax_in_place(logits: &[f32]) -> Vec<f32> {
-    let k = logits.len();
-    if k == 0 {
-        return Vec::new();
-    }
-    let mut max_l = f32::NEG_INFINITY;
-    for &l in logits {
-        if l > max_l {
-            max_l = l;
-        }
-    }
-    let mut priors = Vec::with_capacity(k);
-    let mut sum = 0.0f32;
-    for &l in logits {
-        let e = (l - max_l).exp();
-        priors.push(e);
-        sum += e;
-    }
-    let inv = 1.0 / sum.max(1e-12);
-    for p in &mut priors {
-        *p *= inv;
-    }
-    priors
-}
-
-/// Raw GPU output per leaf: `(ego_v, raw_logits)` — `softmax_in_place` runs on worker CPU threads!
+/// Raw GPU output per leaf: `(ego_v, raw_logits)` — `softmax_from_logits` runs on worker CPU threads!
 type RawEvalOutput = ([f32; MAX_PLAYERS], Vec<f32>);
 
 struct LeafItem {
@@ -108,7 +83,7 @@ impl ReplyPayload {
             Self::Vec(outputs) => outputs
                 .into_iter()
                 .map(|(ego_v, logits)| {
-                    let priors = softmax_in_place(&logits);
+                    let priors = softmax_from_logits(&logits);
                     (ego_v, logits, priors)
                 })
                 .collect(),
@@ -125,7 +100,7 @@ impl ReplyPayload {
                     } else {
                         Vec::new()
                     };
-                    let priors = softmax_in_place(&logits);
+                    let priors = softmax_from_logits(&logits);
                     out.push((ego_v, logits, priors));
                 }
                 debug_assert_eq!(offset, flat.logits_flat.len());
@@ -2227,7 +2202,7 @@ fn deliver_reply_to_collector(
     ready_slots: &mut Vec<usize>,
 ) {
     let mut push_one = |lref: PendingLeafRef, ego_v: [f32; MAX_PLAYERS], logits: Vec<f32>| {
-        let priors = softmax_in_place(&logits);
+        let priors = softmax_from_logits(&logits);
         let fslot = col.fiber_slots[lref.fiber_slot]
             .as_mut()
             .expect("active fiber eval slot");
@@ -2736,6 +2711,26 @@ mod tests {
     use lablife_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
     use lablife_rules::engine::{apply_action_mut, create_game};
     use lablife_rules::types::RulesetConfig;
+
+    #[test]
+    fn reply_payload_softmax_sanitizes_non_finite_logits() {
+        let ego = [0.5, 0.5, 0.0, 0.0, 0.0, 0.0];
+        let payload = ReplyPayload::Vec(vec![
+            (ego, vec![f32::NAN, f32::NAN]),
+            (ego, vec![f32::NEG_INFINITY, f32::NEG_INFINITY]),
+            (ego, vec![0.0, f32::NAN]),
+            (ego, Vec::new()),
+        ]);
+        let outs = payload.into_eval_outputs();
+        assert_eq!(outs[0].2, vec![0.5, 0.5]);
+        assert_eq!(outs[1].2, vec![0.5, 0.5]);
+        assert_eq!(outs[2].2, vec![1.0, 0.0]);
+        assert_eq!(outs[3].2, Vec::<f32>::new());
+        for (_, _, priors) in &outs[..3] {
+            assert!(priors.iter().all(|p| p.is_finite() && *p >= 0.0));
+            assert!((priors.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {

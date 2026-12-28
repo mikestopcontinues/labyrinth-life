@@ -27,7 +27,7 @@ use crate::types::{
     HexCoord, MarketMode, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, RulesetConfig,
     TwoPlayerMode, VoidBehavior,
 };
-use lablife_core::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
+use lablife_core::{CardId, DeckGenerationConfig, EdgeIdx, Seed, hash_seed, shuffle_with_rng};
 use powers::apply_power_action;
 use std::sync::Arc;
 
@@ -40,6 +40,8 @@ pub fn create_game(
     ruleset: RulesetConfig,
     prebuilt_deck: Option<Arc<[CardDef]>>,
 ) -> Result<GameState, EngineError> {
+    let seed = Seed::new(seed).map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    let seed = seed.as_str();
     if !(2..=6).contains(&player_count) {
         return Err(EngineError::InvalidConfig(format!(
             "player_count must be 2..=6, got {player_count}"

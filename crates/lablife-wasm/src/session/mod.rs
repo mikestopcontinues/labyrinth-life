@@ -8,7 +8,9 @@ use crate::{
     CreateGameRequest, DEFAULT_MODEL_SLOT, WireResult, choose_ai_action_checked,
     invalid_action_err_json, map_engine_error,
 };
-use lablife_core::{DeckGenerationConfig, hash_seed};
+use lablife_core::{
+    DeckGenerationConfig, MAX_REPLAY_BYTES, ReplayValidationError, Seed, hash_seed,
+};
 use lablife_rules::engine::{apply_action, get_legal_actions, validate_invariants};
 use lablife_rules::types::{CardDef, GameAction, GameState, default_canonical_deck};
 use lablife_rules::{GameSession, synthesize_turn_events};
@@ -87,6 +89,7 @@ impl WasmGameSession {
     pub fn from_request_json_inner(request_json: &str) -> Result<Self, String> {
         let req: CreateGameRequest =
             serde_json::from_str(request_json).map_err(|e| e.to_string())?;
+        let seed = Seed::new(req.seed).map_err(str::to_owned)?;
         if !(2..=6).contains(&req.players.len()) {
             return Err(format!(
                 "Player count must be between 2 and 6 (received {})",
@@ -106,11 +109,11 @@ impl WasmGameSession {
                 .deck_config
                 .as_ref()
                 .map_or_default(DeckGenerationConfig::from);
-            cards_and_roles_from_canonical(&req.seed, cfg)?
+            cards_and_roles_from_canonical(seed.as_str(), cfg)?
         };
         let init_event = make_init_event(req.players.len(), req.target_points, &req.ruleset.id);
         let inner = GameSession::new(
-            req.seed.clone(),
+            seed.as_str(),
             player_names,
             req.target_points,
             req.ruleset.to_core(),
@@ -120,7 +123,7 @@ impl WasmGameSession {
         .map_err(|e| e.to_string())?;
         Ok(Self {
             inner,
-            seed: req.seed,
+            seed: seed.into_inner(),
             wire_ruleset: req.ruleset,
             player_meta,
             cards_by_id,
@@ -136,6 +139,13 @@ impl WasmGameSession {
         players_json: Option<&str>,
         deck_json: Option<&str>,
     ) -> Result<Self, String> {
+        if replay_json.len() > MAX_REPLAY_BYTES {
+            return Err(ReplayValidationError::PayloadTooLarge {
+                max_bytes: MAX_REPLAY_BYTES,
+                actual_bytes: replay_json.len(),
+            }
+            .to_string());
+        }
         let replay: lablife_core::GameReplay<GameAction> =
             serde_json::from_str(replay_json).map_err(|e| e.to_string())?;
         replay.validate().map_err(|e| e.to_string())?;

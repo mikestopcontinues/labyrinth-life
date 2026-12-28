@@ -73,6 +73,24 @@ pub(super) fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineEr
     Ok(())
 }
 
+pub(super) fn can_luck_discard_and_draw(state: &GameState, active_has_hand: bool) -> bool {
+    if !state.draw_pile.is_empty() {
+        return true;
+    }
+    if state.sudden_death {
+        return false;
+    }
+    match state.ruleset.deck_exhaustion_mode {
+        DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath => {
+            !state.discard_pile.is_empty() || active_has_hand
+        }
+        DeckExhaustionMode::ArmageddonOnly => can_invoke_armageddon(state) || active_has_hand,
+        DeckExhaustionMode::NoReshuffleDraw
+        | DeckExhaustionMode::SuddenDeathOnly
+        | DeckExhaustionMode::SuddenDeathOrArmageddon => false,
+    }
+}
+
 pub(super) fn can_greed_play(state: &GameState, pending: &PendingPowerContext) -> bool {
     let within = state
         .ruleset
@@ -332,13 +350,9 @@ fn apply_power_action_inner(
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
-                if state.players[a_idx].hand.is_empty()
-                    && state.draw_pile.is_empty()
-                    && state.discard_pile.is_empty()
-                    && state.sudden_death
-                {
+                if !can_luck_discard_and_draw(state, !state.players[a_idx].hand.is_empty()) {
                     return Err(EngineError::IllegalTarget(
-                        "luck discard-and-draw cannot fire in empty sudden death",
+                        "luck discard-and-draw cannot draw any cards",
                     ));
                 }
                 let discarded = std::mem::take(&mut state.players[a_idx].hand);

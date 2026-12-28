@@ -6,7 +6,7 @@ use super::is_player_sabotage_protected;
 use super::placement::{
     PlacementFrontier, get_legal_placements_for_card_with_frontier, has_any_placement_for_hand,
 };
-use super::powers::can_greed_play;
+use super::powers::{can_greed_play, can_luck_discard_and_draw};
 use super::sanctuary::push_sanctuary_actions;
 use super::turn_flow::can_invoke_armageddon;
 use crate::graph::{StepOutcome, get_all_board_tiles, get_stealth_shortcuts, step_explorer};
@@ -189,11 +189,7 @@ pub(super) fn get_legal_power_actions(
                 push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             }
             LuckMode::DiscardAndDraw => {
-                if !active.hand.is_empty()
-                    || !state.draw_pile.is_empty()
-                    || !state.discard_pile.is_empty()
-                    || !state.sudden_death
-                {
+                if can_luck_discard_and_draw(state, !active.hand.is_empty()) {
                     actions.push(GameAction::PowerLuck);
                 }
             }

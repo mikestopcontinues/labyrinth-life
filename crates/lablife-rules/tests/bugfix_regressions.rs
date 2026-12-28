@@ -1060,3 +1060,219 @@ fn draw_exhausted_respects_limit_and_overdrive_abort_skips_power_usage_telemetry
         36_631
     );
 }
+
+#[test]
+fn luck_discard_and_draw_fizzles_when_empty_draw_pile_cannot_draw() {
+    use lablife_rules::types::{DeckExhaustionMode, LuckMode, PendingPowerContext, PowerSourceKey};
+
+    let make_luck_state = |mode: DeckExhaustionMode, sudden_death: bool| {
+        let mut rs = RulesetConfig::canonical();
+        rs.luck_mode = LuckMode::DiscardAndDraw;
+        rs.deck_exhaustion_mode = mode;
+        let mut st = advance_past_setup(
+            create_game("luck-dd-empty-draw", 2, 12, rs, None).expect("create_game"),
+        );
+        let drained = std::mem::take(&mut st.draw_pile);
+        st.discard_pile.extend(drained);
+        st.sudden_death = sudden_death;
+        st.turn_moved = true;
+        st.turn_played_card = true;
+        let played = st.players[0].hand.remove(0);
+        st.discard_pile.push(played);
+        let src = PowerSourceKey::Played(played);
+        st.phase = GamePhase::ResolvePower {
+            pending: PendingPowerContext {
+                power: Power::Luck,
+                source_key: src,
+                chain_sources: vec![src],
+                chain_powers_mask: Power::Luck.bit(),
+                greed_depth: 0,
+            },
+            is_greed_bonus: false,
+        };
+        st
+    };
+
+    // Modes where discarding hand on an empty draw pile cannot guarantee a draw must fizzle
+    // and reject direct PowerLuck submissions so the active hand is never wiped for 0 draws.
+    for (label, mode, sd) in [
+        (
+            "NoReshuffleDraw",
+            DeckExhaustionMode::NoReshuffleDraw,
+            false,
+        ),
+        (
+            "SuddenDeath active",
+            DeckExhaustionMode::ReshuffleThenSuddenDeath,
+            true,
+        ),
+        (
+            "SuddenDeathOnly",
+            DeckExhaustionMode::SuddenDeathOnly,
+            false,
+        ),
+        (
+            "SuddenDeathOrArmageddon",
+            DeckExhaustionMode::SuddenDeathOrArmageddon,
+            false,
+        ),
+    ] {
+        let st = make_luck_state(mode, sd);
+        let hand_before = st.players[0].hand.clone();
+        assert_eq!(hand_before.len(), 2, "{label}: expected 2 cards in hand");
+        assert_eq!(
+            get_legal_actions(&st, 16),
+            vec![GameAction::PowerFizzle],
+            "{label}: DiscardAndDraw must not offer PowerLuck when 0 cards can be drawn"
+        );
+        assert!(
+            apply_action(&st, GameAction::PowerLuck).is_err(),
+            "{label}: direct PowerLuck submission must be rejected"
+        );
+        let after_fizzle = apply_action(&st, GameAction::PowerFizzle).expect("fizzle succeeds");
+        assert_eq!(
+            after_fizzle.players[0].hand, hand_before,
+            "{label}: fizzling Luck must preserve the player's entire hand"
+        );
+        assert_eq!(validate_invariants(&after_fizzle), Vec::<String>::new());
+    }
+
+    // Positive controls: ReshuffleDiscard / ReshuffleThenSuddenDeath (not in sudden death) and
+    // ArmageddonOnly (when reclaimable cards exist) CAN draw and still offer PowerLuck.
+    for mode in [
+        DeckExhaustionMode::ReshuffleDiscard,
+        DeckExhaustionMode::ReshuffleThenSuddenDeath,
+        DeckExhaustionMode::ArmageddonOnly,
+    ] {
+        let st = make_luck_state(mode, false);
+        assert_eq!(
+            get_legal_actions(&st, 16),
+            vec![GameAction::PowerLuck],
+            "{mode:?}: DiscardAndDraw should offer PowerLuck when reshuffle/armageddon can draw"
+        );
+        let after = apply_action(&st, GameAction::PowerLuck).expect("PowerLuck succeeds");
+        assert_eq!(after.players[0].hand.len(), 3);
+        assert_eq!(validate_invariants(&after), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn overdrive_turn_start_victory_and_last_lap_latch_for_command_no_win_on_other_turn() {
+    use lablife_rules::types::{DeckExhaustionMode, OverdriveMode};
+
+    let build_overdrive_handoff_state = |last_lap_finale: bool| {
+        let mut rs = RulesetConfig::canonical();
+        rs.overdrive_mode = OverdriveMode::LowerTargetByTwo;
+        rs.deck_exhaustion_mode = DeckExhaustionMode::ReshuffleDiscard;
+        rs.command_can_win_on_other_turn = false;
+        rs.last_lap_finale = last_lap_finale;
+        rs.optional_power = true;
+        rs.dead_end_penalty = -1;
+        rs.void_points = -1;
+
+        let mut st = advance_past_setup(
+            create_game("od-turn-start-win", 2, 9, rs, None).expect("create_game"),
+        );
+        // Seat 0 sits at 5/9; Seat 1 sits at 7/9 (meets lowered Overdrive target 7!).
+        st.players[0].score = 5;
+        st.players[1].score = 7;
+
+        // Point Seat 1's explorer straight into a -1 Void hazard so any forced move before
+        // checking turn-start victory would drop Seat 1 to 6 points.
+        let mut void_pos = None;
+        'find_void: for placed in st.board.values() {
+            for edge in 0..6u8 {
+                let t = lablife_rules::graph::get_world_tile_type(placed, &st.cards, edge);
+                let n = lablife_rules::hex::neighbor_coord(placed.coord, edge);
+                if t.has_outer_portal() && !st.board.contains_key(&n) {
+                    void_pos = Some(TilePos {
+                        coord: placed.coord,
+                        world_edge: edge,
+                        portal: Portal::Outer,
+                    });
+                    break 'find_void;
+                }
+            }
+        }
+        st.players[1].explorer = Some(ExplorerState {
+            pos: void_pos.expect("outer portal facing void"),
+            facing: Facing::Out,
+        });
+
+        // Drain draw_pile into discard_pile so Seat 0's end-of-turn draw triggers reshuffle + Overdrive.
+        let drained = std::mem::take(&mut st.draw_pile);
+        st.discard_pile.extend(drained);
+        st.turn_moved = true;
+        st.turn_played_card = true;
+        let played = st.players[0].hand.remove(0);
+        st.discard_pile.push(played);
+        st.phase = GamePhase::ChoosePower {
+            played_card_id: played,
+            is_greed_bonus: false,
+            greed_depth: 0,
+            luck_chain: None,
+        };
+        st
+    };
+
+    // 1. Standard mode: Seat 1 wins immediately at the start of Seat 1's turn before moving into
+    //    the -1 hazard, without double-counting completed turn telemetry or hand_turns_held.
+    let st_normal = build_overdrive_handoff_state(false);
+    let turns_before = st_normal.telemetry.total_player_turns;
+    let held_before = st_normal.telemetry.hand_turns_held;
+    let after_normal =
+        apply_action(&st_normal, GameAction::DeclinePower).expect("decline triggers handoff");
+    assert_eq!(after_normal.telemetry.reshuffles, 1);
+    assert_eq!(after_normal.effective_target_points(), 7);
+    assert_eq!(after_normal.players[1].score, 7);
+    assert_eq!(
+        after_normal.phase,
+        GamePhase::GameOver {
+            winner_ids: vec![1],
+            reason: GameOverReason::TargetReached,
+        }
+    );
+    assert_eq!(
+        after_normal.telemetry.total_player_turns,
+        turns_before + 1,
+        "turn-start victory must not double-record completed turn telemetry"
+    );
+    assert_eq!(
+        after_normal.telemetry.hand_turns_held, held_before,
+        "turn-start victory must return before recording hand_turns_held for the unstarted turn"
+    );
+    assert_eq!(validate_invariants(&after_normal), Vec::<String>::new());
+
+    // 2. Last Lap Finale: entering Seat 1's turn latches final_round_triggered cleanly instead
+    //    of ending prematurely, allowing Seat 1 to complete the equal-turns final round.
+    let st_ll = build_overdrive_handoff_state(true);
+    let after_ll =
+        apply_action(&st_ll, GameAction::DeclinePower).expect("decline triggers last-lap handoff");
+    assert_eq!(after_ll.telemetry.reshuffles, 1);
+    assert_eq!(after_ll.effective_target_points(), 7);
+    assert_eq!(after_ll.active_player_index, 1);
+    assert!(
+        after_ll.final_round_triggered,
+        "turn-start victory check must latch final_round_triggered under last_lap_finale"
+    );
+    assert!(
+        !matches!(after_ll.phase, GamePhase::GameOver { .. }),
+        "last_lap_finale must let Seat 1 play out the final round before ending"
+    );
+    assert_eq!(validate_invariants(&after_ll), Vec::<String>::new());
+}
+
+#[test]
+fn create_game_validates_and_trims_seed() {
+    let rs = RulesetConfig::canonical();
+    assert!(create_game("", 2, 7, rs.clone(), None).is_err());
+    assert!(create_game("   \t\n  ", 2, 7, rs.clone(), None).is_err());
+    let oversized = "s".repeat(lablife_core::MAX_SEED_LEN + 1);
+    assert!(create_game(&oversized, 2, 7, rs.clone(), None).is_err());
+
+    let trimmed = create_game("seed-trim-parity", 2, 7, rs.clone(), None).expect("trimmed seed");
+    let padded = create_game("  seed-trim-parity  ", 2, 7, rs, None).expect("padded seed");
+    assert_eq!(padded.cards.as_ref(), trimmed.cards.as_ref());
+    assert_eq!(padded.draw_pile, trimmed.draw_pile);
+    assert_eq!(padded.players[0].hand, trimmed.players[0].hand);
+}

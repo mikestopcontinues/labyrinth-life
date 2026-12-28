@@ -8,8 +8,9 @@ use crate::fast_net_scratch::{ActionScratch, FastNetScratch, with_fast_net_scrat
 pub use lablife_nn::{
     BinaryCursor, FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims,
     ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16, fast_gelu, gelu_in_place,
+    softmax_from_logits, softmax_in_place,
 };
-use lablife_nn::{axpy_32, dot_f32, softmax_in_place};
+use lablife_nn::{axpy_32, dot_f32};
 
 pub const HIDDEN_DIM: usize = 512;
 pub const RULE_HIDDEN_DIM: usize = 64;

@@ -1,5 +1,6 @@
 use lablife_core::{
-    DeckGenerationConfig, GameReplay, Portal, RULESET_SCHEMA_VERSION, default_canonical_deck,
+    DeckGenerationConfig, GameReplay, MAX_REPLAY_BYTES, MAX_SEED_LEN, Portal,
+    RULESET_SCHEMA_VERSION, default_canonical_deck,
 };
 use lablife_rules::GameSession;
 use lablife_rules::engine::get_legal_actions;
@@ -11,8 +12,8 @@ use lablife_wasm::wire::{
     wire_state_to_core,
 };
 use lablife_wasm::{
-    WasmGameSession, choose_ai_action_checked, create_session_from_request_json,
-    wire_replay_to_canonical_json,
+    WasmGameSession, choose_ai_action_checked, create_game_json_inner,
+    create_session_from_request_json, wire_replay_to_canonical_json,
 };
 use std::collections::BTreeMap;
 
@@ -610,4 +611,84 @@ fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmat
     })
     .to_string();
     assert!(run_simulation_json_inner(&bad_diff_sim).is_err());
+}
+
+#[test]
+fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
+    // Deliberately malformed JSON exceeding MAX_REPLAY_BYTES proves size rejection runs BEFORE
+    // serde_json::from_str allocates or parses the payload.
+    let huge_malformed = "{".repeat(MAX_REPLAY_BYTES + 1);
+
+    let wire_err = wire_replay_to_canonical_json(&huge_malformed)
+        .expect_err("oversized wire replay must fail before JSON parsing");
+    assert!(
+        wire_err.contains("exceeds maximum size"),
+        "expected size error before JSON parse, got: {wire_err}"
+    );
+
+    let session_err = WasmGameSession::from_replay_with_options_inner(&huge_malformed, None, None)
+        .err()
+        .expect("oversized session replay must fail before JSON parsing");
+    assert!(
+        session_err.contains("exceeds maximum size"),
+        "expected size error before JSON parse, got: {session_err}"
+    );
+}
+
+#[test]
+fn wasm_create_game_and_session_validate_and_trim_seed_consistently() {
+    let base = sample_wire_state(OverdriveMode::None, 0);
+    let make_req = |seed: &str| {
+        serde_json::json!({
+            "seed": seed,
+            "players": [
+                { "name": "Alice", "control": "human", "color": "#e05347" },
+                { "name": "Bob", "control": "human", "color": "#0f9aa8" }
+            ],
+            "targetPoints": 10,
+            "ruleset": base.ruleset,
+            "deck": null,
+            "deckConfig": null
+        })
+        .to_string()
+    };
+
+    let oversized_seed = "z".repeat(MAX_SEED_LEN + 1);
+    for bad_seed in ["", "   \t\n ", oversized_seed.as_str()] {
+        let req = make_req(bad_seed);
+        assert!(
+            create_game_json_inner(&req).is_err(),
+            "wasm_create_game must reject invalid seed of len {}",
+            bad_seed.len()
+        );
+        assert!(
+            WasmGameSession::from_request_json_inner(&req).is_err(),
+            "WasmGameSession must reject invalid seed of len {}",
+            bad_seed.len()
+        );
+    }
+
+    let padded_req = make_req("  trimmed-wasm-seed  ");
+    let clean_req = make_req("trimmed-wasm-seed");
+
+    let padded_wire: WireGameState = serde_json::from_str(
+        &create_game_json_inner(&padded_req).expect("padded wasm_create_game"),
+    )
+    .expect("parse padded wire state");
+    let clean_wire: WireGameState =
+        serde_json::from_str(&create_game_json_inner(&clean_req).expect("clean wasm_create_game"))
+            .expect("parse clean wire state");
+
+    assert_eq!(padded_wire.seed, "trimmed-wasm-seed");
+    assert_eq!(padded_wire.draw_pile, clean_wire.draw_pile);
+    assert_eq!(padded_wire.players[0].hand, clean_wire.players[0].hand);
+
+    let session =
+        WasmGameSession::from_request_json_inner(&padded_req).expect("padded session creation");
+    let session_wire: WireGameState =
+        serde_json::from_str(&session.state_json_inner(false).expect("session state json"))
+            .expect("parse session wire state");
+    assert_eq!(session_wire.seed, "trimmed-wasm-seed");
+    assert_eq!(session_wire.draw_pile, clean_wire.draw_pile);
+    assert_eq!(session_wire.players[0].hand, clean_wire.players[0].hand);
 }

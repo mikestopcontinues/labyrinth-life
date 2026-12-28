@@ -20,7 +20,7 @@ use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, run_mcts};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
-    DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, canonicalize_replay_json,
+    DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, Seed, canonicalize_replay_json,
     compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
     hash_seed,
 };
@@ -304,25 +304,25 @@ pub fn wasm_compute_power_value_totals(
     serde_json::to_string(&totals).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-#[wasm_bindgen]
-pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
+pub fn create_game_json_inner(options_json: &str) -> Result<String, String> {
     let req: CreateGameRequest =
-        serde_json::from_str(options_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+    let seed = Seed::new(req.seed).map_err(str::to_owned)?;
     if !(2..=6).contains(&req.players.len()) {
-        return Err(JsValue::from_str(&format!(
+        return Err(format!(
             "Player count must be between 2 and 6 (received {})",
             req.players.len()
-        )));
+        ));
     }
 
     let (cards_arr, cards_by_id) = if let Some(deck_vec) = req.deck {
-        wire_deck_to_map_and_slice(deck_vec).map_err(|e| JsValue::from_str(&e))?
+        wire_deck_to_map_and_slice(deck_vec)?
     } else {
         let cfg = req
             .deck_config
             .as_ref()
             .map_or_default(DeckGenerationConfig::from);
-        let (arr, _) = default_canonical_deck(&req.seed, cfg).map_err(|e| JsValue::from_str(&e))?;
+        let (arr, _) = default_canonical_deck(seed.as_str(), cfg)?;
         let mut by_id = BTreeMap::new();
         for c in arr.iter() {
             by_id.insert(c.id.to_string(), WireCardDef::from(c));
@@ -332,13 +332,13 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
 
     let core_rs = req.ruleset.to_core();
     let core = create_game(
-        &req.seed,
+        seed.as_str(),
         req.players.len(),
         req.target_points,
         core_rs,
         Some(cards_arr),
     )
-    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    .map_err(|e| e.to_string())?;
     let player_meta: Vec<(String, String, String)> = req
         .players
         .iter()
@@ -361,13 +361,18 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
     };
     let wire_state = core_state_to_wire(
         &core,
-        req.seed,
+        seed.into_inner(),
         req.ruleset,
         &player_meta,
         cards_by_id,
         vec![init_event],
     );
-    serde_json::to_string(&wire_state).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&wire_state).map_err(|e| e.to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
+    create_game_json_inner(options_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]

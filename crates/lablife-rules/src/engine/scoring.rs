@@ -154,7 +154,11 @@ pub(super) fn check_overdrive_victory(state: &mut GameState) -> bool {
     best.is_some_and(|(_, _, winner)| check_victory_after_score(state, winner))
 }
 
-pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {
+fn check_victory_inner(
+    state: &mut GameState,
+    player_id: PlayerId,
+    record_turn_telemetry: bool,
+) -> bool {
     if super::twin::effective_team_score(state, player_id) < state.effective_target_points() {
         return false;
     }
@@ -165,12 +169,22 @@ pub(super) fn check_victory_after_score(state: &mut GameState, player_id: Player
         state.final_round_triggered = true;
         return false;
     }
-    record_completed_turn_telemetry(state);
+    if record_turn_telemetry {
+        record_completed_turn_telemetry(state);
+    }
     state.phase = GamePhase::GameOver {
         winner_ids: super::twin::winning_seats_for_seat(state, player_id),
         reason: GameOverReason::TargetReached,
     };
     true
+}
+
+pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {
+    check_victory_inner(state, player_id, true)
+}
+
+pub(super) fn check_victory_at_turn_start(state: &mut GameState) -> bool {
+    check_victory_inner(state, state.active_player_index, false)
 }
 
 pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove) {

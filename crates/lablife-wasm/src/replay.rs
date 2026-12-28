@@ -1,5 +1,5 @@
 use crate::wire::{WireGameAction, WireRulesetConfig};
-use lablife_core::{GameReplay, RulesetSpec, Seed};
+use lablife_core::{GameReplay, MAX_REPLAY_BYTES, ReplayValidationError, RulesetSpec, Seed};
 use lablife_rules::types::GameAction;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -19,6 +19,13 @@ pub struct WireGameReplay {
 /// Parses a Playtest wire replay JSON string into a validated canonical `GameReplay<GameAction>`
 /// JSON string suitable for `WasmGameSession::from_replay_json` and `lablife-worker`.
 pub fn wire_replay_to_canonical_json(raw_json: &str) -> Result<String, String> {
+    if raw_json.len() > MAX_REPLAY_BYTES {
+        return Err(ReplayValidationError::PayloadTooLarge {
+            max_bytes: MAX_REPLAY_BYTES,
+            actual_bytes: raw_json.len(),
+        }
+        .to_string());
+    }
     let wire: WireGameReplay =
         serde_json::from_str(raw_json).map_err(|e| format!("invalid wire replay JSON: {e}"))?;
     let seed = Seed::new(wire.seed.into_inner()).map_err(str::to_owned)?;

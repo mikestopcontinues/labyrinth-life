@@ -1,8 +1,8 @@
 use super::placement::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::powers::{enter_greed_play, finish_after_power, finish_after_power_no_draw};
 use super::scoring::{
-    check_overdrive_victory, end_in_draw, finish_hazard_step, record_completed_turn_telemetry,
-    start_move_for_active,
+    check_overdrive_victory, check_victory_at_turn_start, end_in_draw, finish_hazard_step,
+    record_completed_turn_telemetry, start_move_for_active,
 };
 use super::{get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords};
 use crate::types::{
@@ -298,6 +298,9 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     state.turn_start_score = state.players[active_idx].score;
     state.turn_raw_score_delta = 0;
     state.turn_scored_positive = false;
+    if check_victory_at_turn_start(state) {
+        return;
+    }
     for &cid in &state.players[active_idx].hand {
         let p = state.card(cid).powers;
         state.telemetry.hand_turns_held[p[0].index()] += 1;
