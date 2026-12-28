@@ -2,7 +2,7 @@ use super::CellOutput;
 use super::moments::{CellVarStats, build_uncertainty_summary};
 use crate::eval::ArenaMatchAccumulator;
 use crate::model::FastNet;
-use crate::v7_lab::{RawCellAccumulator, V7Axes, build_v7_lab_row};
+use crate::rules_lab::{RawCellAccumulator, V7Axes, build_v7_lab_row};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};

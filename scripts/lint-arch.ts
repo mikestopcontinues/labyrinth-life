@@ -8,24 +8,6 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 const MAX_NEW_FILE_LINES = 650;
 
-/**
- * Shrink-only line ceilings for pre-Phase-3 legacy files exceeding 650 LOC.
- * New code must land in focused modules (<= 650 LOC) rather than growing these files.
- * Whenever a file shrinks to <= 650 LOC or is deleted, remove its entry from this map.
- */
-const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
-  'crates/lablife-train/src/bayes_explorer.rs': 5068,
-  'crates/lablife-train/src/bayes_worker.rs': 2326,
-  'crates/lablife-train/src/eval.rs': 2905,
-  'crates/lablife-train/src/gpu_eval.rs': 3352,
-  'crates/lablife-train/src/metal_eval.rs': 3249,
-  'crates/lablife-train/src/selfplay.rs': 1398,
-  'crates/lablife-train/src/trainer.rs': 910,
-  'crates/lablife-train/src/v7_lab.rs': 2508,
-};
-
-const LEGACY_VERSIONED_RS_ALLOWLIST = new Set(['crates/lablife-train/src/v7_lab.rs']);
-
 const PURE_WASM_CRATES = new Set([
   'lablife-nn',
   'lablife-core',
@@ -533,41 +515,21 @@ function main() {
     }),
   ];
 
-  const seenLegacy = new Set<string>();
   for (const rel of sizedFiles) {
     const lines = countLines(path.join(repoRoot, rel));
-    const legacyMax = LEGACY_MAX_LINES[rel];
-    if (legacyMax !== undefined) {
-      seenLegacy.add(rel);
-      if (lines > legacyMax) {
-        violations.push(
-          `[file-size] Legacy file "${rel}" grew to ${String(lines)} lines (shrink-only ceiling: ${String(legacyMax)}). Extract a new focused module instead.`,
-        );
-      } else if (lines <= MAX_NEW_FILE_LINES) {
-        violations.push(
-          `[file-size] Legacy file "${rel}" shrank to ${String(lines)} lines (<= ${String(MAX_NEW_FILE_LINES)}) — remove it from LEGACY_MAX_LINES in scripts/lint-arch.ts to lock in the gain.`,
-        );
-      }
-    } else if (lines > MAX_NEW_FILE_LINES) {
+    if (lines > MAX_NEW_FILE_LINES) {
       violations.push(
         `[file-size] File "${rel}" is ${String(lines)} lines (limit: ${String(MAX_NEW_FILE_LINES)}). Split into focused submodules.`,
       );
     }
   }
-  for (const rel of Object.keys(LEGACY_MAX_LINES)) {
-    if (!seenLegacy.has(rel)) {
-      violations.push(
-        `[file-size] Stale entry "${rel}" in LEGACY_MAX_LINES no longer exists — remove it from scripts/lint-arch.ts.`,
-      );
-    }
-  }
 
-  // 3. No versioned Rust filenames (v<N>_*.rs)
+  // 3. No versioned Rust module paths (v<N>_*.rs or v<N>_*/)
   const rustFiles = walkFiles(path.join(repoRoot, 'crates'), (rel) => rel.endsWith('.rs'));
   for (const rel of rustFiles) {
-    if (/\/v\d+_[^/]+\.rs$/.test(rel) && !LEGACY_VERSIONED_RS_ALLOWLIST.has(rel)) {
+    if (/\/v\d+_[^/]+(\/|\.rs$)/.test(rel)) {
       violations.push(
-        `[naming] Versioned Rust filename "${rel}" is forbidden; name modules by domain role instead of version numbers.`,
+        `[naming] Versioned Rust module path "${rel}" is forbidden; name modules by domain role instead of version numbers.`,
       );
     }
   }

@@ -13,4 +13,4 @@ pub mod model;
 pub mod selfplay;
 pub mod trainer;
 pub mod trainer_guards;
-pub mod v7_lab;
+pub mod rules_lab;

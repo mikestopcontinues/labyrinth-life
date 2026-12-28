@@ -12,7 +12,7 @@ use super::{CellOutput, block_size_for_players, dup_deal_len_for_players};
 use crate::eval::{AsyncSeatAgent, SingleGameStats, play_single_arena_game_async_ex};
 use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
 use crate::model::FastNet;
-use crate::v7_lab::{
+use crate::rules_lab::{
     RawCellAccumulator, V7Axes, asha_cell_key, az_mcts_cfg, az_mcts_cfg_skill_clinch,
     count_rules_weight, try_build_ruleset_from_axes,
 };

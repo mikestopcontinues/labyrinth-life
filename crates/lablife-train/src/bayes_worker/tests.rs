@@ -5,7 +5,7 @@ use super::wal::{
     load_worker_state,
 };
 use super::*;
-use crate::v7_lab::{
+use crate::rules_lab::{
     RawCellAccumulator, V7Axes, build_v7_lab_row, count_rules_weight, try_build_ruleset_from_axes,
 };
 use std::collections::BTreeMap;

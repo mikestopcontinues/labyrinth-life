@@ -1,7 +1,7 @@
 use super::CellOutput;
 use crate::eval::AsyncSeatAgent;
 use crate::gpu_eval::GpuEvalStats;
-use crate::v7_lab::V7Axes;
+use crate::rules_lab::V7Axes;
 use lablife_rules::types::{CardDef, RulesetConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};

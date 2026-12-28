@@ -2,88 +2,30 @@
 //! and `gpu_eval`.
 
 use crate::model::LabyrinthNet;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use burn::module::Module;
 use lablife_ai::encoder::ACTION_DIM;
-use lablife_ai::fast_net::{FastLayerNorm, FastLinear, FastNet, f32_to_f16};
-use lablife_lab::atomic_io::unique_sibling_tmp_path;
+pub use lablife_ai::fast_net::{F16_MAX_FINITE, f32_to_f16_sat};
+use lablife_ai::fast_net::{FastLayerNorm, FastLinear, FastNet};
+use lablife_lab::atomic_io::atomic_write_with_tmp;
 use std::path::Path;
 
-/// Maximum finite magnitude representable in IEEE-754 binary16 (`f16`).
-pub const F16_MAX_FINITE: f32 = 65_504.0;
-
-/// Saturating finite-safe IEEE-754 binary16 (`f16`) encoder mirroring `lablife_nn::f32_to_f16_sat`
-/// (maps `NaN -> +0.0` and clamps all other inputs to `[-65504.0, 65504.0]` so GPU uploads never
-/// emit `f16` `NaN` or `±Inf`).
-#[inline]
-#[must_use]
-pub fn f32_to_f16_sat(x: f32) -> u16 {
-    if x.is_nan() {
-        return 0;
-    }
-    f32_to_f16(x.clamp(-F16_MAX_FINITE, F16_MAX_FINITE))
-}
-
 /// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
-/// bias scalar in a `FastLinear` layer is finite.
+/// bias scalar in a `FastLinear` layer is finite (delegates to canonical `lablife-nn` validator).
 pub fn validate_fast_linear_finite(name: &str, lin: &FastLinear) -> Result<(), String> {
-    if let Some((idx, &v)) = lin
-        .w_t
-        .iter()
-        .enumerate()
-        .find(|(_, v)| !v.is_finite() || v.abs() > F16_MAX_FINITE)
-    {
-        return Err(format!(
-            "non-finite or f16-overflow weight {v} in {name}.w_t[{idx}]"
-        ));
-    }
-    if let Some((idx, &v)) = lin.b.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite bias {v} in {name}.b[{idx}]"));
-    }
-    Ok(())
+    lin.validate_f16_finite(name)
 }
 
-/// Validates that every `gamma`, `beta`, and `eps` scalar in a `FastLayerNorm` layer is finite.
+/// Validates that every `gamma`, `beta`, and `eps` scalar in a `FastLayerNorm` layer is finite
+/// (delegates to canonical `lablife-nn` validator).
 pub fn validate_fast_ln_finite(name: &str, ln: &FastLayerNorm) -> Result<(), String> {
-    if !ln.eps.is_finite() || ln.eps <= 0.0 {
-        return Err(format!("invalid non-finite/non-positive eps {} in {name}", ln.eps));
-    }
-    if let Some((idx, &v)) = ln.gamma.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite gamma {v} in {name}.gamma[{idx}]"));
-    }
-    if let Some((idx, &v)) = ln.beta.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite beta {v} in {name}.beta[{idx}]"));
-    }
-    Ok(())
+    ln.validate_finite(name)
 }
 
-/// Exhaustively validates that every parameter tensor in `FastNet` is finite.
+/// Exhaustively validates that every parameter tensor in `FastNet` is finite and `f16`-safe
+/// (delegates to canonical `FastNet::validate_finite`).
 pub fn validate_fast_net_finite(net: &FastNet) -> Result<(), String> {
-    validate_fast_linear_finite("rule_fc", &net.rule_fc)?;
-    validate_fast_linear_finite("in_fc", &net.in_fc)?;
-    validate_fast_ln_finite("in_ln", &net.in_ln)?;
-    for (i, rb) in net.res_blocks.iter().enumerate() {
-        validate_fast_ln_finite(&format!("res_blocks[{i}].ln1"), &rb.ln1)?;
-        validate_fast_linear_finite(&format!("res_blocks[{i}].fc1"), &rb.fc1)?;
-        validate_fast_ln_finite(&format!("res_blocks[{i}].ln2"), &rb.ln2)?;
-        validate_fast_linear_finite(&format!("res_blocks[{i}].film_fc"), &rb.film_fc)?;
-        validate_fast_linear_finite(&format!("res_blocks[{i}].fc2"), &rb.fc2)?;
-    }
-    validate_fast_ln_finite("trunk_ln", &net.trunk_ln)?;
-    validate_fast_linear_finite("val_fc1", &net.val_fc1)?;
-    validate_fast_linear_finite("val_fc2", &net.val_fc2)?;
-    validate_fast_linear_finite("state_to_act", &net.state_to_act)?;
-    validate_fast_linear_finite("act_fc1", &net.act_fc1)?;
-    validate_fast_ln_finite("act_ln1", &net.act_ln1)?;
-    validate_fast_ln_finite("attn_ln", &net.attn_ln)?;
-    validate_fast_linear_finite("attn_qkv", &net.attn_qkv)?;
-    validate_fast_linear_finite("attn_out", &net.attn_out)?;
-    validate_fast_ln_finite("act_ffn_ln", &net.act_ffn_ln)?;
-    validate_fast_linear_finite("act_ffn1", &net.act_ffn1)?;
-    validate_fast_linear_finite("act_ffn2", &net.act_ffn2)?;
-    validate_fast_linear_finite("act_score", &net.act_score)?;
-    validate_fast_linear_finite("act_out", &net.act_out)?;
-    Ok(())
+    net.validate_finite()
 }
 
 /// Validates that training epoch loss scalars are all finite before continuing or saving.
@@ -129,32 +71,12 @@ pub fn save_bpk_atomic(model: &LabyrinthNet, path: &Path) -> Result<()> {
     model
         .validate_finite()
         .map_err(|e| anyhow!("refusing to save non-finite checkpoint {}: {e}", path.display()))?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create checkpoint dir {}", parent.display()))?;
-    }
-    let tmp = unique_sibling_tmp_path(path, ".bpk");
-    let save_res = (|| -> Result<()> {
+    atomic_write_with_tmp(path, ".bpk", |tmp| {
         model
             .clone()
-            .save_file(&tmp)
-            .map_err(|e| anyhow!("save burnpack temp {}: {e}", tmp.display()))?;
-        std::fs::File::open(&tmp)
-            .and_then(|f| f.sync_all())
-            .with_context(|| format!("fsync burnpack temp {}", tmp.display()))?;
-        Ok(())
-    })();
-    if let Err(err) = save_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err).with_context(|| format!("rename burnpack to {}", path.display()));
-    }
-    Ok(())
+            .save_file(tmp)
+            .map_err(|e| anyhow!("save burnpack temp {}: {e}", tmp.display()))
+    })
 }
 
 /// Copies active action feature rows (`0..k`) into `actions_row`, sets `mask_row`, and explicitly

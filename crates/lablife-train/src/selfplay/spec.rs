@@ -102,7 +102,7 @@ pub fn sample_generalist_game_spec(
     crate::curriculum::sample_v12_game_spec(round, game_idx)
 }
 
-/// Canonical v7 target-point schedule `T(N)` shared by both self-play training and `v7_lab.rs`
+/// Canonical v7 target-point schedule `T(N)` shared by both self-play training and `rules_lab/`
 /// so every evaluated cell has direct zero-parity-gap training support.
 pub fn v7_target_points(
     player_count: usize,

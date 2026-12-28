@@ -1,6 +1,6 @@
 use super::{CellUncertaintySummary, dup_deal_len_for_players};
 use crate::eval::SingleGameStats;
-use crate::v7_lab::RawCellAccumulator;
+use crate::rules_lab::RawCellAccumulator;
 use serde::{Deserialize, Serialize};
 
 /// Running second-moment sufficient statistics (`n, sum, sum_sq`) for empirical SE calculation.

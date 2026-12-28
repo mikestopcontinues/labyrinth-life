@@ -10,7 +10,7 @@ use super::types::{
 };
 use crate::bayes_worker::{CellOutput, CellUncertaintySummary, block_size_for_players};
 use crate::explorer_publish::PriorityRequest;
-use crate::v7_lab::{RawCellAccumulator, build_v7_lab_row};
+use crate::rules_lab::{RawCellAccumulator, build_v7_lab_row};
 use lablife_lab::spawn_shutdown_signal_listener;
 use lablife_lab::surrogate::{
     AiCellScore, BoardId, CartesianSpace, NUM_METRICS, PLAYERS, SweepAxesConfig, SweepConfig,

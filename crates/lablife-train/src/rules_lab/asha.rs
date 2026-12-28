@@ -90,7 +90,7 @@ pub fn run_v8_asha(
                 label_suffix,
             } => (axes, targets_override, wave_a, id_suffix, label_suffix),
         };
-        // Normalize rules_weight to match v7_lab::count_rules_weight canonical schema!
+        // Normalize rules_weight to match rules_lab::count_rules_weight canonical schema!
         ax.rules_weight = count_rules_weight(&ax);
         let mut sp = make_spec(ax);
         if let Some(wa) = wave_a {

@@ -180,7 +180,7 @@ On Open Table, **Kits 1–3 sit in a statistical tie within 95% CI (`83.34–83.
 
 ### 5-Gap Full-Matrix Expansion (`633,316` Cumulative Paired CRN Games, `3,385` Exact Configs)
 
-Following Wave 3, five ordered gap-filling waves (`--wave 11..15` in `crates/labyrinth-train/src/v7_lab.rs`) exhausted every unsimulated axis of the 14-Dial Counterfactual Rule Tuner with zero legacy Wave 1A drift and zero stale Move-First `6P` targets:
+Following Wave 3, five ordered gap-filling waves (`--wave 11..15` in `crates/lablife-train/src/rules_lab/`) exhausted every unsimulated axis of the 14-Dial Counterfactual Rule Tuner with zero legacy Wave 1A drift and zero stale Move-First `6P` targets:
 
 - **Gap 1 — Decoupled Mechanics (`61` configs @ `N=36`, `15,372` games):**
   - **`No-Reshuffle` (`SuddenDeathOnly`) on `Choice`:** Virtually zero penalty (`mean Δ = -0.01` pts, `0.0–1.9%` SD with Replace-Hand) — `Choice` finishes cleanly inside 120 cards.

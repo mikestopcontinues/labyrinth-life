@@ -5,7 +5,7 @@ use super::wal::{
 use super::*;
 use crate::eval::ArenaMatchAccumulator;
 use crate::model::FastNet;
-use crate::v7_lab::{RawCellAccumulator, V7Axes};
+use crate::rules_lab::{RawCellAccumulator, V7Axes};
 use std::collections::BTreeMap;
 
 fn sample_cell(id: &str, players: usize, target: i16, games: usize) -> BayesCellState {

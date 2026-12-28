@@ -1,7 +1,7 @@
 use crate::eval::{play_single_arena_game_async_ex, ArenaMatchAccumulator, AsyncSeatAgent};
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
-use crate::v7_lab::az_mcts_cfg;
+use crate::rules_lab::az_mcts_cfg;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::{run_mcts_with_session_async, MctsSession};
 use lablife_core::{hash_seed, DeckGenerationConfig};

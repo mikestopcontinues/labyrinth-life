@@ -2,7 +2,7 @@ use super::GpuEvalServer;
 use crate::bayes_worker::dup_deal_len_for_players;
 use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async_ex};
 use crate::model::FastNet;
-use crate::v7_lab::{V7Axes, az_mcts_cfg, az_mcts_cfg_skill_clinch, try_build_ruleset_from_axes};
+use crate::rules_lab::{V7Axes, az_mcts_cfg, az_mcts_cfg_skill_clinch, try_build_ruleset_from_axes};
 use lablife_core::DeckGenerationConfig;
 use lablife_lab::surrogate::{NUM_METRICS, score_cell_ai};
 use lablife_rules::types::{RulesetConfig, default_canonical_deck};

@@ -2,7 +2,7 @@
 //! and concurrency-safe priority request queue management for `bayes_explorer`.
 
 use crate::bayes_worker::{CellOutput, block_size_for_players};
-use crate::v7_lab::V7Axes;
+use crate::rules_lab::V7Axes;
 use lablife_lab::surrogate::{PRIMARY_PLAYERS, semantic_cell_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -329,7 +329,7 @@ pub(crate) fn prune_fulfilled_priority_requests(
 mod tests {
     use super::*;
     use crate::bayes_worker::CellUncertaintySummary;
-    use crate::v7_lab::{RawCellAccumulator, build_v7_lab_row};
+    use crate::rules_lab::{RawCellAccumulator, build_v7_lab_row};
 
     fn dummy_cell(axes: &V7Axes, players: usize, target: i16, sym: usize, ec: usize, cp: usize) -> CellOutput {
         let sk = semantic_cell_key(axes, players, target);

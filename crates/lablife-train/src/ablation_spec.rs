@@ -1,4 +1,4 @@
-use crate::v7_lab::V7Axes;
+use crate::rules_lab::V7Axes;
 use lablife_rules::types::{
     ChaptersMode, CreativityMode, FaithMode, MarketMode, RulesetConfig, SideHustleMode,
     TwoPlayerMode,

@@ -122,7 +122,7 @@ fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
 #[test]
 fn native_metal_server_streaming_pool_smoke() {
     use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
-    use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
+    use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
     use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
     let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
@@ -175,7 +175,7 @@ fn native_metal_server_streaming_pool_smoke() {
 #[ignore = "manual end-to-end Native Metal FP16 MCTS throughput benchmark"]
 fn bench_native_metal_mcts_end_to_end() {
     use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
-    use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
+    use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
     use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
     let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
