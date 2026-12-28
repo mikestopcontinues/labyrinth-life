@@ -1,10 +1,16 @@
 #!/usr/bin/env -S npx tsx
 
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -21,9 +27,13 @@ import { fileURLToPath } from 'node:url';
  * - Never overwrites newer destination files (strictly checks mtime; never clobbers on size diff).
  * - Explicitly skips legacy CQR v2 `bgg-cqr-runtime-model.json` when copying from the
  *   audience worktree so v3 runtime weights are never downgraded.
- * - Copies SQLite databases together with `-wal` as an atomic unit and clears stale `-wal`/`-shm`
- *   so mismatched WAL frames can never corrupt a database.
+ * - Snapshots live SQLite databases atomically via `sqlite3` `VACUUM INTO` into a staged temp file
+ *   followed by atomic `rename` (with offline temp-staged fallback when `sqlite3` is unavailable),
+ *   preventing torn `(db, wal)` overwrites and clearing stale destination `-wal`/`-shm` only after
+ *   atomic replacement succeeds.
  */
+
+const SQLITE3_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 
 const home = os.homedir();
 const targetDir = path.resolve(
@@ -60,6 +70,25 @@ export interface CopyStats {
   skipped: number;
 }
 
+export interface CopySqliteOptions {
+  /**
+   * Path to `sqlite3` CLI for online `VACUUM INTO` snapshots.
+   * Defaults to `'sqlite3'`. Pass `null` to force offline atomic temp-staged copy.
+   */
+  readonly sqlite3Bin?: string | null;
+}
+
+function makeStagedTempPath(dst: string): string {
+  const nonce = randomBytes(6).toString('hex');
+  return path.join(path.dirname(dst), `.${path.basename(dst)}.${String(process.pid)}.${nonce}.tmp`);
+}
+
+function copyFilePreservingTimes(src: string, dst: string): void {
+  const st = statSync(src);
+  copyFileSync(src, dst);
+  utimesSync(dst, st.atimeMs / 1000, Math.ceil(st.mtimeMs) / 1000);
+}
+
 export function copyIfNewer(src: string, dst: string, stats: CopyStats): 'copied' | 'skipped' {
   if (!existsSync(src)) return 'skipped';
   const srcStat = statSync(src);
@@ -71,16 +100,16 @@ export function copyIfNewer(src: string, dst: string, stats: CopyStats): 'copied
     }
   }
   mkdirSync(path.dirname(dst), { recursive: true });
-  copyFileSync(src, dst);
-  utimesSync(dst, srcStat.atime, srcStat.mtime);
+  const staged = makeStagedTempPath(dst);
+  try {
+    copyFileSync(src, staged);
+    utimesSync(staged, srcStat.atimeMs / 1000, Math.ceil(srcStat.mtimeMs) / 1000);
+    renameSync(staged, dst);
+  } finally {
+    rmSync(staged, { force: true });
+  }
   stats.copied += 1;
   return 'copied';
-}
-
-function copyFilePreservingTimes(src: string, dst: string): void {
-  const st = statSync(src);
-  copyFileSync(src, dst);
-  utimesSync(dst, st.atime, st.mtime);
 }
 
 function sqliteUnitMaxMtimeMs(baseSqlitePath: string): number {
@@ -92,14 +121,53 @@ function sqliteUnitMaxMtimeMs(baseSqlitePath: string): number {
   return maxMtime;
 }
 
+function hasSqlite3Header(filePath: string): boolean {
+  const fd = openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(SQLITE3_HEADER_MAGIC.length);
+    const bytesRead = readSync(fd, header, 0, header.length, 0);
+    return bytesRead === header.length && header.equals(SQLITE3_HEADER_MAGIC);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === code;
+}
+
+function tryVacuumIntoSnapshot(srcSqlite: string, stagedDst: string, sqlite3Bin: string): boolean {
+  const escapedDst = stagedDst.replaceAll("'", "''");
+  try {
+    execFileSync(
+      sqlite3Bin,
+      ['-bail', srcSqlite, `PRAGMA busy_timeout=5000; VACUUM INTO '${escapedDst}';`],
+      { stdio: 'pipe' },
+    );
+    return true;
+  } catch (err: unknown) {
+    if (isErrnoCode(err, 'ENOENT')) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 /**
- * Copies a SQLite `.sqlite` file together with its `-wal` journal as a single unit.
- * Never mixes a source `.sqlite` with an unrelated destination `-wal` or `-shm`.
+ * Copies a SQLite `.sqlite` database cleanly without torn `(db, wal)` in-place overwrites.
+ *
+ * - For real SQLite3 files when `sqlite3` CLI is available, takes a transactionally consistent
+ *   online snapshot via `VACUUM INTO '<stagedTmp>'` (folding any live `-wal` frames into a
+ *   self-contained snapshot), atomically renames into place, and only then removes stale
+ *   destination `-wal`/`-shm` sidecars.
+ * - Falls back to atomic temp-staged copy + rename when `sqlite3` is unavailable or the source
+ *   file is not a SQLite3 database.
  */
 export function copySqliteUnitIfNewer(
   srcSqlite: string,
   dstSqlite: string,
   stats: CopyStats,
+  options?: CopySqliteOptions,
 ): 'copied' | 'skipped' {
   if (!existsSync(srcSqlite)) return 'skipped';
   const srcMtime = sqliteUnitMaxMtimeMs(srcSqlite);
@@ -112,20 +180,50 @@ export function copySqliteUnitIfNewer(
   }
 
   mkdirSync(path.dirname(dstSqlite), { recursive: true });
-  copyFilePreservingTimes(srcSqlite, dstSqlite);
-
-  const srcWal = `${srcSqlite}-wal`;
   const dstWal = `${dstSqlite}-wal`;
-  if (existsSync(srcWal)) {
-    copyFilePreservingTimes(srcWal, dstWal);
-  } else if (existsSync(dstWal)) {
-    rmSync(dstWal, { force: true });
-  }
-
-  // Always drop stale -shm so SQLite rebuilds the shared-memory index cleanly for the new DB/WAL.
   const dstShm = `${dstSqlite}-shm`;
-  if (existsSync(dstShm)) {
-    rmSync(dstShm, { force: true });
+  const stagedDb = makeStagedTempPath(dstSqlite);
+  const srcWal = `${srcSqlite}-wal`;
+  const hasSrcWal = existsSync(srcWal);
+  const stagedWal = hasSrcWal ? makeStagedTempPath(dstWal) : null;
+
+  try {
+    const sqlite3Bin = options?.sqlite3Bin === undefined ? 'sqlite3' : options.sqlite3Bin;
+    let snapshottedOnline = false;
+    if (sqlite3Bin !== null && hasSqlite3Header(srcSqlite)) {
+      snapshottedOnline = tryVacuumIntoSnapshot(srcSqlite, stagedDb, sqlite3Bin);
+    }
+
+    if (snapshottedOnline) {
+      const srcAtimeMs = statSync(srcSqlite).atimeMs;
+      utimesSync(stagedDb, srcAtimeMs / 1000, Math.ceil(srcMtime) / 1000);
+      renameSync(stagedDb, dstSqlite);
+      // Remove stale -wal/-shm ONLY after atomic rename of the self-contained snapshot.
+      rmSync(dstWal, { force: true });
+      rmSync(dstShm, { force: true });
+    } else {
+      // Offline / non-SQLite fallback: stage all source files first before touching destination.
+      copyFilePreservingTimes(srcSqlite, stagedDb);
+      if (stagedWal !== null) {
+        copyFilePreservingTimes(srcWal, stagedWal);
+      }
+
+      renameSync(stagedDb, dstSqlite);
+      if (stagedWal !== null) {
+        renameSync(stagedWal, dstWal);
+      } else {
+        rmSync(dstWal, { force: true });
+      }
+      // Always drop stale -shm so SQLite rebuilds the shared-memory index cleanly.
+      rmSync(dstShm, { force: true });
+    }
+  } finally {
+    rmSync(stagedDb, { force: true });
+    rmSync(`${stagedDb}-wal`, { force: true });
+    rmSync(`${stagedDb}-shm`, { force: true });
+    if (stagedWal !== null) {
+      rmSync(stagedWal, { force: true });
+    }
   }
 
   stats.copied += 1;

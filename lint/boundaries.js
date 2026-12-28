@@ -1,4 +1,18 @@
+import path from 'node:path';
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
+
+function extractStaticModuleSpecifier(node) {
+  if (!node) return null;
+  if (typeof node.value === 'string') return node.value;
+  if (
+    node.type === 'TemplateLiteral' &&
+    (node.expressions?.length ?? 0) === 0 &&
+    node.quasis?.length === 1
+  ) {
+    return node.quasis[0]?.value?.cooked ?? node.quasis[0]?.value?.raw ?? null;
+  }
+  return null;
+}
 
 const noClientServerImport = defineRule({
   meta: {
@@ -9,39 +23,74 @@ const noClientServerImport = defineRule({
     },
   },
   create(context) {
-    const filename = (context.filename ?? '').replaceAll('\\', '/');
-    const isLllabClient =
-      filename.includes('/apps/lllab/src/') &&
-      !filename.endsWith('.test.ts') &&
-      !filename.endsWith('.test.tsx');
+    const rawFilename = (context.filename ?? '').replaceAll('\\', '/');
+    const filename = rawFilename.startsWith('/') ? rawFilename : `/${rawFilename}`;
+    const isTestFile =
+      filename.endsWith('.test.ts') ||
+      filename.endsWith('.test.tsx') ||
+      filename.endsWith('.mock.ts');
+    const isLllabClient = filename.includes('/apps/lllab/src/') && !isTestFile;
     const isPlaytestClient =
-      filename.includes('/apps/playtest/src/') && !filename.includes('/apps/playtest/src/server/');
+      filename.includes('/apps/playtest/src/') &&
+      !filename.includes('/apps/playtest/src/server/') &&
+      !isTestFile;
+    const isUiPackage = filename.includes('/packages/ui/src/') && !isTestFile;
 
-    if (!isLllabClient && !isPlaytestClient) return {};
+    if (!isLllabClient && !isPlaytestClient && !isUiPackage) return {};
+
+    const fileDir = path.posix.dirname(filename);
 
     const checkSource = (node) => {
-      if (!node || typeof node.value !== 'string') return;
-      const source = node.value;
+      const source = extractStaticModuleSpecifier(node);
+      if (source === null) return;
+
+      const resolved =
+        source.startsWith('./') || source.startsWith('../')
+          ? path.posix.normalize(`${fileDir}/${source}`)
+          : null;
+
+      if (
+        source === 'virtual:solid-env/server' ||
+        source === 'server-only' ||
+        source.startsWith('node:')
+      ) {
+        context.report({ node, messageId: 'forbidden', data: { source } });
+        return;
+      }
+
       if (isLllabClient) {
         const isForbidden =
-          source === 'virtual:solid-env/server' ||
-          source === 'server-only' ||
-          source.startsWith('node:') ||
+          source === '~/lib/server' ||
           source.startsWith('~/lib/server/') ||
-          source.includes('/lib/server/');
+          source.includes('/lib/server/') ||
+          source.endsWith('/lib/server') ||
+          Boolean(
+            resolved &&
+            (resolved.includes('/apps/lllab/src/lib/server/') ||
+              resolved.endsWith('/apps/lllab/src/lib/server')),
+          );
         if (isForbidden) {
           context.report({ node, messageId: 'forbidden', data: { source } });
         }
       } else if (isPlaytestClient) {
-        if (
+        const isForbidden =
           source === './server' ||
           source.startsWith('./server/') ||
-          source.includes('/server/')
-        ) {
+          source === '../server' ||
+          source.startsWith('../server/') ||
+          source.includes('/server/') ||
+          source.endsWith('/server') ||
+          Boolean(
+            resolved &&
+            (resolved.includes('/apps/playtest/src/server/') ||
+              resolved.endsWith('/apps/playtest/src/server')),
+          );
+        if (isForbidden) {
           context.report({ node, messageId: 'forbidden', data: { source } });
         }
       }
     };
+
     return {
       ImportDeclaration(node) {
         checkSource(node.source);
@@ -51,6 +100,18 @@ const noClientServerImport = defineRule({
       },
       ExportNamedDeclaration(node) {
         checkSource(node.source);
+      },
+      ImportExpression(node) {
+        checkSource(node.source);
+      },
+      CallExpression(node) {
+        if (
+          node.callee?.type === 'Identifier' &&
+          node.callee.name === 'require' &&
+          (node.arguments?.length ?? 0) > 0
+        ) {
+          checkSource(node.arguments[0]);
+        }
       },
     };
   },

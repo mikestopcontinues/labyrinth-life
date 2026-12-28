@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { parseCargoNormalDepsText } from '../scripts/lint-arch';
+import { isExcludedWalkDir, parseCargoNormalDepsText } from '../scripts/lint-arch';
 import boundariesPlugin from './boundaries.js';
 import labyrinthPlugin from './labyrinth-plugin.js';
 import solid2Plugin from './solid2-plugin.js';
@@ -72,6 +72,71 @@ describe('custom Oxlint architecture & boundary plugins', () => {
         ['ImportDeclaration', { source: { value: '../../apps/playtest/src/search' } }],
       ]),
     ).toEqual([expect.objectContaining({ messageId: 'pkgToApp' })]);
+
+    // Dynamic import(), require(), and relative cross-app/cross-package bypasses
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/App.tsx', [
+        ['ImportExpression', { source: { value: '@lablife/lllab' } }],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'require' },
+            arguments: [{ value: '../../lllab/src/pages/RulesPage' }],
+          },
+        ],
+        ['ImportDeclaration', { source: { value: '../../lllab/src/App' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        messageId: 'crossApp',
+        data: { app: 'playtest', source: '@lablife/lllab' },
+      }),
+      expect.objectContaining({ messageId: 'crossApp' }),
+      expect.objectContaining({ messageId: 'crossApp' }),
+    ]);
+
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/pages/RulesPage.tsx', [
+        ['ImportExpression', { source: { value: '../../../playtest/src/search' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        messageId: 'crossApp',
+        data: { app: 'lllab', source: '../../../playtest/src/search' },
+      }),
+    ]);
+
+    expect(
+      runRule(rule, '/repo/packages/ui/src/CardSvg.tsx', [
+        ['ImportDeclaration', { source: { value: '../../engine/src/deck' } }],
+        ['ImportExpression', { source: { value: 'node:fs' } }],
+        ['ImportDeclaration', { source: { value: './CornerPentagon' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'uiBoundary' }),
+      expect.objectContaining({ messageId: 'nodeBuiltin', data: { pkg: 'ui', source: 'node:fs' } }),
+    ]);
+
+    expect(
+      runRule(rule, '/repo/packages/contract/src/index.ts', [
+        ['ImportDeclaration', { source: { value: '../../ui/src/CardSvg' } }],
+        ['ImportDeclaration', { source: { value: 'node:path' } }],
+        ['ImportDeclaration', { source: { value: './generated/types' } }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'contractLeaf' }),
+      expect.objectContaining({
+        messageId: 'nodeBuiltin',
+        data: { pkg: 'contract', source: 'node:path' },
+      }),
+    ]);
+
+    // node:* remains allowed in test files under contract/ui
+    expect(
+      runRule(rule, '/repo/packages/contract/src/axes.test.ts', [
+        ['ImportDeclaration', { source: { value: 'node:fs' } }],
+      ]),
+    ).toEqual([]);
   });
 
   test('labyrinth/no-hardcoded-paths flags machine, brain, and sibling worktree paths', () => {
@@ -108,6 +173,43 @@ describe('custom Oxlint architecture & boundary plugins', () => {
         ['ImportDeclaration', { source: { value: '../search' } }],
       ]),
     ).toHaveLength(1);
+
+    // Relative ../server, dynamic import(), require(), and node:/server-only in playtest & ui
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/controllers/usePlaySession.ts', [
+        ['ImportDeclaration', { source: { value: '../server' } }],
+        ['ImportExpression', { source: { value: '../server/deckApi' } }],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'require' },
+            arguments: [{ value: 'node:fs' }],
+          },
+        ],
+        ['ImportDeclaration', { source: { value: 'server-only' } }],
+        ['ImportDeclaration', { source: { value: 'virtual:solid-env/server' } }],
+      ]),
+    ).toHaveLength(5);
+
+    expect(
+      runRule(rule, '/repo/packages/ui/src/CardSvg.tsx', [
+        ['ImportDeclaration', { source: { value: 'node:path' } }],
+        ['ImportExpression', { source: { value: 'server-only' } }],
+        ['ImportDeclaration', { source: { value: 'virtual:solid-env/server' } }],
+      ]),
+    ).toHaveLength(3);
+
+    // Server dir and tests are exempt
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/server/deckApi.ts', [
+        ['ImportDeclaration', { source: { value: 'node:fs/promises' } }],
+      ]),
+    ).toEqual([]);
+    expect(
+      runRule(rule, '/repo/apps/playtest/src/components/useHexBoardCamera.test.ts', [
+        ['ImportDeclaration', { source: { value: 'node:path' } }],
+      ]),
+    ).toEqual([]);
   });
 });
 
@@ -153,11 +255,21 @@ describe('solid2 Oxlint plugin rules', () => {
             ],
           },
         ],
+        ['ImportDeclaration', { source: { value: 'solid-js/web' }, specifiers: [] }],
+        ['ExportNamedDeclaration', { source: { value: 'solid-js/store' }, specifiers: [] }],
+        ['ExportAllDeclaration', { source: { value: 'solid-js/store' } }],
+        ['ImportExpression', { source: { value: 'solid-js/store' } }],
+        ['ImportExpression', { source: { value: 'solid-js/web' } }],
       ]),
     ).toEqual([
       expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/store' } }),
       expect.objectContaining({ messageId: 'removedApi', data: { name: 'onMount' } }),
       expect.objectContaining({ messageId: 'removedApi', data: { name: 'Suspense' } }),
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/web' } }),
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/store' } }),
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/store' } }),
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/store' } }),
+      expect.objectContaining({ messageId: 'removedImport', data: { source: 'solid-js/web' } }),
     ]);
   });
 
@@ -198,9 +310,93 @@ describe('solid2 Oxlint plugin rules', () => {
             ],
           },
         ],
+        // Additional constant dummy computes: () => undefined, () => void 0, () => [], () => ({})
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: { type: 'Identifier', name: 'undefined' },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: {
+                  type: 'UnaryExpression',
+                  operator: 'void',
+                  argument: { type: 'Literal', value: 0 },
+                },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: { type: 'ArrayExpression', elements: [] },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: { type: 'ObjectExpression', properties: [] },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
+        // Non-constant void expression tracking a signal is valid
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'createEffect' },
+            arguments: [
+              {
+                type: 'ArrowFunctionExpression',
+                params: [],
+                body: {
+                  type: 'UnaryExpression',
+                  operator: 'void',
+                  argument: { type: 'CallExpression' },
+                },
+              },
+              { type: 'ArrowFunctionExpression', params: [], body: { type: 'BlockStatement' } },
+            ],
+          },
+        ],
       ]),
     ).toEqual([
       expect.objectContaining({ messageId: 'requireSplit' }),
+      expect.objectContaining({ messageId: 'useOnSettled' }),
+      expect.objectContaining({ messageId: 'useOnSettled' }),
+      expect.objectContaining({ messageId: 'useOnSettled' }),
+      expect.objectContaining({ messageId: 'useOnSettled' }),
       expect.objectContaining({ messageId: 'useOnSettled' }),
     ]);
   });
@@ -249,6 +445,87 @@ describe('solid2 Oxlint plugin rules', () => {
       expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchRulesData' } }),
       expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchRulesData' } }),
     ]);
+
+    // Relative ./api and ../client/api imports, void 0, and ternary returning undefined
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/lib/client/queries.ts', [
+        [
+          'ImportDeclaration',
+          {
+            source: { value: './api' },
+            specifiers: [{ type: 'ImportSpecifier', local: { name: 'fetchSoloData' } }],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchSoloData' },
+            arguments: [
+              {
+                type: 'UnaryExpression',
+                operator: 'void',
+                argument: { type: 'Literal', value: 0 },
+              },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchSoloData' },
+            arguments: [
+              {
+                type: 'ConditionalExpression',
+                test: { type: 'Identifier', name: 'hasDataset' },
+                consequent: { type: 'Literal', value: 'wave5' },
+                alternate: { type: 'Identifier', name: 'undefined' },
+              },
+            ],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchSoloData' },
+            arguments: [
+              {
+                type: 'ConditionalExpression',
+                test: { type: 'Identifier', name: 'hasDataset' },
+                consequent: { type: 'Literal', value: 'wave5' },
+                alternate: { type: 'Literal', value: null },
+              },
+            ],
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchSoloData' } }),
+      expect.objectContaining({ messageId: 'undefinedArg', data: { name: 'fetchSoloData' } }),
+    ]);
+
+    expect(
+      runRule(rule, '/repo/apps/lllab/src/lib/components/Toolbar.tsx', [
+        [
+          'ImportDeclaration',
+          {
+            source: { value: '../client/api' },
+            specifiers: [{ type: 'ImportSpecifier', local: { name: 'fetchIconStudioData' } }],
+          },
+        ],
+        [
+          'CallExpression',
+          {
+            callee: { type: 'Identifier', name: 'fetchIconStudioData' },
+            arguments: [{ type: 'Identifier', name: 'undefined' }],
+          },
+        ],
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        messageId: 'undefinedArg',
+        data: { name: 'fetchIconStudioData' },
+      }),
+    ]);
   });
 
   test('solid2/no-lowercase-jsx-events flags lowercase DOM events and allows camelCase', () => {
@@ -258,10 +535,17 @@ describe('solid2 Oxlint plugin rules', () => {
         ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onclick' } }],
         ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onClick' } }],
         ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onpointerdown' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'ontouchstart' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'oncontextmenu' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'onanimationend' } }],
+        ['JSXAttribute', { name: { type: 'JSXIdentifier', name: 'once' } }],
       ]),
     ).toEqual([
       expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'onclick' } }),
       expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'onpointerdown' } }),
+      expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'ontouchstart' } }),
+      expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'oncontextmenu' } }),
+      expect.objectContaining({ messageId: 'lowercaseEvent', data: { name: 'onanimationend' } }),
     ]);
   });
 
@@ -270,6 +554,42 @@ describe('solid2 Oxlint plugin rules', () => {
     expect(
       runRule(rule, '/repo/apps/lllab/src/pages/RoleInsightsPage.tsx', [
         ['FunctionDeclaration', { id: { name: 'PpiTable' }, params: [{ type: 'ObjectPattern' }] }],
+        [
+          'FunctionDeclaration',
+          {
+            id: { name: 'DefaultedComp' },
+            params: [{ type: 'AssignmentPattern', left: { type: 'ObjectPattern' } }],
+          },
+        ],
+        [
+          'ExportDefaultDeclaration',
+          {
+            declaration: {
+              type: 'FunctionDeclaration',
+              id: null,
+              params: [{ type: 'ObjectPattern' }],
+            },
+          },
+        ],
+        [
+          'ExportDefaultDeclaration',
+          {
+            declaration: {
+              type: 'ArrowFunctionExpression',
+              params: [{ type: 'AssignmentPattern', left: { type: 'ObjectPattern' } }],
+            },
+          },
+        ],
+        [
+          'ExportDefaultDeclaration',
+          {
+            declaration: {
+              type: 'FunctionDeclaration',
+              id: null,
+              params: [{ type: 'Identifier', name: 'props' }],
+            },
+          },
+        ],
         [
           'FunctionDeclaration',
           { id: { name: 'GoodComp' }, params: [{ type: 'Identifier', name: 'props' }] },
@@ -285,6 +605,9 @@ describe('solid2 Oxlint plugin rules', () => {
       ]),
     ).toEqual([
       expect.objectContaining({ messageId: 'noDestructure', data: { name: 'PpiTable' } }),
+      expect.objectContaining({ messageId: 'noDestructure', data: { name: 'DefaultedComp' } }),
+      expect.objectContaining({ messageId: 'noDestructure', data: { name: 'default export' } }),
+      expect.objectContaining({ messageId: 'noDestructure', data: { name: 'default export' } }),
       expect.objectContaining({ messageId: 'noDestructure', data: { name: 'ArrowComp' } }),
     ]);
 
@@ -396,5 +719,52 @@ cc = "1"
     expect(deps).not.toContain('proptest');
     expect(deps).not.toContain('reqwest');
     expect(deps).not.toContain('cc');
+  });
+
+  test('parses TOML 1.0 dotted keys, quoted strings with #, and ignores commented packages', () => {
+    const dottedCargoToml = `
+[dependencies]
+burn.workspace = true
+"lablife-train".path = "../lablife-train"
+aliased.package = "sqlx"
+aliased.version = "0.8"
+safe = { path = "../dir#with-hash" } # package = "fake-from-comment"
+
+[target.'cfg(feature = "a#b")'.dependencies]
+"objc2-metal".workspace = true
+tricky = { path = "../p#1", package = "axum" }
+
+[target.'cfg(unix)']
+dependencies.tokio.version = "1"
+`;
+    const deps = parseCargoNormalDepsText(dottedCargoToml);
+    expect(deps).toEqual(
+      expect.arrayContaining([
+        'burn',
+        'lablife-train',
+        'aliased',
+        'sqlx',
+        'safe',
+        'objc2-metal',
+        'tricky',
+        'axum',
+        'tokio',
+      ]),
+    );
+    expect(deps).not.toContain('fake-from-comment');
+  });
+
+  test('isExcludedWalkDir excludes only explicit generated/build paths and standard tool dirs', () => {
+    expect(isExcludedWalkDir('packages/contract/src/generated', 'generated')).toBe(true);
+    expect(isExcludedWalkDir('packages/engine/dist-wasm', 'dist-wasm')).toBe(true);
+    expect(isExcludedWalkDir('crates/lablife-worker/pkg', 'pkg')).toBe(true);
+    expect(isExcludedWalkDir('apps/playtest/dist', 'dist')).toBe(true);
+    expect(isExcludedWalkDir('apps/lllab/dist', 'dist')).toBe(true);
+    expect(isExcludedWalkDir('apps/lllab/node_modules', 'node_modules')).toBe(true);
+
+    // Arbitrary directories named generated/dist/pkg inside src must NOT be skipped
+    expect(isExcludedWalkDir('apps/lllab/src/generated', 'generated')).toBe(false);
+    expect(isExcludedWalkDir('apps/playtest/src/pkg', 'pkg')).toBe(false);
+    expect(isExcludedWalkDir('packages/ui/src/dist', 'dist')).toBe(false);
   });
 });

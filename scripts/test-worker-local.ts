@@ -141,6 +141,44 @@ function getFreePort(): Promise<number> {
   });
 }
 
+async function stopChildProcess(proc: ChildProcess, graceMs = 2_000): Promise<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(escalateTimer);
+      clearTimeout(fallbackTimer);
+      proc.off('exit', finish);
+      proc.off('close', finish);
+      resolve();
+    };
+    proc.once('exit', finish);
+    proc.once('close', finish);
+    const escalateTimer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Process may have exited between the status check and SIGKILL.
+        }
+      }
+    }, graceMs);
+    const fallbackTimer = setTimeout(finish, graceMs + 2_000);
+    escalateTimer.unref();
+    fallbackTimer.unref();
+    try {
+      const signaled = proc.kill('SIGTERM');
+      if (!signaled && (proc.exitCode !== null || proc.signalCode !== null)) {
+        finish();
+      }
+    } catch {
+      finish();
+    }
+  });
+}
+
 function runWrangler(args: readonly string[]): void {
   execFileSync(wranglerBin, [...args], {
     cwd: repoRoot,
@@ -1135,9 +1173,8 @@ async function main() {
       'worker:test OK: verified Static Assets, D1 decks & replays, R2 models, and GameRoom DO RPC + WebSockets in local workerd.',
     );
   } finally {
-    if (devProc && devProc.exitCode === null) {
-      devProc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 400));
+    if (devProc) {
+      await stopChildProcess(devProc, 2_000);
     }
     fs.rmSync(persistDir, { recursive: true, force: true });
   }

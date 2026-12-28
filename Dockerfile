@@ -4,7 +4,7 @@ FROM node:26-trixie-slim AS builder
 
 WORKDIR /build
 
-RUN npm install -g --no-audit --no-fund pnpm@11
+RUN npm install -g --no-audit --no-fund pnpm@11.29.1
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.json vite.config.ts ./
 COPY packages/contract/package.json packages/contract/
