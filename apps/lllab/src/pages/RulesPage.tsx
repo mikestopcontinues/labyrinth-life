@@ -279,6 +279,7 @@ export default function RulesPage() {
           <TargetCurvesPanel
             record={rec()}
             detail={s.detailFor(rec().key)}
+            detailPending={s.selectedDetailPending()}
             overrides={s.targetOverrides()}
             onChangeTarget={s.handleChangeTarget}
             onApplyMonotonic={s.handleApplyMonotonic}

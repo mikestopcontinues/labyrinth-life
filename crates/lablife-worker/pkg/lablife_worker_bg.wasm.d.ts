@@ -7,6 +7,7 @@ export const apply_room_meta_event_json: (a: number, b: number, c: number, d: nu
 export const compute_canonical_spec_hash: (a: number, b: number) => [number, number, number, number];
 export const compute_deck_etag: (a: number, b: number) => [number, number, number, number];
 export const create_room_meta_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const default_deck_max_tries: () => number;
 export const generate_canonical_deck: (a: number, b: number) => [number, number, number];
 export const generateddeckoutput_exitValue: (a: number) => number;
 export const generateddeckoutput_maxDelta: (a: number) => number;
@@ -17,6 +18,7 @@ export const generateddeckoutput_specHash: (a: number) => [number, number];
 export const generateddeckoutput_takeCardsJson: (a: number) => [number, number];
 export const generateddeckoutput_takePowersJson: (a: number) => [number, number];
 export const generateddeckoutput_takeResponseJson: (a: number) => [number, number];
+export const is_immutable_model_id: (a: number, b: number) => number;
 export const list_models_json: () => [number, number, number, number];
 export const replay_etag_wasm: (a: number, b: number) => [number, number];
 export const resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];

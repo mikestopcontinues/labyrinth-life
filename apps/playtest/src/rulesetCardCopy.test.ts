@@ -108,4 +108,52 @@ describe('rulesetCardCopy', () => {
     ).toBe('midnight\ncartographer');
     expect(getCardRolePrintText({ roleName: 'quiet archivist' })).toBe('quiet archivist');
   });
+
+  it('covers remaining Sanctuary, Luck, Know-How, and Command active copy & card override branches', () => {
+    const selfOnlySanc = createRuleset({
+      devianceMode: 'sanctuary',
+      sanctuaryMode: 'self-only',
+      luckMode: 'draw3-keep3',
+      commandMode: 'hijack-score',
+      commandSteps: 4,
+    });
+    expect(getActivePowerCopy('deviance', selfOnlySanc).blurb).toContain('shield self');
+    expect(getActivePowerCopy('luck', selfOnlySanc).blurb).toContain('Draw 3');
+    expect(getActivePowerCopy('command', selfOnlySanc).blurb).toContain('YOU score');
+    expect(getCardFacePowerOverrides(selfOnlySanc).blurbOverrides).toMatchObject({
+      deviance: 'shield self',
+      luck: 'draw 3, keep 3',
+      command: 'hijack 4 (you score)',
+    });
+
+    const topDeckAndCustomSteps = createRuleset({
+      devianceMode: 'sanctuary',
+      sanctuaryMode: 'self-or-perimeter',
+      knowHowMode: 'remove-and-draw',
+      luckMode: 'top-deck-power',
+      commandMode: 'canonical',
+      commandSteps: 3,
+    });
+    expect(getActivePowerCopy('deviance', topDeckAndCustomSteps).blurb).toContain('OR ring');
+    expect(getActivePowerCopy('know-how', topDeckAndCustomSteps).blurb).toContain('Remove card');
+    expect(getActivePowerCopy('luck', topDeckAndCustomSteps).blurb).toContain('Flip top card');
+    expect(getCardFacePowerOverrides(topDeckAndCustomSteps).blurbOverrides).toMatchObject({
+      deviance: 'shield self or ring',
+      'know-how': 'remove & draw 1',
+      luck: 'flip top card power',
+      command: 'move other 3',
+    });
+
+    const draw2AndCustomLuckDraw = createRuleset({
+      luckMode: 'draw2-keep3',
+    });
+    expect(getActivePowerCopy('luck', draw2AndCustomLuckDraw).blurb).toContain('Draw 2');
+
+    const customLuckDrawCount = createRuleset({
+      luckMode: 'discard-and-draw',
+      luckDrawCount: 4,
+    });
+    expect(getCardFacePowerOverrides(customLuckDrawCount).blurbOverrides.luck).toBe('draw 4 new');
+    expect(getActivePowerCopy('brawn', customLuckDrawCount).label).toBe('BRAWN');
+  });
 });

@@ -7,7 +7,9 @@ use crate::router::{
     canonical_spec_hash_for_seed, deck_etag, list_canonical_models_json, replay_etag,
     resolve_canonical_model_json,
 };
-use lablife_core::{RULESET_SCHEMA_VERSION, Seed, canonicalize_replay_json};
+use lablife_core::{
+    DeckGenerationConfig, RULESET_SCHEMA_VERSION, Seed, canonicalize_replay_json,
+};
 use serde_json::json;
 use std::fmt::Write as _;
 use wasm_bindgen::prelude::*;
@@ -33,6 +35,18 @@ pub fn worker_ruleset_schema_version() -> u32 {
 #[allow(clippy::missing_const_for_fn)]
 pub fn worker_max_replay_bytes() -> usize {
     MAX_REPLAY_BYTES
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn is_immutable_model_id(model_id: &str) -> bool {
+    crate::router::is_immutable_model_id(model_id)
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn default_deck_max_tries() -> usize {
+    DeckGenerationConfig::default().max_tries
 }
 
 #[wasm_bindgen]

@@ -8,7 +8,8 @@ use lablife_jury::{
     UpsertOptionMetadata, WritersRoomPayload, assert_zero_rule_blurbs,
     build_queued_writer_pod_prompt, classify_role_syntactic_frame,
     compute_human_ppi_calibration_summary, compute_syntactic_compression_gate_z,
-    compute_unified_set_fit_score_100, evaluate_canonical_icon_system,
+    compute_unified_set_fit_score_100, credible_band_kl_divergence,
+    evaluate_canonical_icon_system,
     evaluate_single_role_with_providers, interleave_seeds_across_writers,
     measure_multiline_role_clearance_mm, parse_svg_path_segments, pointy_top_hex_half_width_at_y,
     remove_human_role_rating, resolve_custom_role_formatting, transform_svg_path_uniform,
@@ -1792,4 +1793,75 @@ async fn cli_judge_provider_timeout_kills_child_and_grandchild_process_group() {
         !alive,
         "grandchild process {grandchild_pid} must be terminated when CliJudgeProvider times out"
     );
+}
+
+#[test]
+fn credible_band_kl_generalized_bregman_parity_and_monotonicity() {
+    // working-baseline-v1 ontology 95% credible bands (cross-language golden parity with roleHealth.test.ts)
+    let bands: HashMap<RoleOntology, (f64, f64)> = HashMap::from([
+        (RoleOntology::HumanVocationalAspirational, (0.594, 0.706)),
+        (RoleOntology::HumanRelationalPersona, (0.226, 0.332)),
+        (RoleOntology::MythicCreatureOrOddity, (0.041, 0.101)),
+    ]);
+
+    let make_shares = |voc: f64, rel: f64, odd: f64| -> HashMap<RoleOntology, f64> {
+        HashMap::from([
+            (RoleOntology::HumanVocationalAspirational, voc),
+            (RoleOntology::HumanRelationalPersona, rel),
+            (RoleOntology::MythicCreatureOrOddity, odd),
+        ])
+    };
+
+    // 1. Strictly in-band and exact lower edge both yield 0.0
+    let in_band = credible_band_kl_divergence(&make_shares(0.65, 0.28, 0.07), &bands);
+    let at_lo = credible_band_kl_divergence(&make_shares(0.659, 0.300, 0.041), &bands);
+    assert_eq!(in_band, 0.0);
+    assert_eq!(at_lo, 0.0);
+
+    // 2. Under-represented oddities: 1/120 card (0 < p < lo) must be strictly positive (no negative-term reward)
+    let one_oddity =
+        credible_band_kl_divergence(&make_shares(80.0 / 120.0, 39.0 / 120.0, 1.0 / 120.0), &bands);
+    assert!(one_oddity > 0.0);
+    assert!(
+        (one_oddity - 0.019_389_095_579_131_53).abs() < 1e-12,
+        "one_oddity mismatch: {one_oddity}"
+    );
+
+    // 3. Zero oddities (p = 0) equals continuous limit D_I(0 || lo) = lo = 0.041
+    let zero_oddity =
+        credible_band_kl_divergence(&make_shares(81.0 / 120.0, 39.0 / 120.0, 0.0), &bands);
+    assert!(
+        (zero_oddity - 0.041).abs() < 1e-12,
+        "zero_oddity mismatch: {zero_oddity}"
+    );
+
+    // Strict monotonicity as oddities drop: lo -> 1/120 -> 0
+    assert!(at_lo < one_oddity && one_oddity < zero_oddity);
+
+    // 4. Over-represented oddities (p > hi)
+    let over_oddity =
+        credible_band_kl_divergence(&make_shares(72.0 / 120.0, 28.0 / 120.0, 20.0 / 120.0), &bands);
+    assert!(over_oddity > 0.0);
+    assert!(
+        (over_oddity - 0.017_812_548_818_803_74).abs() < 1e-12,
+        "over_oddity mismatch: {over_oddity}"
+    );
+
+    // 5. Simultaneous over-rep (voc > hi) and under-rep (odd < lo): strictly additive, zero negative cancellation
+    let both_out = credible_band_kl_divergence(
+        &make_shares(0.75, 1.0 - 0.75 - 1.0 / 120.0, 1.0 / 120.0),
+        &bands,
+    );
+    assert!(both_out > one_oddity);
+    assert!(
+        (both_out - 0.020_732_572_356_967_06).abs() < 1e-12,
+        "both_out mismatch: {both_out}"
+    );
+
+    // 6. Zero lower bound (lo = 0, hi = 0): p = 0 yields 0.0; p > 0 yields strictly positive penalty
+    let zero_band: HashMap<&str, (f64, f64)> = HashMap::from([("forbidden", (0.0, 0.0))]);
+    assert_eq!(credible_band_kl_divergence(&HashMap::new(), &zero_band), 0.0);
+    let forbidden_hit =
+        credible_band_kl_divergence(&HashMap::from([("forbidden", 0.05)]), &zero_band);
+    assert!(forbidden_hit > 0.0);
 }

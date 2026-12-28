@@ -5,7 +5,6 @@ import {
   REVALIDATE_CACHE_CONTROL,
   checkIfNoneMatch,
   decodeSegment,
-  isImmutableModelId,
   isSendableWebSocketCloseCode,
   jsonResponse,
   methodNotAllowed,
@@ -206,21 +205,6 @@ describe('worker/http parsing & validators', () => {
     expect(checkIfNoneMatch('"abc"', 'W/"abc"')).toBe('match');
     expect(checkIfNoneMatch('"other", W/"abc", "third"', '"abc"')).toBe('match');
     expect(checkIfNoneMatch('"other", "third"', '"abc"')).toBe('no-match');
-  });
-
-  test('isImmutableModelId accepts only positive non-zero version-pinned model IDs', () => {
-    expect(isImmutableModelId('mp.alphazero.v1')).toBe(true);
-    expect(isImmutableModelId('mp.alphazero.v12')).toBe(true);
-    expect(isImmutableModelId('solo.v999')).toBe(true);
-
-    expect(isImmutableModelId('mp.alphazero.active')).toBe(false);
-    expect(isImmutableModelId('mp.alphazero.v0')).toBe(false);
-    expect(isImmutableModelId('mp.alphazero.v01')).toBe(false);
-    expect(isImmutableModelId('.v1')).toBe(false);
-    expect(isImmutableModelId('   .v1')).toBe(false);
-    expect(isImmutableModelId('v1')).toBe(false);
-    expect(isImmutableModelId('mp.v1beta')).toBe(false);
-    expect(isImmutableModelId('')).toBe(false);
   });
 
   test('isSendableWebSocketCloseCode excludes reserved, unassigned, and out-of-range codes', () => {

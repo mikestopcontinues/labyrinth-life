@@ -27,6 +27,7 @@ import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/l
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
+import { RULES_STORAGE_KEY } from './rules/rulesLandscapeHelpers';
 import {
   Badge,
   Cluster,
@@ -46,9 +47,6 @@ import {
   Stack,
 } from '~/ui';
 import styles from './OverviewPage.module.css';
-
-const FRONTIER_STORAGE_KEY = 'lllab-frontier-state-v1';
-const TUNER_STORAGE_KEY = 'lllab-tuner-state-v1';
 
 const SavedKeySchema = v.object({
   selectedKey: v.optional(v.string()),
@@ -77,11 +75,8 @@ export default function OverviewPage() {
   const [savedIcons, setSavedIcons] = createSignal<StoredIconState | null>(null);
 
   onSettled(() => {
-    const frontierSaved = readStorage(FRONTIER_STORAGE_KEY, v.nullable(SavedKeySchema), null);
-    const tunerSaved = readStorage(TUNER_STORAGE_KEY, v.nullable(SavedKeySchema), null);
-    setSavedRulesetKey(
-      frontierSaved?.selectedKey || tunerSaved?.selectedKey || tunerSaved?.key || null,
-    );
+    const rulesSaved = readStorage(RULES_STORAGE_KEY, v.nullable(SavedKeySchema), null);
+    setSavedRulesetKey(rulesSaved?.selectedKey || rulesSaved?.key || null);
     setSavedRoles(readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(SavedRolesSchema), null));
     setSavedIcons(readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null));
   });

@@ -208,6 +208,7 @@ export default defineConfig({
         'packages/engine/src/cli.ts',
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',
+        'crates/lablife-worker/pkg/**',
         'packages/contract/src/generated/**',
         'packages/ui/src/**/*.tsx',
         'apps/**',
@@ -224,7 +225,13 @@ export default defineConfig({
 
     include: ['**/*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
 
-    exclude: ['**/.*/**', '**/node_modules/**', '**/*.{config,spec,mock}.*', 'apps/lllab/**'],
+    exclude: [
+      '**/.*/**',
+      '**/node_modules/**',
+      '**/*.{config,spec,mock}.*',
+      'apps/lllab/**',
+      'apps/playtest/**',
+    ],
   },
 
   run: {

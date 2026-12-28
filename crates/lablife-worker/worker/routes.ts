@@ -5,7 +5,9 @@
 import {
   compute_canonical_spec_hash,
   compute_deck_etag,
+  default_deck_max_tries,
   generate_canonical_deck,
+  is_immutable_model_id,
   list_models_json,
   replay_etag_wasm,
   resolve_model_entry_json,
@@ -16,16 +18,13 @@ import {
 } from '../pkg/lablife_worker.js';
 import {
   DEFAULT_ROOM_EVENTS_LIMIT,
+  IMMUTABLE_CACHE_CONTROL,
   MAX_ROOM_BODY_BYTES,
   MAX_ROOM_EVENTS_LIMIT,
-} from './gameRoom.js';
-import {
-  IMMUTABLE_CACHE_CONTROL,
   NO_STORE_HEADERS,
   REVALIDATE_CACHE_CONTROL,
   checkIfNoneMatch,
   decodeSegment,
-  isImmutableModelId,
   jsonResponse,
   methodNotAllowed,
   notModifiedResponse,
@@ -226,7 +225,7 @@ async function handleGetDeck(request: Request, env: Env, rawSeed: string): Promi
       `{"seed":${JSON.stringify(existing.seed)},` +
       `"specHash":${JSON.stringify(existing.spec_hash)},` +
       `"powers":${existing.powers_json},` +
-      `"config":{"maxDelta":${JSON.stringify(existing.max_delta)},"maxTries":10,"spanValue":${JSON.stringify(existing.span_value)},"exitValue":${JSON.stringify(existing.exit_value)}},` +
+      `"config":{"maxDelta":${JSON.stringify(existing.max_delta)},"maxTries":${JSON.stringify(default_deck_max_tries())},"spanValue":${JSON.stringify(existing.span_value)},"exitValue":${JSON.stringify(existing.exit_value)}},` +
       `"cards":${existing.cards_json},` +
       `"powerValueDelta":${JSON.stringify(existing.power_value_delta)},` +
       `"source":"store"}`;
@@ -276,7 +275,7 @@ async function handleGetModel(request: Request, env: Env, rawModelId: string): P
   }
   const entry = parseTrustedJson<ResolvedModelEntry>(resolve_model_entry_json(modelId));
   const etag = `"${entry.sha256}"`;
-  const cacheControl = isImmutableModelId(modelId)
+  const cacheControl = is_immutable_model_id(modelId)
     ? IMMUTABLE_CACHE_CONTROL
     : REVALIDATE_CACHE_CONTROL;
   const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);

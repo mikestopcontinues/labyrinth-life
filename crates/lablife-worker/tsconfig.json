@@ -11,7 +11,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["./worker/worker-configuration.d.ts"]
+    "types": ["./worker/worker-configuration.d.ts", "node"]
   },
   "include": ["worker/**/*.ts", "worker/**/*.d.ts", "pkg/**/*.d.ts"]
 }

@@ -7,14 +7,9 @@
 export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 export const REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 export const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
-
-export function isImmutableModelId(modelId: string): boolean {
-  const idx = modelId.lastIndexOf('.v');
-  if (idx <= 0) return false;
-  if (modelId.slice(0, idx).trim().length === 0) return false;
-  const suffix = modelId.slice(idx + 2);
-  return /^[1-9]\d*$/.test(suffix);
-}
+export const MAX_ROOM_BODY_BYTES = 16 * 1024;
+export const DEFAULT_ROOM_EVENTS_LIMIT = 500;
+export const MAX_ROOM_EVENTS_LIMIT = 2000;
 
 /**
  * Returns `true` only when `code` may legally be passed to `WebSocket.close(code, reason)`
