@@ -1,0 +1,332 @@
+use super::types::{ArenaMatchResult, SingleGameStats};
+use serde::{Deserialize, Serialize};
+
+/// Lossless, associative per-match accumulator enabling prefix-preserving CRN ASHA
+/// (`merge(acc(0..12), acc(12..24)).finalize()` is bit-identical to monolithic `acc(0..24)`!).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArenaMatchAccumulator {
+    pub n: usize,
+    pub games: usize,
+    pub total_wins: Vec<f32>,
+    pub total_phys_wins: Vec<f32>,
+    pub total_ranks: Vec<f32>,
+    pub turns_vec: Vec<u32>,
+    pub turn_sum: f32,
+    pub sd_sum: f32,
+    pub draw_sum: f32,
+    #[serde(default)]
+    pub sd_or_draw_sum: f32,
+    pub spread_sum: f32,
+    pub ru_margin_sum: f32,
+    pub de_sum: f32,
+    pub void_sum: f32,
+    pub sab_sum: f32,
+    pub lc_sum: f32,
+    pub late_lc_sum: f32,
+    pub close_2nd_sum: f32,
+    pub mid_won_sum: f32,
+    pub mid_cnt: f32,
+    pub ent_sum: f32,
+    pub kl_sum: f32,
+    pub overthrow_sum: f32,
+    pub q_spread_sum: f32,
+    pub brier_sum: f32,
+    pub brier_cnt: u64,
+    pub sanc_self_sum: f32,
+    pub sanc_perim_sum: f32,
+    pub void_swap_sum: f32,
+    pub void_keep_sum: f32,
+    pub vvl_tot: u64,
+    pub ded_tot: u64,
+    pub mv_tot: u64,
+    pub end_loss_tot: u64,
+    pub unclamp_tot: u64,
+    pub scoring_turn_tot: u64,
+    pub pturn_tot: u64,
+    pub cmd_dmg_tot: u64,
+    pub self_gain_tot: u64,
+    pub const_tot: u64,
+    pub dual_tot: u64,
+    pub grief_tot: u64,
+    pub sp_tot: u64,
+    pub pwr_totals: [u64; 16],
+    pub pwr_fizzle_totals: [u64; 16],
+    pub forced_pwr_fizzle_totals: [u64; 16],
+    pub pwr_off_totals: [u64; 16],
+    pub pwr_cho_totals: [u64; 16],
+    pub h_held_totals: [u64; 16],
+    pub h_play_totals: [u64; 16],
+    pub pair_wins_totals: [[u32; 16]; 16],
+}
+
+impl ArenaMatchAccumulator {
+    pub fn new(n: usize) -> Self {
+        Self {
+            n,
+            games: 0,
+            total_wins: vec![0.0; n],
+            total_phys_wins: vec![0.0; n],
+            total_ranks: vec![0.0; n],
+            turns_vec: Vec::new(),
+            turn_sum: 0.0,
+            sd_sum: 0.0,
+            draw_sum: 0.0,
+            sd_or_draw_sum: 0.0,
+            spread_sum: 0.0,
+            ru_margin_sum: 0.0,
+            de_sum: 0.0,
+            void_sum: 0.0,
+            sab_sum: 0.0,
+            lc_sum: 0.0,
+            late_lc_sum: 0.0,
+            close_2nd_sum: 0.0,
+            mid_won_sum: 0.0,
+            mid_cnt: 0.0,
+            ent_sum: 0.0,
+            kl_sum: 0.0,
+            overthrow_sum: 0.0,
+            q_spread_sum: 0.0,
+            brier_sum: 0.0,
+            brier_cnt: 0,
+            sanc_self_sum: 0.0,
+            sanc_perim_sum: 0.0,
+            void_swap_sum: 0.0,
+            void_keep_sum: 0.0,
+            vvl_tot: 0,
+            ded_tot: 0,
+            mv_tot: 0,
+            end_loss_tot: 0,
+            unclamp_tot: 0,
+            scoring_turn_tot: 0,
+            pturn_tot: 0,
+            cmd_dmg_tot: 0,
+            self_gain_tot: 0,
+            const_tot: 0,
+            dual_tot: 0,
+            grief_tot: 0,
+            sp_tot: 0,
+            pwr_totals: [0; 16],
+            pwr_fizzle_totals: [0; 16],
+            forced_pwr_fizzle_totals: [0; 16],
+            pwr_off_totals: [0; 16],
+            pwr_cho_totals: [0; 16],
+            h_held_totals: [0; 16],
+            h_play_totals: [0; 16],
+            pair_wins_totals: [[0; 16]; 16],
+        }
+    }
+
+    pub fn push(&mut self, r: &SingleGameStats) {
+        self.games += 1;
+        for i in 0..self.n {
+            self.total_wins[i] += r.wins[i];
+            self.total_phys_wins[i] += r.phys_wins[i];
+            self.total_ranks[i] += r.rank_scores[i];
+        }
+        self.turns_vec.push(r.turns);
+        self.turn_sum += r.turns as f32;
+        if r.sd {
+            self.sd_sum += 1.0;
+        }
+        if r.is_draw {
+            self.draw_sum += 1.0;
+        }
+        if r.sd || r.is_draw {
+            self.sd_or_draw_sum += 1.0;
+        }
+        self.spread_sum += r.spread;
+        self.ru_margin_sum += r.runner_up_margin;
+        self.de_sum += r.dead_ends as f32;
+        self.void_sum += r.voids as f32;
+        self.sab_sum += r.sabotage as f32;
+        self.lc_sum += r.lead_changes as f32;
+        self.late_lc_sum += r.late_lead_changes as f32;
+        self.close_2nd_sum += r.close_tension_2nd;
+        if r.has_mid {
+            self.mid_won_sum += r.mid_leader_won;
+            self.mid_cnt += 1.0;
+        }
+        self.ent_sum += r.avg_ent;
+        self.kl_sum += r.avg_kl;
+        self.overthrow_sum += r.overthrow_rate;
+        self.q_spread_sum += r.avg_q_spread;
+        if r.brier_cnt > 0 {
+            self.brier_sum += r.brier_sum / (r.brier_cnt as f32);
+            self.brier_cnt += 1;
+        }
+        self.sanc_self_sum += r.sanc_self as f32;
+        self.sanc_perim_sum += r.sanc_perim as f32;
+        self.void_swap_sum += r.void_swaps as f32;
+        self.void_keep_sum += r.void_keeps as f32;
+        self.vvl_tot += r.voluntary_voids_live as u64;
+        self.ded_tot += r.dead_end_dodges as u64;
+        self.mv_tot += r.total_move_turns as u64;
+        self.end_loss_tot += r.endowment_loss_turns as u64;
+        self.unclamp_tot += r.unclamped_punished_turns as u64;
+        self.scoring_turn_tot += r.scoring_turns as u64;
+        self.pturn_tot += r.total_player_turns as u64;
+        self.cmd_dmg_tot += r.command_damage_pts as u64;
+        self.self_gain_tot += r.self_move_gain_pts as u64;
+        self.const_tot += r.constructive as u64;
+        self.dual_tot += r.dual_purpose as u64;
+        self.grief_tot += r.pure_grief as u64;
+        self.sp_tot += r.spatial_classified as u64;
+        for i in 0..16 {
+            self.pwr_totals[i] += r.power_usage[i] as u64;
+            self.pwr_fizzle_totals[i] += r.power_fizzles[i] as u64;
+            self.forced_pwr_fizzle_totals[i] += r.forced_power_fizzles[i] as u64;
+            self.pwr_off_totals[i] += r.power_offered[i] as u64;
+            self.pwr_cho_totals[i] += r.power_chosen[i] as u64;
+            self.h_held_totals[i] += r.hand_turns_held[i] as u64;
+            self.h_play_totals[i] += r.hand_cards_played[i] as u64;
+            for j in 0..16 {
+                self.pair_wins_totals[i][j] += r.power_pair_wins[i][j];
+            }
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        assert_eq!(self.n, other.n);
+        self.games += other.games;
+        for i in 0..self.n {
+            self.total_wins[i] += other.total_wins[i];
+            self.total_phys_wins[i] += other.total_phys_wins[i];
+            self.total_ranks[i] += other.total_ranks[i];
+        }
+        self.turns_vec.extend_from_slice(&other.turns_vec);
+        self.turn_sum += other.turn_sum;
+        self.sd_sum += other.sd_sum;
+        self.draw_sum += other.draw_sum;
+        self.sd_or_draw_sum += other.sd_or_draw_sum;
+        self.spread_sum += other.spread_sum;
+        self.ru_margin_sum += other.ru_margin_sum;
+        self.de_sum += other.de_sum;
+        self.void_sum += other.void_sum;
+        self.sab_sum += other.sab_sum;
+        self.lc_sum += other.lc_sum;
+        self.late_lc_sum += other.late_lc_sum;
+        self.close_2nd_sum += other.close_2nd_sum;
+        self.mid_won_sum += other.mid_won_sum;
+        self.mid_cnt += other.mid_cnt;
+        self.ent_sum += other.ent_sum;
+        self.kl_sum += other.kl_sum;
+        self.overthrow_sum += other.overthrow_sum;
+        self.q_spread_sum += other.q_spread_sum;
+        self.brier_sum += other.brier_sum;
+        self.brier_cnt += other.brier_cnt;
+        self.sanc_self_sum += other.sanc_self_sum;
+        self.sanc_perim_sum += other.sanc_perim_sum;
+        self.void_swap_sum += other.void_swap_sum;
+        self.void_keep_sum += other.void_keep_sum;
+        self.vvl_tot += other.vvl_tot;
+        self.ded_tot += other.ded_tot;
+        self.mv_tot += other.mv_tot;
+        self.end_loss_tot += other.end_loss_tot;
+        self.unclamp_tot += other.unclamp_tot;
+        self.scoring_turn_tot += other.scoring_turn_tot;
+        self.pturn_tot += other.pturn_tot;
+        self.cmd_dmg_tot += other.cmd_dmg_tot;
+        self.self_gain_tot += other.self_gain_tot;
+        self.const_tot += other.const_tot;
+        self.dual_tot += other.dual_tot;
+        self.grief_tot += other.grief_tot;
+        self.sp_tot += other.sp_tot;
+        for i in 0..16 {
+            self.pwr_totals[i] += other.pwr_totals[i];
+            self.pwr_fizzle_totals[i] += other.pwr_fizzle_totals[i];
+            self.forced_pwr_fizzle_totals[i] += other.forced_pwr_fizzle_totals[i];
+            self.pwr_off_totals[i] += other.pwr_off_totals[i];
+            self.pwr_cho_totals[i] += other.pwr_cho_totals[i];
+            self.h_held_totals[i] += other.h_held_totals[i];
+            self.h_play_totals[i] += other.h_play_totals[i];
+            for j in 0..16 {
+                self.pair_wins_totals[i][j] += other.pair_wins_totals[i][j];
+            }
+        }
+    }
+
+    pub fn finalize(&self) -> ArenaMatchResult {
+        let denom = self.games.max(1) as f32;
+        let avg_turns = self.turn_sum / denom;
+        let mut turns_sorted = self.turns_vec.clone();
+        turns_sorted.sort_unstable();
+        let p95_idx = (((turns_sorted.len() as f32) * 0.95).floor() as usize)
+            .min(turns_sorted.len().saturating_sub(1));
+        let p95_turns = turns_sorted.get(p95_idx).copied().unwrap_or(0) as f32;
+        let var_denom = if self.games > 1 {
+            (self.games - 1) as f32
+        } else {
+            1.0
+        };
+        let var_turns = turns_sorted
+            .iter()
+            .map(|&t| {
+                let d = (t as f32) - avg_turns;
+                d * d
+            })
+            .sum::<f32>()
+            / var_denom;
+        let turns_cv = if avg_turns > 1e-3 {
+            var_turns.sqrt() / avg_turns
+        } else {
+            0.0
+        };
+        let mid_conv_lift = if self.mid_cnt > 0.0 {
+            (self.mid_won_sum / self.mid_cnt) * (self.n as f32)
+        } else {
+            1.0
+        };
+
+        ArenaMatchResult {
+            games: self.games,
+            win_rates: self.total_wins.iter().map(|&w| w / denom).collect(),
+            physical_seat_win_rates: self.total_phys_wins.iter().map(|&w| w / denom).collect(),
+            avg_rank_scores: self.total_ranks.iter().map(|&r| r / denom).collect(),
+            avg_turns,
+            p95_turns,
+            turns_cv,
+            sd_rate: self.sd_sum / denom,
+            draw_rate: self.draw_sum / denom,
+            avg_spread: self.spread_sum / denom,
+            avg_runner_up_margin: self.ru_margin_sum / denom,
+            avg_dead_ends: self.de_sum / denom,
+            avg_voids: self.void_sum / denom,
+            avg_sabotage: self.sab_sum / denom,
+            avg_lead_changes: self.lc_sum / denom,
+            avg_late_lead_changes: self.late_lc_sum / denom,
+            second_half_close_tension: self.close_2nd_sum / denom,
+            midpoint_leader_conversion_lift: mid_conv_lift,
+            avg_policy_entropy: self.ent_sum / denom,
+            avg_kl_policy_prior: self.kl_sum / denom,
+            prior_top1_overthrown_rate: self.overthrow_sum / denom,
+            avg_q_spread: self.q_spread_sum / denom,
+            midgame_value_brier: if self.brier_cnt > 0 {
+                self.brier_sum / (self.brier_cnt as f32)
+            } else {
+                0.0
+            },
+            avg_sanctuary_self: self.sanc_self_sum / denom,
+            avg_sanctuary_perimeter: self.sanc_perim_sum / denom,
+            avg_void_swaps: self.void_swap_sum / denom,
+            avg_void_keeps: self.void_keep_sum / denom,
+            void_rate_when_goal_live: (self.vvl_tot as f32) / (self.mv_tot.max(1) as f32) * 100.0,
+            dead_end_dodge_rate: (self.ded_tot as f32) / (self.mv_tot.max(1) as f32) * 100.0,
+            endowment_loss_turn_rate: (self.end_loss_tot as f32) / (self.pturn_tot.max(1) as f32),
+            unclamped_punished_turn_rate: (self.unclamp_tot as f32)
+                / (self.pturn_tot.max(1) as f32),
+            command_damage_ratio: (self.cmd_dmg_tot as f32) / (self.self_gain_tot.max(1) as f32),
+            constructive_turn_rate: (self.const_tot as f32) / (self.sp_tot.max(1) as f32),
+            dual_purpose_turn_rate: (self.dual_tot as f32) / (self.sp_tot.max(1) as f32),
+            pure_grief_turn_rate: (self.grief_tot as f32) / (self.sp_tot.max(1) as f32),
+            scoring_turn_rate: (self.scoring_turn_tot as f32) / (self.pturn_tot.max(1) as f32),
+            power_usage_totals: self.pwr_totals,
+            power_fizzle_totals: self.pwr_fizzle_totals,
+            forced_power_fizzle_totals: self.forced_pwr_fizzle_totals,
+            power_offered_totals: self.pwr_off_totals,
+            power_chosen_totals: self.pwr_cho_totals,
+            hand_turns_held_totals: self.h_held_totals,
+            hand_cards_played_totals: self.h_play_totals,
+            power_pair_wins: self.pair_wins_totals,
+        }
+    }
+}

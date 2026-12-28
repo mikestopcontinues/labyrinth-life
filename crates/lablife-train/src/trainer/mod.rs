@@ -1,161 +1,30 @@
-use crate::trainer_guards::{
-    compute_round_warmup_steps, save_bpk_atomic, validate_fast_net_finite, validate_losses_finite,
-};
-use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
-use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
+mod config;
+mod gpu_step;
+
+pub use config::{TrainConfig, load_fast_net_from_checkpoint, save_checkpoint};
+
+use config::{RoundMetricsRecord, TrainingState, append_metrics_jsonl, load_league_checkpoints};
+use gpu_step::{run_gpu_train_epoch, train_step};
+
+use crate::eval::{evaluate_round_suite, measure_network_health};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
-    load_replay_shards, run_expert_warmstart_batch, run_self_play_batch, save_replay_slice,
-    SelfPlayConfig, TrainingSample,
+    SelfPlayConfig, TrainingSample, load_replay_shards, run_expert_warmstart_batch,
+    run_self_play_batch, save_replay_slice,
 };
-use rayon::prelude::*;
+use crate::trainer_guards::{
+    compute_round_warmup_steps, validate_fast_net_finite, validate_losses_finite,
+};
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
-use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
+use burn::optim::AdamWConfig;
 use burn::prelude::*;
-use lablife_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
+use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
+use rand::SeedableRng;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-use serde::{Deserialize, Serialize};
+use rayon::prelude::*;
 use std::collections::VecDeque;
-use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-#[derive(Debug, Clone)]
-pub struct TrainConfig {
-    /// Minimum/target number of rounds to train (e.g., `10` for Round 0 -> Round 10).
-    pub rounds: usize,
-    /// Optional upper bound when `--stop-on-plateau` is enabled to keep pushing until saturation.
-    pub max_rounds: usize,
-    pub stop_on_plateau: bool,
-    pub plateau_min_gain_elo: f32,
-    pub plateau_patience: usize,
-    pub resume: bool,
-    pub games_per_round: usize,
-    pub fast_sims: usize,
-    pub full_sims: usize,
-    pub full_prob: f64,
-    pub batch_size: usize,
-    pub train_steps_per_round: usize,
-    pub replay_capacity: usize,
-    pub learning_rate: f64,
-    pub weight_decay: f32,
-    pub eval_sims: usize,
-    pub eval_games: usize,
-    pub checkpoint_dir: PathBuf,
-    /// Optional Burn `.bpk` checkpoint to initialize Round 00 weights from (with a fresh replay buffer).
-    pub init_checkpoint: Option<PathBuf>,
-    /// `0` by default for pure emergent strategy (Tabula Rasa from Round 0).
-    pub warmstart_games: usize,
-    pub warmstart_steps: usize,
-}
-
-impl Default for TrainConfig {
-    fn default() -> Self {
-        Self {
-            rounds: 12,
-            max_rounds: 24,
-            stop_on_plateau: false,
-            plateau_min_gain_elo: 15.0,
-            plateau_patience: 2,
-            resume: false,
-            games_per_round: 200,
-            fast_sims: 24,
-            full_sims: 200,
-            full_prob: 0.35,
-            batch_size: 256,
-            train_steps_per_round: 220,
-            replay_capacity: 240_000,
-            learning_rate: 1.6e-4,
-            weight_decay: 1e-3,
-            eval_sims: 48,
-            eval_games: 20,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v12-film"),
-            init_checkpoint: None,
-            warmstart_games: 0,
-            warmstart_steps: 400,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TrainingState {
-    completed_round: usize,
-    best_round: usize,
-    best_combined_elo: f32,
-    plateau_streak: usize,
-    total_games_played: usize,
-    total_samples_seen: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RoundMetricsRecord {
-    round: usize,
-    games_this_round: usize,
-    completed_games: usize,
-    new_samples: usize,
-    full_policy_samples: usize,
-    replay_size: usize,
-    avg_turns: f32,
-    sd_rate: f32,
-    v_loss: f32,
-    p_loss: f32,
-    aux_loss: f32,
-    lr: f64,
-    sp_sec: f32,
-    gpu_sec: f32,
-    eval_sec: f32,
-    is_new_best: bool,
-    eval: RoundEvalReport,
-}
-
-pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
-    save_bpk_atomic(model, path).unwrap_or_else(|e| panic!("{e}"));
-}
-
-pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
-    if matches!(path.extension().and_then(|e| e.to_str()), Some("laz" | "llnn")) {
-        let bytes = std::fs::read(path).expect("read LLNN/LAZ file");
-        return FastNet::from_bytes(&bytes).expect("parse LLNN/LAZ weights");
-    }
-    let device = Device::default();
-    let cfg = LabyrinthNetConfig::new();
-    let model = LabyrinthNet::new(&cfg, &device).load_file(path);
-    model.to_fast_net()
-}
-
-fn load_league_checkpoints(dir: &Path, up_to_round: usize, round: usize) -> Vec<FastNet> {
-    let mut nets = Vec::new();
-    // Sample 2 historical checkpoints per round (latest + rotating older anchor) so self-play
-    // maintains full historical opponent diversity across rounds while keeping <= 3 simultaneous
-    // Metal models in SLC (2.5x larger per-model GPU batches, zero SLC weight thrashing!).
-    let mut picked: Vec<usize> = Vec::with_capacity(2);
-    picked.push(up_to_round);
-    if up_to_round > 0 {
-        let older_idx = round % up_to_round;
-        if older_idx != up_to_round {
-            picked.push(older_idx);
-        }
-    }
-    for r in picked {
-        let p = dir.join(format!("round-{r:02}.bpk"));
-        if p.exists() {
-            nets.push(load_fast_net_from_checkpoint(&p));
-        }
-    }
-    nets
-}
-
-fn append_metrics_jsonl(path: &Path, rec: &RoundMetricsRecord) {
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .expect("open metrics.jsonl");
-    let line = serde_json::to_string(rec).expect("serialize metrics");
-    writeln!(file, "{line}").expect("write metrics.jsonl");
-}
 
 pub fn run_training(cfg: &TrainConfig) {
     std::fs::create_dir_all(&cfg.checkpoint_dir).expect("create checkpoint dir");
@@ -243,7 +112,10 @@ pub fn run_training(cfg: &TrainConfig) {
         );
         // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
-            if matches!(init_path.extension().and_then(|e| e.to_str()), Some("laz" | "llnn")) {
+            if matches!(
+                init_path.extension().and_then(|e| e.to_str()),
+                Some("laz" | "llnn")
+            ) {
                 println!(
                     "Warm-starting Round 00 Burn weights directly from {} (preserving all trained FiLM + widened action features)...",
                     init_path.display()
@@ -438,7 +310,10 @@ pub fn run_training(cfg: &TrainConfig) {
                         };
                         (ce, err * err, 1usize)
                     })
-                    .reduce(|| (0.0f32, 0.0f32, 0usize), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+                    .reduce(
+                        || (0.0f32, 0.0f32, 0usize),
+                        |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2),
+                    )
             };
             let d = cnt.max(1) as f32;
             (vl_s / d, br_s / d)
@@ -521,7 +396,8 @@ pub fn run_training(cfg: &TrainConfig) {
         } else {
             None
         };
-        let eval = evaluate_round_suite(&new_fast, prev_best_net.as_ref(), cfg.eval_sims, cfg.eval_games);
+        let eval =
+            evaluate_round_suite(&new_fast, prev_best_net.as_ref(), cfg.eval_sims, cfg.eval_games);
         let eval_sec = eval_t0.elapsed().as_secs_f32();
 
         let elo_gain = eval.combined_elo - tr_state.best_combined_elo;
@@ -565,7 +441,8 @@ pub fn run_training(cfg: &TrainConfig) {
 
         let best_tag = if is_new_best { " [NEW BEST]" } else { "" };
         let prev_str = eval
-            .vs_prev_best_2p.map_or_else(|| "  -- ".to_string(), |w| format!("{:>4.0}%", w * 100.0));
+            .vs_prev_best_2p
+            .map_or_else(|| "  -- ".to_string(), |w| format!("{:>4.0}%", w * 100.0));
 
         println!(
             "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s ({}st v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} |V|:{:.2}) | \
@@ -619,285 +496,4 @@ pub fn run_training(cfg: &TrainConfig) {
             break;
         }
     }
-}
-
-struct PackedBatch {
-    batch_size: usize,
-    k_pad: usize,
-    pw_sum: f32,
-    state_flat: Vec<f32>,
-    action_flat: Vec<f32>,
-    action_mask_flat: Vec<f32>,
-    policy_target_flat: Vec<f32>,
-    policy_weight_flat: Vec<f32>,
-    player_mask_flat: Vec<f32>,
-    value_target_flat: Vec<f32>,
-    rank_target_flat: Vec<f32>,
-    margin_target_flat: Vec<f32>,
-    turns_target_flat: Vec<f32>,
-}
-
-const SMALL_K_BUCKET_MAX: usize = 12;
-
-fn pack_bucketed_batch(
-    replay: &VecDeque<TrainingSample>,
-    small_indices: &[usize],
-    large_indices: &[usize],
-    batch_size: usize,
-    rng: &mut StdRng,
-) -> PackedBatch {
-    let total = (small_indices.len() + large_indices.len()).max(1);
-    let p_small = (small_indices.len() as f64) / (total as f64);
-    let use_small = !small_indices.is_empty()
-        && (large_indices.is_empty() || rng.random_range(0.0f64..1.0f64) < p_small);
-    let pool = if use_small { small_indices } else { large_indices };
-    let k_pad = if use_small {
-        SMALL_K_BUCKET_MAX
-    } else {
-        MAX_CANDIDATE_ACTIONS
-    };
-
-    let n_pool = pool.len();
-    let mut state_flat = vec![0.0f32; batch_size * STATE_DIM];
-    let mut action_flat = vec![0.0f32; batch_size * k_pad * ACTION_DIM];
-    let mut action_mask_flat = vec![0.0f32; batch_size * k_pad];
-    let mut policy_target_flat = vec![0.0f32; batch_size * k_pad];
-    let mut policy_weight_flat = vec![0.0f32; batch_size];
-    let mut player_mask_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
-    let mut value_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
-    let mut rank_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
-    let mut margin_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
-    let mut turns_target_flat = vec![0.0f32; batch_size];
-
-    let mut pw_sum = 0.0f32;
-    for b in 0..batch_size {
-        let u: f64 = rng.random_range(0.0f64..1.0f64);
-        let p_idx = (((1.0 - (1.0 - u).powf(1.10)) * (n_pool as f64)).floor() as usize).min(n_pool - 1);
-        let s = &replay[pool[p_idx]];
-        let row = &mut state_flat[b * STATE_DIM..(b + 1) * STATE_DIM];
-        row.copy_from_slice(&s.state_feat);
-        if rng.random_range(0.0f64..1.0f64) < 0.20 { row[232..264].fill(0.0); }
-
-        let k = s.action_feats.len().min(k_pad);
-        for a in 0..k {
-            let off = (b * k_pad + a) * ACTION_DIM;
-            action_flat[off..off + ACTION_DIM].copy_from_slice(&s.action_feats[a]);
-            action_mask_flat[b * k_pad + a] = 1.0;
-            policy_target_flat[b * k_pad + a] = s.visit_policy[a];
-        }
-        policy_weight_flat[b] = s.policy_weight;
-        pw_sum += s.policy_weight;
-
-        for p in 0..s.player_count {
-            player_mask_flat[b * MAX_PLAYERS + p] = 1.0;
-            value_target_flat[b * MAX_PLAYERS + p] = s.ego_value_target[p];
-            rank_target_flat[b * MAX_PLAYERS + p] = s.ego_rank_target[p];
-            margin_target_flat[b * MAX_PLAYERS + p] = s.ego_margin_target[p];
-        }
-        turns_target_flat[b] = s.rem_turns_target;
-    }
-
-    PackedBatch {
-        batch_size,
-        k_pad,
-        pw_sum,
-        state_flat,
-        action_flat,
-        action_mask_flat,
-        policy_target_flat,
-        policy_weight_flat,
-        player_mask_flat,
-        value_target_flat,
-        rank_target_flat,
-        margin_target_flat,
-        turns_target_flat,
-    }
-}
-
-/// Runs a full Metal GPU optimization epoch with:
-/// 1. Unbiased 2-bucket `K` batching (`K <= 12` vs `K <= 64`, ~3x fewer action-attention FLOPs!)
-/// 2. Background CPU batch prefetch thread overlapping packing with GPU backprop
-/// 3. Pipelined loss accumulation synced only every 32 steps (zero per-step Metal stall!)
-#[allow(clippy::too_many_arguments)]
-fn run_gpu_train_epoch(
-    model: &mut LabyrinthNet,
-    optim: &mut ModuleOptimizer,
-    replay: &VecDeque<TrainingSample>,
-    batch_size: usize,
-    steps_run: usize,
-    warmup_steps: usize,
-    lr: f64,
-    ramp_aux: bool,
-    device: &Device,
-    rng: &mut StdRng,
-) -> (f32, f32, f32) {
-    if steps_run == 0 || replay.is_empty() || batch_size == 0 {
-        return (0.0, 0.0, 0.0);
-    }
-    let mut small_indices = Vec::with_capacity(replay.len());
-    let mut large_indices = Vec::with_capacity(replay.len() / 2);
-    for (i, s) in replay.iter().enumerate() {
-        if s.action_feats.len() <= SMALL_K_BUCKET_MAX {
-            small_indices.push(i);
-        } else {
-            large_indices.push(i);
-        }
-    }
-
-    let seed_prefetch: u64 = rng.random();
-
-    let (v_sum, p_sum, a_sum) = std::thread::scope(|scope| {
-        // Channel created INSIDE `thread::scope` so if `train_step_packed` ever panics, `rx` drops
-        // before `scope` joins the prefetch worker, unblocking `tx.send()` immediately (no deadlock!).
-        let (tx, rx) = std::sync::mpsc::sync_channel::<PackedBatch>(2);
-        let small_ref = &small_indices;
-        let large_ref = &large_indices;
-        scope.spawn(move || {
-            let mut prng = StdRng::seed_from_u64(seed_prefetch);
-            for _ in 0..steps_run {
-                let batch = pack_bucketed_batch(replay, small_ref, large_ref, batch_size, &mut prng);
-                if tx.send(batch).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let mut v_loss_sum = 0.0f32;
-        let mut p_loss_sum = 0.0f32;
-        let mut aux_loss_sum = 0.0f32;
-        let mut v_acc: Option<Tensor<1>> = None;
-        let mut p_acc: Option<Tensor<1>> = None;
-        let mut a_acc: Option<Tensor<1>> = None;
-
-        for step_idx in 0..steps_run {
-            let batch = rx.recv().expect("prefetch batch");
-            let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
-                lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
-            } else {
-                lr
-            };
-            let aux_scale = if ramp_aux {
-                ((step_idx + 1) as f32 / (steps_run.max(1) as f32)).clamp(0.05, 1.0)
-            } else {
-                1.0
-            };
-
-            let (vl_t, pl_t, al_t) =
-                train_step_packed(model, optim, &batch, step_lr, aux_scale, device);
-            let vl_d = vl_t.detach();
-            let pl_d = pl_t.detach();
-            let al_d = al_t.detach();
-            v_acc = Some(match v_acc {
-                Some(acc) => acc + vl_d,
-                None => vl_d,
-            });
-            p_acc = Some(match p_acc {
-                Some(acc) => acc + pl_d,
-                None => pl_d,
-            });
-            a_acc = Some(match a_acc {
-                Some(acc) => acc + al_d,
-                None => al_d,
-            });
-
-            // Sync Metal queue only every 32 steps (and at epoch end) instead of stalling every step!
-            if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
-                let dv = v_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
-                let dp = p_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
-                let da = a_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
-                validate_losses_finite(step_idx + 1, dv, dp, da)
-                    .unwrap_or_else(|e| panic!("GPU training aborted: {e}"));
-                v_loss_sum += dv;
-                p_loss_sum += dp;
-                aux_loss_sum += da;
-            }
-        }
-        (v_loss_sum, p_loss_sum, aux_loss_sum)
-    });
-
-    let d = steps_run as f32;
-    (v_sum / d, p_sum / d, a_sum / d)
-}
-
-fn train_step_packed(
-    model: &mut LabyrinthNet,
-    optim: &mut ModuleOptimizer,
-    batch: &PackedBatch,
-    lr: f64,
-    aux_scale: f32,
-    device: &Device,
-) -> (Tensor<1>, Tensor<1>, Tensor<1>) {
-    let bs = batch.batch_size;
-    let k_pad = batch.k_pad;
-
-    let states_t = Tensor::<1>::from_floats(batch.state_flat.as_slice(), device)
-        .reshape([bs, STATE_DIM]);
-    let actions_t = Tensor::<1>::from_floats(batch.action_flat.as_slice(), device)
-        .reshape([bs, k_pad, ACTION_DIM]);
-    let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let policy_weight_t = Tensor::<1>::from_floats(batch.policy_weight_flat.as_slice(), device)
-        .reshape([bs, 1]);
-    let player_mask_t = Tensor::<1>::from_floats(batch.player_mask_flat.as_slice(), device)
-        .reshape([bs, MAX_PLAYERS]);
-    let value_target_t = Tensor::<1>::from_floats(batch.value_target_flat.as_slice(), device)
-        .reshape([bs, MAX_PLAYERS]);
-    let rank_target_t = Tensor::<1>::from_floats(batch.rank_target_flat.as_slice(), device)
-        .reshape([bs, MAX_PLAYERS]);
-    let margin_target_t = Tensor::<1>::from_floats(batch.margin_target_flat.as_slice(), device)
-        .reshape([bs, MAX_PLAYERS]);
-    let turns_target_t = Tensor::<1>::from_floats(batch.turns_target_flat.as_slice(), device)
-        .reshape([bs, 1]);
-
-    let (v_log_probs, p_log_probs, aux_rank, aux_margin, aux_turns) = model.forward_batch_with_aux(
-        states_t,
-        actions_t,
-        action_mask_t,
-        player_mask_t.clone(),
-    );
-
-    let v_loss = -(value_target_t * v_log_probs).sum_dim(1).mean();
-    let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
-    let p_loss = (per_sample_p_loss * policy_weight_t).sum() / batch.pw_sum.max(1.0);
-
-    let p_denom = player_mask_t.clone().sum().clamp_min(1.0);
-    let rank_diff = (aux_rank - rank_target_t) * player_mask_t.clone();
-    let rank_loss = (rank_diff.clone() * rank_diff).sum() / p_denom.clone();
-    let margin_diff = (aux_margin - margin_target_t) * player_mask_t;
-    let margin_loss = (margin_diff.clone() * margin_diff).sum() / p_denom;
-    let turns_diff = aux_turns - turns_target_t;
-    let turns_loss = (turns_diff.clone() * turns_diff).mean();
-    let aux_loss = rank_loss * 0.30 + margin_loss * 0.20 + turns_loss * 0.10;
-
-    let total_loss = v_loss.clone() * 1.25 + p_loss.clone() + aux_loss.clone() * aux_scale;
-
-    let grads = total_loss.backward();
-    let grads = GradientsParams::from_grads(grads, model);
-    *model = optim.step(lr, model.clone(), grads);
-
-    (v_loss, p_loss, aux_loss)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn train_step(
-    model: &mut LabyrinthNet,
-    optim: &mut ModuleOptimizer,
-    replay: &VecDeque<TrainingSample>,
-    batch_size: usize,
-    lr: f64,
-    aux_scale: f32,
-    device: &Device,
-    rng: &mut StdRng,
-) -> (f32, f32, f32) {
-    let all: Vec<usize> = (0..replay.len()).collect();
-    let batch = pack_bucketed_batch(replay, &[], &all, batch_size, rng);
-    let (v_loss, p_loss, aux_loss) =
-        train_step_packed(model, optim, &batch, lr, aux_scale, device);
-    (
-        v_loss.into_scalar(),
-        p_loss.into_scalar(),
-        aux_loss.into_scalar(),
-    )
 }
