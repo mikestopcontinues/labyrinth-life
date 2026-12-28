@@ -8,7 +8,8 @@ import type { ConfigAxes } from './schemas';
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
 
 function applyAxisPatch(rules: Map<string, string>, axis: SweepAxisKey, value: string): void {
-  const patch = AXIS_OPTION_WIRE_PATCHES[axis][value];
+  const axisPatches = AXIS_OPTION_WIRE_PATCHES[axis];
+  const patch = Object.hasOwn(axisPatches, value) ? axisPatches[value] : undefined;
   if (!patch) return;
   for (const [wireKey, wireVal] of Object.entries(patch)) {
     rules.set(wireKey, wireVal === null ? 'null' : String(wireVal));

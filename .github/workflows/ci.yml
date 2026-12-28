@@ -124,7 +124,7 @@ jobs:
         run: pnpm worker:typecheck
 
       - name: Dry-run Wrangler deployment bundle
-        run: pnpm worker:dry-run
+        run: pnpm exec wrangler deploy --config crates/lablife-worker/wrangler.jsonc --dry-run --outdir .wrangler/dry-run
 
       - name: Run end-to-end local workerd integration tests
         run: pnpm worker:test

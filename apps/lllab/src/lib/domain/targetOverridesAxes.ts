@@ -67,7 +67,9 @@ export function effectiveCreativityMode(
   marketMode: string,
   c?: string,
 ): SweepVal<'creativity_mode'> {
-  return marketMode !== 'blind-deck' && c === 'board-or-market' ? 'board-or-market' : 'board-only';
+  return effectiveMarketMode(marketMode) !== 'blind-deck' && c === 'board-or-market'
+    ? 'board-or-market'
+    : 'board-only';
 }
 
 export const effectiveFaithMode = (f?: string): SweepVal<'faith_mode'> =>

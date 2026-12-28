@@ -61,6 +61,12 @@ interface ResolvedModelEntry {
   readonly status: string;
 }
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
+
+interface ReplayJsonRow {
+  readonly replay_json: string;
+}
+
 async function handleRoomRoute(
   request: Request,
   url: URL,
@@ -84,19 +90,23 @@ async function handleRoomRoute(
     if (request.method === 'GET') {
       const snap = await stub.getSnapshot();
       return snap.ok
-        ? jsonResponse(snap.snapshot, snap.status)
-        : jsonResponse({ error: snap.error }, snap.status);
+        ? jsonResponse(snap.snapshot, snap.status, NO_STORE_HEADERS)
+        : jsonResponse({ error: snap.error }, snap.status, NO_STORE_HEADERS);
     }
     if (request.method === 'POST') {
       const rawBody = await readBoundedText(request, MAX_ROOM_BODY_BYTES);
       if (rawBody === null) {
-        return jsonResponse({ error: 'Room init payload exceeds size limit' }, 413);
+        return jsonResponse({ error: 'Room init payload exceeds size limit' }, 413, NO_STORE_HEADERS);
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawBody);
       } catch {
-        return jsonResponse({ error: 'Invalid JSON body for room initialization' }, 400);
+        return jsonResponse(
+          { error: 'Invalid JSON body for room initialization' },
+          400,
+          NO_STORE_HEADERS,
+        );
       }
       if (
         typeof parsed !== 'object' ||
@@ -112,12 +122,13 @@ async function handleRoomRoute(
         return jsonResponse(
           { error: 'Room init requires { seed: string, maxPlayers: integer }' },
           400,
+          NO_STORE_HEADERS,
         );
       }
       const created = await stub.initRoom(roomId, parsed.seed, parsed.maxPlayers);
       return created.ok
-        ? jsonResponse(created.snapshot, created.status)
-        : jsonResponse({ error: created.error }, created.status);
+        ? jsonResponse(created.snapshot, created.status, NO_STORE_HEADERS)
+        : jsonResponse({ error: created.error }, created.status, NO_STORE_HEADERS);
     }
     return methodNotAllowed('GET, POST');
   }
@@ -128,9 +139,13 @@ async function handleRoomRoute(
       let afterSeq = 0;
       if (afterSeqRaw !== null) {
         const trimmed = afterSeqRaw.trim();
-        afterSeq = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+        afterSeq = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
         if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
-          return jsonResponse({ error: 'afterSeq must be a non-negative integer' }, 400);
+          return jsonResponse(
+            { error: 'afterSeq must be a non-negative integer' },
+            400,
+            NO_STORE_HEADERS,
+          );
         }
       }
       const limitRaw = url.searchParams.get('limit');
@@ -142,22 +157,23 @@ async function handleRoomRoute(
           return jsonResponse(
             { error: `limit must be an integer between 1 and ${String(MAX_ROOM_EVENTS_LIMIT)}` },
             400,
+            NO_STORE_HEADERS,
           );
         }
       }
       const listed = await stub.listEvents(afterSeq, limit);
       return listed.ok && listed.bodyJson !== undefined
-        ? rawJsonResponse(listed.bodyJson, listed.status)
-        : jsonResponse({ error: listed.error }, listed.status);
+        ? rawJsonResponse(listed.bodyJson, listed.status, NO_STORE_HEADERS)
+        : jsonResponse({ error: listed.error }, listed.status, NO_STORE_HEADERS);
     }
     if (request.method === 'POST') {
       const rawBody = await readBoundedText(request, MAX_ROOM_BODY_BYTES);
       if (rawBody === null) {
-        return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413);
+        return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413, NO_STORE_HEADERS);
       }
       const applied = await stub.applyEvent(rawBody, request.headers.get('authorization'));
       if (!applied.ok) {
-        return jsonResponse({ error: applied.error }, applied.status);
+        return jsonResponse({ error: applied.error }, applied.status, NO_STORE_HEADERS);
       }
       if (applied.seatToken !== undefined && applied.seatIndex !== undefined) {
         return jsonResponse(
@@ -167,10 +183,10 @@ async function handleRoomRoute(
             seatToken: applied.seatToken,
           },
           applied.status,
-          { 'Cache-Control': 'no-store' },
+          NO_STORE_HEADERS,
         );
       }
-      return jsonResponse(applied.snapshot, applied.status);
+      return jsonResponse(applied.snapshot, applied.status, NO_STORE_HEADERS);
     }
     return methodNotAllowed('GET, POST');
   }
@@ -304,7 +320,7 @@ async function handleCreateReplay(request: Request, env: Env): Promise<Response>
     const playerCount = validated.playerCount;
     actionCount = validated.actionCount;
     const canonicalJson = validated.takeCanonicalJson();
-    await env.DB.prepare(
+    const insertRes = await env.DB.prepare(
       'INSERT OR IGNORE INTO game_replay (id, seed, ruleset_schema_version, player_count, action_count, replay_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     )
       .bind(
@@ -317,6 +333,16 @@ async function handleCreateReplay(request: Request, env: Env): Promise<Response>
         new Date().toISOString(),
       )
       .run();
+    if ((insertRes.meta?.changes ?? 0) === 0) {
+      const existing = await env.DB.prepare(
+        'SELECT replay_json FROM game_replay WHERE id = ? LIMIT 1',
+      )
+        .bind(id)
+        .first<ReplayJsonRow>();
+      if (existing && existing.replay_json !== canonicalJson) {
+        return jsonResponse({ error: `Replay id collision for '${id}'` }, 409);
+      }
+    }
   } finally {
     validated.free();
   }

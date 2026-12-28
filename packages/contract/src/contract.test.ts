@@ -209,5 +209,18 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     ]);
     expect(RULESET_NUMERIC_BOUNDS.commandSteps).toEqual({ min: 1, max: 12 });
     expect(CANONICAL_RULESET_DEFAULTS.commandSteps).toBe(5);
+
+    // Prototype-key safety: never leak Object.prototype properties as axis specs or option values
+    expect(resolveAxisSpec('toString')).toBeUndefined();
+    expect(resolveAxisSpec('constructor')).toBeUndefined();
+    expect(normalizeAxisOption('board', 'constructor')).toBeUndefined();
+    expect(getAxisOption('board', 'valueOf')).toBeUndefined();
+    expect(resolveAxisOptionOrDefault('board', 'toString')).toBe('open');
+    expect(decodeCompactRulesetParams(new URLSearchParams('bd=constructor&toString=open'))).toEqual(
+      {
+        kit: 'kit1',
+        overrides: {},
+      },
+    );
   });
 });

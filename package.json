@@ -22,7 +22,7 @@
     "worker:types:check": "wrangler types --check --config crates/lablife-worker/wrangler.jsonc crates/lablife-worker/worker/worker-configuration.d.ts",
     "worker:typecheck": "tsc --noEmit -p crates/lablife-worker/tsconfig.json",
     "worker:build": "pnpm playtest:build && pnpm worker:wasm:build",
-    "worker:dry-run": "pnpm worker:build && wrangler deploy --config crates/lablife-worker/wrangler.jsonc --dry-run --outdir crates/lablife-worker/.wrangler/dry-run",
+    "worker:dry-run": "pnpm worker:build && wrangler deploy --config crates/lablife-worker/wrangler.jsonc --dry-run --outdir .wrangler/dry-run",
     "worker:test": "tsx scripts/test-worker-local.ts",
     "worker:d1:migrate:local": "wrangler d1 migrations apply DB --local --config crates/lablife-worker/wrangler.jsonc",
     "worker:dev": "wrangler dev --config crates/lablife-worker/wrangler.jsonc",

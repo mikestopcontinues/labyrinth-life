@@ -144,6 +144,14 @@ export type CanonicalizedReplay = {
   readonly canonicalJson: string;
 };
 
+export type CanonicalizeReplayResult =
+  | { readonly ok: true; readonly value: CanonicalizedReplay }
+  | { readonly ok: false; readonly status: 400 | 413 | 500; readonly error: string };
+
+type WasmCanonicalizeReplayEnvelope =
+  | { readonly ok: 'true'; readonly value: CanonicalizedReplay }
+  | { readonly ok: 'false'; readonly status: 400 | 413 | 500; readonly error: string };
+
 /**
  * Validates and converts a Playtest wire replay (`RulesetConfig` + `GameAction[]`) into
  * canonical `GameReplay<GameAction>` JSON compatible with `WasmGameSession.from_replay_json`,
@@ -154,9 +162,24 @@ export const serializeCanonicalReplay = (input: WireGameReplayInput): string =>
 
 /**
  * Validates, normalizes (accepting nested `RulesetSpec` or flat camelCase `RulesetConfig`),
- * and computes the deterministic FNV-1a `rpl-...` ID and canonical JSON via Rust `lablife-core`.
+ * and computes the deterministic FNV-1a `rpl-...` ID and canonical JSON via Rust `lablife-core`,
+ * returning a typed HTTP status on validation failure without catching unexpected WASM faults.
+ */
+export const tryCanonicalizeReplayJson = (rawJson: string): CanonicalizeReplayResult => {
+  const raw = ensureWasmReady().wasm_canonicalize_replay_json(rawJson);
+  const parsed = parseWasmJson<WasmCanonicalizeReplayEnvelope>(raw);
+  return parsed.ok === 'true'
+    ? { ok: true, value: parsed.value }
+    : { ok: false, status: parsed.status, error: parsed.error };
+};
+
+/**
+ * Throwing convenience wrapper around `tryCanonicalizeReplayJson` for tests and direct callers.
  */
 export const canonicalizeReplayJson = (rawJson: string): CanonicalizedReplay => {
-  const raw = ensureWasmReady().wasm_canonicalize_replay_json(rawJson);
-  return parseWasmJson<CanonicalizedReplay>(raw);
+  const outcome = tryCanonicalizeReplayJson(rawJson);
+  if (!outcome.ok) {
+    throw new Error(outcome.error);
+  }
+  return outcome.value;
 };

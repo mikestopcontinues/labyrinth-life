@@ -201,7 +201,7 @@ pub fn count_rules_weight(a: &RulesetAxes) -> u8 {
     {
         w += 1;
     }
-    if a.deck_exhaustion == "no-reshuffle-sd" {
+    if non_baseline(AxisId::DeckExhaustion, &a.deck_exhaustion) {
         w += 1;
     }
     if !a.move_steps.is_empty() && a.move_steps != "5" {

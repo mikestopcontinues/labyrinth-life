@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { canonicalizeReplayJson, type CanonicalizedReplay } from '@lablife/engine';
+import { tryCanonicalizeReplayJson } from '@lablife/engine';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
@@ -23,21 +23,20 @@ const readBoundedBodyText = async (request: Request, maxBytes: number): Promise<
   const chunks: Uint8Array[] = [];
   let total = 0;
 
-  const pump = async (): Promise<boolean> => {
-    const { done, value } = await reader.read();
-    if (done) return true;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      return false;
-    }
-    chunks.push(value);
-    return pump();
-  };
-
   try {
-    const withinLimit = await pump();
-    if (!withinLimit) return null;
+    while (true) {
+      // Sequential stream chunks must be read iteratively (never recursively) to avoid stack/frame amplification.
+      // oxlint-disable-next-line no-await-in-loop
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        // oxlint-disable-next-line no-await-in-loop
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
   } finally {
     reader.releaseLock();
   }
@@ -97,15 +96,12 @@ export const createDeckApiApp = (
     if (rawText === null) {
       return c.json({ error: `Replay exceeds maximum size of ${MAX_REPLAY_BYTES} bytes.` }, 413);
     }
-    let canonical: CanonicalizedReplay;
-    try {
-      canonical = canonicalizeReplayJson(rawText);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const status = message.includes('exceeds maximum size') ? 413 : 400;
-      return c.json({ error: message }, status);
+    const outcome = tryCanonicalizeReplayJson(rawText);
+    if (!outcome.ok) {
+      return c.json({ error: outcome.error }, outcome.status);
     }
-    await repo.saveReplay({
+    const canonical = outcome.value;
+    const saved = await repo.saveReplay({
       id: canonical.id,
       seed: canonical.seed,
       rulesetSchemaVersion: canonical.rulesetSchemaVersion,
@@ -113,6 +109,9 @@ export const createDeckApiApp = (
       actionCount: canonical.actionCount,
       canonicalJson: canonical.canonicalJson,
     });
+    if (saved.status === 'conflict') {
+      return c.json({ error: `Replay id collision for '${canonical.id}'.` }, 409);
+    }
     return c.json(
       {
         id: canonical.id,

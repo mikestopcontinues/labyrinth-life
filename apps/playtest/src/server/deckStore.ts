@@ -26,6 +26,10 @@ export type StoredReplayRecord = {
   readonly canonicalJson: string;
 };
 
+export type SaveReplayOutcome =
+  | { readonly status: 'saved'; readonly record: StoredReplayRecord }
+  | { readonly status: 'conflict' };
+
 export type PlaytestDeckRepository = {
   readonly listDecks: () => Promise<readonly StoredDeckListItem[]>;
   readonly getOrCreateDeck: (seed: string) => Promise<GeneratedDeck>;
@@ -36,7 +40,7 @@ export type PlaytestDeckRepository = {
     readonly playerCount: number;
     readonly actionCount: number;
     readonly canonicalJson: string;
-  }) => Promise<StoredReplayRecord>;
+  }) => Promise<SaveReplayOutcome>;
   readonly getReplay: (id: string) => Promise<StoredReplayRecord | null>;
 };
 
@@ -253,7 +257,7 @@ export const createSqlitePlaytestDeckRepository = (
       return created;
     },
 
-    async saveReplay(input): Promise<StoredReplayRecord> {
+    async saveReplay(input): Promise<SaveReplayOutcome> {
       const db = await ensureDb();
       const createdAt = new Date().toISOString();
       const insertRes = await db.execute({
@@ -270,15 +274,21 @@ export const createSqlitePlaytestDeckRepository = (
       });
       const existing = insertRes.rowsAffected === 0 ? await getReplay(input.id) : null;
       if (existing) {
-        return existing;
+        if (existing.canonicalJson !== input.canonicalJson) {
+          return { status: 'conflict' };
+        }
+        return { status: 'saved', record: existing };
       }
       const parsed: unknown = JSON.parse(input.canonicalJson);
       const replay = v.parse(v.record(v.string(), v.unknown()), parsed);
       return {
-        id: input.id,
-        createdAt,
-        replay,
-        canonicalJson: input.canonicalJson,
+        status: 'saved',
+        record: {
+          id: input.id,
+          createdAt,
+          replay,
+          canonicalJson: input.canonicalJson,
+        },
       };
     },
 

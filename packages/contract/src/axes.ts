@@ -36,11 +36,19 @@ export const OPTIONAL_SWEEP_AXIS_KEYS: readonly string[] = AXIS_CATALOG.axes
   .filter((axis) => axis.optionalInSweep)
   .map((axis) => axis.sweepKey);
 
+function ownLookup<V>(record: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /**
  * Resolves an `AxisSpec` by canonical kebab-case `id`, 2-char `shortKey`, or snake_case `sweepKey`.
  */
 export function resolveAxisSpec(axisKey: string): AxisSpec | undefined {
-  return AXIS_BY_ID[axisKey] ?? AXIS_BY_SWEEP_KEY_LOOKUP[axisKey] ?? AXIS_BY_SHORT_KEY[axisKey];
+  return (
+    ownLookup(AXIS_BY_ID, axisKey) ??
+    ownLookup(AXIS_BY_SWEEP_KEY_LOOKUP, axisKey) ??
+    ownLookup(AXIS_BY_SHORT_KEY, axisKey)
+  );
 }
 
 /**
@@ -50,7 +58,7 @@ export function resolveAxisSpec(axisKey: string): AxisSpec | undefined {
 export function normalizeAxisOption(axisKey: string, raw: string): string | undefined {
   const axis = resolveAxisSpec(axisKey);
   if (!axis) return undefined;
-  return AXIS_OPTION_ALIASES[axis.id][raw];
+  return ownLookup(AXIS_OPTION_ALIASES[axis.id], raw);
 }
 
 /**
@@ -59,7 +67,7 @@ export function normalizeAxisOption(axisKey: string, raw: string): string | unde
 export function getAxisOption(axisKey: string, raw: string): AxisOptionSpec | undefined {
   const axis = resolveAxisSpec(axisKey);
   if (!axis) return undefined;
-  const canonical = AXIS_OPTION_ALIASES[axis.id][raw];
+  const canonical = ownLookup(AXIS_OPTION_ALIASES[axis.id], raw);
   if (canonical === undefined) return undefined;
   return axis.options.find((opt) => opt.value === canonical);
 }
@@ -70,7 +78,7 @@ export function getAxisOption(axisKey: string, raw: string): AxisOptionSpec | un
 export function resolveAxisOptionOrDefault(axisKey: SweepAxisKey, raw: string | undefined): string {
   const axis = AXIS_BY_SWEEP_KEY[axisKey];
   if (!raw) return axis.rulesDefault;
-  return AXIS_OPTION_ALIASES[axis.id][raw] ?? axis.rulesDefault;
+  return ownLookup(AXIS_OPTION_ALIASES[axis.id], raw) ?? axis.rulesDefault;
 }
 
 export type CompactRulesetDiff = {

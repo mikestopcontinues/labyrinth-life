@@ -92,6 +92,8 @@ type RoomMutation =
     };
 
 export class GameRoom extends DurableObject<Env> {
+  private readonly pendingAuthSockets = new WeakSet<WebSocket>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
@@ -193,7 +195,7 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
-  private async executeJoin(eventJson: string, excludeWs?: WebSocket): Promise<RoomRpcResult> {
+  private async executeJoin(eventJson: string, joiningWs?: WebSocket): Promise<RoomRpcResult> {
     if (this.loadMeta() === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
     }
@@ -201,11 +203,17 @@ export class GameRoom extends DurableObject<Env> {
     const tokenBlob = toBlobBuffer(tokenSha256);
     const createdAt = new Date().toISOString();
 
-    // Reload room metadata synchronously AFTER awaiting WebCrypto so WASM + SQLite commit
-    // remain atomic with zero interleaving between read, validation, and write.
+    // Reload room metadata and socket attachment synchronously AFTER awaiting WebCrypto so
+    // concurrent join/auth frames cannot interleave past the already-bound guard.
     const meta = this.loadMeta();
     if (meta === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
+    }
+    if (joiningWs !== undefined) {
+      const currentAttachment = parseWsAttachment(joiningWs.deserializeAttachment());
+      if (currentAttachment.role === 'human') {
+        return { ok: false, status: 409, error: 'WebSocket is already authenticated to a seat' };
+      }
     }
     try {
       const mutation = JSON.parse(
@@ -240,7 +248,14 @@ export class GameRoom extends DurableObject<Env> {
         );
       });
 
-      this.broadcastSnapshot(mutation.snapshot, excludeWs);
+      if (joiningWs !== undefined) {
+        joiningWs.serializeAttachment({
+          role: 'human',
+          seatIndex,
+        } satisfies WsAttachment);
+      }
+
+      this.broadcastSnapshot(mutation.snapshot, joiningWs);
       return {
         ok: true,
         status: 200,
@@ -413,8 +428,13 @@ export class GameRoom extends DurableObject<Env> {
       return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426);
     }
     const url = new URL(request.url);
-    if (url.searchParams.has('token') || url.searchParams.has('seatToken')) {
-      return jsonResponse({ error: 'Seat tokens must not be passed in URL query parameters' }, 400);
+    for (const key of url.searchParams.keys()) {
+      if (key.toLowerCase().includes('token')) {
+        return jsonResponse({ error: 'Seat tokens must not be passed in URL query parameters' }, 400);
+      }
+    }
+    if (this.loadMeta() === null) {
+      return jsonResponse({ error: 'Room not initialized' }, 404);
     }
 
     let attachment: WsAttachment = SPECTATOR_ATTACHMENT;
@@ -488,47 +508,74 @@ export class GameRoom extends DurableObject<Env> {
         this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
         return;
       }
-      const providedHash = await hashSeatToken(trimmedToken);
-      const meta = this.loadMeta();
-      if (meta === null) {
-        this.sendWsError(ws, 404, 'Room not initialized');
+      if (this.pendingAuthSockets.has(ws)) {
+        this.sendWsError(ws, 409, 'Authentication or join already in progress for this WebSocket');
         return;
       }
-      if (!this.verifySeatTokenHash(frame.seatIndex, providedHash)) {
-        this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
+      const preAttachment = parseWsAttachment(ws.deserializeAttachment());
+      if (preAttachment.role === 'human' && preAttachment.seatIndex !== frame.seatIndex) {
+        this.sendWsError(ws, 409, 'WebSocket is already authenticated to another seat');
         return;
       }
-      ws.serializeAttachment({ role: 'human', seatIndex: frame.seatIndex } satisfies WsAttachment);
-      this.sendWsJson(ws, {
-        type: 'auth-ok',
-        seatIndex: frame.seatIndex,
-        snapshot: this.snapshotFromMeta(meta),
-      });
+      this.pendingAuthSockets.add(ws);
+      try {
+        const providedHash = await hashSeatToken(trimmedToken);
+        const meta = this.loadMeta();
+        if (meta === null) {
+          this.sendWsError(ws, 404, 'Room not initialized');
+          return;
+        }
+        const postAttachment = parseWsAttachment(ws.deserializeAttachment());
+        if (postAttachment.role === 'human' && postAttachment.seatIndex !== frame.seatIndex) {
+          this.sendWsError(ws, 409, 'WebSocket is already authenticated to another seat');
+          return;
+        }
+        if (!this.verifySeatTokenHash(frame.seatIndex, providedHash)) {
+          this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
+          return;
+        }
+        ws.serializeAttachment({
+          role: 'human',
+          seatIndex: frame.seatIndex,
+        } satisfies WsAttachment);
+        this.sendWsJson(ws, {
+          type: 'auth-ok',
+          seatIndex: frame.seatIndex,
+          snapshot: this.snapshotFromMeta(meta),
+        });
+      } finally {
+        this.pendingAuthSockets.delete(ws);
+      }
       return;
     }
 
     const attachment = parseWsAttachment(ws.deserializeAttachment());
 
     if (frame.kind === 'join') {
+      if (this.pendingAuthSockets.has(ws)) {
+        this.sendWsError(ws, 409, 'Authentication or join already in progress for this WebSocket');
+        return;
+      }
       if (attachment.role === 'human') {
         this.sendWsError(ws, 409, 'WebSocket is already authenticated to a seat');
         return;
       }
-      const joined = await this.executeJoin(text, ws);
-      if (!joined.ok || joined.seatIndex === undefined || joined.seatToken === undefined) {
-        this.sendWsError(ws, joined.status, joined.error ?? 'Join failed');
-        return;
+      this.pendingAuthSockets.add(ws);
+      try {
+        const joined = await this.executeJoin(text, ws);
+        if (!joined.ok || joined.seatIndex === undefined || joined.seatToken === undefined) {
+          this.sendWsError(ws, joined.status, joined.error ?? 'Join failed');
+          return;
+        }
+        this.sendWsJson(ws, {
+          type: 'seat-joined',
+          seatIndex: joined.seatIndex,
+          seatToken: joined.seatToken,
+          snapshot: joined.snapshot,
+        });
+      } finally {
+        this.pendingAuthSockets.delete(ws);
       }
-      ws.serializeAttachment({
-        role: 'human',
-        seatIndex: joined.seatIndex,
-      } satisfies WsAttachment);
-      this.sendWsJson(ws, {
-        type: 'seat-joined',
-        seatIndex: joined.seatIndex,
-        seatToken: joined.seatToken,
-        snapshot: joined.snapshot,
-      });
       return;
     }
 

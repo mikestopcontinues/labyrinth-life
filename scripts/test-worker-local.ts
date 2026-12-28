@@ -1052,11 +1052,81 @@ async function main() {
 
     const persistedSnapRes = await fetch(`${baseUrl}/api/rooms/smoke-room`);
     assert.equal(persistedSnapRes.status, 200);
+    assert.equal(persistedSnapRes.headers.get('cache-control'), 'no-store');
     const persistedSnapRaw = await persistedSnapRes.text();
     assert.ok(!persistedSnapRaw.includes(seat0Auth.seatToken));
     assert.ok(!persistedSnapRaw.includes(seat1Auth.seatToken));
     const persistedSnap = parseJsonString(roomSnapshotSchema, persistedSnapRaw);
     assert.equal(persistedSnap.actionSeq, 2);
+
+    // Strict afterSeq parsing rejects scientific/hex/signed numbers
+    const badAfterSeqResponses = await Promise.all(
+      ['1e2', '0x10', '+5'].map((badAfterSeq) =>
+        fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=${encodeURIComponent(badAfterSeq)}`),
+      ),
+    );
+    for (const badAfterSeqRes of badAfterSeqResponses) {
+      assert.equal(badAfterSeqRes.status, 400);
+      assert.equal(badAfterSeqRes.headers.get('cache-control'), 'no-store');
+    }
+
+    // Uninitialized room WS upgrade must fail with 404; any *token* query param must fail with 400
+    assert.equal((await sendWsUpgradeRequest(port, '/api/rooms/uninit-room/ws')).status, 404);
+    assert.equal(
+      (await sendWsUpgradeRequest(port, '/api/rooms/smoke-room/ws?seat_token=leaked')).status,
+      400,
+    );
+
+    // Concurrent WS join TOCTOU guard: two back-to-back joins on one spectator WS cannot double-join
+    const initRaceRes = await fetch(`${baseUrl}/api/rooms/race-room`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 'race-seed-1', maxPlayers: 2 }),
+    });
+    assert.equal(initRaceRes.status, 201);
+    assert.equal(initRaceRes.headers.get('cache-control'), 'no-store');
+
+    const raceWs = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/race-room/ws`);
+    const raceInitRaw = await nextWsMessage(raceWs);
+    assert.equal(parseJsonString(wsFrameSchema, raceInitRaw).type, 'room-snapshot');
+
+    const raceReplies: string[] = [];
+    const twoReplies = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('race WS replies timeout')), 5_000);
+      const onMsg = (ev: MessageEvent) => {
+        raceReplies.push(typeof ev.data === 'string' ? ev.data : String(ev.data));
+        if (raceReplies.length === 2) {
+          clearTimeout(timer);
+          raceWs.removeEventListener('message', onMsg);
+          resolve();
+        }
+      };
+      raceWs.addEventListener('message', onMsg);
+    });
+    raceWs.send(JSON.stringify({ type: 'join', playerName: 'Alice' }));
+    raceWs.send(JSON.stringify({ type: 'join', playerName: 'Bob' }));
+    await twoReplies;
+    await closeWsAndWait(raceWs, 1000, 'race done');
+
+    const raceReplySchema = v.object({
+      type: v.string(),
+      status: v.optional(v.number()),
+    });
+    const parsedRaceReplies = raceReplies.map((raw) => parseJsonString(raceReplySchema, raw));
+    assert.equal(
+      parsedRaceReplies.filter((m) => m.type === 'seat-joined').length,
+      1,
+      `Expected exactly 1 seat-joined from concurrent WS joins, got ${JSON.stringify(parsedRaceReplies)}`,
+    );
+    assert.equal(
+      parsedRaceReplies.filter((m) => m.type === 'room-error' && m.status === 409).length,
+      1,
+      `Expected exactly 1 409 room-error from concurrent WS joins, got ${JSON.stringify(parsedRaceReplies)}`,
+    );
+    const raceSnapRes = await fetch(`${baseUrl}/api/rooms/race-room`);
+    assert.equal(raceSnapRes.status, 200);
+    const raceSnap = v.parse(roomSnapshotSchema, await raceSnapRes.json());
+    assert.equal(raceSnap.seats.length, 1);
 
     const unknownApi = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(unknownApi.status, 404);

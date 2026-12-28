@@ -141,7 +141,7 @@ pub fn effective_two_player_mode(tp: &str) -> &'static str {
 
 #[must_use]
 pub fn is_zero_void_hazard(hazards: &str) -> bool {
-    matches!(hazards, "canonical" | "mismatch-only")
+    hazard_channels(hazards).is_some_and(|(_, _, nv)| nv == 0)
 }
 
 /// Zero-allocation borrowed view of all 24 canonicalized ruleset axes.
@@ -409,12 +409,12 @@ pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i1
     let max_t = if offset > 0 { 20 } else { 18 };
     let mut out = [0i16; 7];
     for (p, slot) in out.iter_mut().enumerate().skip(2) {
-        let vel_adj: i16 = match (turn_order, p) {
-            ("move-first", 6) => 1,
-            ("move-first", 5) => -1,
-            ("move-first", _) => -2,
-            ("choice", 6) => 3,
-            ("choice", _) => 2,
+        let vel_adj: i16 = match (to_norm, p) {
+            (Some("move-first"), 6) => 1,
+            (Some("move-first"), 5) => -1,
+            (Some("move-first"), _) => -2,
+            (Some("choice"), 6) => 3,
+            (Some("choice"), _) => 2,
             _ => 0,
         };
         let base_t = (baseline_target_points(p, to_enum, mp, de, vp) + vel_adj).clamp(7, 18);
@@ -573,4 +573,26 @@ pub fn format_decoupled_label(ax: &RulesetAxes, board: BoardId, targets_by_p: &[
         targets_by_p[4],
         targets_by_p[5],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_zero_void_hazard, resolve_auto_targets};
+
+    #[test]
+    fn resolve_auto_targets_and_zero_void_hazard_normalize_aliases() {
+        assert_eq!(
+            resolve_auto_targets("move-then-play", "canon", 0),
+            resolve_auto_targets("move-first", "canonical", 0)
+        );
+        assert_eq!(
+            resolve_auto_targets("choice-per-turn", "phys0", 1),
+            resolve_auto_targets("choice", "physical-only", 1)
+        );
+        assert!(is_zero_void_hazard("canon"));
+        assert!(is_zero_void_hazard("canonical"));
+        assert!(is_zero_void_hazard("mismatch-only"));
+        assert!(!is_zero_void_hazard("phys0"));
+        assert!(!is_zero_void_hazard("physical-only"));
+    }
 }

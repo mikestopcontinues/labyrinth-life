@@ -9,24 +9,25 @@ pub mod wire_validate;
 
 pub use graph_bridge::*;
 pub use replay::{wasm_wire_replay_to_canonical_json, wire_replay_to_canonical_json};
-pub use session::{create_session_from_request_json, WasmGameSession};
+pub use session::{WasmGameSession, create_session_from_request_json};
 
 use crate::wire::{
-    core_state_to_wire, wire_cards_to_slice, wire_state_to_core, WireCardDef, WireDeckConfig,
-    WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
+    WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,
+    WireRulesetConfig, core_state_to_wire, wire_cards_to_slice, wire_state_to_core,
 };
 use lablife_ai::fast_net::FastNet;
-use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
-use lablife_ai::mcts::{run_mcts, AlphaZeroTier};
+use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
+use lablife_ai::mcts::{AlphaZeroTier, run_mcts};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
-    canonicalize_replay_json, compute_power_value_delta, compute_power_value_totals,
-    compute_spec_hash, generate_deck, hash_seed, DeckCard, DeckGenerationConfig, DeckSpec,
+    DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, canonicalize_replay_json,
+    compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
+    hash_seed,
 };
 use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use lablife_rules::synthesize_turn_events;
 use lablife_rules::types::{
-    default_canonical_deck, CardDef, EngineError, GameAction, GamePhase, GameState, Power,
+    CardDef, EngineError, GameAction, GamePhase, GameState, Power, default_canonical_deck,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -172,11 +173,37 @@ fn synthesize_events(
     events
 }
 
+#[derive(Serialize)]
+#[serde(tag = "ok")]
+enum WasmCanonicalizeReplayOutcome {
+    #[serde(rename = "true")]
+    Ok {
+        value: lablife_core::CanonicalizedReplay,
+    },
+    #[serde(rename = "false")]
+    Err { status: u16, error: String },
+}
+
 #[wasm_bindgen]
 pub fn wasm_canonicalize_replay_json(raw_json: &str) -> Result<String, JsValue> {
-    let canonical =
-        canonicalize_replay_json(raw_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    serde_json::to_string(&canonical).map_err(|e| JsValue::from_str(&e.to_string()))
+    let outcome = match canonicalize_replay_json(raw_json) {
+        Ok(value) => WasmCanonicalizeReplayOutcome::Ok { value },
+        Err(err) => {
+            let status = match &err {
+                ReplayValidationError::PayloadTooLarge { .. } => 413,
+                ReplayValidationError::InvalidJson(_)
+                | ReplayValidationError::InvalidSeed(_)
+                | ReplayValidationError::InvalidRuleset(_)
+                | ReplayValidationError::InvalidReplay(_) => 400,
+                ReplayValidationError::Serialization(_) => 500,
+            };
+            WasmCanonicalizeReplayOutcome::Err {
+                status,
+                error: err.to_string(),
+            }
+        }
+    };
+    serde_json::to_string(&outcome).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]

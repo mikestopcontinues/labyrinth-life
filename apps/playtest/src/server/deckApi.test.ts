@@ -404,4 +404,57 @@ describe('playtest Hono deck API', () => {
     expect(secondRecord.id).toBe(firstRecord.id);
     expect(secondRecord.createdAt).toBe(firstRecord.createdAt);
   });
+
+  test('returns 400 (not 413) on malformed ruleset strings containing size-limit wording and 409 on replay id collision', async () => {
+    const client = createClient({ url: ':memory:' });
+    const repo = createSqlitePlaytestDeckRepository(client);
+    const app = createDeckApiApp(repo);
+
+    // Status-spoofing regression: malformed enum containing "exceeds maximum size" must be 400, not 413.
+    const spoofRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'spoof-seed',
+        playerCount: 2,
+        targetPoints: 20,
+        ruleset: {
+          ...CANONICAL_ONLINE_RULESET,
+          connectivityMode: 'exceeds maximum size',
+        },
+        actions: [],
+      }),
+    });
+    expect(spoofRes.status).toBe(400);
+
+    // Collision guard: if an existing row has the same ID but differing canonical bytes, return 409.
+    const validPayload = JSON.stringify({
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+      seed: 'collision-seed',
+      playerCount: 2,
+      targetPoints: 20,
+      ruleset: CANONICAL_ONLINE_RULESET,
+      actions: [],
+    });
+    const firstPost = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: validPayload,
+    });
+    expect(firstPost.status).toBe(201);
+    const { id } = (await firstPost.json()) as { id: string };
+
+    await client.execute({
+      sql: `UPDATE game_replay SET replay_json = ? WHERE id = ?`,
+      args: ['{"tampered":true}', id],
+    });
+
+    const collisionRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: validPayload,
+    });
+    expect(collisionRes.status).toBe(409);
+  });
 });
