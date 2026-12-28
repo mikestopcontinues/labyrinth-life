@@ -23,6 +23,7 @@ export type StoredReplayRecord = {
   readonly id: string;
   readonly createdAt: string;
   readonly replay: Record<string, unknown>;
+  readonly canonicalJson: string;
 };
 
 export type PlaytestDeckRepository = {
@@ -34,7 +35,7 @@ export type PlaytestDeckRepository = {
     readonly rulesetSchemaVersion: number;
     readonly playerCount: number;
     readonly actionCount: number;
-    readonly replay: Record<string, unknown>;
+    readonly canonicalJson: string;
   }) => Promise<StoredReplayRecord>;
   readonly getReplay: (id: string) => Promise<StoredReplayRecord | null>;
 };
@@ -184,6 +185,7 @@ export const createSqlitePlaytestDeckRepository = (
       id: row.id,
       createdAt: typeof row.created_at === 'string' ? row.created_at : '',
       replay,
+      canonicalJson: row.replay_json,
     };
   };
 
@@ -262,12 +264,22 @@ export const createSqlitePlaytestDeckRepository = (
           input.rulesetSchemaVersion,
           input.playerCount,
           input.actionCount,
-          JSON.stringify(input.replay),
+          input.canonicalJson,
           createdAt,
         ],
       });
       const existing = insertRes.rowsAffected === 0 ? await getReplay(input.id) : null;
-      return existing ?? { id: input.id, createdAt, replay: input.replay };
+      if (existing) {
+        return existing;
+      }
+      const parsed: unknown = JSON.parse(input.canonicalJson);
+      const replay = v.parse(v.record(v.string(), v.unknown()), parsed);
+      return {
+        id: input.id,
+        createdAt,
+        replay,
+        canonicalJson: input.canonicalJson,
+      };
     },
 
     getReplay,

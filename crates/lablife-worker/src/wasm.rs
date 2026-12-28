@@ -4,10 +4,9 @@ use crate::error::WorkerError;
 use crate::room::{validate_room_id, RoomEvent, RoomMeta};
 use crate::router::{
     build_canonical_deck_for_seed, canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag,
-    list_canonical_models_json, resolve_canonical_model_json, validate_replay_payload,
-    MAX_REPLAY_BYTES,
+    list_canonical_models_json, resolve_canonical_model_json, MAX_REPLAY_BYTES,
 };
-use lablife_core::{Seed, RULESET_SCHEMA_VERSION};
+use lablife_core::{canonicalize_replay_json, Seed, RULESET_SCHEMA_VERSION};
 use serde_json::json;
 use std::fmt::Write as _;
 use wasm_bindgen::prelude::*;
@@ -196,15 +195,14 @@ impl ValidatedReplayOutput {
 
 #[wasm_bindgen]
 pub fn validate_replay(raw_json: &str) -> Result<ValidatedReplayOutput, JsValue> {
-    let (id, replay, canonical_json) =
-        validate_replay_payload(raw_json.as_bytes()).map_err(to_js_err)?;
+    let canonical = canonicalize_replay_json(raw_json).map_err(to_js_err)?;
     Ok(ValidatedReplayOutput {
-        id,
-        seed: replay.seed.into_inner(),
-        ruleset_schema_version: replay.ruleset_schema_version,
-        player_count: replay.player_count,
-        action_count: replay.actions.len(),
-        canonical_json,
+        id: canonical.id,
+        seed: canonical.seed,
+        ruleset_schema_version: canonical.ruleset_schema_version,
+        player_count: canonical.player_count,
+        action_count: canonical.action_count,
+        canonical_json: canonical.canonical_json,
     })
 }
 

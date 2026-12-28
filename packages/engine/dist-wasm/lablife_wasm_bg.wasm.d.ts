@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_wasmgamesession_free: (a: number, b: number) => void;
 export const wasm_apply_action: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const wasm_canonicalize_replay_json: (a: number, b: number) => [number, number, number, number];
 export const wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const wasm_compute_power_value_delta: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const wasm_compute_power_value_totals: (a: number, b: number, c: number, d: number) => [number, number, number, number];

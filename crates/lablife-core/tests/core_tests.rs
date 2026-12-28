@@ -1,12 +1,13 @@
 use lablife_core::{
     AxisAssignment, AxisId, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R,
     CARD_OUTER_R, CreativityMode, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay,
-    KnowHowMode, LuckMode, ManifestError, MarketMode, ModelManifest, Power, RULESET_SCHEMA_VERSION,
-    ReplayError, RoleCandidate, RulesetConfig, RulesetError, RulesetFieldControl, RulesetSpec,
+    KnowHowMode, LuckMode, MAX_REPLAY_BYTES, MAX_SEED_LEN, ManifestError, MarketMode,
+    ModelManifest, Power, RULESET_SCHEMA_VERSION, ReplayError, ReplayValidationError,
+    RoleCandidate, RulesetConfig, RulesetError, RulesetFieldControl, RulesetSpec,
     RulesetTunableDefaults, Seed, WireRulesetConfig, allowed_tile_loops,
     build_static_card_geometry, canonical_axis_catalog, canonical_ruleset_field_catalog,
-    canonical_theme_catalog, compute_spec_hash, generate_deck, generate_tokens_css,
-    power_theme_meta,
+    canonical_theme_catalog, canonicalize_replay_json, compute_spec_hash, fnv1a_64_bytes,
+    generate_deck, generate_tokens_css, power_theme_meta,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -446,4 +447,149 @@ fn axis_catalog_and_50_field_ruleset_catalog_maintain_1_to_1_parity() {
             }
         }
     }
+}
+
+#[test]
+fn seed_enforces_non_empty_trimming_and_max_seed_len() {
+    assert!(Seed::new("").is_err());
+    assert!(Seed::new("   \t\n  ").is_err());
+
+    let trimmed = Seed::new("  valid-seed-1  ").expect("trimmed seed");
+    assert_eq!(trimmed.as_str(), "valid-seed-1");
+
+    let max_ascii = "a".repeat(MAX_SEED_LEN);
+    let ok_ascii = Seed::new(format!("  {max_ascii}  ")).expect("128 ASCII chars ok");
+    assert_eq!(ok_ascii.as_str(), max_ascii);
+
+    let max_unicode = "é".repeat(MAX_SEED_LEN);
+    let ok_unicode = Seed::new(max_unicode.clone()).expect("128 Unicode chars ok");
+    assert_eq!(ok_unicode.as_str(), max_unicode);
+
+    assert!(Seed::new("a".repeat(MAX_SEED_LEN + 1)).is_err());
+    assert!(Seed::new("é".repeat(MAX_SEED_LEN + 1)).is_err());
+}
+
+#[test]
+fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs() {
+    let mut cfg = RulesetConfig::canonical();
+    cfg.market_mode = MarketMode::Open2;
+    cfg.creativity_mode = CreativityMode::BoardOrMarket;
+    let spec = RulesetSpec::try_from_config(&cfg).expect("spec");
+
+    let nested_raw = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "  parity-seed-42  ",
+        "playerCount": 3,
+        "targetPoints": 18,
+        "ruleset": spec,
+        "actions": [{ "type": "step-move" }]
+    })
+    .to_string();
+
+    let wire_raw = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "parity-seed-42",
+        "playerCount": 3,
+        "targetPoints": 18,
+        "ruleset": {
+            "id": "v8-kit1-double-crown",
+            "name": "Kit #1",
+            "description": "Parity fixture",
+            "commandSteps": 5,
+            "matchPoints": 2,
+            "mismatchPoints": -1,
+            "deadEndPenalty": -1,
+            "allowNegativeScores": false,
+            "initialHandSize": 5,
+            "targetPointsByPlayerCount": { "2": 20, "3": 18 },
+            "connectivityMode": "touched-only",
+            "reorientMustFlip": true,
+            "powerChainMode": "no-repeat-power",
+            "maxChainDepth": null,
+            "commandCanWinOnOtherTurn": true,
+            "stealthScoring": "all-entered",
+            "stealthAllowRevisitCard": true,
+            "deckExhaustionMode": "reshuffle-then-sudden-death",
+            "voidOnEmptyDeck": "keep-goal",
+            "greedChainLimit": null,
+            "deadlockMode": "draw-tie",
+            "placementOverflowMode": "replace-to-discard",
+            "infinitePlaymat": false,
+            "boardRadiusLimit": null,
+            "disabledPowers": [],
+            "marketMode": "open2",
+            "creativityMode": "board-or-market"
+        },
+        "actions": [{ "type": "step-move" }]
+    })
+    .to_string();
+
+    let nested_out = canonicalize_replay_json(&nested_raw).expect("nested canonicalizes");
+    let wire_out = canonicalize_replay_json(&wire_raw).expect("wire canonicalizes");
+    assert_eq!(nested_out, wire_out);
+    assert_eq!(nested_out.seed, "parity-seed-42");
+    assert_eq!(nested_out.player_count, 3);
+    assert_eq!(nested_out.target_points, 18);
+    assert_eq!(nested_out.action_count, 1);
+    let expected_id = format!(
+        "rpl-{:016x}",
+        fnv1a_64_bytes(nested_out.canonical_json.as_bytes())
+    );
+    assert_eq!(nested_out.id, expected_id);
+
+    // Reject stub ruleset
+    let stub_raw = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "stub-seed",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": { "id": "v8-kit1-double-crown" },
+        "actions": []
+    })
+    .to_string();
+    assert!(matches!(
+        canonicalize_replay_json(&stub_raw),
+        Err(ReplayValidationError::InvalidJson(_))
+    ));
+
+    // Reject out-of-range targetPoints
+    for bad_target in [2_i16, 201_i16] {
+        let bad_target_raw = serde_json::json!({
+            "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+            "seed": "target-seed",
+            "playerCount": 2,
+            "targetPoints": bad_target,
+            "ruleset": spec,
+            "actions": []
+        })
+        .to_string();
+        assert!(matches!(
+            canonicalize_replay_json(&bad_target_raw),
+            Err(ReplayValidationError::InvalidReplay(
+                ReplayError::InvalidTargetPoints(_)
+            ))
+        ));
+    }
+
+    // Reject oversized seed
+    let long_seed_raw = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "s".repeat(MAX_SEED_LEN + 1),
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": spec,
+        "actions": []
+    })
+    .to_string();
+    assert!(matches!(
+        canonicalize_replay_json(&long_seed_raw),
+        Err(ReplayValidationError::InvalidSeed(_))
+    ));
+
+    // Reject oversized payload (> 256 KiB)
+    let huge = " ".repeat(MAX_REPLAY_BYTES + 1);
+    assert!(matches!(
+        canonicalize_replay_json(&huge),
+        Err(ReplayValidationError::PayloadTooLarge { .. })
+    ));
 }

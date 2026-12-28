@@ -20,6 +20,8 @@ export class WasmGameSession {
 
 export function wasm_apply_action(state_json: string, action_json: string): string;
 
+export function wasm_canonicalize_replay_json(raw_json: string): string;
+
 export function wasm_choose_ai_action(state_json: string, difficulty: string, rng_seed: string, alphazero_sims: number): string;
 
 export function wasm_compute_power_value_delta(cards_json: string, config_json: string): number;
@@ -68,6 +70,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmgamesession_free: (a: number, b: number) => void;
     readonly wasm_apply_action: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasm_canonicalize_replay_json: (a: number, b: number) => [number, number, number, number];
     readonly wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_compute_power_value_delta: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasm_compute_power_value_totals: (a: number, b: number, c: number, d: number) => [number, number, number, number];

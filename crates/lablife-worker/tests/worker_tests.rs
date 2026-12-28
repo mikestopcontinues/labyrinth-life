@@ -1,10 +1,13 @@
-use lablife_core::{GameReplay, RulesetConfig, RulesetSpec, Seed, RULESET_SCHEMA_VERSION};
+use lablife_core::{
+    canonicalize_replay_json, GameReplay, RulesetConfig, RulesetSpec, Seed, MAX_SEED_LEN,
+    RULESET_SCHEMA_VERSION,
+};
 use lablife_worker::{
     canonical_deck_etag_for_seed, canonical_model_manifest, canonical_spec_hash,
     canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match, handle_request,
     is_immutable_model_id, list_canonical_models, list_canonical_models_json, replay_etag,
     resolve_canonical_model, resolve_canonical_model_json, validate_room_id, IfNoneMatch,
-    InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta, RoomMutation, WorkerRequest,
+    InMemoryStore, RoomActionRecord, RoomEvent, RoomMeta, RoomMutation, WorkerError, WorkerRequest,
     IMMUTABLE_CACHE_CONTROL, MAX_PLAYER_NAME_LEN, MAX_REPLAY_BYTES, REVALIDATE_CACHE_CONTROL,
 };
 use serde_json::{json, Value};
@@ -728,4 +731,81 @@ fn trimmed_seed_deck_etag_and_cache_parity() {
         d3.headers.get("Cache-Control").map(String::as_str),
         Some(REVALIDATE_CACHE_CONTROL)
     );
+}
+
+#[test]
+fn auth_error_status_codes_seed_cap_and_core_replay_parity() {
+    assert_eq!(
+        WorkerError::Unauthorized("missing token".to_owned()).status_code(),
+        401
+    );
+    assert_eq!(
+        WorkerError::Forbidden("wrong seat".to_owned()).status_code(),
+        403
+    );
+
+    let mut store = InMemoryStore::default();
+
+    // Oversized seed (> 128 chars) is rejected with HTTP 400 on GET /api/decks/:seed
+    let oversize_seed = "s".repeat(MAX_SEED_LEN + 1);
+    let oversize_deck_res = handle_request(
+        &req("GET", &format!("/api/decks/{oversize_seed}"), Vec::new()),
+        &mut store,
+    );
+    assert_eq!(oversize_deck_res.status, 400);
+
+    // Exact 128-char seed succeeds
+    let max_seed = "s".repeat(MAX_SEED_LEN);
+    assert!(canonical_spec_hash_for_seed(&max_seed).is_ok());
+    assert!(canonical_spec_hash_for_seed(&oversize_seed).is_err());
+
+    // Worker POST /api/replays produces bit-for-bit identical ID to lablife_core::canonicalize_replay_json
+    let wire_payload = json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "core-worker-parity",
+        "playerCount": 3,
+        "targetPoints": 20,
+        "ruleset": sample_playtest_wire_ruleset("board-or-market", "open2"),
+        "actions": [{ "type": "step-move" }]
+    })
+    .to_string();
+    let expected = canonicalize_replay_json(&wire_payload).expect("core canonicalizes");
+    let post_res = handle_request(
+        &req("POST", "/api/replays", wire_payload.into_bytes()),
+        &mut store,
+    );
+    assert_eq!(post_res.status, 201);
+    let post_json: Value = serde_json::from_slice(&post_res.body).expect("post json");
+    assert_eq!(post_json["id"], expected.id);
+
+    // Out-of-range targetPoints and oversized seed rejected with HTTP 400
+    let bad_target = json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "bad-target",
+        "playerCount": 2,
+        "targetPoints": 201,
+        "ruleset": sample_playtest_wire_ruleset("board-only", "blind-deck"),
+        "actions": []
+    })
+    .to_string();
+    let bad_target_res = handle_request(
+        &req("POST", "/api/replays", bad_target.into_bytes()),
+        &mut store,
+    );
+    assert_eq!(bad_target_res.status, 400);
+
+    let bad_seed_replay = json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": oversize_seed,
+        "playerCount": 2,
+        "targetPoints": 20,
+        "ruleset": sample_playtest_wire_ruleset("board-only", "blind-deck"),
+        "actions": []
+    })
+    .to_string();
+    let bad_seed_res = handle_request(
+        &req("POST", "/api/replays", bad_seed_replay.into_bytes()),
+        &mut store,
+    );
+    assert_eq!(bad_seed_res.status, 400);
 }

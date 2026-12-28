@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,6 +72,12 @@ const roomSnapshotSchema = v.object({
   actionSeq: v.number(),
 });
 
+const roomJoinResponseSchema = v.object({
+  snapshot: roomSnapshotSchema,
+  seatIndex: v.number(),
+  seatToken: v.pipe(v.string(), v.minLength(32)),
+});
+
 const roomEventsListSchema = v.object({
   roomId: v.string(),
   actionSeq: v.number(),
@@ -86,6 +93,19 @@ const roomEventsListSchema = v.object({
 
 const wsFrameSchema = v.object({
   type: v.string(),
+  snapshot: roomSnapshotSchema,
+});
+
+const wsAuthOkFrameSchema = v.object({
+  type: v.literal('auth-ok'),
+  seatIndex: v.number(),
+  snapshot: roomSnapshotSchema,
+});
+
+const wsSeatJoinedFrameSchema = v.object({
+  type: v.literal('seat-joined'),
+  seatIndex: v.number(),
+  seatToken: v.pipe(v.string(), v.minLength(32)),
   snapshot: roomSnapshotSchema,
 });
 
@@ -189,6 +209,40 @@ function closeWsAndWait(ws: WebSocket, code?: number, reason?: string): Promise<
     } else {
       ws.close(code, reason);
     }
+  });
+}
+
+function sendWsUpgradeRequest(
+  port: number,
+  reqPath: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ readonly status: number; readonly upgraded: boolean }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: reqPath,
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version': '13',
+        ...extraHeaders,
+      },
+    });
+    req.on('upgrade', (_res, socket) => {
+      socket.destroy();
+      resolve({ status: 101, upgraded: true });
+    });
+    req.on('response', (res) => {
+      res.resume();
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, upgraded: false });
+      });
+    });
+    req.on('error', reject);
+    req.end();
   });
 }
 
@@ -350,6 +404,9 @@ async function main() {
 
     const blankSeed = await fetch(`${baseUrl}/api/decks/%20%20`);
     assert.equal(blankSeed.status, 400);
+
+    const oversizeSeed = await fetch(`${baseUrl}/api/decks/${'s'.repeat(129)}`);
+    assert.equal(oversizeSeed.status, 400);
 
     // 7. Models: embedded manifest list + R2 streaming + 304 Not Modified + missing R2 object 404
     const modelsRes = await fetch(`${baseUrl}/api/models`);
@@ -521,7 +578,7 @@ async function main() {
     });
     assert.equal(oversizeReplay.status, 413);
 
-    // 9. Durable Object GameRoom: SQLite RPC lifecycle + 2 concurrent WebSockets + pagination + bounds
+    // 9. Durable Object GameRoom: per-seat Bearer-token auth + SQLite RPC + 2 concurrent WebSockets + pagination + bounds
     const missingRoom = await fetch(`${baseUrl}/api/rooms/smoke-room`);
     assert.equal(missingRoom.status, 404);
 
@@ -548,6 +605,10 @@ async function main() {
       body: JSON.stringify({ type: 'join', playerName: 'Mike' }),
     });
     assert.equal(join1.status, 200);
+    assert.equal(join1.headers.get('cache-control'), 'no-store');
+    const seat0Auth = v.parse(roomJoinResponseSchema, await join1.json());
+    assert.equal(seat0Auth.seatIndex, 0);
+    assert.equal(seat0Auth.snapshot.seats.length, 1);
 
     const dupJoin = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
@@ -569,6 +630,10 @@ async function main() {
       body: JSON.stringify({ type: 'join', playerName: 'Aria' }),
     });
     assert.equal(join2.status, 200);
+    assert.equal(join2.headers.get('cache-control'), 'no-store');
+    const seat1Auth = v.parse(roomJoinResponseSchema, await join2.json());
+    assert.equal(seat1Auth.seatIndex, 1);
+    assert.notEqual(seat1Auth.seatToken, seat0Auth.seatToken);
 
     const joinFull = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
@@ -577,13 +642,132 @@ async function main() {
     });
     assert.equal(joinFull.status, 409);
 
-    // Attach 2 concurrent WebSocket clients to the same GameRoom
+    // Zero token leakage on GET /api/rooms/:id
+    const snapTextBeforeWs = await (await fetch(`${baseUrl}/api/rooms/smoke-room`)).text();
+    assert.ok(
+      !snapTextBeforeWs.includes(seat0Auth.seatToken),
+      'seat0 token leaked in room snapshot',
+    );
+    assert.ok(
+      !snapTextBeforeWs.includes(seat1Auth.seatToken),
+      'seat1 token leaked in room snapshot',
+    );
+
+    // Reject seat tokens in WS URL query parameters & bad pre-auth headers (never silently downgrade),
+    // and accept valid Bearer + X-Seat-Index header pre-auth with 101 Switching Protocols
+    const queryTokenWsRes = await sendWsUpgradeRequest(
+      port,
+      `/api/rooms/smoke-room/ws?token=${encodeURIComponent(seat0Auth.seatToken)}`,
+    );
+    assert.equal(queryTokenWsRes.status, 400);
+    assert.equal(queryTokenWsRes.upgraded, false);
+
+    const badPreAuthHeaderRes = await sendWsUpgradeRequest(port, '/api/rooms/smoke-room/ws', {
+      Authorization: 'Bearer not-a-valid-token',
+    });
+    assert.equal(badPreAuthHeaderRes.status, 401);
+    assert.equal(badPreAuthHeaderRes.upgraded, false);
+
+    const wrongPreAuthTokenRes = await sendWsUpgradeRequest(port, '/api/rooms/smoke-room/ws', {
+      Authorization: `Bearer ${seat1Auth.seatToken}`,
+      'X-Seat-Index': '0',
+    });
+    assert.equal(wrongPreAuthTokenRes.status, 403);
+    assert.equal(wrongPreAuthTokenRes.upgraded, false);
+
+    const validPreAuthRes = await sendWsUpgradeRequest(port, '/api/rooms/smoke-room/ws', {
+      Authorization: `Bearer ${seat0Auth.seatToken}`,
+      'X-Seat-Index': '0',
+    });
+    assert.equal(validPreAuthRes.status, 101);
+    assert.equal(validPreAuthRes.upgraded, true);
+
+    // HTTP auth matrix for submit-action, leave, reconnect (401 missing, 403 wrong seat / forged / unknown seat)
+    const authMatrixEvents = [
+      { type: 'submit-action', seatIndex: 0, action: { type: 'step-move' } },
+      { type: 'leave', seatIndex: 0 },
+      { type: 'reconnect', seatIndex: 0 },
+    ] as const;
+    const authMatrixResults = await Promise.all(
+      authMatrixEvents.map(async (evt) => {
+        const body = JSON.stringify(evt);
+        const [noAuth, wrongSeatToken, forgedToken] = await Promise.all([
+          fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          }),
+          fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${seat1Auth.seatToken}`,
+            },
+            body,
+          }),
+          fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer forged-token-0000000000000000000000000000000',
+            },
+            body,
+          }),
+        ]);
+        return { eventType: evt.type, noAuth, wrongSeatToken, forgedToken };
+      }),
+    );
+    for (const { eventType, noAuth, wrongSeatToken, forgedToken } of authMatrixResults) {
+      assert.equal(noAuth.status, 401, `Expected 401 without Authorization for ${eventType}`);
+      assert.equal(wrongSeatToken.status, 403, `Expected 403 for cross-seat token on ${eventType}`);
+      assert.equal(forgedToken.status, 403, `Expected 403 for forged token on ${eventType}`);
+    }
+
+    // Unknown seat with wrong/other-seat token must return 403 (do not leak seat existence)
+    const unknownSeatWithTokenRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seat0Auth.seatToken}`,
+      },
+      body: JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 9,
+        action: { type: 'step-move' },
+      }),
+    });
+    assert.equal(unknownSeatWithTokenRes.status, 403);
+
+    // Authenticated leave + reconnect succeed with HTTP 200
+    const leaveOk = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seat1Auth.seatToken}`,
+      },
+      body: JSON.stringify({ type: 'leave', seatIndex: 1 }),
+    });
+    assert.equal(leaveOk.status, 200);
+
+    const reconnectOk = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seat1Auth.seatToken}`,
+      },
+      body: JSON.stringify({ type: 'reconnect', seatIndex: 1 }),
+    });
+    assert.equal(reconnectOk.status, 200);
+
+    // Attach 2 concurrent WebSocket clients (both start as read-only spectators)
     const ws1 = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/smoke-room/ws`);
     const ws1InitPromise = nextWsMessage(ws1);
     const ws2 = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/smoke-room/ws`);
     const ws2InitPromise = nextWsMessage(ws2);
     const [ws1InitRaw, ws2InitRaw] = await Promise.all([ws1InitPromise, ws2InitPromise]);
 
+    assert.ok(!ws1InitRaw.includes(seat0Auth.seatToken), 'seat0 token leaked in WS init');
+    assert.ok(!ws1InitRaw.includes(seat1Auth.seatToken), 'seat1 token leaked in WS init');
     const firstFrame1 = parseJsonString(wsFrameSchema, ws1InitRaw);
     const firstFrame2 = parseJsonString(wsFrameSchema, ws2InitRaw);
     assert.equal(firstFrame1.type, 'room-snapshot');
@@ -593,7 +777,58 @@ async function main() {
     assert.equal(firstFrame2.snapshot.seats.length, 2);
     assert.equal(firstFrame2.snapshot.actionSeq, 0);
 
-    // Event #1 submitted via socket 1 must broadcast in real time to BOTH ws1 and ws2
+    // Spectator socket (ws2) attempting submit-action gets 401 room-error
+    const spectatorActionPromise = nextWsMessage(ws2);
+    ws2.send(
+      JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 0,
+        action: { type: 'step-move' },
+      }),
+    );
+    const spectatorErr = parseJsonString(wsErrorFrameSchema, await spectatorActionPromise);
+    assert.equal(spectatorErr.status, 401);
+
+    // ws1 bad auth fails with 403 room-error and does NOT grant seat access
+    const ws1BadAuthPromise = nextWsMessage(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: 'auth',
+        seatIndex: 0,
+        seatToken: 'wrong-seat-token-value',
+      }),
+    );
+    const ws1BadAuth = parseJsonString(wsErrorFrameSchema, await ws1BadAuthPromise);
+    assert.equal(ws1BadAuth.status, 403);
+
+    // ws1 valid auth upgrades socket to seat 0 with private auth-ok reply
+    const ws1AuthOkPromise = nextWsMessage(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: 'auth',
+        seatIndex: 0,
+        seatToken: seat0Auth.seatToken,
+      }),
+    );
+    const ws1AuthOkRaw = await ws1AuthOkPromise;
+    assert.ok(!ws1AuthOkRaw.includes(seat0Auth.seatToken), 'auth-ok should not echo seatToken');
+    const ws1AuthOk = parseJsonString(wsAuthOkFrameSchema, ws1AuthOkRaw);
+    assert.equal(ws1AuthOk.seatIndex, 0);
+    assert.equal(ws1AuthOk.snapshot.actionSeq, 0);
+
+    // Cross-seat action from ws1 (seat 0 attempting seat 1) rejected with 403 room-error
+    const ws1CrossSeatPromise = nextWsMessage(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 1,
+        action: { type: 'step-move' },
+      }),
+    );
+    const ws1CrossSeatErr = parseJsonString(wsErrorFrameSchema, await ws1CrossSeatPromise);
+    assert.equal(ws1CrossSeatErr.status, 403);
+
+    // Event #1 submitted by authenticated seat 0 via ws1 broadcasts room-snapshot to BOTH ws1 and spectator ws2
     const ws1Broadcast1 = nextWsMessage(ws1);
     const ws2Broadcast1 = nextWsMessage(ws2);
     ws1.send(
@@ -604,6 +839,8 @@ async function main() {
       }),
     );
     const [b1Raw, b2Raw] = await Promise.all([ws1Broadcast1, ws2Broadcast1]);
+    assert.ok(!b1Raw.includes(seat0Auth.seatToken) && !b1Raw.includes(seat1Auth.seatToken));
+    assert.ok(!b2Raw.includes(seat0Auth.seatToken) && !b2Raw.includes(seat1Auth.seatToken));
     const broadcastFrame1 = parseJsonString(wsFrameSchema, b1Raw);
     const broadcastFrame2 = parseJsonString(wsFrameSchema, b2Raw);
     assert.equal(broadcastFrame1.type, 'room-snapshot');
@@ -616,12 +853,15 @@ async function main() {
     const persistedAfter1 = v.parse(roomSnapshotSchema, await persistedAfter1Res.json());
     assert.equal(persistedAfter1.actionSeq, 1);
 
-    // Event #2 submitted via HTTP POST /api/rooms/:id/events must ALSO broadcast to BOTH ws1 and ws2
+    // Event #2 submitted via authenticated HTTP POST /api/rooms/:id/events (seat 1) broadcasts to BOTH ws1 and ws2
     const ws1Broadcast2 = nextWsMessage(ws1);
     const ws2Broadcast2 = nextWsMessage(ws2);
     const httpActionRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seat1Auth.seatToken}`,
+      },
       body: JSON.stringify({
         type: 'submit-action',
         seatIndex: 1,
@@ -633,6 +873,8 @@ async function main() {
     assert.equal(httpActionSnap.actionSeq, 2);
 
     const [httpB1Raw, httpB2Raw] = await Promise.all([ws1Broadcast2, ws2Broadcast2]);
+    assert.ok(!httpB1Raw.includes(seat0Auth.seatToken) && !httpB1Raw.includes(seat1Auth.seatToken));
+    assert.ok(!httpB2Raw.includes(seat0Auth.seatToken) && !httpB2Raw.includes(seat1Auth.seatToken));
     const httpBroadcast1 = parseJsonString(wsFrameSchema, httpB1Raw);
     const httpBroadcast2 = parseJsonString(wsFrameSchema, httpB2Raw);
     assert.equal(httpBroadcast1.type, 'room-snapshot');
@@ -649,13 +891,75 @@ async function main() {
     // Close ws1 with no close code (1005) and ws2 with 1000; webSocketClose must not throw TypeError
     await Promise.all([closeWsAndWait(ws1), closeWsAndWait(ws2, 1000, 'done')]);
     await new Promise((r) => setTimeout(r, 100));
+
+    // Also test WebSocket join flow in a fresh room (private seat-joined to joiner, token-free room-snapshot to spectator)
+    const initWsRoom = await fetch(`${baseUrl}/api/rooms/ws-join-room`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 'ws-join-seed', maxPlayers: 2 }),
+    });
+    assert.equal(initWsRoom.status, 201);
+
+    const wsJoiner = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/ws-join-room/ws`);
+    const wsSpec = new WebSocket(`ws://127.0.0.1:${String(port)}/api/rooms/ws-join-room/ws`);
+    await Promise.all([nextWsMessage(wsJoiner), nextWsMessage(wsSpec)]);
+
+    const joinerReplyPromise = nextWsMessage(wsJoiner);
+    const specJoinBroadcastPromise = nextWsMessage(wsSpec);
+    wsJoiner.send(JSON.stringify({ type: 'join', playerName: 'Nova' }));
+    const [joinerReplyRaw, specJoinBroadcastRaw] = await Promise.all([
+      joinerReplyPromise,
+      specJoinBroadcastPromise,
+    ]);
+    const joinerReply = parseJsonString(wsSeatJoinedFrameSchema, joinerReplyRaw);
+    assert.equal(joinerReply.seatIndex, 0);
+    assert.equal(joinerReply.snapshot.seats.length, 1);
+    assert.ok(
+      !specJoinBroadcastRaw.includes(joinerReply.seatToken),
+      'WS join leaked seatToken to spectator broadcast',
+    );
+    const specJoinFrame = parseJsonString(wsFrameSchema, specJoinBroadcastRaw);
+    assert.equal(specJoinFrame.type, 'room-snapshot');
+    assert.equal(specJoinFrame.snapshot.seats.length, 1);
+
+    // Already-bound socket cannot join a second seat (409)
+    const dupWsJoinPromise = nextWsMessage(wsJoiner);
+    wsJoiner.send(JSON.stringify({ type: 'join', playerName: 'SecondSeat' }));
+    const dupWsJoinErr = parseJsonString(wsErrorFrameSchema, await dupWsJoinPromise);
+    assert.equal(dupWsJoinErr.status, 409);
+
+    // Bound WS joiner can immediately submit-action for seat 0
+    const wsJoinAct1 = nextWsMessage(wsJoiner);
+    const wsSpecAct1 = nextWsMessage(wsSpec);
+    wsJoiner.send(
+      JSON.stringify({
+        type: 'submit-action',
+        seatIndex: 0,
+        action: { type: 'step-move' },
+      }),
+    );
+    const [wsJoinAct1Raw, wsSpecAct1Raw] = await Promise.all([wsJoinAct1, wsSpecAct1]);
+    assert.equal(parseJsonString(wsFrameSchema, wsJoinAct1Raw).snapshot.actionSeq, 1);
+    assert.equal(parseJsonString(wsFrameSchema, wsSpecAct1Raw).snapshot.actionSeq, 1);
+    await Promise.all([
+      closeWsAndWait(wsJoiner, 1000, 'done'),
+      closeWsAndWait(wsSpec, 1000, 'done'),
+    ]);
+    await new Promise((r) => setTimeout(r, 100));
+
     const combinedLogs = logs.join('');
     assert.ok(
       !combinedLogs.includes('Invalid WebSocket close code'),
       `Unexpected WebSocket close error in workerd logs:\n${combinedLogs}`,
     );
+    assert.ok(
+      !combinedLogs.includes(seat0Auth.seatToken) &&
+        !combinedLogs.includes(seat1Auth.seatToken) &&
+        !combinedLogs.includes(joinerReply.seatToken),
+      'Seat token leaked into workerd logs',
+    );
 
-    // Room events pagination, blank/invalid afterSeq & limit validation, unknown seat, and oversized HTTP bodies
+    // Room events pagination, blank/invalid afterSeq & limit validation, zero token leakage, and oversized HTTP bodies
     const blankAfterSeqRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events?afterSeq=`);
     assert.equal(blankAfterSeqRes.status, 400);
 
@@ -679,7 +983,10 @@ async function main() {
 
     const allEventsRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`);
     assert.equal(allEventsRes.status, 200);
-    const allEvents = v.parse(roomEventsListSchema, await allEventsRes.json());
+    const allEventsRaw = await allEventsRes.text();
+    assert.ok(!allEventsRaw.includes(seat0Auth.seatToken), 'seat0 token leaked in events list');
+    assert.ok(!allEventsRaw.includes(seat1Auth.seatToken), 'seat1 token leaked in events list');
+    const allEvents = parseJsonString(roomEventsListSchema, allEventsRaw);
     assert.equal(allEvents.roomId, 'smoke-room');
     assert.equal(allEvents.actionSeq, 2);
     assert.equal(allEvents.hasMore, false);
@@ -718,7 +1025,7 @@ async function main() {
     assert.equal(exactBoundary.actions.length, 1);
     assert.equal(exactBoundary.actions[0]?.seq, 2);
 
-    const unknownSeatRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
+    const unauthUnknownSeatRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -727,7 +1034,7 @@ async function main() {
         action: { type: 'step-move' },
       }),
     });
-    assert.equal(unknownSeatRes.status, 404);
+    assert.equal(unauthUnknownSeatRes.status, 401);
 
     const oversizeRoomEventRes = await fetch(`${baseUrl}/api/rooms/smoke-room/events`, {
       method: 'POST',
@@ -745,7 +1052,10 @@ async function main() {
 
     const persistedSnapRes = await fetch(`${baseUrl}/api/rooms/smoke-room`);
     assert.equal(persistedSnapRes.status, 200);
-    const persistedSnap = v.parse(roomSnapshotSchema, await persistedSnapRes.json());
+    const persistedSnapRaw = await persistedSnapRes.text();
+    assert.ok(!persistedSnapRaw.includes(seat0Auth.seatToken));
+    assert.ok(!persistedSnapRaw.includes(seat1Auth.seatToken));
+    const persistedSnap = parseJsonString(roomSnapshotSchema, persistedSnapRaw);
     assert.equal(persistedSnap.actionSeq, 2);
 
     const unknownApi = await fetch(`${baseUrl}/api/does-not-exist`);

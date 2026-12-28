@@ -42,11 +42,15 @@ pub use deck::{
 };
 pub use id::{
     CardId, ConfigKey, EdgeIdx, EncoderHash, ExplorerState, Facing, HexCoord,
-    INFINITE_PLAYMAT_RADIUS, ModelId, PlayerId, PowerId, Seed, SpecHash, TilePos,
+    INFINITE_PLAYMAT_RADIUS, MAX_SEED_LEN, ModelId, PlayerId, PowerId, Seed, SpecHash, TilePos,
 };
 pub use manifest::{ManifestError, ModelEntry, ModelManifest, ModelPillar, ModelStatus};
 pub use power::{CardDef, Power, PowerSpec, default_canonical_deck, resolve_deck_cards};
-pub use replay::{GameReplay, ReplayError};
+pub use replay::{
+    CanonicalizedReplay, GameReplay, MAX_REPLAY_BYTES, MAX_REPLAY_TARGET_POINTS,
+    MIN_REPLAY_TARGET_POINTS, ReplayError, ReplayValidationError, canonicalize_replay_bytes,
+    canonicalize_replay_json,
+};
 pub use rng::{
     FNV1A_64_OFFSET, FNV1A_64_PRIME, Mulberry32, SplitMix64, fnv1a_32, fnv1a_64_bytes,
     fnv1a_64_mix, hash_seed, hash_seed_64, next_rng, shuffle_in_place, shuffle_with_rng,

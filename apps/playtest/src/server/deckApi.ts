@@ -1,61 +1,12 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
-import { rulesetSchema, validateRulesetCoherence } from '@lablife/engine';
+import { canonicalizeReplayJson, type CanonicalizedReplay } from '@lablife/engine';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
 
 const MAX_REPLAY_BYTES = 256 * 1024;
-
-const replayBodySchema = v.object({
-  rulesetSchemaVersion: v.literal(RULESET_SCHEMA_VERSION),
-  seed: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
-  playerCount: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
-  targetPoints: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(200)),
-  ruleset: v.record(v.string(), v.unknown()),
-  actions: v.array(v.unknown()),
-});
-
-const rulesetCoherenceFieldsSchema = v.object({
-  devianceMode: v.optional(v.picklist(['swap-cards', 'sanctuary'])),
-  knowHowMode: v.optional(v.picklist(['remove-only', 'remove-and-draw', 'sanctuary'])),
-  luckMode: v.optional(
-    v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3', 'top-deck-power', 'sanctuary']),
-  ),
-  marketMode: v.optional(v.picklist(['blind-deck', 'open2', 'open3'])),
-  goalSwapMode: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
-  creativityMode: v.optional(v.picklist(['board-only', 'board-or-market'])),
-});
-
-const nestedRulesetCoherenceSchema = v.object({
-  deck: v.optional(
-    v.object({
-      market: v.optional(v.picklist(['blind-deck', 'open2', 'open3'])),
-    }),
-  ),
-  hazards: v.optional(
-    v.object({
-      goalSwap: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
-    }),
-  ),
-  powers: v.optional(
-    v.object({
-      creativity: v.optional(v.picklist(['board-only', 'board-or-market'])),
-    }),
-  ),
-});
-
-const COHERENCE_FIELD_KEYS = [
-  'devianceMode',
-  'knowHowMode',
-  'luckMode',
-  'marketMode',
-  'goalSwapMode',
-  'creativityMode',
-] as const;
 
 const readBoundedBodyText = async (request: Request, maxBytes: number): Promise<string | null> => {
   const contentLength = request.headers.get('content-length');
@@ -146,76 +97,27 @@ export const createDeckApiApp = (
     if (rawText === null) {
       return c.json({ error: `Replay exceeds maximum size of ${MAX_REPLAY_BYTES} bytes.` }, 413);
     }
-    let raw: unknown;
+    let canonical: CanonicalizedReplay;
     try {
-      raw = JSON.parse(rawText);
-    } catch {
-      return c.json({ error: 'Invalid JSON body for replay payload.' }, 400);
+      canonical = canonicalizeReplayJson(rawText);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const status = message.includes('exceeds maximum size') ? 413 : 400;
+      return c.json({ error: message }, status);
     }
-    const parsed = v.safeParse(replayBodySchema, raw);
-    if (!parsed.success) {
-      return c.json({ error: parsed.issues[0]?.message ?? 'Invalid replay payload.' }, 400);
-    }
-    const data = parsed.output;
-    const rs = data.ruleset;
-    const isFullWireConfig =
-      'commandSteps' in rs || 'connectivityMode' in rs || 'deckExhaustionMode' in rs;
-    if (isFullWireConfig) {
-      const parsedRuleset = v.safeParse(rulesetSchema, rs);
-      if (!parsedRuleset.success) {
-        return c.json(
-          { error: parsedRuleset.issues[0]?.message ?? 'Invalid replay ruleset config.' },
-          400,
-        );
-      }
-      const coherence = validateRulesetCoherence(parsedRuleset.output);
-      if (!coherence.ok) {
-        return c.json({ error: coherence.violations[0]!.message }, 400);
-      }
-    } else if (COHERENCE_FIELD_KEYS.some((k) => k in rs)) {
-      const parsedFields = v.safeParse(rulesetCoherenceFieldsSchema, rs);
-      if (!parsedFields.success) {
-        return c.json(
-          { error: parsedFields.issues[0]?.message ?? 'Invalid replay ruleset fields.' },
-          400,
-        );
-      }
-      const coherence = validateRulesetCoherence(parsedFields.output);
-      if (!coherence.ok) {
-        return c.json({ error: coherence.violations[0]!.message }, 400);
-      }
-    } else if ('deck' in rs || 'hazards' in rs || 'powers' in rs) {
-      const parsedNested = v.safeParse(nestedRulesetCoherenceSchema, rs);
-      if (!parsedNested.success) {
-        return c.json(
-          { error: parsedNested.issues[0]?.message ?? 'Invalid nested RulesetSpec fields.' },
-          400,
-        );
-      }
-      const nestedCoherence = validateRulesetCoherence({
-        marketMode: parsedNested.output.deck?.market,
-        goalSwapMode: parsedNested.output.hazards?.goalSwap,
-        creativityMode: parsedNested.output.powers?.creativity,
-      });
-      if (!nestedCoherence.ok) {
-        return c.json({ error: nestedCoherence.violations[0]!.message }, 400);
-      }
-    }
-    const digest = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
-    const id = `rpl-${digest}`;
     await repo.saveReplay({
-      id,
-      seed: data.seed,
-      rulesetSchemaVersion: data.rulesetSchemaVersion,
-      playerCount: data.playerCount,
-      actionCount: data.actions.length,
-      replay: { ...data },
+      id: canonical.id,
+      seed: canonical.seed,
+      rulesetSchemaVersion: canonical.rulesetSchemaVersion,
+      playerCount: canonical.playerCount,
+      actionCount: canonical.actionCount,
+      canonicalJson: canonical.canonicalJson,
     });
     return c.json(
       {
-        id,
-        rulesetSchemaVersion: data.rulesetSchemaVersion,
-        actionCount: data.actions.length,
+        id: canonical.id,
+        rulesetSchemaVersion: canonical.rulesetSchemaVersion,
+        actionCount: canonical.actionCount,
       },
       201,
     );
@@ -230,7 +132,11 @@ export const createDeckApiApp = (
     if (!record) {
       return c.json({ error: `Replay '${id}' not found.` }, 404);
     }
-    return c.json(record);
+    const body =
+      `{"id":${JSON.stringify(record.id)},` +
+      `"createdAt":${JSON.stringify(record.createdAt)},` +
+      `"replay":${record.canonicalJson}}`;
+    return c.body(body, 200, { 'Content-Type': 'application/json; charset=utf-8' });
   });
 
   if (options.staticDir) {

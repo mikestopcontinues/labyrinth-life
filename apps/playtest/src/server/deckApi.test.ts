@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
-import { CANONICAL_ONLINE_RULESET } from '@lablife/engine';
+import { CANONICAL_ONLINE_RULESET, canonicalizeReplayJson } from '@lablife/engine';
 import { createClient } from '@libsql/client';
 import { describe, expect, test } from 'vitest';
 import { createDeckApiApp } from './deckApi';
@@ -57,40 +57,55 @@ describe('playtest Hono deck API', () => {
     expect(populatedList.decks).toHaveLength(1);
     expect(populatedList.decks[0]?.seed).toBe('hono-smoke-seed');
 
+    const replayPayload = JSON.stringify({
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+      seed: 'hono-smoke-seed',
+      playerCount: 3,
+      targetPoints: 20,
+      ruleset: CANONICAL_ONLINE_RULESET,
+      actions: [{ type: 'step-move' }],
+    });
+    const expectedCanonical = canonicalizeReplayJson(replayPayload);
+
     const replayPost = await app.request('/api/replays', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-        seed: 'hono-smoke-seed',
-        playerCount: 3,
-        targetPoints: 20,
-        ruleset: { id: 'v8-kit1-double-crown' },
-        actions: [{ type: 'step-move' }],
-      }),
+      body: replayPayload,
     });
     expect(replayPost.status).toBe(201);
     const replayMeta = (await replayPost.json()) as { id: string; actionCount: number };
-    expect(replayMeta.id.startsWith('rpl-')).toBe(true);
+    expect(replayMeta.id).toBe(expectedCanonical.id);
+    expect(replayMeta.id).toMatch(/^rpl-[0-9a-f]{16}$/);
     expect(replayMeta.actionCount).toBe(1);
 
     const replayGet = await app.request(`/api/replays/${replayMeta.id}`);
     expect(replayGet.status).toBe(200);
-    const replayRecord = (await replayGet.json()) as { id: string; replay: { seed: string } };
+    const replayRecord = (await replayGet.json()) as {
+      id: string;
+      replay: {
+        seed: string;
+        ruleset: { deck: { market: string }; powers: { creativity: string } };
+      };
+    };
     expect(replayRecord.replay.seed).toBe('hono-smoke-seed');
+    expect(replayRecord.replay.ruleset.deck).toBeDefined();
+    expect(replayRecord.replay.ruleset.powers).toBeDefined();
   });
 
-  test('rejects blank seeds with HTTP 400', async () => {
+  test('rejects blank and oversized (>128 char) seeds with HTTP 400', async () => {
     const repo = createSqlitePlaytestDeckRepository(':memory:');
     const app = createDeckApiApp(repo);
 
-    const res = await app.request('/api/decks/%20%20');
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toContain('empty');
+    const blankRes = await app.request('/api/decks/%20%20');
+    expect(blankRes.status).toBe(400);
+    const blankBody = (await blankRes.json()) as { error: string };
+    expect(blankBody.error).toContain('empty');
+
+    const longRes = await app.request(`/api/decks/${'s'.repeat(129)}`);
+    expect(longRes.status).toBe(400);
   });
 
-  test('POST /api/replays returns 400 on invalid JSON, 413 over 256 KiB, and 400 on incoherent rulesets', async () => {
+  test('POST /api/replays returns 400 on invalid JSON, stubs, and incoherent rulesets, 413 over 256 KiB, and canonicalizes wire to nested RulesetSpec', async () => {
     const repo = createSqlitePlaytestDeckRepository(':memory:');
     const app = createDeckApiApp(repo);
 
@@ -107,6 +122,21 @@ describe('playtest Hono deck API', () => {
       body: 'x'.repeat(256 * 1024 + 16),
     });
     expect(oversizedRes.status).toBe(413);
+
+    // Stub ruleset objects must be rejected with 400 (parity with lablife-worker)
+    const stubRulesetRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'stub-ruleset-seed',
+        playerCount: 3,
+        targetPoints: 20,
+        ruleset: { id: 'v8-kit1-double-crown' },
+        actions: [{ type: 'step-move' }],
+      }),
+    });
+    expect(stubRulesetRes.status).toBe(400);
 
     const dualSanctuaryRes = await app.request('/api/replays', {
       method: 'POST',
@@ -155,6 +185,7 @@ describe('playtest Hono deck API', () => {
         playerCount: 2,
         targetPoints: 20,
         ruleset: {
+          ...CANONICAL_ONLINE_RULESET,
           marketMode: 'open2',
           goalSwapMode: 'crossroads3',
         },
@@ -163,23 +194,83 @@ describe('playtest Hono deck API', () => {
     });
     expect(marketCrossroadsRes.status).toBe(400);
 
-    const validFullRes = await app.request('/api/replays', {
+    const longSeedRes = await app.request('/api/replays', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-        seed: 'coherence-valid',
+        seed: 'x'.repeat(129),
         playerCount: 2,
         targetPoints: 20,
-        ruleset: {
-          ...CANONICAL_ONLINE_RULESET,
-          marketMode: 'open2',
-          creativityMode: 'board-or-market',
-        },
+        ruleset: CANONICAL_ONLINE_RULESET,
         actions: [],
       }),
     });
+    expect(longSeedRes.status).toBe(400);
+
+    const badTargetRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'bad-target-seed',
+        playerCount: 2,
+        targetPoints: 201,
+        ruleset: CANONICAL_ONLINE_RULESET,
+        actions: [],
+      }),
+    });
+    expect(badTargetRes.status).toBe(400);
+
+    const validWirePayload = JSON.stringify({
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+      seed: 'coherence-valid',
+      playerCount: 2,
+      targetPoints: 20,
+      ruleset: {
+        ...CANONICAL_ONLINE_RULESET,
+        marketMode: 'open2',
+        creativityMode: 'board-or-market',
+      },
+      actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+    });
+    const expected = canonicalizeReplayJson(validWirePayload);
+
+    const validFullRes = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: validWirePayload,
+    });
     expect(validFullRes.status).toBe(201);
+    const validMeta = (await validFullRes.json()) as {
+      id: string;
+      rulesetSchemaVersion: number;
+      actionCount: number;
+    };
+    expect(validMeta.id).toBe(expected.id);
+    expect(validMeta.rulesetSchemaVersion).toBe(RULESET_SCHEMA_VERSION);
+    expect(validMeta.actionCount).toBe(1);
+
+    // Stored replay must be canonical nested RulesetSpec and match nested re-POST bit-for-bit
+    const storedGet = await app.request(`/api/replays/${validMeta.id}`);
+    expect(storedGet.status).toBe(200);
+    const storedBody = (await storedGet.json()) as {
+      id: string;
+      replay: {
+        ruleset: { deck: { market: string }; powers: { creativity: string } };
+      };
+    };
+    expect(storedBody.replay.ruleset.deck.market).toBe('open2');
+    expect(storedBody.replay.ruleset.powers.creativity).toBe('board-or-market');
+
+    const nestedRepost = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: expected.canonicalJson,
+    });
+    expect(nestedRepost.status).toBe(201);
+    const nestedMeta = (await nestedRepost.json()) as { id: string };
+    expect(nestedMeta.id).toBe(validMeta.id);
   });
 
   test('refuses to drop a mismatched engine_deck table and fails loudly with schema details', async () => {
@@ -245,20 +336,27 @@ describe('playtest Hono deck API', () => {
     const repo = createSqlitePlaytestDeckRepository(':memory:');
     const app = createDeckApiApp(repo);
 
-    const badNested = await app.request('/api/replays', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    // Derive a full nested RulesetSpec, then mutate it into an illegal Wave-B combination
+    const baseCanonical = canonicalizeReplayJson(
+      JSON.stringify({
         rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
         seed: 'nested-bad',
         playerCount: 3,
         targetPoints: 20,
-        ruleset: {
-          deck: { market: 'blind-deck' },
-          powers: { creativity: 'board-or-market' },
-        },
+        ruleset: CANONICAL_ONLINE_RULESET,
         actions: [],
       }),
+    );
+    const parsedBase = JSON.parse(baseCanonical.canonicalJson) as {
+      ruleset: { deck: { market: string }; powers: { creativity: string } };
+    };
+    parsedBase.ruleset.deck.market = 'blind-deck';
+    parsedBase.ruleset.powers.creativity = 'board-or-market';
+
+    const badNested = await app.request('/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(parsedBase),
     });
     expect(badNested.status).toBe(400);
   });
@@ -272,7 +370,7 @@ describe('playtest Hono deck API', () => {
       seed: 'idempotent-replay-seed',
       playerCount: 2,
       targetPoints: 20,
-      ruleset: { id: 'v8-kit1-double-crown' },
+      ruleset: CANONICAL_ONLINE_RULESET,
       actions: [{ type: 'step-move' }],
     });
 

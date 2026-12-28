@@ -1,6 +1,8 @@
 archive
 node_modules
 .*/
+!.github/
+!.github/**
 drizzle
 sqlite.db
 .DS_Store

@@ -1,10 +1,23 @@
 /**
- * SQLite-backed Durable Object (`GameRoom`) managing room metadata, append-only
- * action logs, RPC methods, and hibernatable WebSocket broadcasts via Rust WASM.
+ * SQLite-backed Durable Object (`GameRoom`) managing room metadata, per-seat
+ * Bearer-token authentication, append-only action logs, RPC methods, and
+ * hibernatable WebSocket broadcasts via Rust WASM.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { apply_room_meta_event_json, create_room_meta_json } from '../pkg/lablife_worker.js';
 import { isSendableWebSocketCloseCode, jsonResponse, parseWasmError } from './http.js';
+import {
+  SPECTATOR_ATTACHMENT,
+  generateSeatToken,
+  hashSeatToken,
+  parseBearerToken,
+  parseIncomingRoomFrame,
+  parseSeatIndexHeader,
+  parseWsAttachment,
+  toBlobBuffer,
+  verifyTokenHash,
+  type WsAttachment,
+} from './roomAuth.js';
 
 export const MAX_ROOM_BODY_BYTES = 16 * 1024;
 export const DEFAULT_ROOM_EVENTS_LIMIT = 500;
@@ -28,6 +41,8 @@ export interface RoomRpcResult {
   ok: boolean;
   status: number;
   snapshot?: RoomSnapshot;
+  seatIndex?: number;
+  seatToken?: string;
   error?: string;
 }
 
@@ -50,6 +65,14 @@ type RoomActionRow = {
   seq: number;
   seat_index: number;
   action_json: string;
+};
+
+type SeatTokenRow = {
+  token_sha256: ArrayBuffer;
+};
+
+type SeatExistsRow = {
+  seat_index: number;
 };
 
 type RoomMutation =
@@ -89,6 +112,14 @@ export class GameRoom extends DurableObject<Env> {
           action_json TEXT NOT NULL
         )
       `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_seat_tokens (
+          seat_index INTEGER PRIMARY KEY,
+          token_sha256 BLOB NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('human', 'bot')),
+          created_at TEXT NOT NULL
+        )
+      `);
     });
   }
 
@@ -101,9 +132,55 @@ export class GameRoom extends DurableObject<Env> {
     return rows[0] ?? null;
   }
 
-  private broadcastSnapshot(snapshot: RoomSnapshot): void {
+  private snapshotFromMeta(meta: RoomMetaRow): RoomSnapshot {
+    return {
+      roomId: meta.room_id,
+      seed: meta.seed,
+      maxPlayers: meta.max_players,
+      seats: JSON.parse(meta.seats_json) as RoomSeat[],
+      actionSeq: meta.action_seq,
+    };
+  }
+
+  private verifySeatTokenHash(seatIndex: number, providedHash: Uint8Array): boolean {
+    const rows = this.ctx.storage.sql
+      .exec<SeatTokenRow>(
+        'SELECT token_sha256 FROM room_seat_tokens WHERE seat_index = ?',
+        seatIndex,
+      )
+      .toArray();
+    const stored = rows[0]?.token_sha256 ?? null;
+    return verifyTokenHash(providedHash, stored);
+  }
+
+  private hasSeatToken(seatIndex: number): boolean {
+    const rows = this.ctx.storage.sql
+      .exec<SeatExistsRow>(
+        'SELECT seat_index FROM room_seat_tokens WHERE seat_index = ?',
+        seatIndex,
+      )
+      .toArray();
+    return rows.length > 0;
+  }
+
+  private sendWsJson(ws: WebSocket, payload: unknown): void {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // Ignore already-closed sockets
+    }
+  }
+
+  private sendWsError(ws: WebSocket, status: number, error: string): void {
+    this.sendWsJson(ws, { type: 'room-error', status, error });
+  }
+
+  private broadcastSnapshot(snapshot: RoomSnapshot, excludeWs?: WebSocket): void {
     const frame = JSON.stringify({ type: 'room-snapshot', snapshot });
     for (const ws of this.ctx.getWebSockets()) {
+      if (excludeWs !== undefined && ws === excludeWs) {
+        continue;
+      }
       try {
         ws.send(frame);
       } catch {
@@ -116,55 +193,68 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
-  initRoom(roomId: string, seed: string, maxPlayers: number): RoomRpcResult {
-    if (this.loadMeta() !== null) {
-      return { ok: false, status: 409, error: `Room '${roomId}' is already initialized` };
+  private async executeJoin(eventJson: string, excludeWs?: WebSocket): Promise<RoomRpcResult> {
+    if (this.loadMeta() === null) {
+      return { ok: false, status: 404, error: 'Room not initialized' };
     }
-    try {
-      const snapshot = JSON.parse(
-        create_room_meta_json(roomId, seed, maxPlayers),
-      ) as RoomSnapshot;
-      this.ctx.storage.sql.exec(
-        'INSERT INTO room_meta (id, room_id, seed, max_players, seats_json, action_seq) VALUES (1, ?, ?, ?, ?, ?)',
-        snapshot.roomId,
-        snapshot.seed,
-        snapshot.maxPlayers,
-        '[]',
-        0,
-      );
-      this.broadcastSnapshot(snapshot);
-      return { ok: true, status: 201, snapshot };
-    } catch (err) {
-      const parsed = parseWasmError(err);
-      return { ok: false, status: parsed.status, error: parsed.error };
-    }
-  }
+    const { seatToken, tokenSha256 } = await generateSeatToken();
+    const tokenBlob = toBlobBuffer(tokenSha256);
+    const createdAt = new Date().toISOString();
 
-  getSnapshot(): RoomRpcResult {
+    // Reload room metadata synchronously AFTER awaiting WebCrypto so WASM + SQLite commit
+    // remain atomic with zero interleaving between read, validation, and write.
     const meta = this.loadMeta();
     if (meta === null) {
       return { ok: false, status: 404, error: 'Room not initialized' };
     }
     try {
-      const snapshot: RoomSnapshot = {
-        roomId: meta.room_id,
-        seed: meta.seed,
-        maxPlayers: meta.max_players,
-        seats: JSON.parse(meta.seats_json) as RoomSeat[],
-        actionSeq: meta.action_seq,
+      const mutation = JSON.parse(
+        apply_room_meta_event_json(
+          meta.room_id,
+          meta.seed,
+          meta.max_players,
+          meta.seats_json,
+          BigInt(meta.action_seq),
+          eventJson,
+        ),
+      ) as RoomMutation;
+      if (mutation.kind !== 'seats-updated') {
+        return { ok: false, status: 500, error: 'Unexpected room mutation for join' };
+      }
+      const joinedSeat = mutation.snapshot.seats[mutation.snapshot.seats.length - 1];
+      if (!joinedSeat) {
+        return { ok: false, status: 500, error: 'Join produced no seat' };
+      }
+      const seatIndex = joinedSeat.seatIndex;
+
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          'UPDATE room_meta SET seats_json = ? WHERE id = 1',
+          mutation.seatsJson,
+        );
+        this.ctx.storage.sql.exec(
+          "INSERT INTO room_seat_tokens (seat_index, token_sha256, role, created_at) VALUES (?, ?, 'human', ?)",
+          seatIndex,
+          tokenBlob,
+          createdAt,
+        );
+      });
+
+      this.broadcastSnapshot(mutation.snapshot, excludeWs);
+      return {
+        ok: true,
+        status: 200,
+        snapshot: mutation.snapshot,
+        seatIndex,
+        seatToken,
       };
-      return { ok: true, status: 200, snapshot };
     } catch (err) {
       const parsed = parseWasmError(err);
       return { ok: false, status: parsed.status, error: parsed.error };
     }
   }
 
-  applyEvent(eventJson: string): RoomRpcResult {
-    const meta = this.loadMeta();
-    if (meta === null) {
-      return { ok: false, status: 404, error: 'Room not initialized' };
-    }
+  private applyAuthorizedMutation(meta: RoomMetaRow, eventJson: string): RoomRpcResult {
     try {
       const mutation = JSON.parse(
         apply_room_meta_event_json(
@@ -204,6 +294,82 @@ export class GameRoom extends DurableObject<Env> {
       const parsed = parseWasmError(err);
       return { ok: false, status: parsed.status, error: parsed.error };
     }
+  }
+
+  initRoom(roomId: string, seed: string, maxPlayers: number): RoomRpcResult {
+    if (this.loadMeta() !== null) {
+      return { ok: false, status: 409, error: `Room '${roomId}' is already initialized` };
+    }
+    try {
+      const snapshot = JSON.parse(
+        create_room_meta_json(roomId, seed, maxPlayers),
+      ) as RoomSnapshot;
+      this.ctx.storage.sql.exec(
+        'INSERT INTO room_meta (id, room_id, seed, max_players, seats_json, action_seq) VALUES (1, ?, ?, ?, ?, ?)',
+        snapshot.roomId,
+        snapshot.seed,
+        snapshot.maxPlayers,
+        '[]',
+        0,
+      );
+      this.broadcastSnapshot(snapshot);
+      return { ok: true, status: 201, snapshot };
+    } catch (err) {
+      const parsed = parseWasmError(err);
+      return { ok: false, status: parsed.status, error: parsed.error };
+    }
+  }
+
+  getSnapshot(): RoomRpcResult {
+    const meta = this.loadMeta();
+    if (meta === null) {
+      return { ok: false, status: 404, error: 'Room not initialized' };
+    }
+    try {
+      return { ok: true, status: 200, snapshot: this.snapshotFromMeta(meta) };
+    } catch (err) {
+      const parsed = parseWasmError(err);
+      return { ok: false, status: parsed.status, error: parsed.error };
+    }
+  }
+
+  async applyEvent(
+    eventJson: string,
+    authorizationHeader: string | null = null,
+  ): Promise<RoomRpcResult> {
+    if (this.loadMeta() === null) {
+      return { ok: false, status: 404, error: 'Room not initialized' };
+    }
+    const frame = parseIncomingRoomFrame(eventJson);
+    if (frame.kind === 'invalid' || frame.kind === 'ws-auth') {
+      return {
+        ok: false,
+        status: 400,
+        error: frame.kind === 'invalid' ? frame.error : 'auth frame is only valid over WebSocket',
+      };
+    }
+    if (frame.kind === 'join') {
+      return await this.executeJoin(eventJson);
+    }
+
+    // Seat-authenticated mutation (`submit-action`, `leave`, `reconnect`).
+    const bearerToken = parseBearerToken(authorizationHeader);
+    if (bearerToken === null) {
+      return { ok: false, status: 401, error: 'Unauthorized: Bearer seat token required' };
+    }
+    if (frame.seatIndex === null) {
+      return { ok: false, status: 400, error: 'seatIndex must be an integer between 0 and 255' };
+    }
+    const providedHash = await hashSeatToken(bearerToken);
+
+    const meta = this.loadMeta();
+    if (meta === null) {
+      return { ok: false, status: 404, error: 'Room not initialized' };
+    }
+    if (!this.verifySeatTokenHash(frame.seatIndex, providedHash)) {
+      return { ok: false, status: 403, error: 'Forbidden: invalid seat token' };
+    }
+    return this.applyAuthorizedMutation(meta, eventJson);
   }
 
   listEvents(afterSeq = 0, limit = DEFAULT_ROOM_EVENTS_LIMIT): RoomEventsRpcResult {
@@ -246,10 +412,35 @@ export class GameRoom extends DurableObject<Env> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426);
     }
+    const url = new URL(request.url);
+    if (url.searchParams.has('token') || url.searchParams.has('seatToken')) {
+      return jsonResponse({ error: 'Seat tokens must not be passed in URL query parameters' }, 400);
+    }
+
+    let attachment: WsAttachment = SPECTATOR_ATTACHMENT;
+    const authHeader = request.headers.get('authorization');
+    const seatIndexHeader = request.headers.get('x-seat-index');
+    if (authHeader !== null || seatIndexHeader !== null) {
+      const token = parseBearerToken(authHeader);
+      const seatIndex = parseSeatIndexHeader(seatIndexHeader);
+      if (token === null || seatIndex === null) {
+        return jsonResponse(
+          { error: 'Unauthorized: WebSocket pre-auth requires Bearer Authorization and X-Seat-Index headers' },
+          401,
+        );
+      }
+      const providedHash = await hashSeatToken(token);
+      if (this.loadMeta() === null || !this.verifySeatTokenHash(seatIndex, providedHash)) {
+        return jsonResponse({ error: 'Forbidden: invalid seat token' }, 403);
+      }
+      attachment = { role: 'human', seatIndex };
+    }
+
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
+    server.serializeAttachment(attachment);
     const snap = this.getSnapshot();
     if (snap.ok) {
       try {
@@ -272,27 +463,100 @@ export class GameRoom extends DurableObject<Env> {
           new TextEncoder().encode(message).byteLength > MAX_ROOM_BODY_BYTES
         : message.byteLength > MAX_ROOM_BODY_BYTES;
     if (exceedsCap) {
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'room-error',
-            status: 413,
-            error: `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
-          }),
-        );
-      } catch {
-        // Ignore already-closed sockets
-      }
+      this.sendWsError(
+        ws,
+        413,
+        `Room message exceeds maximum size of ${MAX_ROOM_BODY_BYTES} bytes`,
+      );
       return;
     }
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    const outcome = this.applyEvent(text);
-    if (!outcome.ok) {
-      try {
-        ws.send(JSON.stringify({ type: 'room-error', status: outcome.status, error: outcome.error }));
-      } catch {
-        // Ignore already-closed sockets
+    const frame = parseIncomingRoomFrame(text);
+
+    if (frame.kind === 'invalid') {
+      this.sendWsError(ws, 400, frame.error);
+      return;
+    }
+
+    if (frame.kind === 'ws-auth') {
+      if (frame.seatIndex === null || frame.seatToken === null) {
+        this.sendWsError(ws, 400, 'auth requires integer seatIndex and string seatToken');
+        return;
       }
+      const trimmedToken = frame.seatToken.trim();
+      if (trimmedToken.length === 0) {
+        this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
+        return;
+      }
+      const providedHash = await hashSeatToken(trimmedToken);
+      const meta = this.loadMeta();
+      if (meta === null) {
+        this.sendWsError(ws, 404, 'Room not initialized');
+        return;
+      }
+      if (!this.verifySeatTokenHash(frame.seatIndex, providedHash)) {
+        this.sendWsError(ws, 403, 'Forbidden: invalid seat token');
+        return;
+      }
+      ws.serializeAttachment({ role: 'human', seatIndex: frame.seatIndex } satisfies WsAttachment);
+      this.sendWsJson(ws, {
+        type: 'auth-ok',
+        seatIndex: frame.seatIndex,
+        snapshot: this.snapshotFromMeta(meta),
+      });
+      return;
+    }
+
+    const attachment = parseWsAttachment(ws.deserializeAttachment());
+
+    if (frame.kind === 'join') {
+      if (attachment.role === 'human') {
+        this.sendWsError(ws, 409, 'WebSocket is already authenticated to a seat');
+        return;
+      }
+      const joined = await this.executeJoin(text, ws);
+      if (!joined.ok || joined.seatIndex === undefined || joined.seatToken === undefined) {
+        this.sendWsError(ws, joined.status, joined.error ?? 'Join failed');
+        return;
+      }
+      ws.serializeAttachment({
+        role: 'human',
+        seatIndex: joined.seatIndex,
+      } satisfies WsAttachment);
+      this.sendWsJson(ws, {
+        type: 'seat-joined',
+        seatIndex: joined.seatIndex,
+        seatToken: joined.seatToken,
+        snapshot: joined.snapshot,
+      });
+      return;
+    }
+
+    // Seat-authenticated WS mutation (`submit-action`, `leave`, `reconnect`).
+    if (attachment.role !== 'human' || attachment.seatIndex === null) {
+      this.sendWsError(ws, 401, 'Unauthorized: authenticate as a seat before mutating room state');
+      return;
+    }
+    if (frame.seatIndex === null) {
+      this.sendWsError(ws, 400, 'seatIndex must be an integer between 0 and 255');
+      return;
+    }
+    if (attachment.seatIndex !== frame.seatIndex) {
+      this.sendWsError(ws, 403, 'Forbidden: cannot act for another seat');
+      return;
+    }
+    const meta = this.loadMeta();
+    if (meta === null) {
+      this.sendWsError(ws, 404, 'Room not initialized');
+      return;
+    }
+    if (!this.hasSeatToken(attachment.seatIndex)) {
+      this.sendWsError(ws, 403, 'Forbidden: seat token not found');
+      return;
+    }
+    const outcome = this.applyAuthorizedMutation(meta, text);
+    if (!outcome.ok) {
+      this.sendWsError(ws, outcome.status, outcome.error ?? 'Room event failed');
     }
   }
 
