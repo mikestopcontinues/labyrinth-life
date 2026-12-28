@@ -189,6 +189,26 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(applied.record.jointScore5p).toBeCloseTo(0.55 * 83.75 + 0.45 * 87.0, 2);
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);
+    // `ai.p95` must match backend `max_p95` contract (max across 2P..5P cells, NOT mean).
+    // Here 2P dropped to p95=48 while 3P/4P/5P remain at p95=56 -> max=56 (mean would be 54).
+    expect(applied.detail?.cells.map((c) => c.p95)).toEqual([48, 56, 56, 56]);
+    expect(applied.record.ai.p95).toBe(56);
+
+    // Explicitly verify asymmetric per-player p95 values use max (91), not average (68).
+    const asymCurves: TargetCurvePoint[] = [
+      { ...makePoint(2, 24, true, 85, 36, 0), p95: 52 },
+      { ...makePoint(2, 22, false, 82, 34, -0.02), p95: 48 },
+      { ...makePoint(3, 20, true, 85, 40, 0), p95: 60 },
+      { ...makePoint(4, 18, true, 85, 44, 0), p95: 68 },
+      { ...makePoint(5, 16, true, 85, 52, 0), p95: 91 },
+    ];
+    const asymApplied = applyTargetOverrides(
+      rec,
+      { ...detail, targetCurves: asymCurves },
+      { 2: 22 },
+    );
+    expect(asymApplied.detail?.cells.map((c) => c.p95)).toEqual([48, 60, 68, 91]);
+    expect(asymApplied.record.ai.p95).toBe(91);
     expect(semanticPriorityCellKey(rec.axes, 2, 22)).toBe(
       'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only|reshuffle|5|mandatory|off|blind-top|blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|2|22',
     );

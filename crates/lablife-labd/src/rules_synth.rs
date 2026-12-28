@@ -5,7 +5,10 @@ use crate::rules_model::{
     AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
     JointSummaryRecord, PlayerCellWire, TargetCurvePoint, TargetOptWire,
 };
-use lablife_audience::{BggCqrModelV3, CqrUncertaintyOptions, RulesetAxes, evaluate_cqr_ruleset};
+use lablife_audience::{
+    BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
+    evaluate_cqr_ruleset,
+};
 use lablife_lab::surrogate::{
     FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
     solve_monotonic_targets,
@@ -189,15 +192,119 @@ fn solve_target_curves(
     }
 }
 
+fn build_cqr_telemetry_from_cells(cells: &[&OnDemandCellPrediction]) -> CqrTelemetryInput {
+    let n_p = cells.len().max(1) as f64;
+    CqrTelemetryInput {
+        skill: cells.iter().map(|c| c.ai.sk).sum::<f64>() / n_p,
+        pacing: cells.iter().map(|c| c.ai.pc).sum::<f64>() / n_p,
+        arc: cells.iter().map(|c| c.ai.ar).sum::<f64>() / n_p,
+        fairness: cells.iter().map(|c| c.ai.fr).sum::<f64>() / n_p,
+        turns: cells
+            .iter()
+            .map(|c| c.metrics[MetricId::Turns.index()])
+            .sum::<f64>()
+            / n_p,
+        p95: cells
+            .iter()
+            .map(|c| c.metrics[MetricId::P95.index()])
+            .fold(0.0f64, f64::max),
+        sd_pct: (cells
+            .iter()
+            .map(|c| c.metrics[MetricId::SdPlusDraw.index()])
+            .sum::<f64>()
+            / n_p)
+            * 100.0,
+        loss_pct: (cells
+            .iter()
+            .map(|c| c.metrics[MetricId::UnclampLoss.index()])
+            .sum::<f64>()
+            / n_p)
+            * 100.0,
+        ded: cells
+            .iter()
+            .map(|c| c.metrics[MetricId::Ded.index()])
+            .sum::<f64>()
+            / n_p,
+        vl: cells
+            .iter()
+            .map(|c| c.metrics[MetricId::VoidLive.index()])
+            .sum::<f64>()
+            / n_p,
+        avg_n: 0.0,
+        scoring_rate: Some(
+            cells
+                .iter()
+                .map(|c| c.metrics[MetricId::ScoringRate.index()])
+                .sum::<f64>()
+                / n_p,
+        ),
+    }
+}
+
 fn build_target_curve_points(
+    axes: &RulesetAxes,
+    eval: &OnDemandEvaluation,
     per_player_curves: &[Vec<OnDemandCellPrediction>],
     opt_targets: [i16; 5],
     bgg_norm: f64,
+    cqr_model: Option<&BggCqrModelV3>,
 ) -> Vec<TargetCurvePoint> {
+    let base_refs: Vec<&OnDemandCellPrediction> = eval.cells.iter().collect();
+    let aud_in = CqrAudienceSummaryInput {
+        loss_aversion: eval.loss_aversion,
+        teach_min: None,
+        play_time_min: None,
+    };
+    let base_raw_bgg = cqr_model.and_then(|model| {
+        evaluate_cqr_ruleset(
+            model,
+            axes,
+            &build_cqr_telemetry_from_cells(&base_refs),
+            &aud_in,
+            None,
+        )
+        .ok()
+        .map(|o| o.raw_mean_bgg)
+    });
+
     let mut target_curves = Vec::new();
     for (pi, pts) in per_player_curves.iter().enumerate() {
         let best_t = opt_targets[pi];
         for c in pts {
+            let (bgg_delta, joint_p) = match (cqr_model, base_raw_bgg) {
+                (Some(model), Some(base_bgg)) => {
+                    if c.target == best_t {
+                        let base_norm = ((base_bgg - 3.0) * 20.0).clamp(0.0, 100.0);
+                        (Some(0.0), round2(0.55 * c.ai.pm + 0.45 * base_norm))
+                    } else {
+                        let mut shifted_refs = base_refs.clone();
+                        if pi < shifted_refs.len() {
+                            shifted_refs[pi] = c;
+                        }
+                        if let Ok(shifted) = evaluate_cqr_ruleset(
+                            model,
+                            axes,
+                            &build_cqr_telemetry_from_cells(&shifted_refs),
+                            &aud_in,
+                            None,
+                        ) {
+                            let raw_delta = shifted.raw_mean_bgg - base_bgg;
+                            // `raw_delta` already carries its 1/4 slice weight across 2P..=5P;
+                            // match `bayes_explorer.rs`: `bgg_local = base_bgg + 4 * bgg_delta`.
+                            let bgg_local = (base_bgg + (PRIMARY_PLAYERS.len() as f64) * raw_delta)
+                                .clamp(3.0, 9.5);
+                            let bgg_local_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
+                            (
+                                Some(round4(raw_delta)),
+                                round2(0.55 * c.ai.pm + 0.45 * bgg_local_norm),
+                            )
+                        } else {
+                            (None, round2(0.55 * c.ai.pm + 0.45 * bgg_norm))
+                        }
+                    }
+                }
+                _ => (None, round2(0.55 * c.ai.pm + 0.45 * bgg_norm)),
+            };
             target_curves.push(TargetCurvePoint {
                 players: c.players as i64,
                 target: i64::from(c.target),
@@ -216,8 +323,8 @@ fn build_target_curve_points(
                 fairness: round2(c.ai.fr),
                 loss_pct: round2(c.metrics[MetricId::UnclampLoss.index()] * 100.0),
                 p_ok: round3(c.p_ok),
-                bgg_delta: Some(0.0),
-                joint_p: round2(0.55 * c.ai.pm + 0.45 * bgg_norm),
+                bgg_delta,
+                joint_p,
             });
         }
     }
@@ -415,8 +522,14 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
         extra: Map::new(),
     };
     let detail = if need_detail {
-        let target_curves =
-            build_target_curve_points(&solved.per_player_curves, solved.opt_targets, bgg_norm);
+        let target_curves = build_target_curve_points(
+            &record.axes,
+            &eval,
+            &solved.per_player_curves,
+            solved.opt_targets,
+            bgg_norm,
+            cqr_model,
+        );
         let cells = build_player_cells(&eval, solved.opt_targets);
         Some(JointConfigDetailRecord {
             key: key.to_owned(),

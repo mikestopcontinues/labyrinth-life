@@ -14,13 +14,16 @@ pub mod role_prompts;
 pub mod workflow;
 
 pub use calibration::{
-    HumanPpiCalibrationSummary, HumanRoleRatingEntry, HumanRoleRatingsStore, RaterProfileSummary,
-    UpsertHumanRatingInput, compute_human_ppi_calibration_summary, map_model_composite100_to_1to5,
-    normalize_rater_slug, remove_human_role_rating, upsert_human_role_rating,
+    CALIBRATION_POOL_FILENAME, HumanPpiCalibrationSummary, HumanRoleCalibrationPool,
+    HumanRoleCalibrationPoolEntry, HumanRoleRatingEntry, HumanRoleRatingsStore,
+    RaterProfileSummary, UpsertHumanRatingInput, build_calibration_model_map,
+    compute_human_ppi_calibration_summary, map_model_composite100_to_1to5, normalize_rater_slug,
+    remove_human_role_rating, resolve_calibration_pool_path, run_calibrate_files,
+    upsert_human_role_rating,
 };
 pub use clearance::{
-    FormattedCustomRoleText, measure_multiline_role_clearance_mm,
-    pointy_top_hex_half_width_at_y, resolve_custom_role_formatting,
+    FormattedCustomRoleText, measure_multiline_role_clearance_mm, pointy_top_hex_half_width_at_y,
+    resolve_custom_role_formatting,
 };
 pub use error::{JuryError, JuryResult};
 pub use icons::{

@@ -578,6 +578,11 @@ fn calibration_rejects_empty_raters_out_of_range_ratings_and_ignores_unknown_rol
     let empty_summary = compute_human_ppi_calibration_summary(&with_unknown, &model_map);
     assert_eq!(empty_summary.total_ratings_count, 0);
     assert_eq!(empty_summary.distinct_raters_count, 0);
+    assert_eq!(empty_summary.dropped_rating_count, 1);
+    assert_eq!(
+        empty_summary.dropped_role_keys,
+        vec!["base-999::unknown role".to_owned()]
+    );
     assert!(
         empty_summary
             .overall_human_model_pairwise_concordance_pct
@@ -601,6 +606,11 @@ fn calibration_rejects_empty_raters_out_of_range_ratings_and_ignores_unknown_rol
     let partial_summary = compute_human_ppi_calibration_summary(&with_unknown, &model_map);
     assert_eq!(partial_summary.total_ratings_count, 1);
     assert_eq!(partial_summary.distinct_roles_rated_count, 1);
+    assert_eq!(partial_summary.dropped_rating_count, 1);
+    assert_eq!(
+        partial_summary.dropped_role_keys,
+        vec!["base-999::unknown role".to_owned()]
+    );
 }
 
 #[test]
@@ -1451,6 +1461,193 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
         .map(|c| c.id.as_str())
         .collect();
     assert_eq!(saved_ids, vec!["base-001"]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud_on_unmatched() {
+    use lablife_jury::{
+        CALIBRATION_POOL_FILENAME, HumanRoleCalibrationPool, HumanRoleCalibrationPoolEntry,
+        JuryError, build_calibration_model_map, run_calibrate_files, write_json_atomically,
+    };
+
+    let tmp = std::env::temp_dir().join(format!("lablife-jury-cal-pool-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut row1 = make_audit_row(1, [Power::ALL[0], Power::ALL[1]]);
+    row1.flat_name = "canon only".to_owned();
+    row1.deck_composite100 = 72.0;
+    let mut row2 = make_audit_row(2, [Power::ALL[2], Power::ALL[3]]);
+    row2.flat_name = "shared role".to_owned();
+    row2.deck_composite100 = 40.0;
+    let audit = All120Audit {
+        ranked120: vec![row1, row2],
+        pooled_model_calibration_stats: None,
+        extra: BTreeMap::new(),
+    };
+
+    let mut store = HumanRoleRatingsStore::default();
+    for (rk, cid, flat, score) in [
+        ("base-001::canon only", "base-001", "canon only", 4),
+        ("base-002::shared role", "base-002", "shared role", 5),
+        ("base-003::ai candidate", "base-003", "ai candidate", 5),
+    ] {
+        store = upsert_human_role_rating(
+            &store,
+            &UpsertHumanRatingInput {
+                rater_name: "Mike",
+                role_key: rk,
+                card_id: cid,
+                flat_name: flat,
+                rating1_to5: score,
+                response_ms: Some(1500),
+                now_iso: "2026-12-28T00:00:00Z",
+            },
+        )
+        .unwrap();
+    }
+
+    let ratings_path = tmp.join("human-role-ratings.json");
+    let audit_path = tmp.join("all-120-roles-deck-audit.json");
+    write_json_atomically(&ratings_path, &store).unwrap();
+    write_json_atomically(&audit_path, &audit).unwrap();
+
+    // 1. Without calibration pool and allow_unmatched=false -> fails loudly on unmatched AI candidate!
+    let err = run_calibrate_files(&ratings_path, Some(&audit_path), None, false).unwrap_err();
+    assert!(
+        matches!(err, JuryError::InvalidInput(ref msg) if msg.contains("dropped 1 of 3") && msg.contains("base-003::ai candidate")),
+        "expected fail-loud unmatched error, got: {err}"
+    );
+
+    // 2. With allow_unmatched=true -> returns summary with explicit dropped_rating_count & sample keys.
+    let partial = run_calibrate_files(&ratings_path, Some(&audit_path), None, true).unwrap();
+    assert_eq!(partial.total_ratings_count, 2);
+    assert_eq!(partial.dropped_rating_count, 1);
+    assert_eq!(
+        partial.dropped_role_keys,
+        vec!["base-003::ai candidate".to_owned()]
+    );
+
+    // 3. Place sibling human-role-calibration-pool.json next to ratings -> auto-discovered & merged!
+    let pool = HumanRoleCalibrationPool {
+        pool_id: "test-pool".to_owned(),
+        roles: vec![
+            HumanRoleCalibrationPoolEntry {
+                role_key: "base-002::shared role".to_owned(),
+                model_composite100: 88.0,
+            },
+            HumanRoleCalibrationPoolEntry {
+                role_key: "base-003::ai candidate".to_owned(),
+                model_composite100: 91.0,
+            },
+        ],
+    };
+    let merged_map = build_calibration_model_map(Some(&audit), Some(&pool));
+    assert_eq!(merged_map.get("base-001::canon only"), Some(&72.0));
+    assert_eq!(
+        merged_map.get("base-002::shared role"),
+        Some(&88.0),
+        "calibration pool score must take precedence on overlapping roles"
+    );
+    assert_eq!(merged_map.get("base-003::ai candidate"), Some(&91.0));
+
+    let sibling_pool_path = tmp.join(CALIBRATION_POOL_FILENAME);
+    write_json_atomically(&sibling_pool_path, &pool).unwrap();
+
+    let full = run_calibrate_files(&ratings_path, Some(&audit_path), None, false).unwrap();
+    assert_eq!(full.total_ratings_count, 3);
+    assert_eq!(full.dropped_rating_count, 0);
+    assert_eq!(full.dropped_role_keys, Vec::<String>::new());
+
+    // 4. Explicit --pool from another directory works even when --audit is omitted if pool covers all ratings.
+    let mut pool_only_store = HumanRoleRatingsStore::default();
+    pool_only_store = upsert_human_role_rating(
+        &pool_only_store,
+        &UpsertHumanRatingInput {
+            rater_name: "Mike",
+            role_key: "base-003::ai candidate",
+            card_id: "base-003",
+            flat_name: "ai candidate",
+            rating1_to5: 5,
+            response_ms: None,
+            now_iso: "2026-12-28T00:00:00Z",
+        },
+    )
+    .unwrap();
+    let other_dir = tmp.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_ratings = other_dir.join("ratings.json");
+    write_json_atomically(&other_ratings, &pool_only_store).unwrap();
+    let pool_only =
+        run_calibrate_files(&other_ratings, None, Some(&sibling_pool_path), false).unwrap();
+    assert_eq!(pool_only.total_ratings_count, 1);
+    assert_eq!(pool_only.dropped_rating_count, 0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_judge_provider_timeout_kills_child_and_grandchild_process_group() {
+    use lablife_jury::{CliJudgeProvider, JudgeProvider, JudgeRequest, JuryError};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("lablife-cli-pgid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let pid_file = tmp.join("grandchild.pid");
+    let script_path = tmp.join("hang-with-grandchild.sh");
+    let script = format!(
+        "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nsleep 30\n",
+        pid_file.display()
+    );
+    std::fs::write(&script_path, script).unwrap();
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let provider = CliJudgeProvider::new("fake-cli", script_path.display().to_string(), Vec::new());
+    let req = JudgeRequest {
+        model: "test-model".to_owned(),
+        system_prompt: String::new(),
+        user_prompt: "ping".to_owned(),
+        json_schema: None,
+        max_tokens: 64,
+        timeout_secs: 1,
+    };
+
+    let err = provider.judge_json(&req).await.unwrap_err();
+    assert!(
+        matches!(err, JuryError::ProviderFailed { ref detail, .. } if detail.contains("timed out")),
+        "expected timeout error, got: {err}"
+    );
+
+    let pid_str = std::fs::read_to_string(&pid_file).expect("grandchild pid file written");
+    let grandchild_pid: i32 = pid_str.trim().parse().expect("numeric grandchild pid");
+
+    let mut alive = true;
+    for _ in 0..20 {
+        let status = std::process::Command::new("kill")
+            .args(["-0", &grandchild_pid.to_string()])
+            .status()
+            .unwrap();
+        if !status.success() {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    if alive {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &grandchild_pid.to_string()])
+            .status();
+    }
+    assert!(
+        !alive,
+        "grandchild process {grandchild_pid} must be terminated when CliJudgeProvider times out"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -7,7 +7,7 @@ pub use lablife_lab::surrogate::{
     enumerate_active_one_edit_keys, format_opt_config_key, parse_config_key_axes,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 fn format_file_stamp(st: FileStamp) -> String {
     format!(
@@ -161,6 +161,57 @@ pub(crate) fn select_overview_candidates<'a>(
         *last = top;
     }
     out
+}
+
+/// Selects up to `max_keys` tuner keys by first guaranteeing every focus key in `clean_focus`
+/// and then round-robining 1-edit active-sweep neighbors fairly across all focus configs so
+/// later focus configs are never starved by earlier ones.
+#[must_use]
+pub fn build_fair_tuner_wanted_keys(
+    clean_focus: &[String],
+    active_sweep: Option<&Value>,
+    max_keys: usize,
+) -> Vec<String> {
+    if max_keys == 0 || clean_focus.is_empty() {
+        return Vec::new();
+    }
+    let mut wanted_set = HashSet::with_capacity(max_keys);
+    let mut wanted = Vec::with_capacity(max_keys);
+
+    for fk in clean_focus {
+        if wanted.len() >= max_keys {
+            break;
+        }
+        if wanted_set.insert(fk.clone()) {
+            wanted.push(fk.clone());
+        }
+    }
+
+    let mut queues: Vec<VecDeque<String>> = clean_focus
+        .iter()
+        .map(|fk| enumerate_active_one_edit_keys(fk, active_sweep).into())
+        .collect();
+
+    while wanted.len() < max_keys {
+        let mut progressed = false;
+        for q in &mut queues {
+            if wanted.len() >= max_keys {
+                break;
+            }
+            while let Some(nk) = q.pop_front() {
+                if wanted_set.insert(nk.clone()) {
+                    wanted.push(nk);
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    wanted
 }
 
 /// Selects a bounded stratified UI subset preserving all pinned keys, per-board top passing

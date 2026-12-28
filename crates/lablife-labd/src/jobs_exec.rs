@@ -18,6 +18,23 @@ use tokio::sync::oneshot;
 const MIN_POST_EXIT_DRAIN_BUDGET: Duration = Duration::from_millis(250);
 const MAX_POST_EXIT_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
+async fn kill_process_group_and_child(child: &mut tokio::process::Child, pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pgid) = pid {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pgid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 struct PipeReader {
     handle: tokio::task::JoinHandle<()>,
     buf: Arc<Mutex<Vec<u8>>>,
@@ -322,15 +339,18 @@ pub(crate) async fn run_jury_subprocess(
         Ok(cmd) => cmd,
         Err(detail) => return JuryExecOutcome::Failed { detail },
     };
-    let mut child = match Command::new(&bin)
-        .args(&args)
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
         .current_dir(&cfg.repo_root)
         .env("LABLIFE_DATA_DIR", &cfg.data_dir)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
     {
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             return JuryExecOutcome::Failed {
@@ -338,6 +358,7 @@ pub(crate) async fn run_jury_subprocess(
             };
         }
     };
+    let child_pid = child.id();
 
     let stdout_task = child.stdout.take().map(spawn_pipe_reader);
     let stderr_task = child.stderr.take().map(spawn_pipe_reader);
@@ -353,13 +374,11 @@ pub(crate) async fn run_jury_subprocess(
         tokio::select! {
             st = child.wait() => break WaitOutcome::Exited(st),
             _ = &mut *cancel_rx => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                kill_process_group_and_child(&mut child, child_pid).await;
                 break WaitOutcome::Cancelled;
             }
             () = &mut deadline => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                kill_process_group_and_child(&mut child, child_pid).await;
                 break WaitOutcome::TimedOut;
             }
             _ = status_poll.tick() => {
