@@ -18,6 +18,14 @@ export function emptyHumanRoleRatingsStore(
   };
 }
 
+export type HumanRoleRatingError =
+  | { readonly kind: 'empty-rater-name'; readonly message: string }
+  | { readonly kind: 'invalid-rating'; readonly rating: number; readonly message: string };
+
+export type UpsertHumanRoleRatingResult =
+  | { readonly ok: true; readonly value: HumanRoleRatingsStore }
+  | { readonly ok: false; readonly error: HumanRoleRatingError };
+
 /**
  * Upserts a human `1–5` rating for `(raterSlug, roleKey)` immutably (revising in place if the same
  * person steps back and changes their rating on a card).
@@ -33,17 +41,34 @@ export function upsertHumanRoleRating(
     readonly responseMs?: number;
     readonly nowIso?: string;
   },
-): HumanRoleRatingsStore {
+): UpsertHumanRoleRatingResult {
   const cleanName = input.raterName.trim();
   const slug = normalizeRaterSlug(cleanName);
   if (!slug) {
-    throw new Error('Rater name cannot be empty.');
+    return {
+      ok: false,
+      error: {
+        kind: 'empty-rater-name',
+        message: 'Rater name cannot be empty.',
+      },
+    };
   }
   const rating = Math.round(input.rating1To5);
-  if (rating < 1 || rating > 5) {
-    throw new Error(`Rating must be an integer 1..5, received ${String(input.rating1To5)}.`);
+  if (!Number.isFinite(input.rating1To5) || rating < 1 || rating > 5) {
+    return {
+      ok: false,
+      error: {
+        kind: 'invalid-rating',
+        rating: input.rating1To5,
+        message: `Rating must be an integer 1..5, received ${String(input.rating1To5)}.`,
+      },
+    };
   }
   const nowIso = input.nowIso ?? new Date().toISOString();
+  const cleanResponseMs =
+    input.responseMs !== undefined && Number.isFinite(input.responseMs)
+      ? Math.max(0, Math.round(input.responseMs))
+      : undefined;
   const nextEntry: HumanRoleRatingEntry = {
     raterName: cleanName,
     raterSlug: slug,
@@ -51,7 +76,7 @@ export function upsertHumanRoleRating(
     cardId: input.cardId,
     flatName: input.flatName,
     rating1To5: rating,
-    ...(input.responseMs !== undefined ? { responseMs: Math.round(input.responseMs) } : {}),
+    ...(cleanResponseMs !== undefined ? { responseMs: cleanResponseMs } : {}),
     ratedAt: nowIso,
   };
 
@@ -64,9 +89,12 @@ export function upsertHumanRoleRating(
       : [...store.ratings, nextEntry];
 
   return {
-    version: 1,
-    updatedAt: nowIso,
-    ratings: nextRatings,
+    ok: true,
+    value: {
+      version: 1,
+      updatedAt: nowIso,
+      ratings: nextRatings,
+    },
   };
 }
 
