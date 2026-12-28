@@ -1,7 +1,16 @@
 use crate::id::Seed;
-use crate::ruleset::{RULESET_SCHEMA_VERSION, RulesetSpec};
+use crate::rng::fnv1a_64_bytes;
+use crate::ruleset::{RulesetError, RulesetSpec, WireRulesetConfig, RULESET_SCHEMA_VERSION};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
+
+/// Maximum accepted serialized replay JSON payload size (256 KiB).
+pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
+/// Minimum accepted replay target score.
+pub const MIN_REPLAY_TARGET_POINTS: i16 = 3;
+/// Maximum accepted replay target score.
+pub const MAX_REPLAY_TARGET_POINTS: i16 = 200;
 
 /// Typed errors validating a serialized `GameReplay` before deterministic playback.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -13,6 +22,36 @@ pub enum ReplayError {
 
     #[error("replay player count {0} out of valid range 2..=6")]
     InvalidPlayerCount(u8),
+
+    #[error(
+        "replay target points {0} out of valid range {MIN_REPLAY_TARGET_POINTS}..={MAX_REPLAY_TARGET_POINTS}"
+    )]
+    InvalidTargetPoints(i16),
+}
+
+/// Typed errors produced when parsing, validating, and canonicalizing raw replay JSON.
+#[derive(Debug, Error)]
+pub enum ReplayValidationError {
+    #[error("replay exceeds maximum size of {max_bytes} bytes (got {actual_bytes})")]
+    PayloadTooLarge {
+        max_bytes: usize,
+        actual_bytes: usize,
+    },
+
+    #[error("invalid GameReplay JSON: {0}")]
+    InvalidJson(String),
+
+    #[error("invalid replay seed: {0}")]
+    InvalidSeed(&'static str),
+
+    #[error("{0}")]
+    InvalidRuleset(#[from] RulesetError),
+
+    #[error("{0}")]
+    InvalidReplay(#[from] ReplayError),
+
+    #[error("failed to serialize canonical replay: {0}")]
+    Serialization(#[from] serde_json::Error),
 }
 
 /// Compact event-sourced match log (`seed + schema_version + ruleset + Vec<Action>`, ~1–2 KB).
@@ -57,6 +96,108 @@ impl<A> GameReplay<A> {
         if !(2..=6).contains(&self.player_count) {
             return Err(ReplayError::InvalidPlayerCount(self.player_count));
         }
+        if !(MIN_REPLAY_TARGET_POINTS..=MAX_REPLAY_TARGET_POINTS).contains(&self.target_points) {
+            return Err(ReplayError::InvalidTargetPoints(self.target_points));
+        }
         Ok(())
     }
+}
+
+/// Canonicalized replay metadata, deterministic FNV-1a ID (`rpl-<16-hex>`), and canonical JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanonicalizedReplay {
+    pub id: String,
+    pub seed: String,
+    pub ruleset_schema_version: u32,
+    pub player_count: u8,
+    pub target_points: i16,
+    pub action_count: usize,
+    pub canonical_json: String,
+}
+
+/// Accepts either canonical nested `RulesetSpec` or Playtest's camelCase `WireRulesetConfig`,
+/// normalizing and validating both into an algebraic `RulesetSpec`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReplayRulesetWire {
+    Spec(RulesetSpec),
+    WireConfig(Box<WireRulesetConfig>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IncomingGameReplay {
+    ruleset_schema_version: u32,
+    seed: String,
+    player_count: u8,
+    target_points: i16,
+    ruleset: ReplayRulesetWire,
+    actions: Vec<Value>,
+}
+
+fn canonicalize_replay_with_model(
+    raw_json: &str,
+) -> Result<(CanonicalizedReplay, GameReplay<Value>), ReplayValidationError> {
+    if raw_json.len() > MAX_REPLAY_BYTES {
+        return Err(ReplayValidationError::PayloadTooLarge {
+            max_bytes: MAX_REPLAY_BYTES,
+            actual_bytes: raw_json.len(),
+        });
+    }
+    let incoming: IncomingGameReplay = serde_json::from_str(raw_json)
+        .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;
+    let seed = Seed::new(incoming.seed).map_err(ReplayValidationError::InvalidSeed)?;
+    let ruleset = match incoming.ruleset {
+        ReplayRulesetWire::Spec(spec) => RulesetSpec::try_from_config(&spec.to_config())?,
+        ReplayRulesetWire::WireConfig(wire) => RulesetSpec::try_from_config(&wire.to_core())?,
+    };
+    let replay = GameReplay {
+        ruleset_schema_version: incoming.ruleset_schema_version,
+        seed,
+        player_count: incoming.player_count,
+        target_points: incoming.target_points,
+        ruleset,
+        actions: incoming.actions,
+    };
+    replay.validate()?;
+    let canonical_json = serde_json::to_string(&replay)?;
+    let hash = fnv1a_64_bytes(canonical_json.as_bytes());
+    let id = format!("rpl-{hash:016x}");
+    let summary = CanonicalizedReplay {
+        id,
+        seed: replay.seed.as_str().to_owned(),
+        ruleset_schema_version: replay.ruleset_schema_version,
+        player_count: replay.player_count,
+        target_points: replay.target_points,
+        action_count: replay.actions.len(),
+        canonical_json,
+    };
+    Ok((summary, replay))
+}
+
+/// Validates and canonicalizes raw UTF-8 replay bytes, returning both `CanonicalizedReplay` and
+/// the typed `GameReplay<Value>` without double-parsing.
+pub fn canonicalize_replay_bytes(
+    body: &[u8],
+) -> Result<(CanonicalizedReplay, GameReplay<Value>), ReplayValidationError> {
+    if body.len() > MAX_REPLAY_BYTES {
+        return Err(ReplayValidationError::PayloadTooLarge {
+            max_bytes: MAX_REPLAY_BYTES,
+            actual_bytes: body.len(),
+        });
+    }
+    let raw_json = std::str::from_utf8(body)
+        .map_err(|e| ReplayValidationError::InvalidJson(format!("invalid UTF-8: {e}")))?;
+    canonicalize_replay_with_model(raw_json)
+}
+
+/// Validates, normalizes, and hashes a serialized `GameReplay` JSON string (accepting either full
+/// nested `RulesetSpec` or Playtest flat `WireRulesetConfig`) into a deterministic
+/// `CanonicalizedReplay` (`rpl-<fnv1a-64-hex>`).
+pub fn canonicalize_replay_json(
+    raw_json: &str,
+) -> Result<CanonicalizedReplay, ReplayValidationError> {
+    let (summary, _replay) = canonicalize_replay_with_model(raw_json)?;
+    Ok(summary)
 }

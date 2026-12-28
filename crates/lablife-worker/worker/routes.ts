@@ -155,10 +155,22 @@ async function handleRoomRoute(
       if (rawBody === null) {
         return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413);
       }
-      const applied = await stub.applyEvent(rawBody);
-      return applied.ok
-        ? jsonResponse(applied.snapshot, applied.status)
-        : jsonResponse({ error: applied.error }, applied.status);
+      const applied = await stub.applyEvent(rawBody, request.headers.get('authorization'));
+      if (!applied.ok) {
+        return jsonResponse({ error: applied.error }, applied.status);
+      }
+      if (applied.seatToken !== undefined && applied.seatIndex !== undefined) {
+        return jsonResponse(
+          {
+            snapshot: applied.snapshot,
+            seatIndex: applied.seatIndex,
+            seatToken: applied.seatToken,
+          },
+          applied.status,
+          { 'Cache-Control': 'no-store' },
+        );
+      }
+      return jsonResponse(applied.snapshot, applied.status);
     }
     return methodNotAllowed('GET, POST');
   }

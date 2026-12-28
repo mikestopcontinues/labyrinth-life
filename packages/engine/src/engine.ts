@@ -134,6 +134,16 @@ export type WireGameReplayInput = {
   readonly actions: readonly GameAction[];
 };
 
+export type CanonicalizedReplay = {
+  readonly id: string;
+  readonly seed: string;
+  readonly rulesetSchemaVersion: number;
+  readonly playerCount: number;
+  readonly targetPoints: number;
+  readonly actionCount: number;
+  readonly canonicalJson: string;
+};
+
 /**
  * Validates and converts a Playtest wire replay (`RulesetConfig` + `GameAction[]`) into
  * canonical `GameReplay<GameAction>` JSON compatible with `WasmGameSession.from_replay_json`,
@@ -141,3 +151,12 @@ export type WireGameReplayInput = {
  */
 export const serializeCanonicalReplay = (input: WireGameReplayInput): string =>
   ensureWasmReady().wasm_wire_replay_to_canonical_json(JSON.stringify(input));
+
+/**
+ * Validates, normalizes (accepting nested `RulesetSpec` or flat camelCase `RulesetConfig`),
+ * and computes the deterministic FNV-1a `rpl-...` ID and canonical JSON via Rust `lablife-core`.
+ */
+export const canonicalizeReplayJson = (rawJson: string): CanonicalizedReplay => {
+  const raw = ensureWasmReady().wasm_canonicalize_replay_json(rawJson);
+  return parseWasmJson<CanonicalizedReplay>(raw);
+};

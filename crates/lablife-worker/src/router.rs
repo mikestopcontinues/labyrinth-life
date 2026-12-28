@@ -1,9 +1,10 @@
 use crate::error::{WorkerError, WorkerResult};
 use crate::store::{DeckStore, ModelStore, ReplayStore, StoredReplayRecord};
+pub use lablife_core::MAX_REPLAY_BYTES;
 use lablife_core::{
-    compute_spec_hash, fnv1a_64_bytes, generate_deck, DeckCard, DeckGenerationConfig, DeckSpec,
-    GameReplay, GeneratedDeck, ModelManifest, ModelPillar, ModelStatus, Power, RoleCandidate,
-    RulesetSpec, Seed, WireRulesetConfig, RULESET_SCHEMA_VERSION,
+    canonicalize_replay_bytes, compute_spec_hash, fnv1a_64_bytes, generate_deck, DeckCard,
+    DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest, ModelPillar,
+    ModelStatus, Power, RoleCandidate, Seed, RULESET_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -278,29 +279,6 @@ fn serialize_deck_with_source(deck: &GeneratedDeck, source: &str) -> WorkerResul
     Ok(serde_json::to_vec(&payload)?)
 }
 
-/// Maximum accepted replay JSON body size (256 KiB).
-pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
-
-/// Accepts either canonical nested `RulesetSpec` or Playtest's camelCase `WireRulesetConfig`,
-/// normalizing and validating both into an algebraic `RulesetSpec`.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ReplayRulesetWire {
-    Spec(RulesetSpec),
-    WireConfig(Box<WireRulesetConfig>),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IncomingGameReplay {
-    ruleset_schema_version: u32,
-    seed: Seed,
-    player_count: u8,
-    target_points: i16,
-    ruleset: ReplayRulesetWire,
-    actions: Vec<Value>,
-}
-
 /// Pure Sans-I/O HTTP request descriptor.
 #[derive(Debug, Clone)]
 pub struct WorkerRequest {
@@ -385,36 +363,8 @@ pub fn build_canonical_deck_for_seed(seed_raw: &str) -> WorkerResult<GeneratedDe
 /// Validates and canonicalizes a serialized `GameReplay` JSON payload (accepting either nested
 /// `RulesetSpec` or Playtest `WireRulesetConfig`), returning `(id, canonical_replay, canonical_json)`.
 pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<(String, GameReplay<Value>, String)> {
-    if body.len() > MAX_REPLAY_BYTES {
-        return Err(WorkerError::PayloadTooLarge(format!(
-            "replay exceeds {MAX_REPLAY_BYTES} bytes"
-        )));
-    }
-    let incoming: IncomingGameReplay = serde_json::from_slice(body)
-        .map_err(|e| WorkerError::BadRequest(format!("invalid GameReplay JSON: {e}")))?;
-    let seed = Seed::new(incoming.seed.into_inner())
-        .map_err(|e| WorkerError::BadRequest(e.to_string()))?;
-    let ruleset = match incoming.ruleset {
-        ReplayRulesetWire::Spec(spec) => RulesetSpec::try_from_config(&spec.to_config())
-            .map_err(|e| WorkerError::BadRequest(e.to_string()))?,
-        ReplayRulesetWire::WireConfig(wire) => RulesetSpec::try_from_config(&wire.to_core())
-            .map_err(|e| WorkerError::BadRequest(e.to_string()))?,
-    };
-    let replay = GameReplay {
-        ruleset_schema_version: incoming.ruleset_schema_version,
-        seed,
-        player_count: incoming.player_count,
-        target_points: incoming.target_points,
-        ruleset,
-        actions: incoming.actions,
-    };
-    replay
-        .validate()
-        .map_err(|e| WorkerError::BadRequest(e.to_string()))?;
-    let canonical_json = serde_json::to_string(&replay)?;
-    let hash = fnv1a_64_bytes(canonical_json.as_bytes());
-    let id = format!("rpl-{hash:016x}");
-    Ok((id, replay, canonical_json))
+    let (canonical, replay) = canonicalize_replay_bytes(body)?;
+    Ok((canonical.id, replay, canonical.canonical_json))
 }
 
 fn dispatch<S>(req: &WorkerRequest, store: &mut S) -> WorkerResult<WorkerResponse>

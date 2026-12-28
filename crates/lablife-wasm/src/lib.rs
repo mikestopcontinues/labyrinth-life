@@ -20,12 +20,10 @@ use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
 use lablife_ai::mcts::{run_mcts, AlphaZeroTier};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
-    compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
-    hash_seed, DeckCard, DeckGenerationConfig, DeckSpec,
+    canonicalize_replay_json, compute_power_value_delta, compute_power_value_totals,
+    compute_spec_hash, generate_deck, hash_seed, DeckCard, DeckGenerationConfig, DeckSpec,
 };
-use lablife_rules::engine::{
-    apply_action, create_game, get_legal_actions, validate_invariants,
-};
+use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use lablife_rules::synthesize_turn_events;
 use lablife_rules::types::{
     default_canonical_deck, CardDef, EngineError, GameAction, GamePhase, GameState, Power,
@@ -175,6 +173,13 @@ fn synthesize_events(
 }
 
 #[wasm_bindgen]
+pub fn wasm_canonicalize_replay_json(raw_json: &str) -> Result<String, JsValue> {
+    let canonical =
+        canonicalize_replay_json(raw_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_json::to_string(&canonical).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
 pub fn wasm_get_power_specs() -> Result<String, JsValue> {
     serde_json::to_string(&Power::all_specs()).map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -280,8 +285,7 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
             .deck_config
             .as_ref()
             .map_or_default(DeckGenerationConfig::from);
-        let (arr, _) =
-            default_canonical_deck(&req.seed, cfg).map_err(|e| JsValue::from_str(&e))?;
+        let (arr, _) = default_canonical_deck(&req.seed, cfg).map_err(|e| JsValue::from_str(&e))?;
         let mut by_id = BTreeMap::new();
         for c in arr.iter() {
             by_id.insert(c.id.to_string(), WireCardDef::from(c));

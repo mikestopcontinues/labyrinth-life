@@ -53,10 +53,24 @@ const createHonoDeckApiPlugin = () => ({
   },
 });
 
+const apiProxy = process.env.PLAYTEST_API_PROXY?.trim();
+const useApiProxy = Boolean(apiProxy);
+
 export default defineConfig({
-  plugins: [solid(), createHonoDeckApiPlugin()],
+  plugins: useApiProxy ? [solid()] : [solid(), createHonoDeckApiPlugin()],
   server: {
     port: 4173,
+    ...(apiProxy
+      ? {
+          proxy: {
+            '/api': {
+              target: apiProxy,
+              changeOrigin: true,
+              ws: true,
+            },
+          },
+        }
+      : {}),
   },
   worker: {
     format: 'es',

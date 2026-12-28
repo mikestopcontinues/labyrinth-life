@@ -4,6 +4,7 @@ import { ensureWasmReady } from '#wasm-runtime';
 import { chooseAiAction, createAiRng } from './ai';
 import {
   applyAction,
+  canonicalizeReplayJson,
   createGame,
   getActingPlayerIndex,
   getLegalActions,
@@ -472,6 +473,36 @@ describe('power resolution, loop guards, and ruleset variants', () => {
         actions,
       }),
     ).toThrow(/OpenMarket/i);
+
+    // Unified canonicalizeReplayJson produces identical ID & canonicalJson for wire and nested specs
+    const fromNested = canonicalizeReplayJson(canonicalRaw);
+    const fromWire = canonicalizeReplayJson(
+      JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: `  ${s.seed}  `,
+        playerCount: 2,
+        targetPoints: s.targetPoints,
+        ruleset: s.ruleset,
+        actions: parsed.actions,
+      }),
+    );
+    expect(fromWire).toEqual(fromNested);
+    expect(fromWire.id).toMatch(/^rpl-[0-9a-f]{16}$/);
+    expect(fromWire.seed).toBe('canonical-replay-1');
+    expect(fromWire.actionCount).toBe(actions.length);
+
+    expect(() =>
+      canonicalizeReplayJson(
+        JSON.stringify({
+          rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+          seed: 'stub-seed',
+          playerCount: 2,
+          targetPoints: 10,
+          ruleset: { id: 'stub-only' },
+          actions: [],
+        }),
+      ),
+    ).toThrow();
   });
 });
 

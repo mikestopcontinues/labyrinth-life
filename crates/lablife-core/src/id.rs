@@ -14,8 +14,41 @@ pub type PowerId = String;
 /// Canonical Playmat radius (37-hex hexagram with 3 rings around origin).
 pub const INFINITE_PLAYMAT_RADIUS: i16 = 3;
 
+/// Maximum accepted trimmed length (in Unicode scalar values) for a `Seed`.
+pub const MAX_SEED_LEN: usize = 128;
+
 macro_rules! branded_string_id {
     ($(#[$meta:meta])* $name:ident) => {
+        branded_string_id!(@base $(#[$meta])* $name);
+
+        impl $name {
+            pub fn new(raw: impl Into<String>) -> Result<Self, &'static str> {
+                let s = raw.into();
+                if s.trim().is_empty() {
+                    return Err(concat!(stringify!($name), " must not be empty"));
+                }
+                Ok(Self(s))
+            }
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, max_chars = $max:expr, too_long = $err:literal) => {
+        branded_string_id!(@base $(#[$meta])* $name);
+
+        impl $name {
+            pub fn new(raw: impl Into<String>) -> Result<Self, &'static str> {
+                let s = raw.into();
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(concat!(stringify!($name), " must not be empty"));
+                }
+                if trimmed.chars().count() > $max {
+                    return Err($err);
+                }
+                Ok(Self(trimmed.to_owned()))
+            }
+        }
+    };
+    (@base $(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(as = "String"))]
@@ -36,14 +69,6 @@ macro_rules! branded_string_id {
         }
 
         impl $name {
-            pub fn new(raw: impl Into<String>) -> Result<Self, &'static str> {
-                let s = raw.into();
-                if s.trim().is_empty() {
-                    return Err(concat!(stringify!($name), " must not be empty"));
-                }
-                Ok(Self(s))
-            }
-
             #[inline]
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -84,7 +109,9 @@ macro_rules! branded_string_id {
 
 branded_string_id!(
     /// Deterministic RNG seed string for deck generation, match playback, or simulations.
-    Seed
+    Seed,
+    max_chars = MAX_SEED_LEN,
+    too_long = "Seed must be 128 characters or fewer"
 );
 branded_string_id!(
     /// Semantic canonical configuration key produced by `AxisAssignment::semantic_key()`.
