@@ -20,7 +20,7 @@ use lablife_solo::engine::{
     apply_action, create_solo_game, get_all_legal_actions, get_legal_actions, is_power_live,
 };
 use lablife_solo::invariants::assert_solo_invariants;
-use lablife_solo::modes::apply_end_of_turn_archetype;
+use lablife_solo::modes::{apply_end_of_turn_archetype, on_hex_entered};
 use lablife_solo::types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase,
 };
@@ -252,6 +252,21 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
         assert_eq!(
             sh.points, 4,
             "2 base hits + 1 Dare hit (Goal 0 banks, capping Goal 1 under 1-bank/turn) + 1 DareOnly bounty = 4"
+        );
+    }
+
+    // Branch C: After PlayCard (non-Command), scoring Goal 0 again on a Dare hex banks Goal 0 and
+    // pays DareOnly bounty immediately; end-of-turn flush MUST NOT double-pay DareOnly bounty!
+    let mut post_play_dare = base.clone();
+    post_play_dare.turn_played_card = true;
+    post_play_dare.turn_scored_coords.clear();
+    let _ = on_hex_entered(&mut post_play_dare, SoloActor::Primary, adj_hexes[0]);
+    let _ = apply_end_of_turn_archetype(&mut post_play_dare);
+    assert_eq!(assert_solo_invariants(&post_play_dare), Vec::<String>::new());
+    if let ArchetypeState::ShadowHunt(sh) = &post_play_dare.mode {
+        assert_eq!(
+            sh.bounties_scored, 1,
+            "DareOnly bounty for Goal 0 must be paid at most once across entry + deferred flush"
         );
     }
 }

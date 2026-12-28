@@ -184,6 +184,7 @@ pub(super) fn run_hunter_phase(
     let hunter_count = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
         sh.dared_this_turn = false;
         sh.dared_bounty_this_turn = false;
+        sh.dare_bounty_paid_goals.clear();
         sh.banked_this_turn = false;
         for (i, h) in sh.hunters.iter_mut().enumerate().take(4) {
             let was_stunned = h.stunned;

@@ -204,6 +204,7 @@ pub fn setup_archetype(
                     dared_this_turn: false,
                     dared_bounty_this_turn: false,
                     pending_dares: Vec::new(),
+                    dare_bounty_paid_goals: Vec::new(),
                     banked_this_turn: false,
                     bounties_scored: 0,
                     gaze_strikes: 0,

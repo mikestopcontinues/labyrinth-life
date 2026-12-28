@@ -6,7 +6,6 @@ use super::{on_maze_rival, patron_tour};
 use crate::cards::draw_top;
 use crate::config::{ClockCoupling, RivalBoardMode, SoloArchetypeConfig, StalkerBountyMode};
 use crate::types::{ArchetypeState, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
-use lablife_rules::types::CardId;
 
 /// Runs end-of-turn archetype hooks. Returns `true` if the state transitioned into `GameOver`
 /// and should NOT finish turn rollover yet.
@@ -109,16 +108,17 @@ fn flush_pending_shadow_dares(
     stalker_bounty: StalkerBountyMode,
     stalker_stun_on_match: bool,
 ) {
-    let pending = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+    let (pending, mut bounty_paid_goals) = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
         if sh.pending_dares.is_empty() {
             return;
         }
-        std::mem::take(&mut sh.pending_dares)
+        (
+            std::mem::take(&mut sh.pending_dares),
+            sh.dare_bounty_paid_goals.clone(),
+        )
     } else {
         return;
     };
-
-    let mut bounty_paid_goals: Vec<CardId> = Vec::new();
     for p in pending {
         let mut refill_slot: Option<usize> = None;
         if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {

@@ -290,6 +290,8 @@ pub struct ShadowHuntState {
     pub dared_bounty_this_turn: bool,
     #[serde(default)]
     pub pending_dares: Vec<PendingShadowDare>,
+    #[serde(default)]
+    pub dare_bounty_paid_goals: Vec<CardId>,
     pub banked_this_turn: bool,
     pub bounties_scored: u32,
     pub gaze_strikes: u32,

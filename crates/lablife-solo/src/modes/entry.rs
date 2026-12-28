@@ -402,6 +402,9 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     sh.bounties_scored += 1;
                     if *stalker_bounty == StalkerBountyMode::DareOnly {
                         sh.dared_bounty_this_turn = true;
+                        if !sh.dare_bounty_paid_goals.contains(&goal_id) {
+                            sh.dare_bounty_paid_goals.push(goal_id);
+                        }
                     }
                     if *stalker_bounty == StalkerBountyMode::AnyBank {
                         state.turn_loud = true;

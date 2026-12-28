@@ -1,5 +1,5 @@
-use lablife_rules::graph::BoardOverlay2;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::graph::{resolve_outer_neighbor, BoardOverlay2};
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::HexCoord;
 use lablife_solo::board::{is_on_sightline, sightline_ray, step_sightline_hex};
 use lablife_solo::config::{
@@ -316,7 +316,12 @@ pub(super) fn evaluate_pawn_sightline_at(
                     min_d = min_d.min(hex_distance(exp_c, rc));
                 }
             }
-            let fwd = neighbor_coord(pawn_coord, edge);
+            let fwd = resolve_outer_neighbor(
+                pawn_coord,
+                edge,
+                state.config.common.board.playmat_spec(),
+            )
+            .0;
             let fwd_stall = !state.board.contains_key(&fwd)
                 || fwd == exp_c
                 || state

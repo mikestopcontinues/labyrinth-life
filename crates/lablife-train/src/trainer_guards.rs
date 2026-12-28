@@ -24,10 +24,18 @@ pub fn f32_to_f16_sat(x: f32) -> u16 {
     f32_to_f16(x.clamp(-F16_MAX_FINITE, F16_MAX_FINITE))
 }
 
-/// Validates that every weight and bias scalar in a `FastLinear` layer is finite.
+/// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
+/// bias scalar in a `FastLinear` layer is finite.
 pub fn validate_fast_linear_finite(name: &str, lin: &FastLinear) -> Result<(), String> {
-    if let Some((idx, &v)) = lin.w_t.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(format!("non-finite weight {v} in {name}.w_t[{idx}]"));
+    if let Some((idx, &v)) = lin
+        .w_t
+        .iter()
+        .enumerate()
+        .find(|(_, v)| !v.is_finite() || v.abs() > F16_MAX_FINITE)
+    {
+        return Err(format!(
+            "non-finite or f16-overflow weight {v} in {name}.w_t[{idx}]"
+        ));
     }
     if let Some((idx, &v)) = lin.b.iter().enumerate().find(|(_, v)| !v.is_finite()) {
         return Err(format!("non-finite bias {v} in {name}.b[{idx}]"));
@@ -283,6 +291,12 @@ mod tests {
             err.to_string().contains("non-finite"),
             "unexpected error: {err}"
         );
+        // Also reject finite f16-overflow weights (> 65504.0) before LLNN/LAZ4 export!
+        let mut overflow_fast = good_model.to_fast_net();
+        overflow_fast.res_blocks[0].fc1.w_t[0] = 70_000.0;
+        let overflow_err = validate_fast_net_finite(&overflow_fast)
+            .expect_err("f16-overflow weight must be rejected before serialization");
+        assert!(overflow_err.contains("f16-overflow"));
         assert_eq!(
             std::fs::read(&bpk_path).expect("re-read best.bpk"),
             good_bytes,

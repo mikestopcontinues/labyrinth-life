@@ -264,6 +264,10 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                         | (u64::from(pd.bounty_eligible) << 25),
                 );
             }
+            h = fnv1a_64_mix(h, sh.dare_bounty_paid_goals.len() as u64);
+            for &gid in &sh.dare_bounty_paid_goals {
+                h = fnv1a_64_mix(h, u64::from(gid));
+            }
             for hunter in &sh.hunters {
                 h = mix_explorer(h, hunter.pos);
                 h = fnv1a_64_mix(

@@ -2,8 +2,8 @@ use crate::encoder::ctx::SoloActionEncodeCtx;
 use crate::encoder::outlook::{coord_is_end_of_move_safe, evaluate_pawn_sightline_at};
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
 use crate::encoder::ACTION_DIM;
-use lablife_rules::graph::BoardOverlay2;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::graph::{resolve_outer_neighbor, BoardOverlay2};
+use lablife_rules::hex::{hex_distance, ALL_EDGES};
 use lablife_rules::types::Power;
 use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
 use lablife_solo::config::{HunterMotion, OtherYouSynergy, SoloArchetypeConfig};
@@ -197,7 +197,9 @@ pub(super) fn write_power_choice_cross_terms(
             ArchetypeState::PatronTour(pt),
         ) => {
             let pc = pt.patron.pos.coord;
-            let fwd = neighbor_coord(pc, pt.patron_edge);
+            let fwd =
+                resolve_outer_neighbor(pc, pt.patron_edge, state.config.common.board.playmat_spec())
+                    .0;
             let diva_threat = *diva_selfie
                 && !pt.patron_locked_this_turn
                 && !pt.patron_command_moved_this_turn
