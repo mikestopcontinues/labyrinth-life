@@ -6,11 +6,12 @@ use crate::types::{ArchetypeState, SoloState};
 use lablife_rules::graph::{StepOutcome, resolve_outer_neighbor, step_explorer};
 use lablife_rules::hex::{ALL_EDGES, neighbor_coord, opposite_edge};
 use lablife_rules::types::{
-    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec, board_grid_slot,
+    BOARD_GRID_CELLS, BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec,
+    board_grid_slot,
 };
 
-/// Precomputes the exact 6×6 intra-card reachability matrix in local edges:
-/// `reach[entry_local_edge]` has bit `exit_local_edge` set iff an explorer entering at
+/// Intra-card reachability and exit-mask helpers re-exported from `lablife_rules::graph`
+/// (exact 6×6 local-edge reachability matrices and intra-tile exit queries).
 pub use lablife_rules::graph::{
     card_exit_mask, compute_card_reachability, internal_can_reach_exact, internal_reachable_exits,
 };
@@ -231,7 +232,7 @@ pub fn connected_occupied_component(
     if !board.contains_key(&start) {
         return (comp, 0);
     }
-    let mut visited_bits = [0u64; 9];
+    let mut visited_bits = [0u64; BOARD_GRID_CELLS.div_ceil(64)];
     if let Some(slot) = board_grid_slot(start) {
         visited_bits[slot >> 6] |= 1u64 << (slot & 63);
     }

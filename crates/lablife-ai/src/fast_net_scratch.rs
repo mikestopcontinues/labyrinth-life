@@ -1,6 +1,7 @@
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, RULE_DIM, STATE_DIM};
 use crate::fast_net::{
-    ACTION_HIDDEN_DIM, HIDDEN_DIM, MAX_LEAF_BATCH, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
+    ACTION_HIDDEN_DIM, ActionSetScratch, HIDDEN_DIM, MAX_LEAF_BATCH, NUM_RES_BLOCKS,
+    RULE_HIDDEN_DIM,
 };
 use std::cell::RefCell;
 
@@ -73,28 +74,16 @@ impl SingleScratch {
 #[derive(Clone, Debug)]
 pub(crate) struct ActionScratch {
     pub(crate) tokens: Box<[[f32; ACTION_HIDDEN_DIM]]>,
-    pub(crate) ln_tokens: Box<[[f32; ACTION_HIDDEN_DIM]]>,
-    pub(crate) qkv_buf: Box<[[f32; ACTION_HIDDEN_DIM * 3]]>,
-    pub(crate) attn_concat: Box<[[f32; ACTION_HIDDEN_DIM]]>,
-    pub(crate) scores: [f32; MAX_CANDIDATE_ACTIONS],
-    pub(crate) attn_proj: Box<[[f32; ACTION_HIDDEN_DIM]]>,
-    pub(crate) ffn_h: Box<[[f32; ACTION_HIDDEN_DIM]]>,
-    pub(crate) score_h: Box<[[f32; 64]]>,
+    pub(crate) logits: [f32; MAX_CANDIDATE_ACTIONS],
+    pub(crate) action_set: ActionSetScratch,
 }
 
 impl ActionScratch {
     fn new() -> Self {
         Self {
             tokens: vec![[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            ln_tokens: vec![[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            qkv_buf: vec![[0.0f32; ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            attn_concat: vec![[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            scores: [0.0f32; MAX_CANDIDATE_ACTIONS],
-            attn_proj: vec![[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            ffn_h: vec![[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            score_h: vec![[0.0f32; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            logits: [0.0f32; MAX_CANDIDATE_ACTIONS],
+            action_set: ActionSetScratch::new(MAX_CANDIDATE_ACTIONS, MAX_CANDIDATE_ACTIONS),
         }
     }
 }

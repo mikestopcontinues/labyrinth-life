@@ -2,14 +2,13 @@ use crate::board::{card_outer_portal_mask, rotate_portal_mask};
 use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry, resolve_outer_neighbor};
 use lablife_rules::hex::ALL_EDGES;
 use lablife_rules::types::{
-    BoardMap, CardDef, CardId, EdgeIdx, HexCoord, PlaymatSpec, board_grid_slot,
+    BOARD_GRID_CELLS, BoardMap, CardDef, CardId, EdgeIdx, HexCoord, PlaymatSpec, board_grid_slot,
 };
 
 #[cfg(test)]
 #[path = "connectivity_tests.rs"]
 mod tests;
 
-const BOARD_GRID_CELLS: usize = 24 * 24;
 const NO_SLOT_IDX: u8 = 0xFF;
 
 #[derive(Clone, Copy)]

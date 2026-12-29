@@ -319,9 +319,9 @@ pub(super) fn print_arch_line(prefix: &str, vals: &[f32; SOLO_V7_ARCHETYPE_COUNT
 mod tests {
     use super::*;
     use lablife_solo_ai::{
-        ACTION_DIM, INPUT_DIM, RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM,
-        SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear,
-        SoloFastResBlock,
+        ACTION_DIM, FastActionSetBlock, INPUT_DIM, RULE_DIM, SOLO_ACTION_HIDDEN_DIM,
+        SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm,
+        SoloFastLinear, SoloFastResBlock,
     };
 
     /// Constructs a pure-CPU analytical `SoloFastNet` whose outputs are exact closed-form:
@@ -357,14 +357,7 @@ mod tests {
             act_fc1: SoloFastLinear::zeros(ACTION_DIM, SOLO_ACTION_HIDDEN_DIM),
             act_ln1: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
             act_film_fc: SoloFastLinear::zeros(SOLO_RULE_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM * 2),
-            attn_ln: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
-            attn_qkv: SoloFastLinear::zeros(SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM * 3),
-            attn_out: SoloFastLinear::zeros(SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM),
-            act_ffn_ln: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
-            act_ffn1: SoloFastLinear::zeros(SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM),
-            act_ffn2: SoloFastLinear::zeros(SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM),
-            act_score: SoloFastLinear::zeros(SOLO_ACTION_HIDDEN_DIM, 64),
-            act_out: SoloFastLinear::zeros(64, 1),
+            action_set: FastActionSetBlock::zeros(),
             act_skip,
         }
     }

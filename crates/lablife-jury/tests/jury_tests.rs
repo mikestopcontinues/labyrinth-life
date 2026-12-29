@@ -16,44 +16,13 @@ use lablife_jury::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use tempfile::TempDir;
 
-struct TestTempDir(PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl Deref for TestTempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(prefix: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir()
+        .expect("create test temp dir")
 }
 
 #[test]
@@ -486,10 +455,10 @@ async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
     use lablife_jury::{CliJudgeProvider, JudgeProvider, JudgeRequest, JuryError};
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = TestTempDir::new("lablife-jury-cli");
+    let tmp = test_temp_dir("lablife-jury-cli");
 
     // 1. Timeout script (`exec sleep 10`) with 1s timeout
-    let slow_script = tmp.join("slow-judge.sh");
+    let slow_script = tmp.path().join("slow-judge.sh");
     std::fs::write(&slow_script, "#!/bin/sh\nexec sleep 10\n").unwrap();
     std::fs::set_permissions(&slow_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -513,7 +482,7 @@ async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
     );
 
     // 2. Non-zero exit with >300 multi-byte UTF-8 chars on stderr (no panic on char boundary)
-    let err_script = tmp.join("err-utf8-judge.sh");
+    let err_script = tmp.path().join("err-utf8-judge.sh");
     let multibyte_err = format!("{}—🔥{}", "a".repeat(298), "—🔥".repeat(80));
     std::fs::write(
         &err_script,
@@ -533,7 +502,7 @@ async fn cli_judge_provider_handles_timeout_and_multibyte_utf8_stderr() {
     );
 
     // 3. Valid CLI script emitting JSON envelope with stray trailing prose
-    let ok_script = tmp.join("ok-judge.sh");
+    let ok_script = tmp.path().join("ok-judge.sh");
     std::fs::write(
         &ok_script,
         "#!/bin/sh\nprintf 'Note {meta}: {\"score\": 9, \"ok\": true} trailing }\n'\n",
@@ -767,7 +736,7 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
 
     const EXPECTED_CONCURRENCY: usize = 16;
 
-    let tmp = TestTempDir::new("lablife-jury-conc-seeds");
+    let tmp = test_temp_dir("lablife-jury-conc-seeds");
 
     let audit = All120Audit {
         ranked120: vec![
@@ -784,9 +753,9 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
         extra: BTreeMap::new(),
     };
 
-    let wr_path = tmp.join("wr.json");
-    let audit_path = tmp.join("audit.json");
-    let status_path = tmp.join("status.json");
+    let wr_path = tmp.path().join("wr.json");
+    let audit_path = tmp.path().join("audit.json");
+    let status_path = tmp.path().join("status.json");
     write_json_atomically(&wr_path, &initial_wr).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
@@ -1036,7 +1005,7 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
     const EXPECTED_POD_CONCURRENCY: usize = 4;
     const EXPECTED_CRITIC_CONCURRENCY: usize = 6;
 
-    let tmp = TestTempDir::new("lablife-jury-conc-pods");
+    let tmp = test_temp_dir("lablife-jury-conc-pods");
 
     let rows: Vec<All120AuditRow> = (1..=CARD_COUNT)
         .map(|i| {
@@ -1058,8 +1027,8 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
         extra: BTreeMap::new(),
     };
 
-    let wr_path = tmp.join("wr.json");
-    let audit_path = tmp.join("audit.json");
+    let wr_path = tmp.path().join("wr.json");
+    let audit_path = tmp.path().join("audit.json");
     write_json_atomically(&wr_path, &wr).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
@@ -1478,7 +1447,7 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    let tmp = TestTempDir::new("lablife-jury-allowlist");
+    let tmp = test_temp_dir("lablife-jury-allowlist");
 
     // Both base-001 and base-002 exist in the audit, but ONLY base-001 is requested!
     let audit = All120Audit {
@@ -1495,8 +1464,8 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
         prior_clinic_cards: Vec::new(),
         extra: BTreeMap::new(),
     };
-    let wr_path = tmp.join("wr.json");
-    let audit_path = tmp.join("audit.json");
+    let wr_path = tmp.path().join("wr.json");
+    let audit_path = tmp.path().join("audit.json");
     write_json_atomically(&wr_path, &wr).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
@@ -1623,7 +1592,7 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
         JuryError, build_calibration_model_map, run_calibrate_files, write_json_atomically,
     };
 
-    let tmp = TestTempDir::new("lablife-jury-cal-pool");
+    let tmp = test_temp_dir("lablife-jury-cal-pool");
 
     let mut row1 = make_audit_row(1, [Power::ALL[0], Power::ALL[1]]);
     row1.flat_name = "canon only".to_owned();
@@ -1658,8 +1627,8 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
         .unwrap();
     }
 
-    let ratings_path = tmp.join("human-role-ratings.json");
-    let audit_path = tmp.join("all-120-roles-deck-audit.json");
+    let ratings_path = tmp.path().join("human-role-ratings.json");
+    let audit_path = tmp.path().join("all-120-roles-deck-audit.json");
     write_json_atomically(&ratings_path, &store).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
@@ -1702,7 +1671,7 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
     );
     assert_eq!(merged_map.get("base-003::ai candidate"), Some(&91.0));
 
-    let sibling_pool_path = tmp.join(CALIBRATION_POOL_FILENAME);
+    let sibling_pool_path = tmp.path().join(CALIBRATION_POOL_FILENAME);
     write_json_atomically(&sibling_pool_path, &pool).unwrap();
 
     let full = run_calibrate_files(&ratings_path, Some(&audit_path), None, false).unwrap();
@@ -1725,7 +1694,7 @@ fn calibrate_files_auto_discovers_sibling_pool_merges_with_all120_and_fails_loud
         },
     )
     .unwrap();
-    let other_dir = tmp.join("other");
+    let other_dir = tmp.path().join("other");
     std::fs::create_dir_all(&other_dir).unwrap();
     let other_ratings = other_dir.join("ratings.json");
     write_json_atomically(&other_ratings, &pool_only_store).unwrap();
@@ -1742,10 +1711,10 @@ async fn cli_judge_provider_timeout_kills_child_and_grandchild_process_group() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
-    let tmp = TestTempDir::new("lablife-cli-pgid");
+    let tmp = test_temp_dir("lablife-cli-pgid");
 
-    let pid_file = tmp.join("grandchild.pid");
-    let script_path = tmp.join("hang-with-grandchild.sh");
+    let pid_file = tmp.path().join("grandchild.pid");
+    let script_path = tmp.path().join("hang-with-grandchild.sh");
     let script = format!(
         "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nsleep 30\n",
         pid_file.display()

@@ -3,7 +3,7 @@
 
 use crate::error::{StoreError, StoreResult};
 use jiff::Timestamp;
-use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix};
+use lablife_core::fnv1a_64_bytes;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::process::Command;
@@ -63,12 +63,7 @@ impl RunMetadata {
 }
 
 fn hash_str_hex(s: &str) -> String {
-    let mut h = FNV1A_64_OFFSET;
-    h = fnv1a_64_mix(h, s.len() as u64);
-    for &b in s.as_bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", fnv1a_64_bytes(s.as_bytes()))
 }
 
 fn probe_git_state() -> (String, bool) {

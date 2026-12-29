@@ -466,55 +466,31 @@ mod tests {
 
     #[test]
     fn write_llnn_atomic_refuses_non_finite_or_f16_overflow_weights() {
-        struct TestTempDir(std::path::PathBuf);
-        impl TestTempDir {
-            fn new(prefix: &str) -> Self {
-                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let base = std::env::temp_dir();
-                let pid = std::process::id();
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos());
-                loop {
-                    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-                    let path = base.join(name);
-                    match std::fs::create_dir(&path) {
-                        Ok(()) => return Self(path),
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                        Err(err) => panic!("mkdir {}: {err}", path.display()),
-                    }
-                }
-            }
-        }
-        impl Drop for TestTempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let dir = TestTempDir::new("lablife-solo-finite-guard");
+        let dir = tempfile::Builder::new()
+            .prefix("lablife-solo-finite-guard-")
+            .tempdir()
+            .expect("create temp dir");
 
         let mut net_nan = SoloFastNet::deterministic_random(7);
         net_nan.val_fc2.w_t[0] = f32::NAN;
-        let p_nan = dir.0.join("nan.llnn");
+        let p_nan = dir.path().join("nan.llnn");
         assert!(write_llnn_atomic(&net_nan, &p_nan).is_err());
         assert!(!p_nan.exists(), "non-finite LLNN must never be persisted");
 
         let mut net_inf = SoloFastNet::deterministic_random(7);
         net_inf.in_ln.gamma[0] = f32::INFINITY;
-        let p_inf = dir.0.join("inf.llnn");
+        let p_inf = dir.path().join("inf.llnn");
         assert!(write_llnn_atomic(&net_inf, &p_inf).is_err());
         assert!(!p_inf.exists());
 
         let mut net_f16_ovf = SoloFastNet::deterministic_random(7);
         net_f16_ovf.act_skip.w_t[0] = 100_000.0;
-        let p_ovf = dir.0.join("ovf.llnn");
+        let p_ovf = dir.path().join("ovf.llnn");
         assert!(write_llnn_atomic(&net_f16_ovf, &p_ovf).is_err());
         assert!(!p_ovf.exists());
 
         let net_ok = SoloFastNet::deterministic_random(7);
-        let p_ok = dir.0.join("ok.llnn");
+        let p_ok = dir.path().join("ok.llnn");
         write_llnn_atomic(&net_ok, &p_ok).expect("valid finite net writes cleanly");
         assert!(p_ok.exists());
     }

@@ -218,49 +218,198 @@ export class ValidatedReplayOutput {
 if (Symbol.dispose) ValidatedReplayOutput.prototype[Symbol.dispose] = ValidatedReplayOutput.prototype.free;
 
 /**
+ * Incremental `lablife-rules` validator held by a live `GameRoom` Durable Object isolate.
+ */
+export class WasmRoomValidator {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmRoomValidatorFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmroomvalidator_free(ptr, 0);
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    actingSeat() {
+        const ret = wasm.wasmroomvalidator_actingSeat(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret;
+    }
+    /**
+     * @returns {bigint}
+     */
+    get actionSeq() {
+        const ret = wasm.wasmroomvalidator_actionSeq(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    commitStaged() {
+        wasm.wasmroomvalidator_commitStaged(this.__wbg_ptr);
+    }
+    discardStaged() {
+        wasm.wasmroomvalidator_discardStaged(this.__wbg_ptr);
+    }
+    /**
+     * @param {number} limit
+     * @returns {string}
+     */
+    legalActionsJson(limit) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmroomvalidator_legalActionsJson(this.__wbg_ptr, limit);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @param {string} seed
+     * @param {number} max_players
+     * @param {number} target_points
+     * @param {string} ruleset_json
+     * @param {string} committed_actions_json
+     */
+    constructor(seed, max_players, target_points, ruleset_json, committed_actions_json) {
+        const val4 = +max_players;
+        const val5 = +target_points;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(seed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(committed_actions_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmroomvalidator_new(ptr0, len0, val4, val5, ptr1, len1, ptr2, len2);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        WasmRoomValidatorFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {string} room_id
+     * @param {string} seed
+     * @param {number} max_players
+     * @param {number} target_points
+     * @param {string} ruleset_json
+     * @param {string} seats_json
+     * @param {bigint} action_seq
+     * @param {string} event_json
+     * @returns {string}
+     */
+    stageSubmitActionJson(room_id, seed, max_players, target_points, ruleset_json, seats_json, action_seq, event_json) {
+        let deferred10_0;
+        let deferred10_1;
+        try {
+            const val6 = +max_players;
+            const val7 = +target_points;
+            const val8 = BigInt.asIntN(64, action_seq);
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+            try {
+                ptr0 = passStringToWasm0(room_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(seed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passStringToWasm0(seats_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len3 = WASM_VECTOR_LEN;
+                ptr4 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len4 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.wasmroomvalidator_stageSubmitActionJson(this.__wbg_ptr, ptr0, len0, ptr1, len1, val6, val7, ptr2, len2, ptr3, len3, val8, ptr4, len4);
+            var ptr9 = ret[0];
+            var len9 = ret[1];
+            if (ret[3]) {
+                ptr9 = 0; len9 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred10_0 = ptr9;
+            deferred10_1 = len9;
+            return getStringFromWasm0(ptr9, len9);
+        } finally {
+            wasm.__wbindgen_free(deferred10_0, deferred10_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) WasmRoomValidator.prototype[Symbol.dispose] = WasmRoomValidator.prototype.free;
+
+/**
  * @param {string} room_id
  * @param {string} seed
  * @param {number} max_players
+ * @param {number} target_points
+ * @param {string} ruleset_json
  * @param {string} seats_json
  * @param {bigint} action_seq
  * @param {string} event_json
  * @returns {string}
  */
-export function apply_room_meta_event_json(room_id, seed, max_players, seats_json, action_seq, event_json) {
-    let deferred8_0;
-    let deferred8_1;
+export function apply_room_meta_event_json(room_id, seed, max_players, target_points, ruleset_json, seats_json, action_seq, event_json) {
+    let deferred10_0;
+    let deferred10_1;
     try {
-        const val5 = +max_players;
-        const val6 = BigInt.asIntN(64, action_seq);
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        const val6 = +max_players;
+        const val7 = +target_points;
+        const val8 = BigInt.asIntN(64, action_seq);
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(room_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(seed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
-            ptr2 = passStringToWasm0(seats_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr2 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len2 = WASM_VECTOR_LEN;
-            ptr3 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr3 = passStringToWasm0(seats_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.apply_room_meta_event_json(ptr0, len0, ptr1, len1, val5, ptr2, len2, val6, ptr3, len3);
-        var ptr7 = ret[0];
-        var len7 = ret[1];
+        const ret = wasm.apply_room_meta_event_json(ptr0, len0, ptr1, len1, val6, val7, ptr2, len2, ptr3, len3, val8, ptr4, len4);
+        var ptr9 = ret[0];
+        var len9 = ret[1];
         if (ret[3]) {
-            ptr7 = 0; len7 = 0;
+            ptr9 = 0; len9 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred8_0 = ptr7;
-        deferred8_1 = len7;
-        return getStringFromWasm0(ptr7, len7);
+        deferred10_0 = ptr9;
+        deferred10_1 = len9;
+        return getStringFromWasm0(ptr9, len9);
     } finally {
-        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
+        wasm.__wbindgen_free(deferred10_0, deferred10_1, 1);
     }
 }
 
@@ -318,36 +467,42 @@ export function compute_deck_etag(seed_raw) {
  * @param {string} room_id
  * @param {string} seed_raw
  * @param {number} max_players
+ * @param {number | null} [target_points]
+ * @param {string | null} [ruleset_json]
  * @returns {string}
  */
-export function create_room_meta_json(room_id, seed_raw, max_players) {
-    let deferred5_0;
-    let deferred5_1;
+export function create_room_meta_json(room_id, seed_raw, max_players, target_points, ruleset_json) {
+    let deferred7_0;
+    let deferred7_1;
     try {
-        const val3 = +max_players;
-        let ptr0, len0, ptr1, len1;
+        const val4 = +max_players;
+        const val5 = +(isLikeNone(target_points) ? 0xFFFFFF : target_points);
+        let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passStringToWasm0(room_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(seed_raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
+            ptr2 = isLikeNone(ruleset_json) ? 0 : passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.create_room_meta_json(ptr0, len0, ptr1, len1, val3);
-        var ptr4 = ret[0];
-        var len4 = ret[1];
+        const ret = wasm.create_room_meta_json(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2);
+        var ptr6 = ret[0];
+        var len6 = ret[1];
         if (ret[3]) {
-            ptr4 = 0; len4 = 0;
+            ptr6 = 0; len6 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred5_0 = ptr4;
-        deferred5_1 = len4;
-        return getStringFromWasm0(ptr4, len4);
+        deferred7_0 = ptr6;
+        deferred7_1 = len6;
+        return getStringFromWasm0(ptr6, len6);
     } finally {
-        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
     }
 }
 
@@ -451,6 +606,53 @@ export function resolve_model_entry_json(model_id) {
 }
 
 /**
+ * Stateless helper returning canonical legal `GameAction`s for a room's seed, ruleset, and
+ * committed action log (used by clients and integration tests).
+ * @param {string} seed
+ * @param {number} max_players
+ * @param {number | null | undefined} target_points
+ * @param {string | null | undefined} ruleset_json
+ * @param {string} committed_actions_json
+ * @param {number} limit
+ * @returns {string}
+ */
+export function room_legal_actions_json(seed, max_players, target_points, ruleset_json, committed_actions_json, limit) {
+    let deferred8_0;
+    let deferred8_1;
+    try {
+        const val4 = +max_players;
+        const val5 = +(isLikeNone(target_points) ? 0xFFFFFF : target_points);
+        const val6 = +limit;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(seed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(ruleset_json) ? 0 : passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(committed_actions_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.room_legal_actions_json(ptr0, len0, val4, val5, ptr1, len1, ptr2, len2, val6);
+        var ptr7 = ret[0];
+        var len7 = ret[1];
+        if (ret[3]) {
+            ptr7 = 0; len7 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
+    } finally {
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
+    }
+}
+
+/**
  * @param {string} raw_json
  * @returns {ValidatedReplayOutput}
  */
@@ -536,6 +738,9 @@ const GeneratedDeckOutputFinalization = (typeof FinalizationRegistry === 'undefi
 const ValidatedReplayOutputFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_validatedreplayoutput_free(ptr, 1));
+const WasmRoomValidatorFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmroomvalidator_free(ptr, 1));
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -548,6 +753,10 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {

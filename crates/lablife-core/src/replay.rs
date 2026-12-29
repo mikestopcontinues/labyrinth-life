@@ -155,7 +155,9 @@ struct IncomingGameReplay {
     actions: Vec<Value>,
 }
 
-fn parse_incoming_ruleset(raw: Value) -> Result<RulesetSpec, ReplayValidationError> {
+/// Parses a JSON ruleset payload accepting either the canonical nested `RulesetSpec` layout
+/// or the flat camelCase Playtest `WireRulesetConfig` layout, returning a validated `RulesetSpec`.
+pub fn parse_ruleset_value(raw: Value) -> Result<RulesetSpec, ReplayValidationError> {
     let is_nested_spec = raw.as_object().is_some_and(|obj| {
         obj.contains_key("turn")
             || obj.contains_key("scoring")
@@ -187,7 +189,7 @@ fn canonicalize_replay_with_model(
     let incoming: IncomingGameReplay = serde_json::from_str(raw_json)
         .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;
     let seed = Seed::new(incoming.seed).map_err(ReplayValidationError::InvalidSeed)?;
-    let ruleset = parse_incoming_ruleset(incoming.ruleset)?;
+    let ruleset = parse_ruleset_value(incoming.ruleset)?;
     let replay = GameReplay {
         ruleset_schema_version: incoming.ruleset_schema_version,
         seed,

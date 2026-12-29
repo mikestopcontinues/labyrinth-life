@@ -33,9 +33,10 @@ pub use eval::{
     summarize_results,
 };
 pub use fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEAD_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM,
-    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear, SoloFastNet,
-    SoloFastResBlock, SoloFastWorkspace, SoloNetEval, SoloRuleCache, f16_to_f32, f32_to_f16,
+    FastActionSetBlock, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEAD_DIM, SOLO_ATTN_HEADS,
+    SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear,
+    SoloFastNet, SoloFastResBlock, SoloFastWorkspace, SoloNetEval, SoloRuleCache, f16_to_f32,
+    f32_to_f16,
 };
 pub use fast_net_batch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
 pub use gumbel::{

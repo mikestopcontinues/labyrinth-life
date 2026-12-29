@@ -6,6 +6,34 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as v from 'valibot';
+import {
+  initSync,
+  room_legal_actions_json,
+} from '../../crates/lablife-worker/pkg/lablife_worker.js';
+
+let workerWasmInitialized = false;
+
+export function getRoomLegalActions(
+  seed: string,
+  maxPlayers: number,
+  committedActions: readonly unknown[] = [],
+  limit = 16,
+): unknown[] {
+  if (!workerWasmInitialized) {
+    const wasmPath = path.join(repoRoot, 'crates/lablife-worker/pkg/lablife_worker_bg.wasm');
+    initSync({ module: fs.readFileSync(wasmPath) });
+    workerWasmInitialized = true;
+  }
+  const raw = room_legal_actions_json(
+    seed,
+    maxPlayers,
+    undefined,
+    undefined,
+    JSON.stringify(committedActions),
+    limit,
+  );
+  return v.parse(v.array(v.unknown()), JSON.parse(raw));
+}
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const wranglerBin = path.join(repoRoot, 'node_modules/.bin/wrangler');
@@ -73,8 +101,17 @@ export const roomSnapshotSchema = v.object({
   roomId: v.string(),
   seed: v.string(),
   maxPlayers: v.number(),
+  targetPoints: v.number(),
+  ruleset: v.record(v.string(), v.unknown()),
   seats: v.array(roomSeatSchema),
   actionSeq: v.number(),
+});
+
+export const roomInitResponseSchema = v.object({
+  snapshot: roomSnapshotSchema,
+  inviteToken: v.pipe(v.string(), v.minLength(32)),
+  seatIndex: v.optional(v.number()),
+  seatToken: v.optional(v.pipe(v.string(), v.minLength(32))),
 });
 
 export const errorBodySchema = v.object({
@@ -111,7 +148,7 @@ export const wsFrameSchema = v.object({
 
 export const wsAuthOkFrameSchema = v.object({
   type: v.literal('auth-ok'),
-  seatIndex: v.number(),
+  seatIndex: v.nullable(v.number()),
   snapshot: roomSnapshotSchema,
 });
 
@@ -254,13 +291,16 @@ export async function waitForRoomAfterWsClose(
   roomId: string,
   sockets: readonly WebSocket[],
   expectedActionSeq: number,
-): Promise<void> {
-  await pollUntil(
+  inviteToken: string,
+): Promise<v.InferOutput<typeof roomSnapshotSchema>> {
+  return pollUntil(
     async () => {
       if (sockets.some((ws) => ws.readyState !== WebSocket.CLOSED)) {
         return false;
       }
-      const res = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}`);
+      const res = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}`, {
+        headers: { 'X-Room-Invite': inviteToken },
+      });
       if (!res.ok) return false;
       const snap = v.parse(roomSnapshotSchema, await res.json());
       return snap.actionSeq === expectedActionSeq ? snap : false;

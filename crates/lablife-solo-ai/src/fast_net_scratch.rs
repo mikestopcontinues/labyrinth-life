@@ -2,7 +2,8 @@
 
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastNet,
+    ActionSetScratch, SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS,
+    SOLO_RULE_HIDDEN_DIM, SoloFastNet,
 };
 use lablife_nn::NnError;
 
@@ -29,14 +30,7 @@ pub(crate) fn validate_solo_fast_net_finite(net: &SoloFastNet) -> Result<(), NnE
     net.act_fc1.validate_f16_finite("act_fc1")?;
     net.act_ln1.validate_finite("act_ln1")?;
     net.act_film_fc.validate_f16_finite("act_film_fc")?;
-    net.attn_ln.validate_finite("attn_ln")?;
-    net.attn_qkv.validate_f16_finite("attn_qkv")?;
-    net.attn_out.validate_f16_finite("attn_out")?;
-    net.act_ffn_ln.validate_finite("act_ffn_ln")?;
-    net.act_ffn1.validate_f16_finite("act_ffn1")?;
-    net.act_ffn2.validate_f16_finite("act_ffn2")?;
-    net.act_score.validate_f16_finite("act_score")?;
-    net.act_out.validate_f16_finite("act_out")?;
+    net.action_set.validate_f16_finite()?;
     net.act_skip.validate_f16_finite("act_skip")?;
     Ok(())
 }
@@ -63,14 +57,9 @@ pub struct SoloFastWorkspace {
     /// Reusable leaf action-feature scratch buffer for zero-alloc MCTS interior leaf encoding.
     pub leaf_actions: Box<[[f32; ACTION_DIM]]>,
     pub(crate) tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) ln_tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) qkv_buf: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 3]]>,
-    pub(crate) attn_concat: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) score_h: Box<[[f32; 64]]>,
     pub(crate) skip_logits: [f32; MAX_CANDIDATE_ACTIONS],
-    pub(crate) scores: [f32; MAX_CANDIDATE_ACTIONS],
+    pub(crate) logits: [f32; MAX_CANDIDATE_ACTIONS],
+    pub(crate) action_set: ActionSetScratch,
 }
 
 impl Default for SoloFastWorkspace {
@@ -90,18 +79,9 @@ impl SoloFastWorkspace {
             s_proj: [0.0; SOLO_ACTION_HIDDEN_DIM],
             leaf_actions: vec![[0.0; ACTION_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            ln_tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            qkv_buf: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            attn_concat: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
-                .into_boxed_slice(),
-            ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
-            score_h: vec![[0.0; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             skip_logits: [0.0; MAX_CANDIDATE_ACTIONS],
-            scores: [0.0; MAX_CANDIDATE_ACTIONS],
+            logits: [0.0; MAX_CANDIDATE_ACTIONS],
+            action_set: ActionSetScratch::new(MAX_CANDIDATE_ACTIONS, MAX_CANDIDATE_ACTIONS),
         }
     }
 }
@@ -126,14 +106,9 @@ pub struct SoloFastBatchWorkspace {
     pub(crate) val_out: [(f32, f32); MAX_SOLO_TRUNK_BATCH],
     pub(crate) flat_actions: Box<[[f32; ACTION_DIM]]>,
     pub(crate) tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) ln_tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) qkv_buf: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 3]]>,
-    pub(crate) attn_concat: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
-    pub(crate) score_h: Box<[[f32; 64]]>,
     pub(crate) skip_logits: Box<[f32]>,
-    pub(crate) scores: [f32; MAX_CANDIDATE_ACTIONS],
+    pub(crate) logits: Box<[f32]>,
+    pub(crate) action_set: ActionSetScratch,
 }
 
 impl Default for SoloFastBatchWorkspace {
@@ -161,14 +136,9 @@ impl SoloFastBatchWorkspace {
             val_out: [(0.0, 0.0); MAX_SOLO_TRUNK_BATCH],
             flat_actions: vec![[0.0; ACTION_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
             tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            ln_tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            qkv_buf: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            attn_concat: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_BATCH_TOKENS].into_boxed_slice(),
-            score_h: vec![[0.0; 64]; MAX_BATCH_TOKENS].into_boxed_slice(),
             skip_logits: vec![0.0; MAX_BATCH_TOKENS].into_boxed_slice(),
-            scores: [0.0; MAX_CANDIDATE_ACTIONS],
+            logits: vec![0.0; MAX_BATCH_TOKENS].into_boxed_slice(),
+            action_set: ActionSetScratch::new(MAX_BATCH_TOKENS, MAX_CANDIDATE_ACTIONS),
         }
     }
 }

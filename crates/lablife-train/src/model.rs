@@ -11,7 +11,7 @@ pub use lablife_ai::fast_net::{
     ACTION_HIDDEN_DIM, ATTN_HEAD_DIM, ATTN_HEADS, FastNet, HIDDEN_DIM, NUM_RES_BLOCKS,
     RULE_HIDDEN_DIM,
 };
-pub use lablife_nn::{FastLayerNorm, FastLinear, FastResBlock};
+pub use lablife_nn::{FastActionSetBlock, FastLayerNorm, FastLinear, FastResBlock};
 
 #[derive(Config, Debug)]
 pub struct LabyrinthNetConfig {
@@ -304,14 +304,16 @@ impl LabyrinthNet {
             state_to_act: linear_to_fast(&self.state_to_act)?,
             act_fc1: linear_to_fast(&self.act_fc1)?,
             act_ln1: ln_to_fast(&self.act_ln1)?,
-            attn_ln: ln_to_fast(&self.attn_ln)?,
-            attn_qkv: linear_to_fast(&self.attn_qkv)?,
-            attn_out: linear_to_fast(&self.attn_out)?,
-            act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
-            act_ffn1: linear_to_fast(&self.act_ffn1)?,
-            act_ffn2: linear_to_fast(&self.act_ffn2)?,
-            act_score: linear_to_fast(&self.act_score)?,
-            act_out: linear_to_fast(&self.act_out)?,
+            action_set: FastActionSetBlock {
+                attn_ln: ln_to_fast(&self.attn_ln)?,
+                attn_qkv: linear_to_fast(&self.attn_qkv)?,
+                attn_out: linear_to_fast(&self.attn_out)?,
+                act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
+                act_ffn1: linear_to_fast(&self.act_ffn1)?,
+                act_ffn2: linear_to_fast(&self.act_ffn2)?,
+                act_score: linear_to_fast(&self.act_score)?,
+                act_out: linear_to_fast(&self.act_out)?,
+            },
         })
     }
 
@@ -352,14 +354,15 @@ impl LabyrinthNet {
             load_linear_from_fast(self.state_to_act, &fn_net.state_to_act, device, dtype);
         self.act_fc1 = load_linear_from_fast(self.act_fc1, &fn_net.act_fc1, device, dtype);
         self.act_ln1 = load_ln_from_fast(self.act_ln1, &fn_net.act_ln1, device, dtype);
-        self.attn_ln = load_ln_from_fast(self.attn_ln, &fn_net.attn_ln, device, dtype);
-        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &fn_net.attn_qkv, device, dtype);
-        self.attn_out = load_linear_from_fast(self.attn_out, &fn_net.attn_out, device, dtype);
-        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &fn_net.act_ffn_ln, device, dtype);
-        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &fn_net.act_ffn1, device, dtype);
-        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &fn_net.act_ffn2, device, dtype);
-        self.act_score = load_linear_from_fast(self.act_score, &fn_net.act_score, device, dtype);
-        self.act_out = load_linear_from_fast(self.act_out, &fn_net.act_out, device, dtype);
+        let aset = &fn_net.action_set;
+        self.attn_ln = load_ln_from_fast(self.attn_ln, &aset.attn_ln, device, dtype);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &aset.attn_qkv, device, dtype);
+        self.attn_out = load_linear_from_fast(self.attn_out, &aset.attn_out, device, dtype);
+        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &aset.act_ffn_ln, device, dtype);
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &aset.act_ffn1, device, dtype);
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &aset.act_ffn2, device, dtype);
+        self.act_score = load_linear_from_fast(self.act_score, &aset.act_score, device, dtype);
+        self.act_out = load_linear_from_fast(self.act_out, &aset.act_out, device, dtype);
         self
     }
 }

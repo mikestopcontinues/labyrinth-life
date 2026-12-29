@@ -80,10 +80,8 @@ fn exact_clinched_checks_eliminated_children_against_adversarial_lead_floor() {
 fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits() {
     use super::super::config::{EvalOutput, poll_ready_once};
     use crate::encoder::{ACTION_DIM, STATE_DIM};
-    use core::hash::BuildHasherDefault;
     use lablife_rules::engine::get_legal_actions;
     use std::cell::Cell;
-    use std::collections::HashMap;
 
     struct AdversarialZeroEval {
         calls: Cell<usize>,
@@ -171,8 +169,7 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         calls: Cell::new(0),
     };
     let mut rng = 42u32;
-    let mut trans: DecisionTransTable =
-        HashMap::with_capacity_and_hasher(16, BuildHasherDefault::default());
+    let mut trans = DecisionTransTable::new(256);
 
     poll_ready_once(run_gumbel_halving_async(
         &mut nodes,

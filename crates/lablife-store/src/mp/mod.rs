@@ -8,7 +8,7 @@ pub use reader::SweepSqliteReader;
 pub use writer::SweepSqliteWriter;
 
 use crate::error::{StoreError, StoreResult};
-use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix as fnv_mix_u64};
+use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_bytes, fnv1a_64_mix as fnv_mix_u64};
 
 /// Safe chunk size for dynamic SQLite `IN (?, ?, ...)` clauses (well below SQLite's bind limit).
 pub const IN_CLAUSE_CHUNK_SIZE: usize = 256;
@@ -153,12 +153,9 @@ pub struct PublishSummary {
 }
 
 #[inline]
-fn fnv_mix_bytes(mut h: u64, bytes: &[u8]) -> u64 {
-    h = fnv_mix_u64(h, bytes.len() as u64);
-    for &b in bytes {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+fn fnv_mix_bytes(h: u64, bytes: &[u8]) -> u64 {
+    let h = fnv_mix_u64(h, bytes.len() as u64);
+    fnv_mix_u64(h, fnv1a_64_bytes(bytes))
 }
 
 pub(super) fn hash_config_row(c: &SqliteConfigRow) -> u64 {

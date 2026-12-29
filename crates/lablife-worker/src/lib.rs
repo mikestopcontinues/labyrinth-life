@@ -13,8 +13,9 @@ pub mod wasm;
 
 pub use error::{WorkerError, WorkerResult};
 pub use room::{
-    MAX_PLAYER_NAME_LEN, MAX_ROOM_ID_LEN, RoomActionRecord, RoomEvent, RoomMeta, RoomMutation,
-    RoomSeat, RoomSnapshot, validate_room_id,
+    DEFAULT_ROOM_TARGET_POINTS, MAX_PLAYER_NAME_LEN, MAX_ROOM_ID_LEN, RoomActionRecord, RoomEvent,
+    RoomGameValidator, RoomMeta, RoomMutation, RoomSeat, RoomSnapshot, acting_seat_for_state,
+    parse_room_ruleset, validate_room_id, validate_room_target_points,
 };
 pub use router::{
     IMMUTABLE_CACHE_CONTROL, IfNoneMatch, MAX_REPLAY_BYTES, ModelManifestEntry,

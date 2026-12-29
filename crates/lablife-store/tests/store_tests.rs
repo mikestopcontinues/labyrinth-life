@@ -13,45 +13,14 @@ use lablife_store::solo::{
     SoloAblationRow, SoloConfigRow, SoloEvalRow, SoloScoreRow, SoloSqliteReader, SoloSqliteWriter,
     validate_solo_snapshot_finite,
 };
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use tempfile::TempDir;
 
-struct TestTempDir(PathBuf);
-
-impl TestTempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let name = format!("ll-store-{tag}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl Deref for TestTempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(tag: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("ll-store-{tag}-"))
+        .tempdir()
+        .expect("create test temp dir")
 }
 
 fn sample_config(key: &str, avg_n: i32, joint: f64) -> SqliteConfigRow {
@@ -166,26 +135,26 @@ fn sample_solo_score(run_id: &str, config_id: &str, total: f64) -> SoloScoreRow 
 
 #[test]
 fn atomic_io_writes_and_cleans_up_on_error() {
-    let dir = TestTempDir::new("atomic-io");
-    let bin_path = dir.join("nested/payload.bin");
+    let dir = test_temp_dir("atomic-io");
+    let bin_path = dir.path().join("nested/payload.bin");
     atomic_write_bytes(&bin_path, b"hello-atomic").expect("atomic bytes");
     assert_eq!(
         std::fs::read(&bin_path).expect("read bytes"),
         b"hello-atomic"
     );
 
-    let json_path = dir.join("nested/state.json");
+    let json_path = dir.path().join("nested/state.json");
     write_json_atomic(&json_path, &serde_json::json!({"round": 7}), true).expect("atomic json");
     let raw = std::fs::read_to_string(&json_path).expect("read json");
     assert!(raw.ends_with('\n'));
     let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse json");
     assert_eq!(parsed["round"], 7);
 
-    let tmp_bpk = unique_sibling_tmp_path(&dir.join("best.bpk"), ".bpk");
+    let tmp_bpk = unique_sibling_tmp_path(&dir.path().join("best.bpk"), ".bpk");
     assert!(tmp_bpk.to_string_lossy().ends_with(".bpk"));
     assert!(tmp_bpk.to_string_lossy().contains(".tmp."));
 
-    let target = dir.join("nested/checkpoint.bpk");
+    let target = dir.path().join("nested/checkpoint.bpk");
     atomic_write_with_tmp(&target, ".bpk", |tmp| -> Result<(), std::io::Error> {
         std::fs::write(tmp, b"v1-good")
     })
@@ -249,8 +218,8 @@ async fn wal_checkpoint_truncate_flushes_wal_to_zero_bytes() {
     use sqlx::Row;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
-    let tmp = TestTempDir::new("wal-truncate");
-    let db_path = tmp.join("wal.sqlite");
+    let tmp = test_temp_dir("wal-truncate");
+    let db_path = tmp.path().join("wal.sqlite");
     let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -305,8 +274,8 @@ async fn wal_checkpoint_truncate_flushes_wal_to_zero_bytes() {
 
 #[tokio::test]
 async fn mp_incremental_publish_sorts_target_curves_deterministically_and_chunks_queries() {
-    let dir = TestTempDir::new("mp-incremental");
-    let db_path = dir.join("mp.sqlite");
+    let dir = test_temp_dir("mp-incremental");
+    let db_path = dir.path().join("mp.sqlite");
     let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
 
     let run_meta = RunMetadata::capture(
@@ -423,8 +392,8 @@ async fn mp_rejects_non_finite_floats_and_corrupt_blobs_and_uses_partial_indexes
     use sqlx::Row;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let dir = TestTempDir::new("mp-validation");
-    let db_path = dir.join("mp.sqlite");
+    let dir = test_temp_dir("mp-validation");
+    let db_path = dir.path().join("mp.sqlite");
     let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
 
     assert!(
@@ -561,8 +530,8 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     use sqlx::Row;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    let dir = TestTempDir::new("solo-strict");
-    let db_path = dir.join("solo wave5.sqlite");
+    let dir = test_temp_dir("solo-strict");
+    let db_path = dir.path().join("solo wave5.sqlite");
     let writer = SoloSqliteWriter::open(&db_path)
         .await
         .expect("open solo db");
@@ -670,7 +639,7 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     reader.close().await;
 
     // Legacy non-STRICT solo DB lacking `pure_rotary_rate`, `stall_rotary_rate`, and `solo_ablations`
-    let legacy_path = dir.join("solo-legacy.sqlite");
+    let legacy_path = dir.path().join("solo-legacy.sqlite");
     let legacy_rw = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -723,7 +692,7 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     legacy_ro.close().await;
 
     // Negative control 1: corrupt `solo_ablations` schema MUST fail loud rather than silently returning empty
-    let corrupt_ab_path = dir.join("solo-corrupt-ablations.sqlite");
+    let corrupt_ab_path = dir.path().join("solo-corrupt-ablations.sqlite");
     let corrupt_ab_rw = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -756,7 +725,7 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     corrupt_ab_ro.close().await;
 
     // Negative control 2: missing `solo_evaluations` table MUST fail loud
-    let missing_eval_path = dir.join("solo-missing-evals.sqlite");
+    let missing_eval_path = dir.path().join("solo-missing-evals.sqlite");
     let missing_eval_rw = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(

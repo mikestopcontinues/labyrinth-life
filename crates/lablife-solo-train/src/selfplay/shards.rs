@@ -233,33 +233,6 @@ mod tests {
     };
     use lablife_solo_ai::SoloFastNet;
 
-    struct TestTempDir(std::path::PathBuf);
-    impl TestTempDir {
-        fn new(prefix: &str) -> Self {
-            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let base = std::env::temp_dir();
-            let pid = std::process::id();
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            loop {
-                let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-                let path = base.join(name);
-                match std::fs::create_dir(&path) {
-                    Ok(()) => return Self(path),
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(err) => panic!("mkdir {}: {err}", path.display()),
-                }
-            }
-        }
-    }
-    impl Drop for TestTempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn sample_fixture() -> SoloTrainingSample {
         let mut input_feat = [0.0f32; INPUT_DIM];
         input_feat[0] = 1.0;
@@ -306,19 +279,22 @@ mod tests {
             "expected non-empty self-play samples"
         );
 
-        let dir = TestTempDir::new("lablife-solo-llrb-test");
-        let shard = dir.0.join("replay-r00.lrb");
+        let dir = tempfile::Builder::new()
+            .prefix("lablife-solo-llrb-test-")
+            .tempdir()
+            .expect("create temp dir");
+        let shard = dir.path().join("replay-r00.lrb");
         save_solo_replay_shard(&batch.samples, &shard).expect("save shard");
 
         // Ensure atomic write left zero sibling `.tmp.` files behind
-        let leftovers: Vec<_> = std::fs::read_dir(&dir.0)
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .expect("readdir")
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
 
-        let loaded = load_solo_replay_shards(&dir.0, 0, 10_000).expect("load shard");
+        let loaded = load_solo_replay_shards(dir.path(), 0, 10_000).expect("load shard");
         assert_eq!(loaded.len(), batch.samples.len());
         assert_eq!(loaded[0].archetype_idx, batch.samples[0].archetype_idx);
         assert!((loaded[0].z_target - batch.samples[0].z_target).abs() < 1e-6);

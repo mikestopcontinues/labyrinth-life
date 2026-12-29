@@ -36,13 +36,28 @@ export class ValidatedReplayOutput {
     readonly seed: string;
 }
 
-export function apply_room_meta_event_json(room_id: string, seed: string, max_players: number, seats_json: string, action_seq: bigint, event_json: string): string;
+/**
+ * Incremental `lablife-rules` validator held by a live `GameRoom` Durable Object isolate.
+ */
+export class WasmRoomValidator {
+    free(): void;
+    [Symbol.dispose](): void;
+    actingSeat(): number | undefined;
+    commitStaged(): void;
+    discardStaged(): void;
+    legalActionsJson(limit: number): string;
+    constructor(seed: string, max_players: number, target_points: number, ruleset_json: string, committed_actions_json: string);
+    stageSubmitActionJson(room_id: string, seed: string, max_players: number, target_points: number, ruleset_json: string, seats_json: string, action_seq: bigint, event_json: string): string;
+    readonly actionSeq: bigint;
+}
+
+export function apply_room_meta_event_json(room_id: string, seed: string, max_players: number, target_points: number, ruleset_json: string, seats_json: string, action_seq: bigint, event_json: string): string;
 
 export function compute_canonical_spec_hash(seed_raw: string): string;
 
 export function compute_deck_etag(seed_raw: string): string;
 
-export function create_room_meta_json(room_id: string, seed_raw: string, max_players: number): string;
+export function create_room_meta_json(room_id: string, seed_raw: string, max_players: number, target_points?: number | null, ruleset_json?: string | null): string;
 
 export function default_deck_max_tries(): number;
 
@@ -55,6 +70,12 @@ export function list_models_json(): string;
 export function replay_etag_wasm(replay_id: string): string;
 
 export function resolve_model_entry_json(model_id: string): string;
+
+/**
+ * Stateless helper returning canonical legal `GameAction`s for a room's seed, ruleset, and
+ * committed action log (used by clients and integration tests).
+ */
+export function room_legal_actions_json(seed: string, max_players: number, target_points: number | null | undefined, ruleset_json: string | null | undefined, committed_actions_json: string, limit: number): string;
 
 export function validate_replay(raw_json: string): ValidatedReplayOutput;
 
@@ -70,10 +91,11 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_generateddeckoutput_free: (a: number, b: number) => void;
     readonly __wbg_validatedreplayoutput_free: (a: number, b: number) => void;
-    readonly apply_room_meta_event_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number) => [number, number, number, number];
+    readonly __wbg_wasmroomvalidator_free: (a: number, b: number) => void;
+    readonly apply_room_meta_event_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: bigint, l: number, m: number) => [number, number, number, number];
     readonly compute_canonical_spec_hash: (a: number, b: number) => [number, number, number, number];
     readonly compute_deck_etag: (a: number, b: number) => [number, number, number, number];
-    readonly create_room_meta_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly create_room_meta_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly default_deck_max_tries: () => number;
     readonly generate_canonical_deck: (a: number, b: number) => [number, number, number];
     readonly generateddeckoutput_exitValue: (a: number) => number;
@@ -89,6 +111,7 @@ export interface InitOutput {
     readonly list_models_json: () => [number, number, number, number];
     readonly replay_etag_wasm: (a: number, b: number) => [number, number];
     readonly resolve_model_entry_json: (a: number, b: number) => [number, number, number, number];
+    readonly room_legal_actions_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly validate_replay: (a: number, b: number) => [number, number, number];
     readonly validate_room_id_wasm: (a: number, b: number) => [number, number, number, number];
     readonly validatedreplayoutput_actionCount: (a: number) => number;
@@ -97,6 +120,13 @@ export interface InitOutput {
     readonly validatedreplayoutput_rulesetSchemaVersion: (a: number) => number;
     readonly validatedreplayoutput_seed: (a: number) => [number, number];
     readonly validatedreplayoutput_takeCanonicalJson: (a: number) => [number, number];
+    readonly wasmroomvalidator_actingSeat: (a: number) => number;
+    readonly wasmroomvalidator_actionSeq: (a: number) => bigint;
+    readonly wasmroomvalidator_commitStaged: (a: number) => void;
+    readonly wasmroomvalidator_discardStaged: (a: number) => void;
+    readonly wasmroomvalidator_legalActionsJson: (a: number, b: number) => [number, number, number, number];
+    readonly wasmroomvalidator_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly wasmroomvalidator_stageSubmitActionJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: bigint, m: number, n: number) => [number, number, number, number];
     readonly worker_max_replay_bytes: () => number;
     readonly worker_ruleset_schema_version: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

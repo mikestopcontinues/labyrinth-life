@@ -3,13 +3,14 @@ use lablife_core::{
     canonicalize_replay_json,
 };
 use lablife_worker::{
-    DeckStore, IMMUTABLE_CACHE_CONTROL, IfNoneMatch, InMemoryStore, MAX_PLAYER_NAME_LEN,
-    MAX_REPLAY_BYTES, ModelStore, REVALIDATE_CACHE_CONTROL, ReplayStore, RoomActionRecord,
-    RoomEvent, RoomMeta, RoomMutation, StoredDeckSummary, StoredReplayRecord, WorkerError,
-    WorkerRequest, WorkerResult, canonical_deck_etag_for_seed, canonical_model_manifest,
-    canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag, evaluate_if_none_match,
-    handle_request, is_immutable_model_id, list_canonical_models, list_canonical_models_json,
-    replay_etag, resolve_canonical_model, resolve_canonical_model_json, validate_room_id,
+    DEFAULT_ROOM_TARGET_POINTS, DeckStore, IMMUTABLE_CACHE_CONTROL, IfNoneMatch, InMemoryStore,
+    MAX_PLAYER_NAME_LEN, MAX_REPLAY_BYTES, ModelStore, REVALIDATE_CACHE_CONTROL, ReplayStore,
+    RoomActionRecord, RoomEvent, RoomGameValidator, RoomMeta, RoomMutation, StoredDeckSummary,
+    StoredReplayRecord, WorkerError, WorkerRequest, WorkerResult, canonical_deck_etag_for_seed,
+    canonical_model_manifest, canonical_spec_hash, canonical_spec_hash_for_seed, deck_etag,
+    evaluate_if_none_match, handle_request, is_immutable_model_id, list_canonical_models,
+    list_canonical_models_json, parse_room_ruleset, replay_etag, resolve_canonical_model,
+    resolve_canonical_model_json, validate_room_id,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -390,14 +391,15 @@ fn oncelock_caches_and_if_none_match_semantics() {
 }
 
 #[test]
-fn room_meta_append_only_persistence_and_constant_turn_writes() {
+fn room_meta_rules_authority_enforces_legality_turn_order_and_connected_seats() {
     assert!(validate_room_id("room_alpha-01").is_ok());
     assert!(validate_room_id("../bad").is_err());
     assert!(validate_room_id("   ").is_err());
 
     let mut room = RoomMeta::new("room-1", "seed-room", 2).expect("create room");
+    assert_eq!(room.target_points, DEFAULT_ROOM_TARGET_POINTS);
     let m1 = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "Mike".to_owned(),
         })
         .expect("join 1");
@@ -412,7 +414,7 @@ fn room_meta_append_only_persistence_and_constant_turn_writes() {
     assert_ne!(seats_after_1, "");
 
     let m2 = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "Aria".to_owned(),
         })
         .expect("join 2");
@@ -423,18 +425,27 @@ fn room_meta_append_only_persistence_and_constant_turn_writes() {
 
     // Room full -> 409 Conflict
     let full_err = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "Extra".to_owned(),
         })
         .expect_err("full");
     assert_eq!(full_err.status_code(), 409);
+
+    // Direct unvalidated SubmitAction via apply_seat_event must be rejected with 400
+    let unvalidated = room
+        .apply_seat_event(RoomEvent::SubmitAction {
+            seat_index: 0,
+            action: json!({ "type": "step-move" }),
+        })
+        .expect_err("submit-action must require rules validation");
+    assert_eq!(unvalidated.status_code(), 400);
 
     // Leave + Reconnect + row roundtrip
     let RoomMutation::SeatsUpdated {
         snapshot: after_leave,
         ..
     } = room
-        .apply(RoomEvent::Leave { seat_index: 1 })
+        .apply_seat_event(RoomEvent::Leave { seat_index: 1 })
         .expect("leave")
     else {
         panic!("expected SeatsUpdated on leave");
@@ -445,60 +456,148 @@ fn room_meta_append_only_persistence_and_constant_turn_writes() {
         seats_json,
         snapshot: after_rejoin,
     } = room
-        .apply(RoomEvent::Reconnect { seat_index: 1 })
+        .apply_seat_event(RoomEvent::Reconnect { seat_index: 1 })
         .expect("reconnect")
     else {
         panic!("expected SeatsUpdated on reconnect");
     };
     assert!(after_rejoin.seats[1].connected);
 
-    // Rehydrate O(1) metadata row and apply 50 actions, verifying constant O(1) write size
+    // Rehydrate O(1) metadata row + rules validator
+    let ruleset_json = room.ruleset_json().expect("ruleset json");
     let mut restored = RoomMeta::from_row(
         &room.room_id,
         room.seed.as_str(),
         room.max_players,
+        room.target_points,
+        &ruleset_json,
         &seats_json,
         room.action_seq,
     )
     .expect("restore meta row");
+    let mut validator = RoomGameValidator::new(
+        restored.seed.as_str(),
+        restored.max_players,
+        restored.target_points,
+        &restored.ruleset,
+        &[],
+    )
+    .expect("create validator");
 
+    assert_eq!(validator.acting_seat(), Some(0));
+    let legal_turn0 = validator.legal_actions(8);
+    let first_legal = legal_turn0
+        .first()
+        .copied()
+        .expect("legal action on turn 0");
+    let first_legal_json = serde_json::to_value(first_legal).expect("serialize legal action");
+
+    // Wrong-turn seat (seat 1 trying to act on seat 0's turn) -> 409 Conflict
+    let wrong_turn = validator
+        .stage_submit_action(&mut restored, 1, first_legal_json.clone())
+        .expect_err("wrong turn must fail");
+    assert_eq!(wrong_turn.status_code(), 409);
+    assert_eq!(restored.action_seq, 0);
+
+    // Malformed GameAction -> 400 BadRequest
+    let malformed = validator
+        .stage_submit_action(&mut restored, 0, json!({ "type": "not-a-real-action" }))
+        .expect_err("malformed action must fail");
+    assert_eq!(malformed.status_code(), 400);
+
+    // Illegal GameAction for current phase (DeclinePower during SetupGoal) -> 400 BadRequest
+    let illegal = validator
+        .stage_submit_action(&mut restored, 0, json!("DeclinePower"))
+        .expect_err("illegal action for SetupGoal must fail");
+    assert_eq!(illegal.status_code(), 400);
+    assert_eq!(restored.action_seq, 0);
+
+    // Disconnected seat cannot submit even a legal action -> 409 Conflict
+    restored
+        .apply_seat_event(RoomEvent::Leave { seat_index: 0 })
+        .expect("disconnect seat 0");
+    let disconnected_err = validator
+        .stage_submit_action(&mut restored, 0, first_legal_json)
+        .expect_err("disconnected seat must be rejected");
+    assert_eq!(disconnected_err.status_code(), 409);
+    assert_eq!(restored.action_seq, 0);
+
+    // Reconnect seat 0, then play 12 real legal turns in lockstep verifying O(1) action rows
+    restored
+        .apply_seat_event(RoomEvent::Reconnect { seat_index: 0 })
+        .expect("reconnect seat 0");
     let mut log: Vec<RoomActionRecord> = Vec::new();
     let mut max_action_bytes = 0usize;
-    for turn in 1_u64..=50 {
-        let seat_index = u8::try_from(turn % 2).expect("seat idx");
-        let outcome = restored
-            .apply(RoomEvent::SubmitAction {
-                seat_index,
-                action: json!({ "type": "step-move", "turn": turn }),
-            })
-            .expect("submit action");
+    for expected_seq in 1_u64..=12 {
+        let seat_index = validator.acting_seat().expect("active seat");
+        let legal = validator.legal_actions(8);
+        let next_legal = legal.first().copied().expect("legal action");
+        let action_val = serde_json::to_value(next_legal).expect("to value");
+        let outcome = validator
+            .stage_submit_action(&mut restored, seat_index, action_val)
+            .expect("submit legal action");
+        validator.commit_staged();
         let RoomMutation::ActionAppended { action, snapshot } = outcome else {
             panic!("expected ActionAppended on SubmitAction");
         };
-        assert_eq!(action.seq, turn);
+        assert_eq!(action.seq, expected_seq);
         assert_eq!(action.seat_index, seat_index);
-        assert_eq!(snapshot.action_seq, turn);
+        assert_eq!(snapshot.action_seq, expected_seq);
         max_action_bytes = max_action_bytes.max(action.action_json.len());
         log.push(action);
     }
 
-    assert_eq!(log.len(), 50);
-    assert_eq!(restored.snapshot().action_seq, 50);
-    // Every appended row stays O(1) (just the single action JSON, not the cumulative history)
+    assert_eq!(log.len(), 12);
+    assert_eq!(restored.snapshot().action_seq, 12);
     assert!(
-        max_action_bytes < 64,
+        max_action_bytes < 128,
         "expected O(1) per-turn action_json, got {max_action_bytes} bytes"
     );
 
     // Unknown seat rejected with 404 without bumping action_seq
-    let bad_seat = restored
-        .apply(RoomEvent::SubmitAction {
-            seat_index: 5,
-            action: json!({ "type": "step-move" }),
-        })
+    let bad_seat = validator
+        .stage_submit_action(&mut restored, 5, json!("DeclinePower"))
         .expect_err("unknown seat");
     assert_eq!(bad_seat.status_code(), 404);
-    assert_eq!(restored.action_seq, 50);
+    assert_eq!(restored.action_seq, 12);
+
+    // Rehydrating validator from committed log matches live action_seq & acting_seat
+    let committed: Vec<lablife_rules::types::GameAction> = log
+        .iter()
+        .map(|rec| serde_json::from_str(&rec.action_json).expect("decode action"))
+        .collect();
+    let rehydrated = RoomGameValidator::new(
+        restored.seed.as_str(),
+        restored.max_players,
+        restored.target_points,
+        &restored.ruleset,
+        &committed,
+    )
+    .expect("rehydrate validator");
+    assert_eq!(rehydrated.action_seq(), 12);
+    assert_eq!(rehydrated.acting_seat(), validator.acting_seat());
+
+    // Custom ruleset + out-of-range target_points validation on RoomMeta::new_with_rules
+    let wire_spec = parse_room_ruleset(Some(sample_playtest_wire_ruleset(
+        "board-or-market",
+        "open2",
+    )))
+    .expect("parse wire ruleset");
+    let custom_room = RoomMeta::new_with_rules("custom-1", "seed-custom", 3, 18, wire_spec.clone())
+        .expect("custom room");
+    assert_eq!(custom_room.target_points, 18);
+    assert_eq!(custom_room.ruleset, wire_spec);
+
+    let bad_target = RoomMeta::new_with_rules("custom-2", "seed-custom", 3, 2, wire_spec)
+        .expect_err("target < 3 must fail");
+    assert_eq!(bad_target.status_code(), 400);
+
+    let illegal_rules = parse_room_ruleset(Some(sample_playtest_wire_ruleset(
+        "board-or-market",
+        "blind-deck",
+    )))
+    .expect_err("incoherent wire ruleset must fail");
+    assert_eq!(illegal_rules.status_code(), 400);
 }
 
 #[test]
@@ -542,7 +641,7 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
     // Empty / whitespace-only rejected with 400
     let empty_err = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "   ".to_owned(),
         })
         .expect_err("empty name");
@@ -550,7 +649,7 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
     // Oversized ASCII (> MAX_PLAYER_NAME_LEN) rejected with 400
     let long_ascii_err = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "a".repeat(MAX_PLAYER_NAME_LEN + 1),
         })
         .expect_err("oversized ASCII name");
@@ -558,7 +657,7 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
     // Oversized multibyte Unicode (> MAX_PLAYER_NAME_LEN chars) rejected with 400
     let long_unicode_err = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "é".repeat(MAX_PLAYER_NAME_LEN + 1),
         })
         .expect_err("oversized Unicode name");
@@ -567,7 +666,7 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
     // Exact MAX_PLAYER_NAME_LEN boundary (including outer whitespace that trims to 64) succeeds
     let max_ascii = "a".repeat(MAX_PLAYER_NAME_LEN);
-    room.apply(RoomEvent::Join {
+    room.apply_seat_event(RoomEvent::Join {
         player_name: format!("  {max_ascii}  "),
     })
     .expect("64-char trimmed name succeeds");
@@ -576,38 +675,38 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
 
     // Exact MAX_PLAYER_NAME_LEN multibyte Unicode succeeds
     let max_unicode = "é".repeat(MAX_PLAYER_NAME_LEN);
-    room.apply(RoomEvent::Join {
+    room.apply_seat_event(RoomEvent::Join {
         player_name: max_unicode.clone(),
     })
     .expect("64-char Unicode name succeeds");
     assert_eq!(room.seats.len(), 2);
 
     // Join normal player, then verify duplicate exact & whitespace-padded joins fail with 409
-    room.apply(RoomEvent::Join {
+    room.apply_seat_event(RoomEvent::Join {
         player_name: "Mike".to_owned(),
     })
     .expect("join Mike");
     assert_eq!(room.seats.len(), 3);
 
     let dup_exact = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "Mike".to_owned(),
         })
         .expect_err("duplicate exact player_name");
     assert_eq!(dup_exact.status_code(), 409);
 
     let dup_trimmed = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "  Mike  ".to_owned(),
         })
         .expect_err("duplicate trimmed player_name");
     assert_eq!(dup_trimmed.status_code(), 409);
 
     // Disconnected seat still owns player_name (must use Reconnect, not duplicate Join)
-    room.apply(RoomEvent::Leave { seat_index: 2 })
+    room.apply_seat_event(RoomEvent::Leave { seat_index: 2 })
         .expect("leave Mike");
     let dup_while_disconnected = room
-        .apply(RoomEvent::Join {
+        .apply_seat_event(RoomEvent::Join {
             player_name: "Mike".to_owned(),
         })
         .expect_err("duplicate player_name after leave");
@@ -615,7 +714,7 @@ fn room_meta_rejects_duplicate_and_oversized_player_names() {
     assert_eq!(room.seats.len(), 3);
 
     // Distinct case-sensitive name succeeds into remaining seat
-    room.apply(RoomEvent::Join {
+    room.apply_seat_event(RoomEvent::Join {
         player_name: "mike".to_owned(),
     })
     .expect("distinct case name succeeds");
@@ -702,7 +801,22 @@ fn trimmed_seed_deck_etag_and_cache_parity() {
     assert_eq!(canonical_padded, clean_etag);
     assert!(canonical_deck_etag_for_seed("   ").is_err());
 
+    // Uncached deck with If-None-Match: * must NOT blindly return 304 before consulting store;
+    // it materializes & persists the deck (200), after which If-None-Match: * returns 304.
     let mut store = InMemoryStore::default();
+    let wildcard_miss = handle_request(
+        &req_with_if_none_match("/api/decks/cf-wildcard-seed", "*"),
+        &mut store,
+    );
+    assert_eq!(wildcard_miss.status, 200);
+    let wildcard_json: Value = serde_json::from_slice(&wildcard_miss.body).expect("wildcard json");
+    assert_eq!(wildcard_json["source"], "generated");
+    let wildcard_hit = handle_request(
+        &req_with_if_none_match("/api/decks/cf-wildcard-seed", "*"),
+        &mut store,
+    );
+    assert_eq!(wildcard_hit.status, 304);
+
     let d1 = handle_request(
         &req("GET", "/api/decks/cf-trim-seed", Vec::new()),
         &mut store,

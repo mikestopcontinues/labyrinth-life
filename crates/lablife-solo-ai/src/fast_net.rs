@@ -9,12 +9,12 @@ use crate::encoder::{
 };
 use crate::error::SoloAiError;
 pub use crate::fast_net_scratch::{SoloFastWorkspace, SoloRuleCache};
-use lablife_nn::{BinaryCursor, NnError, axpy_32, dot_f32, softmax_in_place};
 pub use lablife_nn::{
-    FastLayerNorm as SoloFastLayerNorm, FastLinear as SoloFastLinear,
-    FastResBlock as SoloFastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily, f16_to_f32,
-    f32_to_f16, fast_gelu, fast_sigmoid, gelu_in_place,
+    ActionSetScratch, FastActionSetBlock, FastLayerNorm as SoloFastLayerNorm,
+    FastLinear as SoloFastLinear, FastResBlock as SoloFastResBlock, LLNN_MAGIC, LlnnHeader,
+    ModelDims, ModelFamily, f16_to_f32, f32_to_f16, fast_gelu, fast_sigmoid, gelu_in_place,
 };
+use lablife_nn::{BinaryCursor, NnError, dot_f32, softmax_in_place};
 
 pub const SOLO_HIDDEN_DIM: usize = 256;
 pub const SOLO_RULE_HIDDEN_DIM: usize = 64;
@@ -66,14 +66,8 @@ pub struct SoloFastNet {
     pub act_ln1: SoloFastLayerNorm,
     /// AdaLN-Zero Action-`FiLM` (`64 -> 256` -> `[gamma_128, beta_128]`, evaluated once per state).
     pub act_film_fc: SoloFastLinear,
-    pub attn_ln: SoloFastLayerNorm,
-    pub attn_qkv: SoloFastLinear,
-    pub attn_out: SoloFastLinear,
-    pub act_ffn_ln: SoloFastLayerNorm,
-    pub act_ffn1: SoloFastLinear,
-    pub act_ffn2: SoloFastLinear,
-    pub act_score: SoloFastLinear,
-    pub act_out: SoloFastLinear,
+    /// Shared 4-head Action-Set Self-Attention + FFN + `128 -> 64 -> 1` scoring head.
+    pub action_set: FastActionSetBlock,
     /// Direct linear residual skip (`112 -> 1`) embedding action-feature ranking cleanly into logits.
     pub act_skip: SoloFastLinear,
 }
@@ -125,30 +119,7 @@ impl SoloFastNet {
             ),
             act_ln1: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
             act_film_fc: SoloFastLinear::zeros(SOLO_RULE_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM * 2),
-            attn_ln: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
-            attn_qkv: SoloFastLinear::xavier_deterministic(
-                SOLO_ACTION_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM * 3,
-                seed + 18,
-            ),
-            attn_out: SoloFastLinear::xavier_deterministic(
-                SOLO_ACTION_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM,
-                seed + 19,
-            ),
-            act_ffn_ln: SoloFastLayerNorm::identity(SOLO_ACTION_HIDDEN_DIM),
-            act_ffn1: SoloFastLinear::xavier_deterministic(
-                SOLO_ACTION_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM,
-                seed + 20,
-            ),
-            act_ffn2: SoloFastLinear::xavier_deterministic(
-                SOLO_ACTION_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM,
-                seed + 21,
-            ),
-            act_score: SoloFastLinear::xavier_deterministic(SOLO_ACTION_HIDDEN_DIM, 64, seed + 22),
-            act_out: SoloFastLinear::xavier_deterministic(64, 1, seed + 23),
+            action_set: FastActionSetBlock::deterministic_random(seed + 18),
             act_skip: SoloFastLinear::xavier_deterministic(ACTION_DIM, 1, seed + 24),
         }
     }
@@ -289,79 +260,14 @@ impl SoloFastNet {
             }
         }
 
-        for i in 0..k {
-            self.attn_ln.forward_to(&ws.tokens[i], &mut ws.ln_tokens[i]);
-        }
-        self.attn_qkv
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, { SOLO_ACTION_HIDDEN_DIM * 3 }>(
-                &ws.ln_tokens[..k],
-                &mut ws.qkv_buf[..k],
-            );
+        self.action_set.forward_single(
+            &mut ws.tokens[..k],
+            Some(&ws.skip_logits[..k]),
+            &mut ws.logits[..k],
+            &mut ws.action_set,
+        );
 
-        let inv_sqrt_d = 1.0 / (SOLO_ATTN_HEAD_DIM as f32).sqrt();
-        for i in 0..k {
-            ws.attn_concat[i].fill(0.0);
-            for h in 0..SOLO_ATTN_HEADS {
-                let h_off = h * SOLO_ATTN_HEAD_DIM;
-                let q = &ws.qkv_buf[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
-                for j in 0..k {
-                    let k_vec = &ws.qkv_buf[j][SOLO_ACTION_HIDDEN_DIM + h_off
-                        ..SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
-                    ws.scores[j] = dot_f32(q, k_vec) * inv_sqrt_d;
-                }
-                softmax_in_place(&mut ws.scores[..k]);
-                let out_slice = &mut ws.attn_concat[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
-                for j in 0..k {
-                    let v_vec = &ws.qkv_buf[j][2 * SOLO_ACTION_HIDDEN_DIM + h_off
-                        ..2 * SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
-                    axpy_32(out_slice, v_vec, ws.scores[j]);
-                }
-            }
-        }
-
-        self.attn_out
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &ws.attn_concat[..k],
-                &mut ws.attn_proj[..k],
-            );
-        for i in 0..k {
-            for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                ws.tokens[i][d] += ws.attn_proj[i][d];
-            }
-            self.act_ffn_ln
-                .forward_to(&ws.tokens[i], &mut ws.ln_tokens[i]);
-        }
-
-        self.act_ffn1
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &ws.ln_tokens[..k],
-                &mut ws.ffn_h[..k],
-            );
-        for i in 0..k {
-            gelu_in_place(&mut ws.ffn_h[i]);
-        }
-        self.act_ffn2
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &ws.ffn_h[..k],
-                &mut ws.attn_proj[..k],
-            );
-        for i in 0..k {
-            for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                ws.tokens[i][d] += ws.attn_proj[i][d];
-            }
-        }
-
-        self.act_score
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(&ws.tokens[..k], &mut ws.score_h[..k]);
-        let mut logits = Vec::with_capacity(k);
-        let act_out_b = self.act_out.b[0];
-        let act_out_w = &self.act_out.w_t;
-        for i in 0..k {
-            gelu_in_place(&mut ws.score_h[i]);
-            let l = ws.skip_logits[i] + act_out_b + dot_f32(act_out_w, &ws.score_h[i]);
-            logits.push(l);
-        }
-
+        let logits = ws.logits[..k].to_vec();
         let mut priors = logits.clone();
         softmax_in_place(&mut priors);
 
@@ -419,14 +325,7 @@ impl SoloFastNet {
         self.act_fc1.write_bytes_f16(buf);
         self.act_ln1.write_bytes(buf);
         self.act_film_fc.write_bytes_f16(buf);
-        self.attn_ln.write_bytes(buf);
-        self.attn_qkv.write_bytes_f16(buf);
-        self.attn_out.write_bytes_f16(buf);
-        self.act_ffn_ln.write_bytes(buf);
-        self.act_ffn1.write_bytes_f16(buf);
-        self.act_ffn2.write_bytes_f16(buf);
-        self.act_score.write_bytes_f16(buf);
-        self.act_out.write_bytes_f16(buf);
+        self.action_set.write_bytes_f16(buf);
         self.act_skip.write_bytes_f16(buf);
     }
 
@@ -452,14 +351,7 @@ impl SoloFastNet {
             act_fc1: SoloFastLinear::read_bytes_f16(cursor)?,
             act_ln1: SoloFastLayerNorm::read_bytes(cursor)?,
             act_film_fc: SoloFastLinear::read_bytes_f16(cursor)?,
-            attn_ln: SoloFastLayerNorm::read_bytes(cursor)?,
-            attn_qkv: SoloFastLinear::read_bytes_f16(cursor)?,
-            attn_out: SoloFastLinear::read_bytes_f16(cursor)?,
-            act_ffn_ln: SoloFastLayerNorm::read_bytes(cursor)?,
-            act_ffn1: SoloFastLinear::read_bytes_f16(cursor)?,
-            act_ffn2: SoloFastLinear::read_bytes_f16(cursor)?,
-            act_score: SoloFastLinear::read_bytes_f16(cursor)?,
-            act_out: SoloFastLinear::read_bytes_f16(cursor)?,
+            action_set: FastActionSetBlock::read_bytes_f16(cursor)?,
             act_skip: SoloFastLinear::read_bytes_f16(cursor)?,
         };
         cursor.ensure_eof()?;
@@ -492,23 +384,7 @@ impl SoloFastNet {
             SOLO_RULE_HIDDEN_DIM,
             SOLO_ACTION_HIDDEN_DIM * 2,
         )?;
-        self.attn_ln.check_dim("attn_ln", SOLO_ACTION_HIDDEN_DIM)?;
-        self.attn_qkv.check_dims(
-            "attn_qkv",
-            SOLO_ACTION_HIDDEN_DIM,
-            SOLO_ACTION_HIDDEN_DIM * 3,
-        )?;
-        self.attn_out
-            .check_dims("attn_out", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
-        self.act_ffn_ln
-            .check_dim("act_ffn_ln", SOLO_ACTION_HIDDEN_DIM)?;
-        self.act_ffn1
-            .check_dims("act_ffn1", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
-        self.act_ffn2
-            .check_dims("act_ffn2", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
-        self.act_score
-            .check_dims("act_score", SOLO_ACTION_HIDDEN_DIM, 64)?;
-        self.act_out.check_dims("act_out", 64, 1)?;
+        self.action_set.check_dims()?;
         self.act_skip.check_dims("act_skip", ACTION_DIM, 1)?;
         Ok(())
     }
@@ -550,6 +426,7 @@ impl SoloFastNet {
             let v: Vec<&SoloFastResBlock> = nets.iter().map(|n| &n.res_blocks[b]).collect();
             res_blocks.push(SoloFastResBlock::average(&v)?);
         }
+        let action_sets: Vec<&FastActionSetBlock> = nets.iter().map(|n| &n.action_set).collect();
         Ok(Self {
             rule_fc1: avg_lin(|n| &n.rule_fc1)?,
             rule_fc2: avg_lin(|n| &n.rule_fc2)?,
@@ -563,14 +440,7 @@ impl SoloFastNet {
             act_fc1: avg_lin(|n| &n.act_fc1)?,
             act_ln1: avg_ln(|n| &n.act_ln1)?,
             act_film_fc: avg_lin(|n| &n.act_film_fc)?,
-            attn_ln: avg_ln(|n| &n.attn_ln)?,
-            attn_qkv: avg_lin(|n| &n.attn_qkv)?,
-            attn_out: avg_lin(|n| &n.attn_out)?,
-            act_ffn_ln: avg_ln(|n| &n.act_ffn_ln)?,
-            act_ffn1: avg_lin(|n| &n.act_ffn1)?,
-            act_ffn2: avg_lin(|n| &n.act_ffn2)?,
-            act_score: avg_lin(|n| &n.act_score)?,
-            act_out: avg_lin(|n| &n.act_out)?,
+            action_set: FastActionSetBlock::average(&action_sets)?,
             act_skip: avg_lin(|n| &n.act_skip)?,
         })
     }

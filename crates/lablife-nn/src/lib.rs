@@ -9,6 +9,7 @@
 //! - Declarative compile-time `FeatureSchema` + `FeatureWriter` (`features`)
 //! - Shared Gumbel math, `LeafCache`, and SWA slice averaging (`search`, `swa`)
 
+pub mod action_set;
 pub mod envelope;
 pub mod error;
 pub mod f16;
@@ -17,6 +18,11 @@ pub mod layers;
 pub mod linalg;
 pub mod search;
 pub mod swa;
+
+pub use action_set::{
+    ACTION_SET_DIM, ACTION_SET_HEAD_DIM, ACTION_SET_HEADS, ACTION_SET_SCORE_DIM, ActionSetScratch,
+    FastActionSetBlock,
+};
 
 pub use envelope::{
     LLNN_MAGIC, LLNN_SCHEMA_VERSION, LLRB_MAGIC, LLRB_SCHEMA_VERSION, LlnnHeader, ModelDims,
