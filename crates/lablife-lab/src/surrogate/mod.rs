@@ -30,10 +30,10 @@ pub use hierarchical::{
     fit_hierarchical_ridge_and_project, fit_hierarchical_ridge_from_design,
 };
 pub use keys::{
-    NormalizedAxes, effective_chapters_mode, effective_creativity_mode, effective_deck_exhaustion,
-    effective_faith_mode, effective_fresh_hex, effective_goal_swap, effective_greed_reinvention,
-    effective_know_how, effective_last_lap_finale, effective_market_mode,
-    effective_mid_stride_play, effective_move_steps, effective_power_use,
+    NormalizedAxes, baseline_target_points, effective_chapters_mode, effective_creativity_mode,
+    effective_deck_exhaustion, effective_faith_mode, effective_fresh_hex, effective_goal_swap,
+    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
+    effective_market_mode, effective_mid_stride_play, effective_move_steps, effective_power_use,
     effective_side_hustle_mode, effective_two_player_mode, format_decoupled_label,
     format_opt_config_key, full_key, is_zero_void_hazard, parse_config_key_axes,
     parse_config_key_axes_strict, resolve_auto_targets, resolve_targets, rule_only_key,

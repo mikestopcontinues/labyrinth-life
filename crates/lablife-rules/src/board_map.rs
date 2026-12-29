@@ -52,9 +52,9 @@ impl PlacedCard {
     }
 }
 
-const BOARD_GRID_MIN: i16 = -12;
-const BOARD_GRID_SIZE: usize = 24;
-const BOARD_GRID_CELLS: usize = BOARD_GRID_SIZE * BOARD_GRID_SIZE;
+pub const BOARD_GRID_MIN: i16 = -12;
+pub const BOARD_GRID_SIZE: usize = 24;
+pub const BOARD_GRID_CELLS: usize = BOARD_GRID_SIZE * BOARD_GRID_SIZE;
 const BOARD_GRID_EMPTY: u8 = 0xFF;
 const BOARD_GRID_OVERFLOW: u8 = 0xFE;
 

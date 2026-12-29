@@ -7,9 +7,9 @@ use burn::nn::{
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax, tanh};
 use lablife_solo_ai::{
-    ACTION_DIM, INPUT_DIM, RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM,
-    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear, SoloFastNet,
-    SoloFastResBlock,
+    ACTION_DIM, FastActionSetBlock, INPUT_DIM, RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS,
+    SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear,
+    SoloFastNet, SoloFastResBlock,
 };
 
 #[derive(Config, Debug)]
@@ -357,14 +357,16 @@ impl SoloNet {
             act_fc1: linear_to_fast(&self.act_fc1)?,
             act_ln1: ln_to_fast(&self.act_ln1)?,
             act_film_fc: linear_to_fast(&self.act_film_fc)?,
-            attn_ln: ln_to_fast(&self.attn_ln)?,
-            attn_qkv: linear_to_fast(&self.attn_qkv)?,
-            attn_out: linear_to_fast(&self.attn_out)?,
-            act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
-            act_ffn1: linear_to_fast(&self.act_ffn1)?,
-            act_ffn2: linear_to_fast(&self.act_ffn2)?,
-            act_score: linear_to_fast(&self.act_score)?,
-            act_out: linear_to_fast(&self.act_out)?,
+            action_set: FastActionSetBlock {
+                attn_ln: ln_to_fast(&self.attn_ln)?,
+                attn_qkv: linear_to_fast(&self.attn_qkv)?,
+                attn_out: linear_to_fast(&self.attn_out)?,
+                act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
+                act_ffn1: linear_to_fast(&self.act_ffn1)?,
+                act_ffn2: linear_to_fast(&self.act_ffn2)?,
+                act_score: linear_to_fast(&self.act_score)?,
+                act_out: linear_to_fast(&self.act_out)?,
+            },
             act_skip: linear_to_fast(&self.act_skip)?,
         })
     }
@@ -400,14 +402,15 @@ impl SoloNet {
         self.act_fc1 = load_linear_from_fast(self.act_fc1, &src.act_fc1, device)?;
         self.act_ln1 = load_ln_from_fast(self.act_ln1, &src.act_ln1, device);
         self.act_film_fc = load_linear_from_fast(self.act_film_fc, &src.act_film_fc, device)?;
-        self.attn_ln = load_ln_from_fast(self.attn_ln, &src.attn_ln, device);
-        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &src.attn_qkv, device)?;
-        self.attn_out = load_linear_from_fast(self.attn_out, &src.attn_out, device)?;
-        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &src.act_ffn_ln, device);
-        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &src.act_ffn1, device)?;
-        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &src.act_ffn2, device)?;
-        self.act_score = load_linear_from_fast(self.act_score, &src.act_score, device)?;
-        self.act_out = load_linear_from_fast(self.act_out, &src.act_out, device)?;
+        let aset = &src.action_set;
+        self.attn_ln = load_ln_from_fast(self.attn_ln, &aset.attn_ln, device);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &aset.attn_qkv, device)?;
+        self.attn_out = load_linear_from_fast(self.attn_out, &aset.attn_out, device)?;
+        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &aset.act_ffn_ln, device);
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &aset.act_ffn1, device)?;
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &aset.act_ffn2, device)?;
+        self.act_score = load_linear_from_fast(self.act_score, &aset.act_score, device)?;
+        self.act_out = load_linear_from_fast(self.act_out, &aset.act_out, device)?;
         self.act_skip = load_linear_from_fast(self.act_skip, &src.act_skip, device)?;
         Ok(self)
     }

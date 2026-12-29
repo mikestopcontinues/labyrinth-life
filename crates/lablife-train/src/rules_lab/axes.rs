@@ -67,7 +67,7 @@ pub(super) fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 
             ("choice", _) => 2,
             _ => 0,
         };
-        let base_t = (crate::selfplay::rules_lab_target_points(p, turn_order, mp, de, vp)
+        let base_t = (lablife_lab::surrogate::baseline_target_points(p, turn_order, mp, de, vp)
             + vel_adj)
             .clamp(7, 18);
         *slot = (base_t + target_offset).clamp(7, max_t);

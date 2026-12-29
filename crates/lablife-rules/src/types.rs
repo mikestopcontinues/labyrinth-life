@@ -1,4 +1,6 @@
-pub use crate::board_map::{BoardMap, PlacedCard, board_grid_slot};
+pub use crate::board_map::{
+    BOARD_GRID_CELLS, BOARD_GRID_MIN, BOARD_GRID_SIZE, BoardMap, PlacedCard, board_grid_slot,
+};
 pub use lablife_core::{
     AvatarAbility, AvatarRules, BoardModifyScope, BoardTopology, CardDef, CardId, ChaptersMode,
     CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DeckRules,

@@ -1,14 +1,20 @@
 //! `wasm32` bindings invoked by the thin Cloudflare Workers entrypoint (`worker/index.ts`).
 
 use crate::error::WorkerError;
-use crate::room::{RoomEvent, RoomMeta, validate_room_id};
+use crate::room::{
+    DEFAULT_ROOM_TARGET_POINTS, RoomEvent, RoomGameValidator, RoomMeta, parse_room_ruleset,
+    validate_room_id,
+};
 use crate::router::{
     MAX_REPLAY_BYTES, build_canonical_deck_for_seed, canonical_spec_hash,
     canonical_spec_hash_for_seed, deck_etag, list_canonical_models_json, replay_etag,
     resolve_canonical_model_json,
 };
-use lablife_core::{DeckGenerationConfig, RULESET_SCHEMA_VERSION, Seed, canonicalize_replay_json};
-use serde_json::json;
+use lablife_core::{
+    DeckGenerationConfig, RULESET_SCHEMA_VERSION, RulesetSpec, Seed, canonicalize_replay_json,
+};
+use lablife_rules::types::GameAction;
+use serde_json::{Value, json};
 use std::fmt::Write as _;
 use wasm_bindgen::prelude::*;
 
@@ -251,24 +257,186 @@ pub fn create_room_meta_json(
     room_id: &str,
     seed_raw: &str,
     max_players: u8,
+    target_points: Option<i16>,
+    ruleset_json: Option<String>,
 ) -> Result<String, JsValue> {
-    let meta = RoomMeta::new(room_id, seed_raw, max_players).map_err(to_js_err)?;
+    let raw_ruleset: Option<Value> = match ruleset_json {
+        Some(raw) => Some(serde_json::from_str(&raw).map_err(|e| {
+            to_js_err(WorkerError::BadRequest(format!(
+                "invalid ruleset JSON: {e}"
+            )))
+        })?),
+        None => None,
+    };
+    let ruleset = parse_room_ruleset(raw_ruleset).map_err(to_js_err)?;
+    let meta = RoomMeta::new_with_rules(
+        room_id,
+        seed_raw,
+        max_players,
+        target_points.unwrap_or(DEFAULT_ROOM_TARGET_POINTS),
+        ruleset,
+    )
+    .map_err(to_js_err)?;
     serde_json::to_string(&meta.snapshot()).map_err(to_js_err)
 }
 
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn apply_room_meta_event_json(
     room_id: &str,
     seed: &str,
     max_players: u8,
+    target_points: i16,
+    ruleset_json: &str,
     seats_json: &str,
     action_seq: u64,
     event_json: &str,
 ) -> Result<String, JsValue> {
-    let mut meta = RoomMeta::from_row(room_id, seed, max_players, seats_json, action_seq)
-        .map_err(to_js_err)?;
+    let mut meta = RoomMeta::from_row(
+        room_id,
+        seed,
+        max_players,
+        target_points,
+        ruleset_json,
+        seats_json,
+        action_seq,
+    )
+    .map_err(to_js_err)?;
     let event: RoomEvent = serde_json::from_str(event_json)
         .map_err(|e| to_js_err(WorkerError::BadRequest(format!("invalid room event: {e}"))))?;
-    let mutation = meta.apply(event).map_err(to_js_err)?;
+    let mutation = meta.apply_seat_event(event).map_err(to_js_err)?;
     serde_json::to_string(&mutation).map_err(to_js_err)
+}
+
+/// Incremental `lablife-rules` validator held by a live `GameRoom` Durable Object isolate.
+#[wasm_bindgen]
+pub struct WasmRoomValidator {
+    inner: RoomGameValidator,
+}
+
+#[wasm_bindgen]
+impl WasmRoomValidator {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        seed: &str,
+        max_players: u8,
+        target_points: i16,
+        ruleset_json: &str,
+        committed_actions_json: &str,
+    ) -> Result<Self, JsValue> {
+        let ruleset: RulesetSpec = serde_json::from_str(ruleset_json).map_err(|e| {
+            to_js_err(WorkerError::Storage(format!(
+                "corrupt persisted room ruleset: {e}"
+            )))
+        })?;
+        let actions: Vec<GameAction> =
+            serde_json::from_str(committed_actions_json).map_err(|e| {
+                to_js_err(WorkerError::Storage(format!(
+                    "corrupt persisted room actions: {e}"
+                )))
+            })?;
+        let inner = RoomGameValidator::new(seed, max_players, target_points, &ruleset, &actions)
+            .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    #[wasm_bindgen(getter, js_name = actionSeq)]
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn action_seq(&self) -> u64 {
+        self.inner.action_seq()
+    }
+
+    #[wasm_bindgen(js_name = actingSeat)]
+    pub fn acting_seat(&self) -> Option<u8> {
+        self.inner.acting_seat()
+    }
+
+    #[wasm_bindgen(js_name = legalActionsJson)]
+    pub fn legal_actions_json(&self, limit: usize) -> Result<String, JsValue> {
+        let legal = self.inner.legal_actions(limit);
+        serde_json::to_string(&legal).map_err(to_js_err)
+    }
+
+    #[wasm_bindgen(js_name = stageSubmitActionJson)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_submit_action_json(
+        &mut self,
+        room_id: &str,
+        seed: &str,
+        max_players: u8,
+        target_points: i16,
+        ruleset_json: &str,
+        seats_json: &str,
+        action_seq: u64,
+        event_json: &str,
+    ) -> Result<String, JsValue> {
+        let mut meta = RoomMeta::from_row(
+            room_id,
+            seed,
+            max_players,
+            target_points,
+            ruleset_json,
+            seats_json,
+            action_seq,
+        )
+        .map_err(to_js_err)?;
+        let event: RoomEvent = serde_json::from_str(event_json)
+            .map_err(|e| to_js_err(WorkerError::BadRequest(format!("invalid room event: {e}"))))?;
+        let RoomEvent::SubmitAction { seat_index, action } = event else {
+            return Err(to_js_err(WorkerError::BadRequest(
+                "expected submit-action event".to_owned(),
+            )));
+        };
+        let mutation = self
+            .inner
+            .stage_submit_action(&mut meta, seat_index, action)
+            .map_err(to_js_err)?;
+        serde_json::to_string(&mutation).map_err(to_js_err)
+    }
+
+    #[wasm_bindgen(js_name = commitStaged)]
+    pub fn commit_staged(&mut self) {
+        self.inner.commit_staged();
+    }
+
+    #[wasm_bindgen(js_name = discardStaged)]
+    pub fn discard_staged(&mut self) {
+        self.inner.discard_staged();
+    }
+}
+
+/// Stateless helper returning canonical legal `GameAction`s for a room's seed, ruleset, and
+/// committed action log (used by clients and integration tests).
+#[wasm_bindgen]
+pub fn room_legal_actions_json(
+    seed: &str,
+    max_players: u8,
+    target_points: Option<i16>,
+    ruleset_json: Option<String>,
+    committed_actions_json: &str,
+    limit: usize,
+) -> Result<String, JsValue> {
+    let raw_ruleset: Option<Value> = match ruleset_json {
+        Some(raw) => Some(serde_json::from_str(&raw).map_err(|e| {
+            to_js_err(WorkerError::BadRequest(format!(
+                "invalid ruleset JSON: {e}"
+            )))
+        })?),
+        None => None,
+    };
+    let ruleset = parse_room_ruleset(raw_ruleset).map_err(to_js_err)?;
+    let actions: Vec<GameAction> = serde_json::from_str(committed_actions_json).map_err(|e| {
+        to_js_err(WorkerError::BadRequest(format!(
+            "invalid committed actions JSON: {e}"
+        )))
+    })?;
+    let validator = RoomGameValidator::new(
+        seed,
+        max_players,
+        target_points.unwrap_or(DEFAULT_ROOM_TARGET_POINTS),
+        &ruleset,
+        &actions,
+    )
+    .map_err(to_js_err)?;
+    serde_json::to_string(&validator.legal_actions(limit)).map_err(to_js_err)
 }

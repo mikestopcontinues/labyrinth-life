@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+  INVITED_ATTACHMENT,
+  PENDING_ATTACHMENT,
   SEAT_TOKEN_BYTES,
   SHA256_BYTES,
-  SPECTATOR_ATTACHMENT,
+  extractRoomCredential,
   generateSeatToken,
   hashSeatToken,
+  isAllowedOrigin,
   isValidSeatIndex,
   parseBearerToken,
   parseIncomingRoomFrame,
   parseSeatIndexHeader,
+  parseSecretHeader,
   parseWsAttachment,
+  readOptionalEnvString,
   toBlobBuffer,
   verifyTokenHash,
 } from './roomAuth.js';
@@ -182,7 +187,7 @@ describe('worker/roomAuth header, attachment, and frame parsers', () => {
     expect(isValidSeatIndex('0')).toBe(false);
   });
 
-  test('parseWsAttachment normalizes valid human attachments and falls back to spectator', () => {
+  test('parseWsAttachment normalizes human and invited attachments and falls back to pending', () => {
     expect(parseWsAttachment({ role: 'human', seatIndex: 0 })).toEqual({
       role: 'human',
       seatIndex: 0,
@@ -191,22 +196,70 @@ describe('worker/roomAuth header, attachment, and frame parsers', () => {
       role: 'human',
       seatIndex: 5,
     });
+    expect(parseWsAttachment({ role: 'invited', seatIndex: null })).toEqual(INVITED_ATTACHMENT);
 
-    expect(parseWsAttachment(null)).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment(undefined)).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment('human')).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment({ role: 'spectator', seatIndex: null })).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment({ role: 'bot', seatIndex: 0 })).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment({ role: 'human', seatIndex: -1 })).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment({ role: 'human', seatIndex: 256 })).toEqual(SPECTATOR_ATTACHMENT);
-    expect(parseWsAttachment({ role: 'human', seatIndex: '0' })).toEqual(SPECTATOR_ATTACHMENT);
+    expect(parseWsAttachment(null)).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment(undefined)).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment('human')).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment({ role: 'spectator', seatIndex: null })).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment({ role: 'bot', seatIndex: 0 })).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment({ role: 'human', seatIndex: -1 })).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment({ role: 'human', seatIndex: 256 })).toEqual(PENDING_ATTACHMENT);
+    expect(parseWsAttachment({ role: 'human', seatIndex: '0' })).toEqual(PENDING_ATTACHMENT);
 
     // Inherited prototype properties must not authenticate a socket
     const inherited: unknown = Object.create({ role: 'human', seatIndex: 0 });
-    expect(parseWsAttachment(inherited)).toEqual(SPECTATOR_ATTACHMENT);
+    expect(parseWsAttachment(inherited)).toEqual(PENDING_ATTACHMENT);
   });
 
-  test('parseIncomingRoomFrame classifies join, seat events, ws-auth, and invalid payloads', () => {
+  test('parseSecretHeader, extractRoomCredential, readOptionalEnvString, and isAllowedOrigin enforce strict boundaries', () => {
+    expect(parseSecretHeader('  inv-token_123  ')).toBe('inv-token_123');
+    expect(parseSecretHeader(null)).toBeNull();
+    expect(parseSecretHeader('   ')).toBeNull();
+    expect(parseSecretHeader('two words')).toBeNull();
+
+    expect(extractRoomCredential('Bearer seat-tok', null)).toBe('seat-tok');
+    expect(extractRoomCredential('Bearer seat-tok', 'inv-tok')).toBe('inv-tok');
+    expect(extractRoomCredential(null, null)).toBeNull();
+
+    expect(readOptionalEnvString({ ALLOWED_ORIGINS: ' https://play.example ' }, 'ALLOWED_ORIGINS')).toBe(
+      'https://play.example',
+    );
+    expect(readOptionalEnvString({ ALLOWED_ORIGINS: '   ' }, 'ALLOWED_ORIGINS')).toBeUndefined();
+    expect(readOptionalEnvString(null, 'ALLOWED_ORIGINS')).toBeUndefined();
+
+    const prodUrl = new URL('https://play.labyrinth.life/api/rooms/r1/ws');
+    expect(isAllowedOrigin(null, prodUrl)).toBe(true);
+    expect(isAllowedOrigin('https://play.labyrinth.life', prodUrl)).toBe(true);
+    expect(isAllowedOrigin('https://evil.example', prodUrl)).toBe(false);
+    expect(isAllowedOrigin('http://localhost:4173', prodUrl)).toBe(false);
+    expect(isAllowedOrigin('null', prodUrl)).toBe(false);
+    expect(isAllowedOrigin('', prodUrl)).toBe(false);
+    expect(isAllowedOrigin('https://play.labyrinth.life/path', prodUrl)).toBe(false);
+    expect(
+      isAllowedOrigin(
+        'https://staging.labyrinth.life',
+        prodUrl,
+        'https://staging.labyrinth.life, https://other.labyrinth.life',
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedOrigin(
+        'https://staging.labyrinth.life.evil.com',
+        prodUrl,
+        'https://staging.labyrinth.life',
+      ),
+    ).toBe(false);
+
+    // Local dev loopback host allows loopback dev origins but still rejects external cross-origins
+    const devUrl = new URL('http://127.0.0.1:8787/api/rooms/r1/ws');
+    expect(isAllowedOrigin('http://127.0.0.1:8787', devUrl)).toBe(true);
+    expect(isAllowedOrigin('http://localhost:4173', devUrl)).toBe(true);
+    expect(isAllowedOrigin('http://[::1]:4173', devUrl)).toBe(true);
+    expect(isAllowedOrigin('https://evil.example', devUrl)).toBe(false);
+  });
+
+  test('parseIncomingRoomFrame classifies join, seat events, ws-auth, ws-auth-invite, and invalid payloads', () => {
     expect(parseIncomingRoomFrame('{not-json')).toEqual({
       kind: 'invalid',
       error: 'Invalid room event JSON',
@@ -234,6 +287,13 @@ describe('worker/roomAuth header, attachment, and frame parsers', () => {
 
     expect(parseIncomingRoomFrame('{"type":"join","playerName":"Mike"}')).toEqual({
       kind: 'join',
+      inviteToken: null,
+    });
+    expect(
+      parseIncomingRoomFrame('{"type":"join","playerName":"Mike","inviteToken":" inv-1 "}'),
+    ).toEqual({
+      kind: 'join',
+      inviteToken: 'inv-1',
     });
     expect(
       parseIncomingRoomFrame('{"type":"submit-action","seatIndex":1,"action":{"type":"pass"}}'),
@@ -258,6 +318,10 @@ describe('worker/roomAuth header, attachment, and frame parsers', () => {
       kind: 'ws-auth',
       seatIndex: 2,
       seatToken: 'tok-abc',
+    });
+    expect(parseIncomingRoomFrame('{"type":"auth","inviteToken":" inv-xyz "}')).toEqual({
+      kind: 'ws-auth-invite',
+      inviteToken: 'inv-xyz',
     });
     expect(parseIncomingRoomFrame('{"type":"auth","seatIndex":-1,"seatToken":123}')).toEqual({
       kind: 'ws-auth',

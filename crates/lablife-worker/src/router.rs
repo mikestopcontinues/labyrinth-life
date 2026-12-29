@@ -405,17 +405,15 @@ where
             Seed::new(raw_seed.trim()).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
         let spec_hash = canonical_spec_hash()?;
         let etag = deck_etag(seed.as_str(), spec_hash);
-        if matches!(
-            evaluate_if_none_match(req.header("if-none-match"), &etag),
-            IfNoneMatch::Match | IfNoneMatch::Wildcard
-        ) {
-            return Ok(WorkerResponse::not_modified(
-                etag,
-                REVALIDATE_CACHE_CONTROL,
-                BTreeMap::new(),
-            ));
-        }
+        let inm = evaluate_if_none_match(req.header("if-none-match"), &etag);
         if let Some(existing) = store.get_deck(seed.as_str(), spec_hash)? {
+            if matches!(inm, IfNoneMatch::Match | IfNoneMatch::Wildcard) {
+                return Ok(WorkerResponse::not_modified(
+                    etag,
+                    REVALIDATE_CACHE_CONTROL,
+                    BTreeMap::new(),
+                ));
+            }
             return Ok(WorkerResponse::raw_json(
                 200,
                 serialize_deck_with_source(&existing, "store")?,

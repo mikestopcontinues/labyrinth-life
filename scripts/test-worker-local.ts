@@ -99,8 +99,8 @@ async function main() {
     await waitForHealth(baseUrl, devProc, logs);
 
     await runCoreApiChecks({ baseUrl, expectedSchemaVersion, fixtureBytes });
-    await runRoomCoreChecks({ baseUrl, port, logs });
-    await runRoomRaceAndNegativeChecks({ baseUrl, port, logs });
+    const smokeRoomInvite = await runRoomCoreChecks({ baseUrl, port, logs });
+    await runRoomRaceAndNegativeChecks({ baseUrl, port, logs, smokeRoomInvite });
 
     console.log(
       'worker:test OK: verified Static Assets, D1 decks & replays, R2 models, and GameRoom DO RPC + WebSockets in local workerd.',

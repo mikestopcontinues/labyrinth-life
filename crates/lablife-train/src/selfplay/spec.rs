@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_core::{DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck};
-use lablife_rules::types::{CardDef, Power, RulesetConfig, TurnOrderMode, resolve_deck_cards};
+use lablife_rules::types::{CardDef, Power, RulesetConfig, resolve_deck_cards};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -101,35 +101,4 @@ pub fn sample_generalist_game_spec(
     _rule_variant_prob: f64,
 ) -> GameSpec {
     crate::curriculum::sample_v12_game_spec(round, game_idx)
-}
-
-/// Canonical target-point schedule `T(N)` shared by both self-play training and `rules_lab/`
-/// so every evaluated cell has direct zero-parity-gap training support.
-pub fn rules_lab_target_points(
-    player_count: usize,
-    turn_order: TurnOrderMode,
-    mismatch_points: i16,
-    dead_end_penalty: i16,
-    void_points: i16,
-) -> i16 {
-    let base: i16 = match player_count {
-        2 => 14,
-        3 => 13,
-        4 => 12,
-        5 => 11,
-        _ => 9,
-    };
-    let turn_adj: i16 = match turn_order {
-        TurnOrderMode::MoveThenPlay => -2,
-        TurnOrderMode::PlayThenMove => 0,
-        TurnOrderMode::ChoicePerTurn => 1,
-    };
-    let haz_adj: i16 = (if mismatch_points == 0 {
-        2 // no mismatch tax (physical-only / dead-end-only base)
-    } else if void_points < 0 {
-        -1 // all-three (-1) or mismatch-void (-1 + 1 = 0)
-    } else {
-        0 // canonical (0) or mismatch-only (0 + 1 = +1)
-    }) + i16::from(dead_end_penalty == 0);
-    (base + turn_adj + haz_adj).clamp(7, 18)
 }

@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from 'vitest';
-import { SPECTATOR_ATTACHMENT, hashSeatToken, type WsAttachment } from './roomAuth.js';
+import {
+  INVITED_ATTACHMENT,
+  PENDING_ATTACHMENT,
+  hashSeatToken,
+  type WsAttachment,
+} from './roomAuth.js';
 import {
   broadcastWsSnapshot,
   closeWsSafely,
@@ -38,7 +43,7 @@ function createMockWs(options: MockWsOptions = {}): MockWsHandle {
     readonly code: number | undefined;
     readonly reason: string | undefined;
   }> = [];
-  let attachment: unknown = options.initialAttachment ?? SPECTATOR_ATTACHMENT;
+  let attachment: unknown = options.initialAttachment ?? PENDING_ATTACHMENT;
 
   const mock = {
     send(data: string) {
@@ -81,7 +86,9 @@ function createMockHost(overrides: Partial<RoomWsHost> = {}): RoomWsHost {
     maxBodyBytes: 1024,
     isRoomInitialized: () => true,
     getSnapshotOrNull: () => ({ roomId: 'test-room', actionSeq: 0 }),
+    verifyInviteTokenHash: () => true,
     verifySeatTokenHash: () => true,
+    onSeatAuthenticated: () => {},
     executeJoin: () =>
       Promise.resolve({
         ok: true,
@@ -110,7 +117,7 @@ function createDeferred<T>(): {
 }
 
 describe('worker/roomWs URL & frame decoding helpers', () => {
-  test('hasTokenQueryParam matches *token* keys case-insensitively', () => {
+  test('hasTokenQueryParam matches *token*, *secret*, and *invite* keys case-insensitively', () => {
     expect(hasTokenQueryParam(new URL('https://example.test/api/rooms/r1/ws'))).toBe(false);
     expect(hasTokenQueryParam(new URL('https://example.test/api/rooms/r1/ws?seat=0&mode=obs'))).toBe(
       false,
@@ -125,6 +132,12 @@ describe('worker/roomWs URL & frame decoding helpers', () => {
     expect(
       hasTokenQueryParam(new URL('https://example.test/api/rooms/r1/ws?foo=1&my-Token-id=')),
     ).toBe(true);
+    expect(hasTokenQueryParam(new URL('https://example.test/api/rooms/r1/ws?invite=xyz'))).toBe(
+      true,
+    );
+    expect(hasTokenQueryParam(new URL('https://example.test/api/rooms/r1/ws?roomSecret=xyz'))).toBe(
+      true,
+    );
   });
 
   test('decodeBoundedWsMessage enforces UTF-8 byte bounds for both string and ArrayBuffer frames', () => {
@@ -161,17 +174,23 @@ describe('worker/roomWs URL & frame decoding helpers', () => {
     const brokenSendAndClose = createMockWs({ throwOnSend: true, throwOnClose: true });
     expect(() => sendWsSnapshotOrClose(brokenSendAndClose.ws, { actionSeq: 1 }, 'boom')).not.toThrow();
 
-    // broadcastWsSnapshot excludes target socket and closes broken peers without halting broadcast
-    const recipient = createMockWs();
-    const excluded = createMockWs();
-    const deadPeer = createMockWs({ throwOnSend: true });
-    const deadClosePeer = createMockWs({ throwOnSend: true, throwOnClose: true });
+    // broadcastWsSnapshot excludes target socket & unauthenticated pending sockets, and closes broken peers
+    const recipient = createMockWs({ initialAttachment: INVITED_ATTACHMENT });
+    const pendingSock = createMockWs({ initialAttachment: PENDING_ATTACHMENT });
+    const excluded = createMockWs({ initialAttachment: INVITED_ATTACHMENT });
+    const deadPeer = createMockWs({ initialAttachment: INVITED_ATTACHMENT, throwOnSend: true });
+    const deadClosePeer = createMockWs({
+      initialAttachment: INVITED_ATTACHMENT,
+      throwOnSend: true,
+      throwOnClose: true,
+    });
     broadcastWsSnapshot(
-      [recipient.ws, excluded.ws, deadPeer.ws, deadClosePeer.ws],
+      [recipient.ws, pendingSock.ws, excluded.ws, deadPeer.ws, deadClosePeer.ws],
       { actionSeq: 2 },
       excluded.ws,
     );
     expect(recipient.sentJson()).toEqual([{ type: 'room-snapshot', snapshot: { actionSeq: 2 } }]);
+    expect(pendingSock.sent).toEqual([]);
     expect(excluded.sent).toEqual([]);
     expect(deadPeer.closeCalls).toEqual([{ code: 1011, reason: 'broadcast failed' }]);
 
@@ -392,7 +411,48 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
 
   test('rejects concurrent join/auth via pendingAuthSockets and always cleans up in finally', async () => {
     const pending = new WeakSet<WebSocket>();
-    const sock = createMockWs();
+    // Uninvited pending socket attempting join without inviteToken gets 401
+    const uninvitedSock = createMockWs();
+    await dispatchRoomWsMessage(
+      uninvitedSock.ws,
+      JSON.stringify({ type: 'join', playerName: 'NoInvite' }),
+      pending,
+      createMockHost(),
+    );
+    expect(uninvitedSock.sentJson()).toEqual([
+      {
+        type: 'room-error',
+        status: 401,
+        error: 'Unauthorized: room invite secret required to join',
+      },
+    ]);
+
+    // Wrong inviteToken in WS join gets 403
+    const badInviteJoinSock = createMockWs();
+    await dispatchRoomWsMessage(
+      badInviteJoinSock.ws,
+      JSON.stringify({ type: 'join', playerName: 'WrongInvite', inviteToken: 'bad-inv' }),
+      pending,
+      createMockHost({ verifyInviteTokenHash: () => false }),
+    );
+    expect(badInviteJoinSock.sentJson()).toEqual([
+      { type: 'room-error', status: 403, error: 'Forbidden: invalid room invite secret' },
+    ]);
+
+    // ws-auth-invite upgrades pending socket to invited and sends snapshot
+    const inviteAuthSock = createMockWs();
+    await dispatchRoomWsMessage(
+      inviteAuthSock.ws,
+      JSON.stringify({ type: 'auth', inviteToken: 'good-inv' }),
+      pending,
+      createMockHost(),
+    );
+    expect(inviteAuthSock.getAttachment()).toEqual(INVITED_ATTACHMENT);
+    expect(inviteAuthSock.sentJson()).toEqual([
+      { type: 'auth-ok', seatIndex: null, snapshot: { roomId: 'test-room', actionSeq: 0 } },
+    ]);
+
+    const sock = createMockWs({ initialAttachment: INVITED_ATTACHMENT });
     const deferredJoin = createDeferred<RoomWsActionOutcome>();
 
     const host = createMockHost({
@@ -466,7 +526,7 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
     });
 
     // Failed join (ok: false without error string) uses fallback error and cleans up pending
-    const failSock = createMockWs();
+    const failSock = createMockWs({ initialAttachment: INVITED_ATTACHMENT });
     const failJoinHost = createMockHost({
       executeJoin: () => Promise.resolve({ ok: false, status: 409 }),
     });
@@ -482,7 +542,7 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
     expect(pending.has(failSock.ws)).toBe(false);
 
     // Rejected executeJoin still releases pendingAuthSockets via finally!
-    const throwingSock = createMockWs();
+    const throwingSock = createMockWs({ initialAttachment: INVITED_ATTACHMENT });
     const throwingHost = createMockHost({
       executeJoin: () => Promise.reject(new Error('storage boom')),
     });

@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-lablife-core = { path = "../lablife-core" }
+lablife-core = { path = "../lablife-core", default-features = false }
 lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }

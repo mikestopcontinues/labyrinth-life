@@ -17,7 +17,6 @@ use crate::encoder::{
 };
 use crate::fast_net::FastNet;
 use config::{poll_ready_once, uniform_eval_output};
-use core::hash::BuildHasherDefault;
 use gumbel::{
     add_dirichlet_noise, build_gumbel_root_policy, run_gumbel_halving_async,
     select_index_from_weights,
@@ -25,7 +24,6 @@ use gumbel::{
 use lablife_rules::engine::get_acting_player_index;
 use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapMode, PlayerId};
 use session::{CachedTree, MctsNode, actor_val_sum, ego_team_val, ego_to_abs};
-use std::collections::HashMap;
 use tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
 
 /// Runs one determinized tree (reusing `existing_tree` if present) and returns:
@@ -415,8 +413,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let mut new_trees = Vec::with_capacity(dets);
     let mut agg_root_abs_val = [0.0f32; MAX_PLAYERS];
     let mut agg_root_visits = 0.0f32;
-    let mut trans_table: DecisionTransTable =
-        HashMap::with_capacity_and_hasher(64, BuildHasherDefault::default());
+    let mut trans_table = DecisionTransTable::new((eff_cfg.simulations * dets * 2).max(256));
     for _ in 0..dets {
         let cached = reusable.pop();
         let det_root = if cached.is_some() {

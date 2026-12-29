@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { beforeAll, describe, expect, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import {
   default_deck_max_tries,
   initSync,
@@ -40,14 +40,30 @@ interface FakeR2Entry {
 }
 
 interface FakeRoomStubHandlers {
-  getSnapshot: () => Promise<RoomRpcResult>;
-  initRoom: (roomId: string, seed: string, maxPlayers: number) => Promise<RoomRpcResult>;
-  listEvents: (afterSeq: number, limit: number) => Promise<RoomEventsRpcResult>;
-  applyEvent: (eventJson: string, authHeader: string | null) => Promise<RoomRpcResult>;
+  getSnapshot: (authHeader: string | null, inviteHeader: string | null) => Promise<RoomRpcResult>;
+  initRoom: (
+    roomId: string,
+    seed: string,
+    maxPlayers: number,
+    targetPoints?: number,
+    rulesetJson?: string,
+    hostPlayerName?: string,
+  ) => Promise<RoomRpcResult>;
+  listEvents: (
+    afterSeq: number,
+    limit: number,
+    authHeader: string | null,
+    inviteHeader: string | null,
+  ) => Promise<RoomEventsRpcResult>;
+  applyEvent: (
+    eventJson: string,
+    authHeader: string | null,
+    inviteHeader: string | null,
+  ) => Promise<RoomRpcResult>;
   fetch: (request: Request) => Promise<Response>;
 }
 
-function createFakeEnv() {
+function createFakeEnv(extraEnv: Record<string, string> = {}) {
   const decks = new Map<string, StoredDeckRecord>();
   const replays = new Map<string, StoredReplayRow>();
   const r2Objects = new Map<string, FakeR2Entry>();
@@ -55,33 +71,52 @@ function createFakeEnv() {
     roomId: 'room-alpha',
     seed: 'seed-1',
     maxPlayers: 3,
+    targetPoints: 7,
+    ruleset: {},
     seats: [],
     actionSeq: 0,
   };
   const roomCalls = {
     roomIds: [] as string[],
-    listEventsArgs: [] as [number, number][],
-    applyEventArgs: [] as [string, string | null][],
+    getSnapshotAuth: [] as [string | null, string | null][],
+    listEventsArgs: [] as [number, number, string | null, string | null][],
+    applyEventArgs: [] as [string, string | null, string | null][],
     wsRequests: [] as Request[],
   };
   const roomStub: FakeRoomStubHandlers = {
-    getSnapshot: () => Promise.resolve({ ok: true, status: 200, snapshot: defaultSnapshot }),
-    initRoom: (roomId, seed, maxPlayers) =>
+    getSnapshot: (authHeader, inviteHeader) => {
+      roomCalls.getSnapshotAuth.push([authHeader, inviteHeader]);
+      return Promise.resolve({ ok: true, status: 200, snapshot: defaultSnapshot });
+    },
+    initRoom: (roomId, seed, maxPlayers, targetPoints, _rulesetJson, hostPlayerName) =>
       Promise.resolve({
         ok: true,
         status: 201,
-        snapshot: { roomId, seed, maxPlayers, seats: [], actionSeq: 0 },
+        snapshot: {
+          roomId,
+          seed,
+          maxPlayers,
+          targetPoints: targetPoints ?? 7,
+          ruleset: {},
+          seats:
+            hostPlayerName !== undefined
+              ? [{ seatIndex: 0, playerName: hostPlayerName, connected: true }]
+              : [],
+          actionSeq: 0,
+        },
+        inviteToken: 'test-invite',
+        ...(hostPlayerName !== undefined ? { seatIndex: 0, seatToken: 'host-seat-tok' } : {}),
       }),
-    listEvents: (afterSeq, limit) => {
-      roomCalls.listEventsArgs.push([afterSeq, limit]);
+    listEvents: (afterSeq, limit, authHeader, inviteHeader) => {
+      roomCalls.listEventsArgs.push([afterSeq, limit, authHeader, inviteHeader]);
       return Promise.resolve({
         ok: true,
         status: 200,
         bodyJson: '{"roomId":"room-alpha","actionSeq":0,"hasMore":false,"actions":[]}',
       });
     },
-    applyEvent: (eventJson, authHeader) => {
-      roomCalls.applyEventArgs.push([eventJson, authHeader]);
+    applyEvent: (eventJson, authHeader, inviteHeader) => {
+      roomCalls.applyEventArgs.push([eventJson, authHeader, inviteHeader]);
       return Promise.resolve({ ok: true, status: 200, snapshot: defaultSnapshot });
     },
     fetch: (request) => {
@@ -179,6 +214,7 @@ function createFakeEnv() {
       },
     } as unknown as Env['GAME_ROOM'],
     ASSETS: { fetch: () => Promise.resolve(new Response('asset')) } as unknown as Fetcher,
+    ...extraEnv,
   } satisfies Env;
 
   return { env, decks, replays, r2Objects, roomStub, roomCalls };
@@ -229,9 +265,37 @@ function makeValidReplayJson(seed: string): string {
   });
 }
 
+function workerTimingSafeEqual(a: ArrayBuffer | ArrayBufferView, b: ArrayBuffer | ArrayBufferView): boolean {
+  const left = a instanceof ArrayBuffer ? new Uint8Array(a) : new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const right = b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  if (left.byteLength !== right.byteLength) throw new TypeError('Input buffers must have the same byte length');
+  let diff = 0;
+  for (let i = 0; i < left.byteLength; i += 1) diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  return diff === 0;
+}
+
+let originalTimingSafeEqual: PropertyDescriptor | undefined;
+
 beforeAll(() => {
   const wasmBytes = readFileSync(new URL('../pkg/lablife_worker_bg.wasm', import.meta.url));
   initSync({ module: wasmBytes });
+});
+
+beforeEach(() => {
+  originalTimingSafeEqual = Object.getOwnPropertyDescriptor(crypto.subtle, 'timingSafeEqual');
+  Object.defineProperty(crypto.subtle, 'timingSafeEqual', {
+    value: workerTimingSafeEqual,
+    configurable: true,
+    writable: true,
+  });
+});
+
+afterEach(() => {
+  if (originalTimingSafeEqual !== undefined) {
+    Object.defineProperty(crypto.subtle, 'timingSafeEqual', originalTimingSafeEqual);
+  } else {
+    Reflect.deleteProperty(crypto.subtle, 'timingSafeEqual');
+  }
 });
 
 describe('worker Rust WASM policy exports', () => {
@@ -306,6 +370,19 @@ describe('worker/routes health, decks, models, and replays', () => {
     const malformed = await callRoute(env, '/api/decks/%E0%A4%A');
     expect(malformed.status).toBe(400);
 
+    // If-None-Match: * on an uncached deck consults D1 first, generates & persists (200), then returns 304
+    const wildcardMiss = await callRoute(env, '/api/decks/wildcard-first-seed', {
+      headers: { 'If-None-Match': '*' },
+    });
+    expect(wildcardMiss.status).toBe(200);
+    await expect(wildcardMiss.json<{ source: string }>()).resolves.toMatchObject({
+      source: 'generated',
+    });
+    const wildcardHit = await callRoute(env, '/api/decks/wildcard-first-seed', {
+      headers: { 'If-None-Match': '*' },
+    });
+    expect(wildcardHit.status).toBe(304);
+
     const genRes = await callRoute(env, '/api/decks/route-unit-seed');
     expect(genRes.status).toBe(200);
     const etag = genRes.headers.get('etag');
@@ -342,7 +419,7 @@ describe('worker/routes health, decks, models, and replays', () => {
     const listRes = await callRoute(env, '/api/decks');
     expect(listRes.status).toBe(200);
     const listBody = await listRes.json<{ decks: { seed: string }[] }>();
-    expect(listBody.decks.map((d) => d.seed)).toEqual(['route-unit-seed']);
+    expect(listBody.decks.map((d) => d.seed)).toEqual(['route-unit-seed', 'wildcard-first-seed']);
   });
 
   test('enforces mutable vs immutable Cache-Control, ETag, 304 Not Modified, 400, and 404 on /api/models/*', async () => {
@@ -498,15 +575,56 @@ describe('worker/routes /api/rooms/*', () => {
     expect((await callRoute(env, '/api/rooms/room-alpha/unknown')).status).toBe(404);
     expect((await callRoute(env, '/api/rooms/%E0%A4%A')).status).toBe(400);
 
-    // GET /api/rooms/:id (ok & error)
-    const snapOk = await callRoute(env, '/api/rooms/room-alpha');
+    // GET /api/rooms/:id forwards Authorization & X-Room-Invite headers (ok & error)
+    const snapOk = await callRoute(env, '/api/rooms/room-alpha', {
+      headers: { 'X-Room-Invite': 'test-invite' },
+    });
     expect(snapOk.status).toBe(200);
     expect(snapOk.headers.get('cache-control')).toBe('no-store');
+    expect(roomCalls.getSnapshotAuth.at(-1)).toEqual([null, 'test-invite']);
 
     roomStub.getSnapshot = () =>
       Promise.resolve({ ok: false, status: 404, error: 'Room not initialized' });
     const snapErr = await callRoute(env, '/api/rooms/room-alpha');
     expect(snapErr.status).toBe(404);
+
+    // POST /api/rooms/:id rejects cross-origin Origin with 403 and enforces optional ROOM_CREATE_SECRET
+    const badOriginInit = await callRoute(env, '/api/rooms/room-alpha', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' },
+      body: JSON.stringify({ seed: 's1', maxPlayers: 3 }),
+    });
+    expect(badOriginInit.status).toBe(403);
+
+    const { env: gatedEnv } = createFakeEnv({ ROOM_CREATE_SECRET: 'create-secret-xyz' });
+    expect(
+      (
+        await callRoute(gatedEnv, '/api/rooms/room-alpha', {
+          method: 'POST',
+          body: JSON.stringify({ seed: 's1', maxPlayers: 3 }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await callRoute(gatedEnv, '/api/rooms/room-alpha', {
+          method: 'POST',
+          headers: { 'X-Room-Create-Secret': 'wrong-secret' },
+          body: JSON.stringify({ seed: 's1', maxPlayers: 3 }),
+        })
+      ).status,
+    ).toBe(403);
+    const gatedOk = await callRoute(gatedEnv, '/api/rooms/room-alpha', {
+      method: 'POST',
+      headers: { 'X-Room-Create-Secret': 'create-secret-xyz' },
+      body: JSON.stringify({ seed: 's1', maxPlayers: 3, playerName: 'Host' }),
+    });
+    expect(gatedOk.status).toBe(201);
+    await expect(gatedOk.json()).resolves.toMatchObject({
+      inviteToken: 'test-invite',
+      seatIndex: 0,
+      seatToken: 'host-seat-tok',
+    });
 
     // POST /api/rooms/:id validation (413, bad JSON, bad schema, 201 ok, 409 error)
     expect(
@@ -539,6 +657,7 @@ describe('worker/routes /api/rooms/*', () => {
       body: JSON.stringify({ seed: 's1', maxPlayers: 3 }),
     });
     expect(initOk.status).toBe(201);
+    await expect(initOk.json()).resolves.toMatchObject({ inviteToken: 'test-invite' });
 
     roomStub.initRoom = () =>
       Promise.resolve({ ok: false, status: 409, error: 'Already exists' });
@@ -551,15 +670,17 @@ describe('worker/routes /api/rooms/*', () => {
       ).status,
     ).toBe(409);
 
-    // GET /api/rooms/:id/events query validation & passthrough
+    // GET /api/rooms/:id/events query validation & header passthrough
     expect((await callRoute(env, '/api/rooms/room-alpha/events?afterSeq=-1')).status).toBe(400);
     expect((await callRoute(env, '/api/rooms/room-alpha/events?afterSeq=abc')).status).toBe(400);
     expect((await callRoute(env, '/api/rooms/room-alpha/events?limit=0')).status).toBe(400);
     expect((await callRoute(env, '/api/rooms/room-alpha/events?limit=99999')).status).toBe(400);
 
-    const eventsOk = await callRoute(env, '/api/rooms/room-alpha/events?afterSeq=5&limit=25');
+    const eventsOk = await callRoute(env, '/api/rooms/room-alpha/events?afterSeq=5&limit=25', {
+      headers: { Authorization: 'Bearer tok-secret-123' },
+    });
     expect(eventsOk.status).toBe(200);
-    expect(roomCalls.listEventsArgs.at(-1)).toEqual([5, 25]);
+    expect(roomCalls.listEventsArgs.at(-1)).toEqual([5, 25, 'Bearer tok-secret-123', null]);
 
     roomStub.listEvents = () =>
       Promise.resolve({ ok: false, status: 404, error: 'Not initialized' });
@@ -583,6 +704,8 @@ describe('worker/routes /api/rooms/*', () => {
           roomId: 'room-alpha',
           seed: 's1',
           maxPlayers: 3,
+          targetPoints: 7,
+          ruleset: {},
           seats: [{ seatIndex: 0, playerName: 'Ada', connected: true }],
           actionSeq: 0,
         },
@@ -591,6 +714,7 @@ describe('worker/routes /api/rooms/*', () => {
       });
     const joinRes = await callRoute(env, '/api/rooms/room-alpha/events', {
       method: 'POST',
+      headers: { 'X-Room-Invite': 'test-invite' },
       body: JSON.stringify({ type: 'join', playerName: 'Ada' }),
     });
     expect(joinRes.status).toBe(200);
@@ -603,7 +727,15 @@ describe('worker/routes /api/rooms/*', () => {
       Promise.resolve({
         ok: true,
         status: 200,
-        snapshot: { roomId: 'room-alpha', seed: 's1', maxPlayers: 3, seats: [], actionSeq: 1 },
+        snapshot: {
+          roomId: 'room-alpha',
+          seed: 's1',
+          maxPlayers: 3,
+          targetPoints: 7,
+          ruleset: {},
+          seats: [],
+          actionSeq: 1,
+        },
       });
     const actRes = await callRoute(env, '/api/rooms/room-alpha/events', {
       method: 'POST',

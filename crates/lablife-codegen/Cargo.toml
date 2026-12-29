@@ -16,5 +16,8 @@ lablife-core = { path = "../lablife-core", features = ["ts"] }
 serde_json = { workspace = true }
 ts-rs = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

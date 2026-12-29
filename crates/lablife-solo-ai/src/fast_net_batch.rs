@@ -2,13 +2,13 @@
 
 use crate::encoder::{ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEAD_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM,
-    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastNet, SoloFastWorkspace, SoloNetEval,
-    SoloRuleCache, fast_gelu, fast_sigmoid, gelu_in_place,
+    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
+    SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache, fast_gelu, fast_sigmoid,
+    gelu_in_place,
 };
 use crate::fast_net_scratch::MAX_BATCH_TOKENS;
 pub use crate::fast_net_scratch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
-use lablife_nn::{axpy_32, dot_f32, softmax_in_place};
+use lablife_nn::{dot_f32, softmax_in_place};
 
 #[inline]
 fn rule_feat_eq(a: &[f32], b: &[f32]) -> bool {
@@ -243,84 +243,17 @@ impl SoloFastNet {
                             + act_film[SOLO_ACTION_HIDDEN_DIM + j];
                         bws.tokens[t][j] = fast_gelu(s_proj[j] + a_mod);
                     }
-                    self.attn_ln
-                        .forward_to(&bws.tokens[t], &mut bws.ln_tokens[t]);
                 }
             }
 
-            self.attn_qkv
-                .forward_batch::<SOLO_ACTION_HIDDEN_DIM, { SOLO_ACTION_HIDDEN_DIM * 3 }>(
-                    &bws.ln_tokens[..total_k],
-                    &mut bws.qkv_buf[..total_k],
-                );
-
-            let inv_sqrt_d = 1.0 / (SOLO_ATTN_HEAD_DIM as f32).sqrt();
-            for r in r_start..r_end {
-                let (off, k) = ranges[r];
-                if k == 0 {
-                    continue;
-                }
-                let qkv = &bws.qkv_buf[off..off + k];
-                let attn_c = &mut bws.attn_concat[off..off + k];
-                for i in 0..k {
-                    attn_c[i].fill(0.0);
-                    for h in 0..SOLO_ATTN_HEADS {
-                        let h_off = h * SOLO_ATTN_HEAD_DIM;
-                        let q = &qkv[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
-                        for j in 0..k {
-                            let k_vec = &qkv[j][SOLO_ACTION_HIDDEN_DIM + h_off
-                                ..SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
-                            bws.scores[j] = dot_f32(q, k_vec) * inv_sqrt_d;
-                        }
-                        softmax_in_place(&mut bws.scores[..k]);
-                        let out_slice = &mut attn_c[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
-                        for j in 0..k {
-                            let v_vec = &qkv[j][2 * SOLO_ACTION_HIDDEN_DIM + h_off
-                                ..2 * SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
-                            axpy_32(out_slice, v_vec, bws.scores[j]);
-                        }
-                    }
-                }
-            }
-
-            self.attn_out
-                .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                    &bws.attn_concat[..total_k],
-                    &mut bws.attn_proj[..total_k],
-                );
-            for t in 0..total_k {
-                for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                    bws.tokens[t][d] += bws.attn_proj[t][d];
-                }
-                self.act_ffn_ln
-                    .forward_to(&bws.tokens[t], &mut bws.ln_tokens[t]);
-            }
-
-            self.act_ffn1
-                .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                    &bws.ln_tokens[..total_k],
-                    &mut bws.ffn_h[..total_k],
-                );
-            for t in 0..total_k {
-                gelu_in_place(&mut bws.ffn_h[t]);
-            }
-            self.act_ffn2
-                .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                    &bws.ffn_h[..total_k],
-                    &mut bws.attn_proj[..total_k],
-                );
-            for t in 0..total_k {
-                for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                    bws.tokens[t][d] += bws.attn_proj[t][d];
-                }
-            }
-
-            self.act_score.forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(
-                &bws.tokens[..total_k],
-                &mut bws.score_h[..total_k],
+            self.action_set.forward_batched(
+                &mut bws.tokens[..total_k],
+                &ranges[r_start..r_end],
+                Some(&bws.skip_logits[..total_k]),
+                &mut bws.logits[..total_k],
+                &mut bws.action_set,
             );
-            let act_out_b = self.act_out.b[0];
-            let act_out_w = &self.act_out.w_t;
+
             for r in r_start..r_end {
                 let (val_z, val_pwin) = bws.val_out[r];
                 let (off, k) = ranges[r];
@@ -333,12 +266,7 @@ impl SoloFastNet {
                     });
                     continue;
                 }
-                let mut logits = Vec::with_capacity(k);
-                for t in off..off + k {
-                    gelu_in_place(&mut bws.score_h[t]);
-                    logits
-                        .push(bws.skip_logits[t] + act_out_b + dot_f32(act_out_w, &bws.score_h[t]));
-                }
+                let logits = bws.logits[off..off + k].to_vec();
                 let mut priors = logits.clone();
                 softmax_in_place(&mut priors);
                 out.push(SoloNetEval {

@@ -20,48 +20,18 @@ fn sample_cell(id: &str, players: usize, target: i16, games: usize) -> BayesCell
     cell
 }
 
-struct TestTempDir(std::path::PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("mkdir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for TestTempDir {
-    type Target = std::path::Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir()
+        .expect("create temp dir")
 }
 
 #[test]
 fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
-    let dir = TestTempDir::new("labyrinth_ooo_wal_seq_test");
-    let sidecar = dir.join("bayes-cells.json");
-    let wal = dir.join("bayes-wal.jsonl");
+    let dir = test_temp_dir("labyrinth_ooo_wal_seq_test");
+    let sidecar = dir.path().join("bayes-cells.json");
+    let wal = dir.path().join("bayes-wal.jsonl");
 
     // Start from baseline batch 100 compacted cleanly.
     let mut live_state = BayesWorkerState {
@@ -129,9 +99,9 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
 
 #[test]
 fn out_of_order_uncompacted_wal_entries_both_replay_cleanly() {
-    let dir = TestTempDir::new("labyrinth_ooo_wal_uncompacted_test");
-    let sidecar = dir.join("bayes-cells.json");
-    let wal = dir.join("bayes-wal.jsonl");
+    let dir = test_temp_dir("labyrinth_ooo_wal_uncompacted_test");
+    let sidecar = dir.path().join("bayes-cells.json");
+    let wal = dir.path().join("bayes-wal.jsonl");
 
     let mut live_state = BayesWorkerState {
         checkpoint_hash: "test-hash".to_owned(),
@@ -190,19 +160,19 @@ fn fast_net_fingerprint_changes_when_res_block_or_attention_weights_mutate() {
     assert_ne!(fast_net_fingerprint(&mutated_film), base_fp);
 
     let mut mutated_attn = base.clone();
-    mutated_attn.attn_qkv.w_t[7] += 0.25;
+    mutated_attn.action_set.attn_qkv.w_t[7] += 0.25;
     assert_ne!(fast_net_fingerprint(&mutated_attn), base_fp);
 
     let mut mutated_ln = base;
-    mutated_ln.act_ffn_ln.gamma[1] += 0.25;
+    mutated_ln.action_set.act_ffn_ln.gamma[1] += 0.25;
     assert_ne!(fast_net_fingerprint(&mutated_ln), base_fp);
 }
 
 #[test]
 fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() {
-    let dir = TestTempDir::new("ll-sparse-sidecar");
-    let sidecar = dir.join("bayes-cells.json");
-    let wal = dir.join("bayes-wal.jsonl");
+    let dir = test_temp_dir("ll-sparse-sidecar");
+    let sidecar = dir.path().join("bayes-cells.json");
+    let wal = dir.path().join("bayes-wal.jsonl");
 
     // Fresh 2P Sym-only scout cell must serialize WITHOUT `ec`, `cp`, `mix`, or empty `var` fields.
     let mut fresh = BayesCellState {

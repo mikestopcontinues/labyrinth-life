@@ -3,7 +3,7 @@ use lablife_audience::{RulesetAxes, count_rules_weight, try_build_ruleset_from_a
 use lablife_core::{AxisId, TurnOrderMode, hazard_channels};
 use std::fmt::Write as _;
 
-const fn baseline_target_points(
+pub const fn baseline_target_points(
     player_count: usize,
     turn_order: TurnOrderMode,
     mismatch_points: i16,

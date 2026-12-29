@@ -3,35 +3,9 @@ use super::session::{MctsNode, actor_val_sum, ego_to_abs};
 use crate::encoder::{
     ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
 };
-use core::hash::{BuildHasherDefault, Hasher};
+use lablife_nn::LeafCache;
 use lablife_rules::engine::{apply_action, apply_action_mut, get_legal_actions};
 use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapSource};
-use std::collections::HashMap;
-
-/// Zero-overhead identity hasher for pre-hashed 128-bit `(u64, u64)` keys (eliminates SipHash-1-3).
-#[derive(Default)]
-pub(super) struct PrehashedU64Hasher(u64);
-
-impl Hasher for PrehashedU64Hasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        if bytes.len() >= 8 {
-            self.0 = u64::from_ne_bytes([
-                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            ]);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        if self.0 == 0 {
-            self.0 = i;
-        }
-    }
-}
 
 /// 4-way ILP 128-bit hash over exact `(state_feat, action_feats)` neural-net inputs (~100 ns/leaf).
 /// Breaks the serial multiply dependency chain so Apple Silicon executes 4 lanes per cycle while
@@ -80,8 +54,13 @@ pub fn hash_encoded_leaf_128(sf: &[f32; STATE_DIM], af: &[[f32; ACTION_DIM]]) ->
     (lo ^ (lo >> 33), hi ^ (hi >> 31))
 }
 
-pub(super) type DecisionTransTable =
-    HashMap<(u64, u64), EvalOutput, BuildHasherDefault<PrehashedU64Hasher>>;
+/// Per-decision MCTS leaf transposition table backed by the shared `lablife_nn::LeafCache`.
+pub(super) type DecisionTransTable = LeafCache<EvalOutput>;
+
+#[inline]
+const fn key_128_to_u128((lo, hi): (u64, u64)) -> u128 {
+    (lo as u128) | ((hi as u128) << 64)
+}
 
 #[inline]
 pub(super) fn advance_forced_child(
@@ -285,7 +264,7 @@ pub(super) async fn expand_and_eval_leaves_async<E: AsyncLeafEvaluator>(
         return evaluated_vals;
     }
 
-    let mut miss_keys: Vec<(u64, u64)> = Vec::new();
+    let mut miss_keys: Vec<u128> = Vec::new();
     let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::new();
     let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::new();
     let mut miss_consumers: Vec<(usize, Vec<GameAction>, usize)> = Vec::new();
@@ -293,8 +272,8 @@ pub(super) async fn expand_and_eval_leaves_async<E: AsyncLeafEvaluator>(
     for &leaf_idx in unique_leaves {
         let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
         let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
-        let key = hash_encoded_leaf_128(&sf, &af);
-        if let Some((ev, logits, priors)) = trans.get(&key) {
+        let key = key_128_to_u128(hash_encoded_leaf_128(&sf, &af));
+        if let Some((ev, logits, priors)) = trans.get(key) {
             let leaf_actor = nodes[leaf_idx]
                 .actor_id
                 .unwrap_or(nodes[leaf_idx].state.active_player_index);
@@ -318,8 +297,8 @@ pub(super) async fn expand_and_eval_leaves_async<E: AsyncLeafEvaluator>(
 
     if !state_feats.is_empty() {
         let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
-        for (key, out) in miss_keys.iter().zip(batch_out.iter()) {
-            trans.insert(*key, out.clone());
+        for (&key, out) in miss_keys.iter().zip(batch_out.iter()) {
+            trans.insert(key, out.clone());
         }
         for (leaf_idx, cand, pos) in miss_consumers {
             let (ev, logits, priors) = batch_out

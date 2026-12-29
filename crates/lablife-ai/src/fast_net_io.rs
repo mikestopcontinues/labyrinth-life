@@ -5,8 +5,9 @@ use crate::encoder::{
 };
 use crate::error::AiError;
 use crate::fast_net::{
-    ACTION_HIDDEN_DIM, BinaryCursor, FastLayerNorm, FastLinear, FastNet, FastResBlock, HIDDEN_DIM,
-    LLNN_MAGIC, LlnnHeader, MP_MODEL_DIMS, ModelDims, ModelFamily, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
+    ACTION_HIDDEN_DIM, BinaryCursor, FastActionSetBlock, FastLayerNorm, FastLinear, FastNet,
+    FastResBlock, HIDDEN_DIM, LLNN_MAGIC, LlnnHeader, MP_MODEL_DIMS, ModelDims, ModelFamily,
+    NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
 };
 use lablife_nn::NnError;
 
@@ -28,14 +29,7 @@ impl FastNet {
         self.state_to_act.validate_f16_finite("state_to_act")?;
         self.act_fc1.validate_f16_finite("act_fc1")?;
         self.act_ln1.validate_finite("act_ln1")?;
-        self.attn_ln.validate_finite("attn_ln")?;
-        self.attn_qkv.validate_f16_finite("attn_qkv")?;
-        self.attn_out.validate_f16_finite("attn_out")?;
-        self.act_ffn_ln.validate_finite("act_ffn_ln")?;
-        self.act_ffn1.validate_f16_finite("act_ffn1")?;
-        self.act_ffn2.validate_f16_finite("act_ffn2")?;
-        self.act_score.validate_f16_finite("act_score")?;
-        self.act_out.validate_f16_finite("act_out")?;
+        self.action_set.validate_f16_finite()?;
         Ok(())
     }
 
@@ -65,14 +59,7 @@ impl FastNet {
         self.state_to_act.write_bytes_f16(buf);
         self.act_fc1.write_bytes_f16(buf);
         self.act_ln1.write_bytes(buf);
-        self.attn_ln.write_bytes(buf);
-        self.attn_qkv.write_bytes_f16(buf);
-        self.attn_out.write_bytes_f16(buf);
-        self.act_ffn_ln.write_bytes(buf);
-        self.act_ffn1.write_bytes_f16(buf);
-        self.act_ffn2.write_bytes_f16(buf);
-        self.act_score.write_bytes_f16(buf);
-        self.act_out.write_bytes_f16(buf);
+        self.action_set.write_bytes_f16(buf);
     }
 
     fn read_layers(
@@ -132,14 +119,7 @@ impl FastNet {
             state_to_act,
             act_fc1,
             act_ln1: FastLayerNorm::read_bytes(cursor)?,
-            attn_ln: FastLayerNorm::read_bytes(cursor)?,
-            attn_qkv: FastLinear::read_bytes_f16(cursor)?,
-            attn_out: FastLinear::read_bytes_f16(cursor)?,
-            act_ffn_ln: FastLayerNorm::read_bytes(cursor)?,
-            act_ffn1: FastLinear::read_bytes_f16(cursor)?,
-            act_ffn2: FastLinear::read_bytes_f16(cursor)?,
-            act_score: FastLinear::read_bytes_f16(cursor)?,
-            act_out: FastLinear::read_bytes_f16(cursor)?,
+            action_set: FastActionSetBlock::read_bytes_f16(cursor)?,
         };
         cursor.ensure_eof()?;
         net.validate_layer_dims()?;
@@ -164,19 +144,7 @@ impl FastNet {
         self.act_fc1
             .check_dims("act_fc1", ACTION_DIM, ACTION_HIDDEN_DIM)?;
         self.act_ln1.check_dim("act_ln1", ACTION_HIDDEN_DIM)?;
-        self.attn_ln.check_dim("attn_ln", ACTION_HIDDEN_DIM)?;
-        self.attn_qkv
-            .check_dims("attn_qkv", ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM * 3)?;
-        self.attn_out
-            .check_dims("attn_out", ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM)?;
-        self.act_ffn_ln.check_dim("act_ffn_ln", ACTION_HIDDEN_DIM)?;
-        self.act_ffn1
-            .check_dims("act_ffn1", ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM)?;
-        self.act_ffn2
-            .check_dims("act_ffn2", ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM)?;
-        self.act_score
-            .check_dims("act_score", ACTION_HIDDEN_DIM, 64)?;
-        self.act_out.check_dims("act_out", 64, 1)?;
+        self.action_set.check_dims()?;
         Ok(())
     }
 
@@ -253,6 +221,7 @@ impl FastNet {
             let v: Vec<&FastResBlock> = nets.iter().map(|m| &m.res_blocks[i]).collect();
             res_blocks.push(FastResBlock::average(&v)?);
         }
+        let action_sets: Vec<&FastActionSetBlock> = nets.iter().map(|m| &m.action_set).collect();
         Ok(FastNet {
             rule_fc: avg_lin(|m| &m.rule_fc)?,
             in_fc: avg_lin(|m| &m.in_fc)?,
@@ -264,14 +233,7 @@ impl FastNet {
             state_to_act: avg_lin(|m| &m.state_to_act)?,
             act_fc1: avg_lin(|m| &m.act_fc1)?,
             act_ln1: avg_ln(|m| &m.act_ln1)?,
-            attn_ln: avg_ln(|m| &m.attn_ln)?,
-            attn_qkv: avg_lin(|m| &m.attn_qkv)?,
-            attn_out: avg_lin(|m| &m.attn_out)?,
-            act_ffn_ln: avg_ln(|m| &m.act_ffn_ln)?,
-            act_ffn1: avg_lin(|m| &m.act_ffn1)?,
-            act_ffn2: avg_lin(|m| &m.act_ffn2)?,
-            act_score: avg_lin(|m| &m.act_score)?,
-            act_out: avg_lin(|m| &m.act_out)?,
+            action_set: FastActionSetBlock::average(&action_sets)?,
         })
     }
 }
@@ -304,7 +266,7 @@ mod tests {
         );
 
         let mut net_ovf = FastNet::deterministic_random(99);
-        net_ovf.act_out.w_t[0] = F16_MAX_FINITE + 10.0;
+        net_ovf.action_set.act_out.w_t[0] = F16_MAX_FINITE + 10.0;
         let err_ovf = net_ovf
             .validate_finite()
             .expect_err("must reject f16 overflow");
@@ -312,7 +274,7 @@ mod tests {
         assert!(ovf_msg.contains("f16-overflow") && ovf_msg.contains("act_out.w_t[0]"));
 
         let mut net_eps = FastNet::deterministic_random(99);
-        net_eps.attn_ln.eps = 0.0;
+        net_eps.action_set.attn_ln.eps = 0.0;
         assert!(
             net_eps
                 .validate_finite()

@@ -86,34 +86,35 @@ fn validate_fast_net_dims(net: &FastNet) -> Result<()> {
     )?;
     check_lin("act_fc1", &net.act_fc1, ACTION_DIM, ACTION_HIDDEN_DIM)?;
     check_ln("act_ln1", &net.act_ln1, ACTION_HIDDEN_DIM)?;
-    check_ln("attn_ln", &net.attn_ln, ACTION_HIDDEN_DIM)?;
+    let aset = &net.action_set;
+    check_ln("attn_ln", &aset.attn_ln, ACTION_HIDDEN_DIM)?;
     check_lin(
         "attn_qkv",
-        &net.attn_qkv,
+        &aset.attn_qkv,
         ACTION_HIDDEN_DIM,
         ACTION_HIDDEN_DIM * 3,
     )?;
     check_lin(
         "attn_out",
-        &net.attn_out,
+        &aset.attn_out,
         ACTION_HIDDEN_DIM,
         ACTION_HIDDEN_DIM,
     )?;
-    check_ln("act_ffn_ln", &net.act_ffn_ln, ACTION_HIDDEN_DIM)?;
+    check_ln("act_ffn_ln", &aset.act_ffn_ln, ACTION_HIDDEN_DIM)?;
     check_lin(
         "act_ffn1",
-        &net.act_ffn1,
+        &aset.act_ffn1,
         ACTION_HIDDEN_DIM,
         ACTION_HIDDEN_DIM,
     )?;
     check_lin(
         "act_ffn2",
-        &net.act_ffn2,
+        &aset.act_ffn2,
         ACTION_HIDDEN_DIM,
         ACTION_HIDDEN_DIM,
     )?;
-    check_lin("act_score", &net.act_score, ACTION_HIDDEN_DIM, 64)?;
-    check_lin("act_out", &net.act_out, 64, 1)?;
+    check_lin("act_score", &aset.act_score, ACTION_HIDDEN_DIM, 64)?;
+    check_lin("act_out", &aset.act_out, 64, 1)?;
     Ok(())
 }
 
@@ -200,34 +201,59 @@ impl MetalFastNetEngine {
                 )?,
                 act_fc1: upload_linear_f16(&device, &blit, &mut staging_keepalive, &net.act_fc1)?,
                 act_ln1: upload_layernorm(&device, &blit, &mut staging_keepalive, &net.act_ln1)?,
-                attn_ln: upload_layernorm(&device, &blit, &mut staging_keepalive, &net.attn_ln)?,
-                attn_qkv: upload_linear_f16(&device, &blit, &mut staging_keepalive, &net.attn_qkv)?,
-                attn_out: upload_linear_f16(&device, &blit, &mut staging_keepalive, &net.attn_out)?,
+                attn_ln: upload_layernorm(
+                    &device,
+                    &blit,
+                    &mut staging_keepalive,
+                    &net.action_set.attn_ln,
+                )?,
+                attn_qkv: upload_linear_f16(
+                    &device,
+                    &blit,
+                    &mut staging_keepalive,
+                    &net.action_set.attn_qkv,
+                )?,
+                attn_out: upload_linear_f16(
+                    &device,
+                    &blit,
+                    &mut staging_keepalive,
+                    &net.action_set.attn_out,
+                )?,
                 act_ffn_ln: upload_layernorm(
                     &device,
                     &blit,
                     &mut staging_keepalive,
-                    &net.act_ffn_ln,
+                    &net.action_set.act_ffn_ln,
                 )?,
-                act_ffn1: upload_linear_f16(&device, &blit, &mut staging_keepalive, &net.act_ffn1)?,
-                act_ffn2: upload_linear_f16(&device, &blit, &mut staging_keepalive, &net.act_ffn2)?,
+                act_ffn1: upload_linear_f16(
+                    &device,
+                    &blit,
+                    &mut staging_keepalive,
+                    &net.action_set.act_ffn1,
+                )?,
+                act_ffn2: upload_linear_f16(
+                    &device,
+                    &blit,
+                    &mut staging_keepalive,
+                    &net.action_set.act_ffn2,
+                )?,
                 act_score: upload_linear_f16(
                     &device,
                     &blit,
                     &mut staging_keepalive,
-                    &net.act_score,
+                    &net.action_set.act_score,
                 )?,
                 act_out_w_f32: upload_slice_private(
                     &device,
                     &blit,
                     &mut staging_keepalive,
-                    &net.act_out.w_t,
+                    &net.action_set.act_out.w_t,
                 )?,
                 act_out_b_f32: upload_slice_private(
                     &device,
                     &blit,
                     &mut staging_keepalive,
-                    &net.act_out.b,
+                    &net.action_set.act_out.b,
                 )?,
             };
             blit.endEncoding();

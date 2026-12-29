@@ -142,48 +142,18 @@ fn rolling_rate_tracker_handles_overlap_idle_pause_and_empty_batches() {
     assert!((eps3 - 400_000.0).abs() < 1.0);
 }
 
-struct TestTempDir(std::path::PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("mkdir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for TestTempDir {
-    type Target = std::path::Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir()
+        .expect("create temp dir")
 }
 
 #[test]
 fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
-    let dir = TestTempDir::new("labyrinth_readonly_wal_test");
-    let sidecar = dir.join("bayes-cells.json");
-    let wal = dir.join("bayes-wal.jsonl");
+    let dir = test_temp_dir("labyrinth_readonly_wal_test");
+    let sidecar = dir.path().join("bayes-cells.json");
+    let wal = dir.path().join("bayes-wal.jsonl");
 
     let init_state = BayesWorkerState {
         checkpoint_hash: String::new(),
@@ -210,7 +180,7 @@ fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
     let wal_before = std::fs::read_to_string(&wal).expect("read wal");
 
     let (batch_id, total_games, total_leaves, _) =
-        load_persisted_cells_readonly(&dir, 9).expect("load persisted readonly");
+        load_persisted_cells_readonly(dir.path(), 9).expect("load persisted readonly");
     assert_eq!(batch_id, 2);
     assert_eq!(total_games, 35);
     assert_eq!(total_leaves, 3500);
@@ -325,9 +295,9 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
 
 #[test]
 fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
-    let dir = TestTempDir::new("ll-bayes-wal-crash-test");
-    let sidecar = dir.join("bayes-state.json");
-    let wal = dir.join("bayes-wal.jsonl");
+    let dir = test_temp_dir("ll-bayes-wal-crash-test");
+    let sidecar = dir.path().join("bayes-state.json");
+    let wal = dir.path().join("bayes-wal.jsonl");
 
     let axes_a = RulesLabAxes {
         board: "open".to_owned(),

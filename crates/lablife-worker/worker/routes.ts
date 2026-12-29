@@ -32,6 +32,17 @@ import {
   rawJsonResponse,
   readBoundedText,
 } from './http.js';
+import {
+  ROOM_CREATE_SECRET_HEADER,
+  ROOM_INVITE_HEADER,
+  hashSeatToken,
+  isAllowedOrigin,
+  parseBearerToken,
+  parseSecretHeader,
+  readOptionalEnvString,
+  verifyTokenHash,
+} from './roomAuth.js';
+import { parseRoomInitPayload } from './roomLifecycle.js';
 
 interface DeckRow {
   readonly seed: string;
@@ -42,6 +53,10 @@ interface DeckRow {
   readonly exit_value: number;
   readonly power_value_delta: number;
   readonly cards_json: string;
+}
+
+interface DeckSeedRow {
+  readonly seed: string;
 }
 
 interface ReplayRow {
@@ -66,6 +81,43 @@ interface ReplayJsonRow {
   readonly replay_json: string;
 }
 
+async function authorizeRoomCreation(request: Request, url: URL, env: Env): Promise<Response | null> {
+  const allowedOrigins = readOptionalEnvString(env, 'ALLOWED_ORIGINS');
+  if (!isAllowedOrigin(request.headers.get('origin'), url, allowedOrigins)) {
+    return jsonResponse(
+      { error: 'Forbidden: disallowed Origin for room creation' },
+      403,
+      NO_STORE_HEADERS,
+    );
+  }
+  const requiredSecret = readOptionalEnvString(env, 'ROOM_CREATE_SECRET');
+  if (requiredSecret === undefined) {
+    return null;
+  }
+  const providedSecret =
+    parseSecretHeader(request.headers.get(ROOM_CREATE_SECRET_HEADER)) ??
+    parseBearerToken(request.headers.get('authorization'));
+  if (providedSecret === null) {
+    return jsonResponse(
+      { error: 'Unauthorized: room creation secret required' },
+      401,
+      NO_STORE_HEADERS,
+    );
+  }
+  const [providedHash, expectedHash] = await Promise.all([
+    hashSeatToken(providedSecret),
+    hashSeatToken(requiredSecret),
+  ]);
+  if (!verifyTokenHash(providedHash, expectedHash)) {
+    return jsonResponse(
+      { error: 'Forbidden: invalid room creation secret' },
+      403,
+      NO_STORE_HEADERS,
+    );
+  }
+  return null;
+}
+
 async function handleRoomRoute(
   request: Request,
   url: URL,
@@ -84,50 +136,50 @@ async function handleRoomRoute(
   const roomId = validate_room_id_wasm(decodedRoomId);
   const stub = env.GAME_ROOM.getByName(roomId);
   const action = parts[1];
+  const authHeader = request.headers.get('authorization');
+  const inviteHeader = request.headers.get(ROOM_INVITE_HEADER);
 
   if (action === undefined) {
     if (request.method === 'GET') {
-      const snap = await stub.getSnapshot();
+      const snap = await stub.getSnapshot(authHeader, inviteHeader);
       return snap.ok
         ? jsonResponse(snap.snapshot, snap.status, NO_STORE_HEADERS)
         : jsonResponse({ error: snap.error }, snap.status, NO_STORE_HEADERS);
     }
     if (request.method === 'POST') {
+      const denied = await authorizeRoomCreation(request, url, env);
+      if (denied !== null) return denied;
+
       const rawBody = await readBoundedText(request, MAX_ROOM_BODY_BYTES);
       if (rawBody === null) {
         return jsonResponse({ error: 'Room init payload exceeds size limit' }, 413, NO_STORE_HEADERS);
       }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBody);
-      } catch {
-        return jsonResponse(
-          { error: 'Invalid JSON body for room initialization' },
-          400,
-          NO_STORE_HEADERS,
-        );
+      const parsed = parseRoomInitPayload(rawBody);
+      if (!parsed.ok) {
+        return jsonResponse({ error: parsed.error }, 400, NO_STORE_HEADERS);
       }
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        !('seed' in parsed) ||
-        typeof parsed.seed !== 'string' ||
-        !('maxPlayers' in parsed) ||
-        typeof parsed.maxPlayers !== 'number' ||
-        !Number.isInteger(parsed.maxPlayers) ||
-        parsed.maxPlayers < 0 ||
-        parsed.maxPlayers > 255
-      ) {
-        return jsonResponse(
-          { error: 'Room init requires { seed: string, maxPlayers: integer }' },
-          400,
-          NO_STORE_HEADERS,
-        );
+      const created = await stub.initRoom(
+        roomId,
+        parsed.value.seed,
+        parsed.value.maxPlayers,
+        parsed.value.targetPoints,
+        parsed.value.rulesetJson,
+        parsed.value.hostPlayerName,
+      );
+      if (!created.ok) {
+        return jsonResponse({ error: created.error }, created.status, NO_STORE_HEADERS);
       }
-      const created = await stub.initRoom(roomId, parsed.seed, parsed.maxPlayers);
-      return created.ok
-        ? jsonResponse(created.snapshot, created.status, NO_STORE_HEADERS)
-        : jsonResponse({ error: created.error }, created.status, NO_STORE_HEADERS);
+      return jsonResponse(
+        {
+          snapshot: created.snapshot,
+          inviteToken: created.inviteToken,
+          ...(created.seatIndex !== undefined && created.seatToken !== undefined
+            ? { seatIndex: created.seatIndex, seatToken: created.seatToken }
+            : {}),
+        },
+        created.status,
+        NO_STORE_HEADERS,
+      );
     }
     return methodNotAllowed('GET, POST', NO_STORE_HEADERS);
   }
@@ -160,7 +212,7 @@ async function handleRoomRoute(
           );
         }
       }
-      const listed = await stub.listEvents(afterSeq, limit);
+      const listed = await stub.listEvents(afterSeq, limit, authHeader, inviteHeader);
       return listed.ok && listed.bodyJson !== undefined
         ? rawJsonResponse(listed.bodyJson, listed.status, NO_STORE_HEADERS)
         : jsonResponse({ error: listed.error }, listed.status, NO_STORE_HEADERS);
@@ -170,7 +222,7 @@ async function handleRoomRoute(
       if (rawBody === null) {
         return jsonResponse({ error: 'Room event payload exceeds size limit' }, 413, NO_STORE_HEADERS);
       }
-      const applied = await stub.applyEvent(rawBody, request.headers.get('authorization'));
+      const applied = await stub.applyEvent(rawBody, authHeader, inviteHeader);
       if (!applied.ok) {
         return jsonResponse({ error: applied.error }, applied.status, NO_STORE_HEADERS);
       }
@@ -211,28 +263,35 @@ async function handleGetDeck(request: Request, env: Env, rawSeed: string): Promi
   const etag = compute_deck_etag(seed);
   const inm = checkIfNoneMatch(request.headers.get('if-none-match'), etag);
   if (inm === 'match' || inm === 'wildcard') {
-    return notModifiedResponse(etag, REVALIDATE_CACHE_CONTROL);
-  }
+    const found = await env.DB.prepare(
+      'SELECT seed FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1',
+    )
+      .bind(seed, specHash)
+      .first<DeckSeedRow>();
+    if (found) {
+      return notModifiedResponse(etag, REVALIDATE_CACHE_CONTROL);
+    }
+  } else {
+    const existing = await env.DB.prepare(
+      'SELECT seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1',
+    )
+      .bind(seed, specHash)
+      .first<DeckRow>();
 
-  const existing = await env.DB.prepare(
-    'SELECT seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1',
-  )
-    .bind(seed, specHash)
-    .first<DeckRow>();
-
-  if (existing) {
-    const body =
-      `{"seed":${JSON.stringify(existing.seed)},` +
-      `"specHash":${JSON.stringify(existing.spec_hash)},` +
-      `"powers":${existing.powers_json},` +
-      `"config":{"maxDelta":${JSON.stringify(existing.max_delta)},"maxTries":${JSON.stringify(default_deck_max_tries())},"spanValue":${JSON.stringify(existing.span_value)},"exitValue":${JSON.stringify(existing.exit_value)}},` +
-      `"cards":${existing.cards_json},` +
-      `"powerValueDelta":${JSON.stringify(existing.power_value_delta)},` +
-      `"source":"store"}`;
-    return rawJsonResponse(body, 200, {
-      ETag: etag,
-      'Cache-Control': REVALIDATE_CACHE_CONTROL,
-    });
+    if (existing) {
+      const body =
+        `{"seed":${JSON.stringify(existing.seed)},` +
+        `"specHash":${JSON.stringify(existing.spec_hash)},` +
+        `"powers":${existing.powers_json},` +
+        `"config":{"maxDelta":${JSON.stringify(existing.max_delta)},"maxTries":${JSON.stringify(default_deck_max_tries())},"spanValue":${JSON.stringify(existing.span_value)},"exitValue":${JSON.stringify(existing.exit_value)}},` +
+        `"cards":${existing.cards_json},` +
+        `"powerValueDelta":${JSON.stringify(existing.power_value_delta)},` +
+        `"source":"store"}`;
+      return rawJsonResponse(body, 200, {
+        ETag: etag,
+        'Cache-Control': REVALIDATE_CACHE_CONTROL,
+      });
+    }
   }
 
   const generated = generate_canonical_deck(seed);

@@ -6,11 +6,10 @@ use crate::fast_net_scratch::{
 };
 pub use crate::fast_net_scratch::{MpFastWorkspace, MpRuleCache};
 pub use lablife_nn::{
-    BinaryCursor, F16_MAX_FINITE, FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader,
-    ModelDims, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16, f32_to_f16_sat, fast_gelu,
-    gelu_in_place, softmax_from_logits, softmax_in_place,
+    ActionSetScratch, BinaryCursor, F16_MAX_FINITE, FastActionSetBlock, FastLayerNorm, FastLinear,
+    FastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily, ReplayShardHeader, f16_to_f32,
+    f32_to_f16, f32_to_f16_sat, fast_gelu, gelu_in_place, softmax_from_logits, softmax_in_place,
 };
-use lablife_nn::{axpy_32, dot_f32};
 
 pub const HIDDEN_DIM: usize = 512;
 pub const RULE_HIDDEN_DIM: usize = 64;
@@ -45,16 +44,8 @@ pub struct FastNet {
     pub state_to_act: FastLinear,
     pub act_fc1: FastLinear,
     pub act_ln1: FastLayerNorm,
-    // Action-Set Multi-Head Self-Attention block
-    pub attn_ln: FastLayerNorm,
-    pub attn_qkv: FastLinear,
-    pub attn_out: FastLinear,
-    pub act_ffn_ln: FastLayerNorm,
-    pub act_ffn1: FastLinear,
-    pub act_ffn2: FastLinear,
-    // Final action scoring head
-    pub act_score: FastLinear,
-    pub act_out: FastLinear,
+    /// Shared 4-head Action-Set Self-Attention + FFN + `128 -> 64 -> 1` scoring head.
+    pub action_set: FastActionSetBlock,
 }
 
 impl FastNet {
@@ -82,30 +73,7 @@ impl FastNet {
             state_to_act: FastLinear::xavier_deterministic(HIDDEN_DIM, ACTION_HIDDEN_DIM, seed + 5),
             act_fc1: FastLinear::xavier_deterministic(ACTION_DIM, ACTION_HIDDEN_DIM, seed + 6),
             act_ln1: FastLayerNorm::identity(ACTION_HIDDEN_DIM),
-            attn_ln: FastLayerNorm::identity(ACTION_HIDDEN_DIM),
-            attn_qkv: FastLinear::xavier_deterministic(
-                ACTION_HIDDEN_DIM,
-                ACTION_HIDDEN_DIM * 3,
-                seed + 7,
-            ),
-            attn_out: FastLinear::xavier_deterministic(
-                ACTION_HIDDEN_DIM,
-                ACTION_HIDDEN_DIM,
-                seed + 8,
-            ),
-            act_ffn_ln: FastLayerNorm::identity(ACTION_HIDDEN_DIM),
-            act_ffn1: FastLinear::xavier_deterministic(
-                ACTION_HIDDEN_DIM,
-                ACTION_HIDDEN_DIM,
-                seed + 9,
-            ),
-            act_ffn2: FastLinear::xavier_deterministic(
-                ACTION_HIDDEN_DIM,
-                ACTION_HIDDEN_DIM,
-                seed + 10,
-            ),
-            act_score: FastLinear::xavier_deterministic(ACTION_HIDDEN_DIM, 64, seed + 11),
-            act_out: FastLinear::xavier_deterministic(64, 1, seed + 12),
+            action_set: FastActionSetBlock::deterministic_random(seed + 7),
         }
     }
 
@@ -142,7 +110,7 @@ impl FastNet {
 
     /// Evaluates the Action-Set Multi-Head Self-Attention policy head from an already-projected
     /// state embedding `s_proj` (`ACTION_HIDDEN_DIM`) and `K` candidate action feature vectors,
-    /// writing the `K` raw logits into `scratch.scores[..k]` with zero heap allocations.
+    /// writing the `K` raw logits into `scratch.logits[..k]` with zero heap allocations.
     fn evaluate_action_logits_in_scratch(
         &self,
         s_proj: &[f32; ACTION_HIDDEN_DIM],
@@ -169,76 +137,13 @@ impl FastNet {
             }
         }
 
-        // 2. Action-Set Multi-Head Self-Attention (4 heads × 32 dim) with batched QKV & Out projections
-        let ln_tokens = &mut scratch.ln_tokens[..k];
-        for i in 0..k {
-            self.attn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
-        }
-        let qkv_buf = &mut scratch.qkv_buf[..k];
-        self.attn_qkv
-            .forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(ln_tokens, qkv_buf);
-
-        let inv_sqrt_d = 1.0 / (ATTN_HEAD_DIM as f32).sqrt();
-        let attn_concat = &mut scratch.attn_concat[..k];
-        for row in attn_concat.iter_mut() {
-            row.fill(0.0);
-        }
-        let scores = &mut scratch.scores[..k];
-
-        for i in 0..k {
-            for h in 0..ATTN_HEADS {
-                let h_off = h * ATTN_HEAD_DIM;
-                let q = &qkv_buf[i][h_off..h_off + ATTN_HEAD_DIM];
-                for j in 0..k {
-                    let k_vec = &qkv_buf[j]
-                        [ACTION_HIDDEN_DIM + h_off..ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
-                    scores[j] = dot_f32(q, k_vec) * inv_sqrt_d;
-                }
-                softmax_in_place(scores);
-                let out_slice = &mut attn_concat[i][h_off..h_off + ATTN_HEAD_DIM];
-                for j in 0..k {
-                    let v_vec = &qkv_buf[j][2 * ACTION_HIDDEN_DIM + h_off
-                        ..2 * ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
-                    axpy_32(out_slice, v_vec, scores[j]);
-                }
-            }
-        }
-
-        let attn_proj = &mut scratch.attn_proj[..k];
-        self.attn_out
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(attn_concat, attn_proj);
-        for i in 0..k {
-            for d in 0..ACTION_HIDDEN_DIM {
-                tokens[i][d] += attn_proj[i][d];
-            }
-            self.act_ffn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
-        }
-
-        // 3. Batched Action FFN + Final Policy Logits via inline SIMD dot_f32 (avoids K × cblas_sgemv)
-        let ffn_h = &mut scratch.ffn_h[..k];
-        self.act_ffn1
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(ln_tokens, ffn_h);
-        for i in 0..k {
-            gelu_in_place(&mut ffn_h[i]);
-        }
-        self.act_ffn2
-            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(ffn_h, attn_proj);
-        for i in 0..k {
-            for d in 0..ACTION_HIDDEN_DIM {
-                tokens[i][d] += attn_proj[i][d];
-            }
-        }
-
-        let score_h = &mut scratch.score_h[..k];
-        self.act_score
-            .forward_batch::<ACTION_HIDDEN_DIM, 64>(tokens, score_h);
-        let act_out_b = self.act_out.b[0];
-        let act_out_w = &self.act_out.w_t;
-        let logits_buf = &mut scratch.scores[..k];
-        for i in 0..k {
-            gelu_in_place(&mut score_h[i]);
-            logits_buf[i] = act_out_b + dot_f32(act_out_w, &score_h[i]);
-        }
+        // 2. Shared 4-head Action-Set Self-Attention + FFN + `128 -> 64 -> 1` scoring head
+        self.action_set.forward_single(
+            tokens,
+            None,
+            &mut scratch.logits[..k],
+            &mut scratch.action_set,
+        );
         k
     }
 
@@ -253,9 +158,9 @@ impl FastNet {
         if k == 0 {
             return (Vec::new(), Vec::new());
         }
-        let raw_logits = scratch.scores[..k].to_vec();
-        softmax_in_place(&mut scratch.scores[..k]);
-        let priors = scratch.scores[..k].to_vec();
+        let raw_logits = scratch.logits[..k].to_vec();
+        softmax_in_place(&mut scratch.logits[..k]);
+        let priors = scratch.logits[..k].to_vec();
         (raw_logits, priors)
     }
 
@@ -270,8 +175,8 @@ impl FastNet {
         if k == 0 {
             return Vec::new();
         }
-        softmax_in_place(&mut scratch.scores[..k]);
-        scratch.scores[..k].to_vec()
+        softmax_in_place(&mut scratch.logits[..k]);
+        scratch.logits[..k].to_vec()
     }
 
     #[inline]

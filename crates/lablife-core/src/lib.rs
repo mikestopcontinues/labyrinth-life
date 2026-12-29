@@ -50,7 +50,7 @@ pub use power::{CardDef, Power, PowerSpec, default_canonical_deck, resolve_deck_
 pub use replay::{
     CanonicalizedReplay, GameReplay, MAX_REPLAY_BYTES, MAX_REPLAY_TARGET_POINTS,
     MIN_REPLAY_TARGET_POINTS, ReplayError, ReplayValidationError, canonicalize_replay_bytes,
-    canonicalize_replay_json,
+    canonicalize_replay_json, parse_ruleset_value,
 };
 pub use rng::{
     FNV1A_64_OFFSET, FNV1A_64_PRIME, Mulberry32, SplitMix64, fnv1a_32, fnv1a_64_bytes,

@@ -224,46 +224,16 @@ fn v12_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
     }
 }
 
-struct TestTempDir(std::path::PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("mkdir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for TestTempDir {
-    type Target = std::path::Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir()
+        .expect("create temp dir")
 }
 
 #[test]
 fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_temp_files() {
-    let tmp = TestTempDir::new("lablife-replay-io");
+    let tmp = test_temp_dir("lablife-replay-io");
 
     // 1. Valid round-trip with save_replay_slice + load_replay_buffer leaves zero temp files
     let sample = TrainingSample {
@@ -277,7 +247,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         rem_turns_target: 0.4,
         player_count: 2,
     };
-    let valid_path = tmp.join("replay-r00.lrb");
+    let valid_path = tmp.path().join("replay-r00.lrb");
     save_replay_slice(&[sample], &valid_path).expect("save valid slice");
     let loaded = load_replay_buffer(&valid_path, 16).expect("load valid slice");
     assert_eq!(loaded.len(), 1);
@@ -285,7 +255,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert_eq!(loaded[0].player_count, 2);
 
     // Verify no leftover temp files exist
-    let leftover_tmps: Vec<_> = std::fs::read_dir(&*tmp)
+    let leftover_tmps: Vec<_> = std::fs::read_dir(tmp.path())
         .expect("readdir")
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -296,7 +266,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     );
 
     // 2. Corrupt header claiming u32::MAX samples on tiny file -> Err(InvalidData), no OOM
-    let oom_count_path = tmp.join("corrupt-count.lrb");
+    let oom_count_path = tmp.path().join("corrupt-count.lrb");
     let mut hdr = Vec::new();
     ReplayShardHeader::new(
         ModelFamily::MpAz,
@@ -313,7 +283,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert_eq!(err_count.kind(), std::io::ErrorKind::InvalidData);
 
     // 3. Corrupt sample claiming k = MAX_CANDIDATE_ACTIONS + 1 -> Err(InvalidData) before alloc
-    let bad_k_path = tmp.join("corrupt-k.lrb");
+    let bad_k_path = tmp.path().join("corrupt-k.lrb");
     let mut bad_k = std::fs::read(&valid_path).expect("read valid");
     let k_offset = (REPLAY_HEADER_BYTES + REPLAY_SAMPLE_FIXED_BYTES - 2) as usize;
     let bogus_k = (MAX_CANDIDATE_ACTIONS + 1) as u16;
@@ -325,7 +295,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert_eq!(err_k.kind(), std::io::ErrorKind::InvalidData);
 
     // 4. Truncated sample where valid k exceeds remaining file bytes -> Err(InvalidData)
-    let trunc_path = tmp.join("trunc-k.lrb");
+    let trunc_path = tmp.path().join("trunc-k.lrb");
     let valid_bytes = std::fs::read(&valid_path).expect("read valid");
     std::fs::write(&trunc_path, &valid_bytes[..valid_bytes.len() - 4]).expect("write trunc");
     let err_trunc = load_replay_buffer(&trunc_path, 16)
@@ -334,7 +304,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert_eq!(err_trunc.kind(), std::io::ErrorKind::InvalidData);
 
     // 5. Wrong family, wrong encoder hash, and zeroed encoder hash -> Err(InvalidData)
-    let bad_family_path = tmp.join("wrong-family.lrb");
+    let bad_family_path = tmp.path().join("wrong-family.lrb");
     let mut bad_family = valid_bytes.clone();
     bad_family[8..12].copy_from_slice(&(ModelFamily::SoloAz as u32).to_le_bytes());
     std::fs::write(&bad_family_path, &bad_family).expect("write wrong family");
@@ -346,7 +316,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         std::io::ErrorKind::InvalidData
     );
 
-    let bad_hash_path = tmp.join("wrong-hash.lrb");
+    let bad_hash_path = tmp.path().join("wrong-hash.lrb");
     let mut bad_hash = valid_bytes.clone();
     bad_hash[20..28].copy_from_slice(&(MP_ENCODER_HASH ^ 0x1).to_le_bytes());
     std::fs::write(&bad_hash_path, &bad_hash).expect("write wrong hash");
@@ -358,7 +328,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         std::io::ErrorKind::InvalidData
     );
 
-    let zero_hash_path = tmp.join("zero-hash.lrb");
+    let zero_hash_path = tmp.path().join("zero-hash.lrb");
     let mut zero_hash = valid_bytes.clone();
     zero_hash[20..28].copy_from_slice(&0u64.to_le_bytes());
     std::fs::write(&zero_hash_path, &zero_hash).expect("write zero hash");
@@ -372,7 +342,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
 
     // 6. Corrupted f16 NaN in state_feat and invalid visit_policy (negative / zero sum) -> Err(InvalidData)
     let nan_f16: u16 = 0x7e00;
-    let nan_path = tmp.join("nan-state.lrb");
+    let nan_path = tmp.path().join("nan-state.lrb");
     let mut nan_bytes = valid_bytes.clone();
     // Offset of policy_weight (first f16 right after 32B header + 1B player_count)
     let pw_off = (REPLAY_HEADER_BYTES + 1) as usize;
@@ -386,7 +356,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         std::io::ErrorKind::InvalidData
     );
 
-    let neg_pol_path = tmp.join("neg-policy.lrb");
+    let neg_pol_path = tmp.path().join("neg-policy.lrb");
     let mut neg_pol_sample = make_sample(1.0, 2, 2);
     neg_pol_sample.visit_policy = vec![-0.25, 1.25];
     save_replay_slice(&[neg_pol_sample], &neg_pol_path).expect("save neg policy");
@@ -398,7 +368,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
         std::io::ErrorKind::InvalidData
     );
 
-    let zero_pol_path = tmp.join("zero-policy.lrb");
+    let zero_pol_path = tmp.path().join("zero-policy.lrb");
     let mut zero_pol_sample = make_sample(1.0, 2, 2);
     zero_pol_sample.visit_policy = vec![0.0, 0.0];
     save_replay_slice(&[zero_pol_sample], &zero_pol_path).expect("save zero policy");
@@ -412,11 +382,11 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
 
     // 7. Rename failure (target path is a directory) cleans up its unique temp sibling;
     //    atomic_write_json round-trips cleanly with zero leftover temps
-    let dir_target = tmp.join("dir-target.lrb");
+    let dir_target = tmp.path().join("dir-target.lrb");
     std::fs::create_dir_all(&dir_target).expect("mkdir target");
     assert!(save_replay_slice(&[], &dir_target).is_err());
 
-    let json_target = tmp.join("nested").join("atomic.json");
+    let json_target = tmp.path().join("nested").join("atomic.json");
     lablife_store::io::atomic_write_json(&json_target, &serde_json::json!({"ok": true}), true)
         .expect("atomic json write");
     let parsed_json: serde_json::Value =
@@ -424,7 +394,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
             .expect("parse json");
     assert_eq!(parsed_json["ok"], true);
 
-    let leftover_after_err: Vec<_> = std::fs::read_dir(&*tmp)
+    let leftover_after_err: Vec<_> = std::fs::read_dir(tmp.path())
         .expect("readdir")
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -437,7 +407,7 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
 
 #[test]
 fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_legacy_fallback() {
-    let tmp = TestTempDir::new("lablife-replay-shards");
+    let tmp = test_temp_dir("lablife-replay-shards");
 
     let s0 = make_sample(1.0, 2, 2);
     let s1a = make_sample(2.0, 3, 3);
@@ -445,12 +415,12 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
     let s3 = make_sample(4.0, 6, 4);
     let s5 = make_sample(5.0, 2, 2);
 
-    let r00 = tmp.join("replay-r00.lrb");
-    let r01 = tmp.join("replay-r01.lrb");
-    let r02_corrupt = tmp.join("replay-r02.lrb");
-    let r03 = tmp.join("replay-r03.lrb");
-    let r05_future = tmp.join("replay-r05.lrb");
-    let legacy = tmp.join("replay.bin");
+    let r00 = tmp.path().join("replay-r00.lrb");
+    let r01 = tmp.path().join("replay-r01.lrb");
+    let r02_corrupt = tmp.path().join("replay-r02.lrb");
+    let r03 = tmp.path().join("replay-r03.lrb");
+    let r05_future = tmp.path().join("replay-r05.lrb");
+    let legacy = tmp.path().join("replay.bin");
 
     save_replay_slice(&[s0], &r00).expect("save r00");
     save_replay_slice(&[s1a, s1b], &r01).expect("save r01");
@@ -467,7 +437,7 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
     assert!((single[0].action_feats[1][0] - 3.25).abs() < 1e-3);
 
     // 2. Multi-shard load skips corrupt r02 and out-of-range r05 while preserving r00, r01, r03 in order!
-    let loaded = load_replay_shards(&tmp, &legacy, 3, 16).expect("load shards");
+    let loaded = load_replay_shards(tmp.path(), &legacy, 3, 16).expect("load shards");
     let tags: Vec<f32> = loaded.iter().map(|s| s.state_feat[0]).collect();
     assert_eq!(tags.len(), 4);
     for (got, expected) in tags.iter().zip([1.0f32, 2.0, 3.0, 4.0]) {
@@ -484,7 +454,7 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
     assert!((loaded[3].rem_turns_target - 0.5).abs() < 1e-3);
 
     // 3. Capacity smaller than valid sample count keeps the newest rounds FIFO.
-    let capped = load_replay_shards(&tmp, &legacy, 3, 2).expect("load shards cap=2");
+    let capped = load_replay_shards(tmp.path(), &legacy, 3, 2).expect("load shards cap=2");
     let capped_tags: Vec<f32> = capped.iter().map(|s| s.state_feat[0]).collect();
     assert_eq!(capped_tags.len(), 2);
     for (got, expected) in capped_tags.iter().zip([3.0f32, 4.0]) {
@@ -495,7 +465,7 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
     }
 
     // 4. Empty shard directory falls back to legacy monolithic `replay.bin` when present, or empty otherwise.
-    let empty_dir = tmp.join("no-shards");
+    let empty_dir = tmp.path().join("no-shards");
     std::fs::create_dir_all(&empty_dir).expect("mkdir no-shards");
     let none_loaded = load_replay_shards(&empty_dir, &legacy, 10, 8).expect("load empty");
     assert!(none_loaded.is_empty());

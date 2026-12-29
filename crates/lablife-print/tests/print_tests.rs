@@ -8,46 +8,15 @@ use lablife_print::{
     ship_deck_with_rasterizer,
 };
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-struct TestTempDir(PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl Deref for TestTempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn test_temp_dir(prefix: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir()
+        .expect("create test temp dir")
 }
 
 #[test]
@@ -181,11 +150,11 @@ fn pure_rust_png_encoding_emits_valid_png_bytes() {
 async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
     use std::sync::{Arc, Mutex};
 
-    let build_dir = TestTempDir::new("lablife-tgc-test");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
-    std::fs::write(build_dir.join("game/game-001.svg"), "<svg/>").unwrap();
-    std::fs::write(build_dir.join("maze/maze-001.svg"), "<svg/>").unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-test");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
+    std::fs::write(build_dir.path().join("game/game-001.svg"), "<svg/>").unwrap();
+    std::fs::write(build_dir.path().join("maze/maze-001.svg"), "<svg/>").unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -238,7 +207,7 @@ async fn tgc_shipper_uploads_cards_and_updates_deck_back_against_local_mock() {
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth life & cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: 1,
     };
     let tiny_png = encode_rgba_png(2, 2, &[0u8; 16]).unwrap();
@@ -287,8 +256,8 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
     });
 
     // 1. Missing SVG directory must fail preflight with ZERO remote API calls.
-    let missing_parent = TestTempDir::new("lablife-tgc-missing");
-    let missing_dir = missing_parent.join("nonexistent");
+    let missing_parent = test_temp_dir("lablife-tgc-missing");
+    let missing_dir = missing_parent.path().join("nonexistent");
     let cfg_missing = TgcConfig {
         base_url: format!("http://{addr}/api"),
         session_id: "secret-sess-abc".to_owned(),
@@ -305,13 +274,13 @@ async fn tgc_shipper_preflights_local_svgs_and_rasterizer_before_deleting_remote
     assert_eq!(remote_hits.load(Ordering::SeqCst), 0);
 
     // 2. Existing SVGs but broken rasterizer must also fail BEFORE any remote API calls.
-    let ok_dir = TestTempDir::new("lablife-tgc-broken-r");
-    std::fs::create_dir_all(ok_dir.join("game")).unwrap();
-    std::fs::create_dir_all(ok_dir.join("maze")).unwrap();
-    std::fs::write(ok_dir.join("game/game-001.svg"), "<svg/>").unwrap();
-    std::fs::write(ok_dir.join("maze/maze-001.svg"), "<svg/>").unwrap();
+    let ok_dir = test_temp_dir("lablife-tgc-broken-r");
+    std::fs::create_dir_all(ok_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(ok_dir.path().join("maze")).unwrap();
+    std::fs::write(ok_dir.path().join("game/game-001.svg"), "<svg/>").unwrap();
+    std::fs::write(ok_dir.path().join("maze/maze-001.svg"), "<svg/>").unwrap();
     let cfg_broken = TgcConfig {
-        build_dir: ok_dir.to_path_buf(),
+        build_dir: ok_dir.path().to_path_buf(),
         ..cfg_missing
     };
     let err2 = ship_deck_with_rasterizer(&cfg_broken, |_| {
@@ -668,16 +637,24 @@ fn svg_renderers_produce_well_formed_xml_and_escape_all_xml_entities() {
 async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_errors() {
     use std::sync::{Arc, Mutex};
 
-    let build_dir = TestTempDir::new("lablife-tgc-partial");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-partial");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
 
     // Cards 1 and 2 exist, card 3 has game SVG but is MISSING maze-003.svg!
     for idx in 1..=3 {
-        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("game/game-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
     for idx in 1..=2 {
-        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("maze/maze-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -709,7 +686,7 @@ async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_erro
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: 3,
     };
 
@@ -725,7 +702,7 @@ async fn tgc_shipper_preflight_blocks_partial_build_deletes_and_redacts_api_erro
     );
 
     // Completing card 3 passes preflight, hits server 500, and MUST redact session_id from error
-    std::fs::write(build_dir.join("maze/maze-003.svg"), "<svg/>").unwrap();
+    std::fs::write(build_dir.path().join("maze/maze-003.svg"), "<svg/>").unwrap();
     let api_err = ship_deck_with_rasterizer(&cfg, |_| Ok(vec![1, 2, 3]))
         .await
         .unwrap_err();
@@ -815,12 +792,20 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
         events: Vec<String>,
     }
 
-    let build_dir = TestTempDir::new("lablife-tgc-concurrent");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-concurrent");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
-        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
-        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("game/game-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("maze/maze-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
 
     let state = Arc::new(Mutex::new(MockState::default()));
@@ -993,7 +978,7 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: CARD_COUNT,
     };
 
@@ -1076,12 +1061,20 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    let build_dir = TestTempDir::new("lablife-tgc-failfast");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-failfast");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
     for idx in 1..=8 {
-        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
-        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("game/game-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("maze/maze-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
 
     let back_updated = Arc::new(AtomicBool::new(false));
@@ -1169,7 +1162,7 @@ async fn tgc_shipper_preserves_prior_deck_on_mid_ship_or_late_card_raster_failur
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: 8,
     };
 
@@ -1227,12 +1220,20 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         deck_back_id: Option<String>,
     }
 
-    let build_dir = TestTempDir::new("lablife-tgc-retry");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-retry");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
-        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
-        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("game/game-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("maze/maze-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
 
     let state = Arc::new(Mutex::new(RetryMockState::default()));
@@ -1433,7 +1434,7 @@ async fn tgc_shipper_retries_idempotent_5xx_and_post_429_while_failing_fast_on_p
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: CARD_COUNT,
     };
     let client = Arc::new(
@@ -1517,12 +1518,20 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
         fail_mode: String,
     }
 
-    let build_dir = TestTempDir::new("lablife-tgc-rollback");
-    std::fs::create_dir_all(build_dir.join("game")).unwrap();
-    std::fs::create_dir_all(build_dir.join("maze")).unwrap();
+    let build_dir = test_temp_dir("lablife-tgc-rollback");
+    std::fs::create_dir_all(build_dir.path().join("game")).unwrap();
+    std::fs::create_dir_all(build_dir.path().join("maze")).unwrap();
     for idx in 1..=CARD_COUNT {
-        std::fs::write(build_dir.join(format!("game/game-{idx:03}.svg")), "<svg/>").unwrap();
-        std::fs::write(build_dir.join(format!("maze/maze-{idx:03}.svg")), "<svg/>").unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("game/game-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
+        std::fs::write(
+            build_dir.path().join(format!("maze/maze-{idx:03}.svg")),
+            "<svg/>",
+        )
+        .unwrap();
     }
 
     let state = Arc::new(Mutex::new(RollbackMockState {
@@ -1705,7 +1714,7 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
         username: "mike".to_owned(),
         deck_id: "d1".to_owned(),
         folder_name: "labyrinth-life-cards".to_owned(),
-        build_dir: build_dir.to_path_buf(),
+        build_dir: build_dir.path().to_path_buf(),
         card_count: CARD_COUNT,
     };
     let client = Arc::new(

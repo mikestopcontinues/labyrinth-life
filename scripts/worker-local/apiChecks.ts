@@ -37,7 +37,18 @@ export async function runCoreApiChecks(args: {
   assert.equal(badMethod.status, 405);
   assert.equal(badMethod.headers.get('allow'), 'GET');
 
-  // 6. Decks: Rust WASM generation + D1 cache hit + 304 Not Modified + trimmed seed parity + listing + 400 validation
+  // 6. Decks: If-None-Match:* D1 existence check + Rust WASM generation + D1 cache hit + 304 + trimmed seed parity
+  const wildcardUncachedRes = await fetch(`${baseUrl}/api/decks/workerd-wildcard-seed`, {
+    headers: { 'If-None-Match': '*' },
+  });
+  assert.equal(wildcardUncachedRes.status, 200);
+  const wildcardDeck = v.parse(deckSchema, await wildcardUncachedRes.json());
+  assert.equal(wildcardDeck.source, 'generated');
+  const wildcardCachedRes = await fetch(`${baseUrl}/api/decks/workerd-wildcard-seed`, {
+    headers: { 'If-None-Match': '*' },
+  });
+  assert.equal(wildcardCachedRes.status, 304);
+
   const deck1Res = await fetch(`${baseUrl}/api/decks/workerd-seed-42`);
   assert.equal(deck1Res.status, 200);
   const deck1Etag = deck1Res.headers.get('etag');
@@ -75,7 +86,7 @@ export async function runCoreApiChecks(args: {
   const listRes = await fetch(`${baseUrl}/api/decks`);
   assert.equal(listRes.status, 200);
   const listBody = v.parse(deckListSchema, await listRes.json());
-  assert.equal(listBody.decks.length, 1);
+  assert.equal(listBody.decks.length, 2);
   assert.equal(listBody.decks[0]?.seed, 'workerd-seed-42');
 
   const blankSeed = await fetch(`${baseUrl}/api/decks/%20%20`);
