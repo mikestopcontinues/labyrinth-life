@@ -1,13 +1,12 @@
 import * as v from 'valibot';
 import { humanCategory } from './roleHealth';
 
-export const CALIBRATION_STRATA = [
+const CALIBRATION_STRATA = [
   'shared_scale_anchor',
   'd_optimal_tone_world_frame',
   'high_disagreement_blind_spot',
   'contested_bottom15_contender',
 ] as const;
-export type CalibrationStratum = (typeof CALIBRATION_STRATA)[number];
 
 export const RATER_ONTOLOGIES = [
   'human_vocational_aspirational',
@@ -49,7 +48,7 @@ export const RATING_SCALE_OPTIONS = [
   { value: 5, keycap: '5', label: 'Love / classic', shortLabel: 'Love' },
 ] as const;
 
-export const SYNTACTIC_FRAME_LABELS: Readonly<Record<string, string>> = {
+const SYNTACTIC_FRAME_LABELS: Readonly<Record<string, string>> = {
   compact_archetype_np: 'Short title ("the maze pope")',
   genitive_of_title: '"… of …" title',
   named_character_vignette: 'Named character ("Minotaur Jackson")',
@@ -67,7 +66,7 @@ export function humanRaterCategory(slug: string): string {
   return SYNTACTIC_FRAME_LABELS[slug] ?? humanCategory(slug);
 }
 
-export const CalibrationPoolRoleSchema = v.object({
+const CalibrationPoolRoleSchema = v.object({
   roleKey: v.pipe(v.string(), v.minLength(3)),
   cardId: v.string(),
   powers: v.tuple([v.string(), v.string()]),
@@ -91,7 +90,7 @@ export const CalibrationPoolRoleSchema = v.object({
 });
 export type CalibrationPoolRole = v.InferOutput<typeof CalibrationPoolRoleSchema>;
 
-export const CalibrationPoolDocumentSchema = v.object({
+const CalibrationPoolDocumentSchema = v.object({
   poolId: v.string(),
   generatedAt: v.string(),
   defaultSessionSize: v.number(),
@@ -101,7 +100,7 @@ export const CalibrationPoolDocumentSchema = v.object({
 });
 export type CalibrationPoolDocument = v.InferOutput<typeof CalibrationPoolDocumentSchema>;
 
-export const HumanRoleRatingEntrySchema = v.object({
+const HumanRoleRatingEntrySchema = v.object({
   raterName: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   raterSlug: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   roleKey: v.pipe(v.string(), v.minLength(3)),
@@ -113,28 +112,12 @@ export const HumanRoleRatingEntrySchema = v.object({
 });
 export type HumanRoleRatingEntry = v.InferOutput<typeof HumanRoleRatingEntrySchema>;
 
-export const HumanRoleRatingsStoreSchema = v.object({
+const HumanRoleRatingsStoreSchema = v.object({
   version: v.literal(1),
   updatedAt: v.string(),
   ratings: v.array(HumanRoleRatingEntrySchema),
 });
 export type HumanRoleRatingsStore = v.InferOutput<typeof HumanRoleRatingsStoreSchema>;
-
-export const UpsertHumanRoleRatingInputSchema = v.object({
-  raterName: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
-  roleKey: v.pipe(v.string(), v.minLength(3)),
-  cardId: v.pipe(v.string(), v.regex(/^base-\d{3}$/)),
-  flatName: v.string(),
-  rating1To5: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(5)),
-  responseMs: v.optional(v.pipe(v.number(), v.minValue(0))),
-});
-export type UpsertHumanRoleRatingInput = v.InferOutput<typeof UpsertHumanRoleRatingInputSchema>;
-
-export const RemoveHumanRoleRatingInputSchema = v.object({
-  raterName: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
-  roleKey: v.pipe(v.string(), v.minLength(3)),
-});
-export type RemoveHumanRoleRatingInput = v.InferOutput<typeof RemoveHumanRoleRatingInputSchema>;
 
 export function normalizeRaterSlug(name: string): string {
   return name

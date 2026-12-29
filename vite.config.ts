@@ -8,6 +8,10 @@ export default defineConfig({
     tsconfigPaths: true,
   },
 
+  staged: {
+    '*.{ts,tsx,js,jsx,mjs,cjs,css,json,jsonc}': 'vp check --fix',
+  },
+
   fmt: {
     singleQuote: true,
     semi: true,
@@ -75,6 +79,12 @@ export default defineConfig({
           fixStyle: 'inline-type-imports',
         },
       ],
+      'typescript/switch-exhaustiveness-check': 'error',
+      'typescript/no-deprecated': 'error',
+      'typescript/require-await': 'error',
+      'typescript/return-await': ['error', 'in-try-catch'],
+      'import/no-cycle': 'error',
+      'no-console': ['error', { allow: ['warn', 'error'] }],
       'unicorn/prefer-node-protocol': 'error',
       'import/no-unassigned-import': [
         'error',
@@ -120,19 +130,8 @@ export default defineConfig({
       {
         files: [
           'packages/contract/src/**/*.ts',
-          'packages/engine/src/graph.ts',
-          'packages/engine/src/hex.ts',
-          'packages/engine/src/result.ts',
-          'packages/engine/src/ruleset.ts',
-          'packages/engine/src/rulesetCatalog.ts',
-          'packages/engine/src/rulesetCatalogTypes.ts',
-          'packages/engine/src/rulesetCatalogData.ts',
-          'packages/engine/src/rulesetOnlinePolicy.ts',
-          'packages/engine/src/rulesetUrlCodec.ts',
-          'apps/playtest/src/playHelpers.ts',
-          'apps/playtest/src/search.ts',
-          'apps/playtest/src/rulesetCardCopy.ts',
-          'apps/playtest/src/shieldVisuals.ts',
+          'packages/engine/src/**/*.ts',
+          'apps/playtest/src/*.ts',
           'apps/playtest/src/worker/protocol.ts',
           'apps/lllab/src/lib/domain/**/*.ts',
           'crates/lablife-worker/worker/http.ts',
@@ -144,21 +143,53 @@ export default defineConfig({
         },
       },
       {
-        files: ['**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
+        files: [
+          'packages/engine/src/cli.ts',
+          'packages/engine/src/wasmBrowser.ts',
+          'packages/engine/src/wasmNode.ts',
+          'packages/engine/src/trace.ts',
+          'packages/engine/src/session.ts',
+          'packages/engine/src/engine.ts',
+          'packages/engine/src/deck.ts',
+          'packages/engine/src/theme.ts',
+          'packages/engine/src/createGameRequest.ts',
+          '**/*.test.ts',
+          '**/*.test.tsx',
+          '**/*.mock.ts',
+        ],
         rules: {
           'labyrinth/no-throw-in-pure': 'off',
         },
       },
       {
-        files: ['packages/engine/src/**/*.ts'],
+        files: [
+          'packages/contract/src/**/*.ts',
+          'packages/engine/src/**/*.ts',
+          'packages/ui/src/**/*.ts',
+          'packages/ui/src/**/*.tsx',
+          'apps/lllab/src/lib/domain/**/*.ts',
+        ],
         rules: {
           'labyrinth/no-import-time-side-effects': 'error',
         },
       },
       {
-        files: ['packages/engine/src/cli.ts', '**/*.test.ts', '**/*.mock.ts'],
+        files: ['packages/engine/src/cli.ts', '**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
         rules: {
           'labyrinth/no-import-time-side-effects': 'off',
+        },
+      },
+      {
+        files: [
+          'packages/engine/src/cli.ts',
+          'apps/playtest/src/server/index.ts',
+          'scripts/**/*.ts',
+          '**/*.test.ts',
+          '**/*.test.tsx',
+          '**/e2e/**/*.ts',
+        ],
+        rules: {
+          'no-console': 'off',
         },
       },
       {

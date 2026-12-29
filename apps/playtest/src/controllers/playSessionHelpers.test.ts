@@ -219,12 +219,13 @@ describe('playSessionHelpers', () => {
     const canonicalJson = JSON.stringify({ seed: 'ok-seed', actions: [] });
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () =>
+      vi.fn(() =>
+        Promise.resolve(
           new Response(JSON.stringify({ id: 'rpl-0123456789abcdef' }), {
             status: 201,
             headers: { 'Content-Type': 'application/json' },
           }),
+        ),
       ),
     );
     await expect(
@@ -238,7 +239,7 @@ describe('playSessionHelpers', () => {
     const revokeObjectURLSpy = vi.fn();
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(null, { status: 503 })),
+      vi.fn(() => Promise.resolve(new Response(null, { status: 503 }))),
     );
     vi.stubGlobal('document', { createElement: vi.fn(() => fakeAnchor) });
     vi.spyOn(URL, 'createObjectURL').mockImplementation(createObjectURLSpy);

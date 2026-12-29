@@ -63,7 +63,7 @@ export const replayRecordSchema = v.object({
   }),
 });
 
-export const roomSeatSchema = v.object({
+const roomSeatSchema = v.object({
   seatIndex: v.number(),
   playerName: v.string(),
   connected: v.boolean(),

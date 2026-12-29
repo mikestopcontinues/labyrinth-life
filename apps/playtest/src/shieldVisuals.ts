@@ -7,7 +7,7 @@ import {
   type HexCoord,
 } from '@lablife/engine';
 
-export type BoardHexShield = {
+type BoardHexShield = {
   readonly coord: HexCoord;
   readonly key: CoordKey;
   readonly isAnchor: boolean;
@@ -17,7 +17,7 @@ export type BoardHexShield = {
   readonly remainingTurns: number;
 };
 
-export type PlayerShieldBadge = {
+type PlayerShieldBadge = {
   readonly playerId: number;
   readonly isExplorerShielded: boolean;
   readonly hasPerimeterRing: boolean;

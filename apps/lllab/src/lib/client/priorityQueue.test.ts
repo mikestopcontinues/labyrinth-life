@@ -52,18 +52,19 @@ describe('usePriorityGpuQueue', () => {
 
   it('canonicalizes undefined axes fields and preserves all v10 axes before calling server RPC', async () => {
     submitSingleMock.mockImplementation(
-      async (input: { axes: ConfigAxes; players: number; target: number }) => ({
-        request: {
-          id: 'req-1',
-          axes: input.axes,
-          players: input.players,
-          target: input.target,
-          minGames: 16,
-          requestedAt: '2026-12-23T00:00:00Z',
-        } satisfies PriorityRequest,
-        deduplicated: false,
-        pendingCount: 1,
-      }),
+      (input: { axes: ConfigAxes; players: number; target: number }) =>
+        Promise.resolve({
+          request: {
+            id: 'req-1',
+            axes: input.axes,
+            players: input.players,
+            target: input.target,
+            minGames: 16,
+            requestedAt: '2026-12-23T00:00:00Z',
+          } satisfies PriorityRequest,
+          deduplicated: false,
+          pendingCount: 1,
+        }),
     );
 
     const { queue, dispose } = createRoot((d) => ({
@@ -150,19 +151,20 @@ describe('usePriorityGpuQueue', () => {
 
   it('queues batch targets in a single RPC and marks all cells pending', async () => {
     submitBatchMock.mockImplementation(
-      async (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) => ({
-        requests: inputs.map((inp, idx) => ({
-          id: `batch-${idx}`,
-          axes: inp.axes,
-          players: inp.players,
-          target: inp.target,
-          minGames: 16,
-          requestedAt: '2026-12-23T00:00:00Z',
-        })),
-        addedCount: inputs.length,
-        deduplicatedCount: 0,
-        pendingCount: inputs.length,
-      }),
+      (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) =>
+        Promise.resolve({
+          requests: inputs.map((inp, idx) => ({
+            id: `batch-${idx}`,
+            axes: inp.axes,
+            players: inp.players,
+            target: inp.target,
+            minGames: 16,
+            requestedAt: '2026-12-23T00:00:00Z',
+          })),
+          addedCount: inputs.length,
+          deduplicatedCount: 0,
+          pendingCount: inputs.length,
+        }),
     );
 
     const { queue, dispose } = createRoot((d) => ({
@@ -197,18 +199,19 @@ describe('usePriorityGpuQueue', () => {
     );
 
     submitSingleMock.mockImplementation(
-      async (input: { axes: ConfigAxes; players: number; target: number }) => ({
-        request: {
-          id: `req-${input.players}-${input.target}`,
-          axes: input.axes,
-          players: input.players,
-          target: input.target,
-          minGames: 16,
-          requestedAt: '2026-12-28T00:00:00Z',
-        } satisfies PriorityRequest,
-        deduplicated: false,
-        pendingCount: 1,
-      }),
+      (input: { axes: ConfigAxes; players: number; target: number }) =>
+        Promise.resolve({
+          request: {
+            id: `req-${input.players}-${input.target}`,
+            axes: input.axes,
+            players: input.players,
+            target: input.target,
+            minGames: 16,
+            requestedAt: '2026-12-28T00:00:00Z',
+          } satisfies PriorityRequest,
+          deduplicated: false,
+          pendingCount: 1,
+        }),
     );
 
     const { queue, dispose } = createRoot((d) => ({
@@ -235,19 +238,20 @@ describe('usePriorityGpuQueue', () => {
 
       // Queue 26 more distinct targets -> local pending list caps at MAX_PENDING_PRIORITY (24), keeping newest
       submitBatchMock.mockImplementation(
-        async (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) => ({
-          requests: inputs.map((inp) => ({
-            id: `req-${inp.players}-${inp.target}`,
-            axes: inp.axes,
-            players: inp.players,
-            target: inp.target,
-            minGames: 16,
-            requestedAt: '2026-12-28T00:00:00Z',
-          })),
-          addedCount: inputs.length,
-          deduplicatedCount: 0,
-          pendingCount: Math.min(MAX_PENDING_PRIORITY, inputs.length),
-        }),
+        (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) =>
+          Promise.resolve({
+            requests: inputs.map((inp) => ({
+              id: `req-${inp.players}-${inp.target}`,
+              axes: inp.axes,
+              players: inp.players,
+              target: inp.target,
+              minGames: 16,
+              requestedAt: '2026-12-28T00:00:00Z',
+            })),
+            addedCount: inputs.length,
+            deduplicatedCount: 0,
+            pendingCount: Math.min(MAX_PENDING_PRIORITY, inputs.length),
+          }),
       );
       await queue.requestGpuTestsBatch(
         UNMEASURED_V10_AXES,

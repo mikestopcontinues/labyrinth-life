@@ -4,22 +4,24 @@ import { X } from '@lucide/solid';
 import styles from './HowToPlayModal.module.css';
 import ui from './ui.module.css';
 
-export type HowToPlayModalProps = {
+type HowToPlayModalProps = {
   readonly ruleset: RulesetConfig;
   readonly targetPoints?: number;
   readonly onClose: () => void;
 };
 
-export function HowToPlayModal(props: HowToPlayModalProps) {
+function HowToPlayModal(props: HowToPlayModalProps) {
   const turnText = () => {
-    switch (props.ruleset.turnOrderMode ?? 'move-then-play') {
+    const mode = props.ruleset.turnOrderMode ?? 'move-then-play';
+    switch (mode) {
       case 'choice-per-turn':
         return 'Each turn, choose whether to Move first or Play a Card first — just tap your explorer to move or lift a hand card to place.';
       case 'play-then-move':
         return 'Each turn, place a card and use one of its powers first, then move your explorer.';
-      default:
+      case 'move-then-play':
         return 'Each turn, move your explorer first, then place a card and trigger one of its powers.';
     }
+    return mode satisfies never;
   };
 
   return (

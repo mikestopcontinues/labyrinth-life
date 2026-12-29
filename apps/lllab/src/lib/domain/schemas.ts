@@ -1,13 +1,13 @@
 import { AXIS_OPTION_VALUES, SWEEP_AXIS_OPTION_VALUES } from '@lablife/contract';
 import * as v from 'valibot';
 
-export const DatasetEpochSchema = v.picklist(['mp']);
+const DatasetEpochSchema = v.picklist(['mp']);
 export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
 
 const optionalOrEmpty = <T extends readonly [string, ...string[]]>(values: T) =>
   v.optional(v.union([v.picklist(values), v.literal('')]));
 
-export const AxesSchema = v.object({
+const AxesSchema = v.object({
   board: v.picklist(AXIS_OPTION_VALUES.board),
   turn_order: v.picklist(AXIS_OPTION_VALUES.turn_order),
   hazards: v.picklist(AXIS_OPTION_VALUES.hazards),
@@ -40,7 +40,7 @@ export type ConfigAxes = v.InferOutput<typeof AxesSchema>;
 
 const IntervalTupleSchema = v.tuple([v.number(), v.number()]);
 
-export const AiMetricsSchema = v.object({
+const AiMetricsSchema = v.object({
   raw: v.number(),
   raw246: v.number(),
   eb246: v.number(),
@@ -65,9 +65,7 @@ export const AiMetricsSchema = v.object({
   vl: v.number(),
 });
 
-export type AiMetrics = v.InferOutput<typeof AiMetricsSchema>;
-
-export const TargetOptSchema = v.object({
+const TargetOptSchema = v.object({
   optimal: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
   monotonic: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
   atBounds: v.tuple([v.boolean(), v.boolean(), v.boolean(), v.boolean(), v.boolean()]),
@@ -76,7 +74,7 @@ export const TargetOptSchema = v.object({
 
 export type TargetOpt = v.InferOutput<typeof TargetOptSchema>;
 
-export const TargetCurvePointSchema = v.object({
+const TargetCurvePointSchema = v.object({
   players: v.number(),
   target: v.number(),
   n: v.number(),
@@ -100,7 +98,7 @@ export const TargetCurvePointSchema = v.object({
 
 export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
 
-export const PriorityRequestSchema = v.object({
+const PriorityRequestSchema = v.object({
   id: v.string(),
   axes: AxesSchema,
   players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(5)),
@@ -116,9 +114,7 @@ export const PriorityRequestsFileSchema = v.object({
   requests: v.array(PriorityRequestSchema),
 });
 
-export type PriorityRequestsFile = v.InferOutput<typeof PriorityRequestsFileSchema>;
-
-export const BayesRecordSchema = v.object({
+const BayesRecordSchema = v.object({
   source: v.picklist(['surrogate', 'measured']),
   joint5Mean: v.number(),
   joint5Sd: v.number(),
@@ -137,9 +133,7 @@ export const BayesRecordSchema = v.object({
   targetOpt: v.optional(TargetOptSchema),
 });
 
-export type BayesRecord = v.InferOutput<typeof BayesRecordSchema>;
-
-export const BayesianRunSchema = v.object({
+const BayesianRunSchema = v.object({
   status: v.picklist(['idle', 'seeding', 'running', 'paused', 'complete']),
   iteration: v.number(),
   activeGridSize: v.number(),
@@ -161,15 +155,15 @@ export const BayesianRunSchema = v.object({
 
 export type BayesianRun = v.InferOutput<typeof BayesianRunSchema>;
 
-export const CohortScoreSchema = v.object({
+const CohortScoreSchema = v.object({
   id: v.string(),
   bgg: v.number(),
   churn: v.number(),
 });
 
-export type CohortScore = v.InferOutput<typeof CohortScoreSchema>;
+type CohortScore = v.InferOutput<typeof CohortScoreSchema>;
 
-export const PollEntrySchema = v.object({
+const PollEntrySchema = v.object({
   p: v.number(),
   min: v.number(),
   waitSec: v.number(),
@@ -184,9 +178,9 @@ export const PollEntrySchema = v.object({
   ]),
 });
 
-export type PollEntry = v.InferOutput<typeof PollEntrySchema>;
+type PollEntry = v.InferOutput<typeof PollEntrySchema>;
 
-export const AudienceMetricsSchema = v.object({
+const AudienceMetricsSchema = v.object({
   coalition: v.number(),
   bggNorm100: v.number(),
   coreBgg: v.number(),
@@ -214,9 +208,7 @@ export const AudienceMetricsSchema = v.object({
   poll: v.array(PollEntrySchema),
 });
 
-export type AudienceMetrics = v.InferOutput<typeof AudienceMetricsSchema>;
-
-export const PlayerCellSchema = v.object({
+const PlayerCellSchema = v.object({
   p: v.number(),
   t: v.number(),
   n: v.number(),
@@ -239,7 +231,7 @@ export const PlayerCellSchema = v.object({
 
 export type PlayerCell = v.InferOutput<typeof PlayerCellSchema>;
 
-export const JointRecordSchema = v.object({
+const JointRecordSchema = v.object({
   key: v.string(),
   id: v.string(),
   label: v.string(),
@@ -281,9 +273,7 @@ export const JointDatasetSchema = v.object({
   records: v.array(JointRecordSchema),
 });
 
-export type JointDataset = v.InferOutput<typeof JointDatasetSchema>;
-
-export const ConvergencePointSchema = v.object({
+const ConvergencePointSchema = v.object({
   iteration: v.number(),
   cumulativeGames: v.number(),
   measuredConfigs: v.number(),
@@ -298,7 +288,7 @@ export const ConvergencePointSchema = v.object({
 
 export type ConvergencePoint = v.InferOutput<typeof ConvergencePointSchema>;
 
-export const LoopEntrySchema = v.object({
+const LoopEntrySchema = v.object({
   loop: v.number(),
   name: v.string(),
   model: v.optional(v.string()),
@@ -325,8 +315,6 @@ export const LoopEntrySchema = v.object({
   nextOpportunities: v.array(v.string()),
 });
 
-export type LoopEntry = v.InferOutput<typeof LoopEntrySchema>;
-
 export const LoopsFileSchema = v.object({
   schemaVersion: v.number(),
   updatedAt: v.string(),
@@ -337,7 +325,7 @@ export type LoopsFile = v.InferOutput<typeof LoopsFileSchema>;
 
 /* Extensible Peer Manifest & Dynamic Page Contract */
 
-export const ManifestDatasetSchema = v.object({
+const ManifestDatasetSchema = v.object({
   id: v.string(),
   file: v.string(),
   title: v.string(),
@@ -347,10 +335,10 @@ export const ManifestDatasetSchema = v.object({
   updatedAt: v.optional(v.string()),
 });
 
-export const ReportSectionSchema = v.picklist(['rules', 'audience']);
+const ReportSectionSchema = v.picklist(['rules', 'audience']);
 export type ReportSection = v.InferOutput<typeof ReportSectionSchema>;
 
-export const ManifestPageSchema = v.object({
+const ManifestPageSchema = v.object({
   slug: v.string(),
   title: v.string(),
   section: v.optional(ReportSectionSchema),
@@ -372,17 +360,10 @@ export function resolveReportSection(page: {
   return 'audience';
 }
 
-export const ManifestSchema = v.object({
-  schemaVersion: v.optional(v.number()),
-  updatedAt: v.optional(v.string()),
-  datasets: v.optional(v.array(ManifestDatasetSchema)),
-  pages: v.optional(v.array(ManifestPageSchema)),
-});
-
 export type ManifestDataset = v.InferOutput<typeof ManifestDatasetSchema>;
 export type ManifestPage = v.InferOutput<typeof ManifestPageSchema>;
 
-export const DynamicBlockSchema = v.union([
+const DynamicBlockSchema = v.union([
   v.object({
     type: v.literal('prose'),
     title: v.optional(v.string()),
@@ -445,7 +426,7 @@ export const DynamicBlockSchema = v.union([
 
 export type DynamicBlock = v.InferOutput<typeof DynamicBlockSchema>;
 
-export const DynamicPageSpecSchema = v.object({
+const DynamicPageSpecSchema = v.object({
   schemaVersion: v.optional(v.number()),
   slug: v.string(),
   title: v.string(),

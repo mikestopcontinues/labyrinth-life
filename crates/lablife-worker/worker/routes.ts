@@ -408,7 +408,7 @@ export async function handleApiRoute(
   }
 
   if (path.startsWith('/api/decks/')) {
-    return await handleGetDeck(request, env, path.slice('/api/decks/'.length));
+    return handleGetDeck(request, env, path.slice('/api/decks/'.length));
   }
 
   if (path === '/api/models') {
@@ -417,19 +417,19 @@ export async function handleApiRoute(
   }
 
   if (path.startsWith('/api/models/')) {
-    return await handleGetModel(request, env, path.slice('/api/models/'.length));
+    return handleGetModel(request, env, path.slice('/api/models/'.length));
   }
 
   if (path === '/api/replays') {
-    return await handleCreateReplay(request, env);
+    return handleCreateReplay(request, env);
   }
 
   if (path.startsWith('/api/replays/')) {
-    return await handleGetReplay(request, env, path.slice('/api/replays/'.length));
+    return handleGetReplay(request, env, path.slice('/api/replays/'.length));
   }
 
   if (path.startsWith('/api/rooms/')) {
-    return await handleRoomRoute(request, url, env, path.slice('/api/rooms/'.length));
+    return handleRoomRoute(request, url, env, path.slice('/api/rooms/'.length));
   }
 
   return jsonResponse({ error: `Route not found: ${path}` }, 404);

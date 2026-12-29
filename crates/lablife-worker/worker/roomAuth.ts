@@ -13,8 +13,6 @@ export const SHA256_BYTES = 32;
 
 const ZERO_SHA256 = new Uint8Array(SHA256_BYTES);
 
-export type SeatRole = 'human' | 'bot';
-
 export type WsAttachment =
   | { readonly role: 'spectator'; readonly seatIndex: null }
   | { readonly role: 'human'; readonly seatIndex: number };
@@ -29,7 +27,7 @@ export interface GeneratedSeatToken {
   readonly tokenSha256: Uint8Array;
 }
 
-export type SeatAuthEventKind = 'submit-action' | 'leave' | 'reconnect';
+type SeatAuthEventKind = 'submit-action' | 'leave' | 'reconnect';
 
 export type ParsedIncomingRoomFrame =
   | { readonly kind: 'join' }

@@ -2,7 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './Layout.module.css';
 
-export interface GridProps {
+interface GridProps {
   columns?: 2 | 3 | 4;
   gap?: 'sm' | 'md' | 'lg';
   align?: 'stretch' | 'start';
@@ -57,7 +57,7 @@ export function Grid(props: GridProps) {
   );
 }
 
-export interface StackProps {
+interface StackProps {
   gap?: 'xs' | 'sm' | 'md' | 'lg';
   class?: string;
   children: JSX.Element;
@@ -71,7 +71,7 @@ export function Stack(props: StackProps) {
   );
 }
 
-export interface ClusterProps {
+interface ClusterProps {
   gap?: 'xs' | 'sm' | 'md';
   justify?: 'start' | 'between' | 'end';
   class?: string;

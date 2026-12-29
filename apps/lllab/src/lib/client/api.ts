@@ -88,7 +88,7 @@ export interface RulesPayload {
   readonly snapshotVersion?: string | null;
 }
 
-export interface CqrCalibrationSummary {
+interface CqrCalibrationSummary {
   readonly corpusSize: number;
   readonly transferCatalogSize: number;
   readonly standaloneCompetitiveCount: number;
@@ -230,18 +230,6 @@ export interface LoadedSweepData {
   readonly status: SweepStatus | null;
   readonly statusMtimeIso: string | null;
   readonly dataDir: string;
-}
-
-export interface RoleExplorerBrowserStateBackup {
-  savedAt?: string;
-  filter?: string;
-  sort?: string;
-  query?: string;
-  viewMode?: string;
-  chosenOption?: Record<string, number>;
-  chosenFlatName?: Record<string, string>;
-  customPrint?: Record<string, string>;
-  queuedMap?: Record<string, boolean>;
 }
 
 export function fetchManifest(): Promise<ResolvedManifest> {

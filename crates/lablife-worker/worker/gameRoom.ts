@@ -34,8 +34,6 @@ import {
   sendWsSnapshotOrClose,
 } from './roomWs.js';
 
-export { DEFAULT_ROOM_EVENTS_LIMIT, MAX_ROOM_BODY_BYTES, MAX_ROOM_EVENTS_LIMIT };
-
 export interface RoomSeat {
   seatIndex: number;
   playerName: string;
@@ -109,7 +107,7 @@ export class GameRoom extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    void ctx.blockConcurrencyWhile(async () => {
+    void ctx.blockConcurrencyWhile(() => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS room_meta (
           id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -135,6 +133,7 @@ export class GameRoom extends DurableObject<Env> {
           created_at TEXT NOT NULL
         )
       `);
+      return Promise.resolve();
     });
   }
 
@@ -346,7 +345,7 @@ export class GameRoom extends DurableObject<Env> {
       };
     }
     if (frame.kind === 'join') {
-      return await this.executeJoin(eventJson);
+      return this.executeJoin(eventJson);
     }
 
     // Seat-authenticated mutation (`submit-action`, `leave`, `reconnect`).
@@ -479,7 +478,7 @@ export class GameRoom extends DurableObject<Env> {
     });
   }
 
-  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+  override webSocketClose(ws: WebSocket, code: number, reason: string): void {
     closeWsSafely(ws, code, reason);
   }
 }

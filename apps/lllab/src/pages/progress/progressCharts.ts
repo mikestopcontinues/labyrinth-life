@@ -48,9 +48,20 @@ export function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): re
       return resolveSweepFaithMode(axes);
     case 'two_player_mode':
       return resolveSweepTwoPlayerMode(axes);
-    default:
+    case 'board':
+    case 'command':
+    case 'deck_exhaustion':
+    case 'hazard_move':
+    case 'hazards':
+    case 'know_how_override':
+    case 'luck':
+    case 'sanctuary_mode':
+    case 'sanctuary_slot':
+    case 'turn_order':
+    case 'void_rule':
       return axes[axis];
   }
+  return axis satisfies never;
 }
 
 export function buildConvergenceChartOption(

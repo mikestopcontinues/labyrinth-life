@@ -37,8 +37,6 @@ import {
   type ResolvedPlaySessionConfig,
 } from './playSessionHelpers';
 
-export { derivePlayInteractionMode, type PlayInteractionMode } from './playSessionHelpers';
-
 export interface PlaySessionHooks {
   readonly onCancelAi: () => void;
   readonly onResetAiTurnSeq: () => void;

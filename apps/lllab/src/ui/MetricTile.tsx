@@ -3,7 +3,7 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './MetricTile.module.css';
 
-export interface MetricGridProps {
+interface MetricGridProps {
   columns?: 2 | 3 | 4 | 'auto';
   gap?: 'sm' | 'md';
   class?: string;
@@ -39,9 +39,9 @@ export function MetricGrid(props: MetricGridProps) {
   );
 }
 
-export type MetricTileTone = 'default' | 'accent' | 'caution' | 'danger';
+type MetricTileTone = 'default' | 'accent' | 'caution' | 'danger';
 
-export interface MetricTileProps {
+interface MetricTileProps {
   label: string;
   value: JSX.Element;
   note?: JSX.Element;

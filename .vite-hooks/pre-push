@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+set -eu
+
+base_ref=""
+if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
+  base_ref='@{upstream}'
+elif git rev-parse --verify --quiet 'origin/master' >/dev/null 2>&1; then
+  base_ref='origin/master'
+elif git rev-parse --verify --quiet 'HEAD~1' >/dev/null 2>&1; then
+  base_ref='HEAD~1'
+fi
+
+if [ -n "$base_ref" ]; then
+  changed_files="$(git diff --name-only "$base_ref"...HEAD 2>/dev/null || git diff --name-only "$base_ref" HEAD)"
+else
+  changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD)"
+fi
+
+# Always run full web check and architectural guardrails
+pnpm exec vp check
+pnpm lint:arch
+
+if printf '%s\n' "$changed_files" | grep -Eq '^(apps/|packages/|scripts/|lint/|crates/lablife-worker/worker/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|vite\.config\.ts$|knip\.json$|tsconfig.*\.json$)|\.(ts|tsx|js|jsx|mjs|cjs|css|json|jsonc)$'; then
+  pnpm test
+  pnpm knip
+fi
+
+if printf '%s\n' "$changed_files" | grep -Eq '^crates/lablife-worker/'; then
+  pnpm worker:typecheck
+fi
+
+if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.toml$|Cargo\.toml$|Cargo\.lock$|clippy\.toml$|deny\.toml$)'; then
+  cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets -- -D warnings
+  if [ "$(uname -s)" = "Darwin" ]; then
+    cargo clippy -p lablife-solo-train --features metal-train --all-targets -- -D warnings
+  fi
+  if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-core|lablife-codegen)/'; then
+    pnpm codegen:check
+  fi
+  if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-nn|lablife-core|lablife-rules|lablife-solo|lablife-ai|lablife-solo-ai|lablife-wasm|lablife-worker)/'; then
+    cargo check --target wasm32-unknown-unknown -p lablife-wasm -p lablife-solo-ai -p lablife-worker
+  fi
+fi

@@ -40,7 +40,7 @@ function stubFetchOk(payload: unknown = { ok: true }): RecordedCall[] {
   const calls: RecordedCall[] = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    vi.fn((input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       calls.push({
@@ -49,10 +49,12 @@ function stubFetchOk(payload: unknown = { ok: true }): RecordedCall[] {
         headers: new Headers(init?.headers),
         body: typeof init?.body === 'string' ? init.body : undefined,
       });
-      return new Response(JSON.stringify(payload), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return Promise.resolve(
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
     }),
   );
   return calls;
@@ -66,15 +68,17 @@ describe('lllab client API boundary', () => {
   it('extracts structured JSON error messages and falls back to HTTP status for non-JSON failures', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () => new Response(JSON.stringify({ error: 'Invalid ruleset key' }), { status: 400 }),
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: 'Invalid ruleset key' }), { status: 400 }),
+        ),
       ),
     );
     await expect(fetchManifest()).rejects.toThrow('Invalid ruleset key');
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('<html>502 Bad Gateway</html>', { status: 502 })),
+      vi.fn(() => Promise.resolve(new Response('<html>502 Bad Gateway</html>', { status: 502 }))),
     );
     await expect(fetchManifest()).rejects.toThrow('API 502: /api/manifest');
   });

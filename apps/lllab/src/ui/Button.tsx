@@ -2,8 +2,8 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './Button.module.css';
 
-export type ButtonVariant = 'default' | 'primary' | 'quiet' | 'baseline' | 'danger';
-export type ButtonSize = 'sm' | 'md';
+type ButtonVariant = 'default' | 'primary' | 'quiet' | 'baseline' | 'danger';
+type ButtonSize = 'sm' | 'md';
 
 export function buttonClassName(
   variant?: ButtonVariant,
@@ -23,7 +23,7 @@ export function buttonClassName(
   );
 }
 
-export interface ButtonProps {
+interface ButtonProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
   active?: boolean;
@@ -57,7 +57,7 @@ export function Button(props: ButtonProps) {
   );
 }
 
-export interface LinkButtonProps {
+interface LinkButtonProps {
   href: string;
   variant?: ButtonVariant;
   size?: ButtonSize;

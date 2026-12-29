@@ -4,7 +4,7 @@ import styles from './Badge.module.css';
 
 export type BadgeTone = 'neutral' | 'accent' | 'baseline' | 'caution' | 'danger';
 
-export interface BadgeProps {
+interface BadgeProps {
   tone?: BadgeTone;
   title?: string;
   class?: string;
@@ -30,7 +30,7 @@ export function Badge(props: BadgeProps) {
   );
 }
 
-export interface LowConfMarkProps {
+interface LowConfMarkProps {
   title?: string;
   class?: string;
 }
@@ -47,7 +47,7 @@ export function LowConfMark(props: LowConfMarkProps) {
   );
 }
 
-export interface PowerSwatchProps {
+interface PowerSwatchProps {
   color: string;
   class?: string;
 }

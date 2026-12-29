@@ -5,7 +5,7 @@ import path from 'node:path';
 
 export const MAX_NEW_FILE_LINES = 650;
 
-export const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
+const HARDCODED_PATH_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
   { re: /\/Users\/[A-Za-z0-9._-]+\//, label: 'machine-local /Users/ path' },
   { re: /\.gemini\/antigravity\/brain/, label: 'agent brain path' },
   { re: /\.\.\/labyrinth-life-/, label: 'sibling worktree path' },
@@ -47,7 +47,7 @@ export function walkFiles(
   return out;
 }
 
-export function countLines(filePath: string): number {
+function countLines(filePath: string): number {
   const content = fs.readFileSync(filePath, 'utf8');
   if (content.length === 0) return 0;
   const parts = content.split('\n');
@@ -66,7 +66,14 @@ export function collectSizedFiles(repoRoot: string): string[] {
   return [
     ...walkFiles(repoRoot, path.join(repoRoot, 'crates'), (rel) => {
       if (rel.endsWith('.rs')) {
-        if (rel.includes('/tests/') || rel.endsWith('/proptest_invariants.rs')) return false;
+        if (
+          rel.includes('/tests/') ||
+          rel.endsWith('/proptest_invariants.rs') ||
+          rel.endsWith('_tests.rs') ||
+          rel.endsWith('/tests.rs')
+        ) {
+          return false;
+        }
         return true;
       }
       if (rel.startsWith('crates/lablife-worker/worker/') && rel.endsWith('.ts')) {
@@ -323,6 +330,72 @@ export function checkDockerfileParity(repoRoot: string): string[] {
           `[dockerfile] Dockerfile pnpm version (${dockerPnpmMatch ? `pnpm@${dockerPnpmMatch[1]}` : 'missing'}) does not match package.json packageManager (${pkgMgr}).`,
         );
       }
+    }
+  }
+
+  return violations;
+}
+
+const DISALLOWED_TS_PACKAGES = new Set(['zod', 'tailwindcss', 'sass', 'less']);
+const DISALLOWED_CSS_PREPROCESSOR_EXTS = ['.scss', '.sass', '.less'] as const;
+const DEP_SECTIONS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+
+export function isDisallowedTsPackage(pkgName: string): boolean {
+  return DISALLOWED_TS_PACKAGES.has(pkgName) || pkgName.startsWith('@tailwindcss/');
+}
+
+function collectWorkspacePackageJsonPaths(repoRoot: string): string[] {
+  const results: string[] = [];
+  const rootPkg = path.join(repoRoot, 'package.json');
+  if (fs.existsSync(rootPkg)) {
+    results.push('package.json');
+  }
+  for (const workspaceDir of ['packages', 'apps']) {
+    const absWorkspaceDir = path.join(repoRoot, workspaceDir);
+    if (!fs.existsSync(absWorkspaceDir)) continue;
+    for (const entry of fs.readdirSync(absWorkspaceDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const rel = `${workspaceDir}/${entry.name}/package.json`;
+      if (fs.existsSync(path.join(repoRoot, rel))) {
+        results.push(rel);
+      }
+    }
+  }
+  return results;
+}
+
+export function checkDisallowedTsStack(repoRoot: string): string[] {
+  const violations: string[] = [];
+
+  for (const relPkg of collectWorkspacePackageJsonPaths(repoRoot)) {
+    const raw: unknown = JSON.parse(fs.readFileSync(path.join(repoRoot, relPkg), 'utf8'));
+    if (!isRecord(raw)) continue;
+    for (const section of DEP_SECTIONS) {
+      const deps = raw[section];
+      if (!isRecord(deps)) continue;
+      for (const depName of Object.keys(deps)) {
+        if (isDisallowedTsPackage(depName)) {
+          violations.push(
+            `[ts-stack] Disallowed package "${depName}" in ${relPkg} (${section}); use Valibot and native CSS Modules instead.`,
+          );
+        }
+      }
+    }
+  }
+
+  for (const rootDir of ['apps', 'packages']) {
+    const badStyles = walkFiles(repoRoot, path.join(repoRoot, rootDir), (rel) =>
+      DISALLOWED_CSS_PREPROCESSOR_EXTS.some((ext) => rel.endsWith(ext)),
+    );
+    for (const rel of badStyles) {
+      violations.push(
+        `[ts-stack] Disallowed CSS preprocessor file "${rel}"; use native CSS Modules (.module.css / .css) instead.`,
+      );
     }
   }
 

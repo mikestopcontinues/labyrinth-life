@@ -305,7 +305,7 @@ const ABLATION_LABELS: Readonly<Record<string, string>> = {
   'no-restless-labyrinth': 'No Restless Labyrinth',
 };
 
-export interface SoloParetoPoint {
+interface SoloParetoPoint {
   readonly configId: string;
   readonly label: string;
   readonly shortLabel: string;

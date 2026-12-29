@@ -13,7 +13,7 @@ type ExactKeyParity =
       ? true
       : never
     : never;
-export type _TunableKeyParity = ExactKeyParity extends true ? true : never;
+type _TunableKeyParity = ExactKeyParity extends true ? true : never;
 
 const TUNABLE_KEY_SET: ReadonlySet<string> = new Set(Object.keys(CANONICAL_RULESET_DEFAULTS));
 

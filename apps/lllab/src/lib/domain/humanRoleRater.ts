@@ -18,7 +18,7 @@ export function emptyHumanRoleRatingsStore(
   };
 }
 
-export type HumanRoleRatingError =
+type HumanRoleRatingError =
   | { readonly kind: 'empty-rater-name'; readonly message: string }
   | { readonly kind: 'invalid-rating'; readonly rating: number; readonly message: string };
 

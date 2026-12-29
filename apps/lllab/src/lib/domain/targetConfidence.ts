@@ -13,9 +13,9 @@ const RBF_LENGTH_SCALE = 4.5;
 const MONTE_CARLO_DRAWS = 2000;
 const GP_SIGNAL_CORR = 0.992;
 
-export type TargetConfidenceLevel = 'high' | 'moderate' | 'low';
+type TargetConfidenceLevel = 'high' | 'moderate' | 'low';
 
-export interface TargetBellPoint {
+interface TargetBellPoint {
   readonly target: number;
   /** Smooth probability density scaled to % per integer point target. */
   readonly densityPct: number;

@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 
-export const SCREEN_KEYS = [
+const SCREEN_KEYS = [
   'overview',
   'rules',
   'progress',
@@ -12,7 +12,7 @@ export const SCREEN_KEYS = [
   'manifest',
 ] as const;
 
-export type ScreenKey = (typeof SCREEN_KEYS)[number];
+type ScreenKey = (typeof SCREEN_KEYS)[number];
 
 export const ScreenFingerprintsSchema = v.object({
   overview: v.string(),
@@ -27,7 +27,7 @@ export const ScreenFingerprintsSchema = v.object({
 });
 export type ScreenFingerprints = v.InferOutput<typeof ScreenFingerprintsSchema>;
 
-export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>> = {
+const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>> = {
   overview: ['lllab:overview'],
   rules: ['lllab:rules'],
   progress: ['lllab:loops', 'lllab:sweep'],

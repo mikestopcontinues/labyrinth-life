@@ -18,7 +18,7 @@ import {
 } from '~/lib/domain/roleHealth';
 import type { BadgeTone } from '~/ui';
 
-export interface ModelScores {
+interface ModelScores {
   grok: number;
   fable: number;
   astra: number;
@@ -136,12 +136,6 @@ export interface BaselineScorePoint {
   punch: number;
 }
 
-export interface RoleWorkingSetSelection {
-  readonly chosenOption: Readonly<Record<string, number>>;
-  readonly chosenFlatName: Readonly<Record<string, string>>;
-  readonly customPrint: Readonly<Record<string, string>>;
-}
-
 export const ROLE_EXPLORER_STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
 export const TIER_LABEL: Readonly<Record<string, string>> = {
@@ -198,13 +192,12 @@ export const RoleStorageSchema = v.object({
   queuedMap: v.optional(v.record(v.string(), v.boolean())),
 });
 
-export const SavedRoleEditsSchema = v.object({
+const SavedRoleEditsSchema = v.object({
   chosenOption: v.optional(v.record(v.string(), v.number())),
   chosenFlatName: v.optional(v.record(v.string(), v.string())),
   customPrint: v.optional(v.record(v.string(), v.string())),
 });
 
-export type StoredRoleState = v.InferOutput<typeof RoleStorageSchema>;
 export type StoredRoleEdits = v.InferOutput<typeof SavedRoleEditsSchema>;
 
 export const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
@@ -271,7 +264,7 @@ export function resolveActiveRoleText(
   return role.printName;
 }
 
-export function resolveActiveDimensionValue(
+function resolveActiveDimensionValue(
   role: RoleItem,
   activeOpt: WritersRoomOption | null,
   dim: RoleDimensionKey,
@@ -280,7 +273,7 @@ export function resolveActiveDimensionValue(
   return dim === 'ontology' ? normalizeOntologySlug(val) : val;
 }
 
-export function resolveActiveSecondaryDimensionValue(
+function resolveActiveSecondaryDimensionValue(
   role: RoleItem,
   activeOpt: WritersRoomOption | null,
   dim: RoleDimensionKey,

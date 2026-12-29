@@ -461,7 +461,9 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ id: 'rpl-saved-123' }), { status: 201 })),
+      vi.fn(() =>
+        Promise.resolve(new Response(JSON.stringify({ id: 'rpl-saved-123' }), { status: 201 })),
+      ),
     );
 
     const onCancelAi = vi.fn();

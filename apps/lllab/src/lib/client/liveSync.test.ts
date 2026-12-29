@@ -65,15 +65,16 @@ describe('createLiveSyncController', () => {
     stubBrowser('/rules');
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({
-        fingerprint: 'fp-2',
-        updatedAt: '2026-12-23T01:05:00Z',
-        screens: {
-          ...BASE_SCREENS,
-          rules: 'ru2',
-          roles: 'r2',
-        },
-      }),
+      json: () =>
+        Promise.resolve({
+          fingerprint: 'fp-2',
+          updatedAt: '2026-12-23T01:05:00Z',
+          screens: {
+            ...BASE_SCREENS,
+            rules: 'ru2',
+            roles: 'r2',
+          },
+        }),
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -120,11 +121,12 @@ describe('createLiveSyncController', () => {
     stubBrowser('/rules');
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({
-        fingerprint: 'fp-force',
-        updatedAt: '2026-12-23T01:10:00Z',
-        screens: BASE_SCREENS,
-      }),
+      json: () =>
+        Promise.resolve({
+          fingerprint: 'fp-force',
+          updatedAt: '2026-12-23T01:10:00Z',
+          screens: BASE_SCREENS,
+        }),
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -157,15 +159,16 @@ describe('createLiveSyncController', () => {
       .mockResolvedValueOnce({ ok: false, status: 503 })
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ invalid: true }),
+        json: () => Promise.resolve({ invalid: true }),
       })
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          fingerprint: 'fp-1',
-          updatedAt: '2026-12-23T01:00:00Z',
-          screens: BASE_SCREENS,
-        }),
+        json: () =>
+          Promise.resolve({
+            fingerprint: 'fp-1',
+            updatedAt: '2026-12-23T01:00:00Z',
+            screens: BASE_SCREENS,
+          }),
       });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -204,11 +207,12 @@ describe('createLiveSyncController', () => {
     vi.stubGlobal('document', doc);
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({
-        fingerprint: 'fp-1',
-        updatedAt: '2026-12-23T01:00:00Z',
-        screens: BASE_SCREENS,
-      }),
+      json: () =>
+        Promise.resolve({
+          fingerprint: 'fp-1',
+          updatedAt: '2026-12-23T01:00:00Z',
+          screens: BASE_SCREENS,
+        }),
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -296,11 +300,12 @@ describe('createLiveSyncController', () => {
       // Newer poll resolves first with fp-new
       resolveFast({
         ok: true,
-        json: async () => ({
-          fingerprint: 'fp-new',
-          updatedAt: '2026-12-28T02:00:00Z',
-          screens: { ...BASE_SCREENS, rules: 'ru-new' },
-        }),
+        json: () =>
+          Promise.resolve({
+            fingerprint: 'fp-new',
+            updatedAt: '2026-12-28T02:00:00Z',
+            screens: { ...BASE_SCREENS, rules: 'ru-new' },
+          }),
       });
       await pFast;
       flush();
@@ -311,11 +316,12 @@ describe('createLiveSyncController', () => {
       // Even if a slow fetch ignores AbortSignal and resolves later with stale fp-old, checkSeq drops it!
       resolveSlow({
         ok: true,
-        json: async () => ({
-          fingerprint: 'fp-old',
-          updatedAt: '2026-12-20T00:00:00Z',
-          screens: { ...BASE_SCREENS, rules: 'ru-old' },
-        }),
+        json: () =>
+          Promise.resolve({
+            fingerprint: 'fp-old',
+            updatedAt: '2026-12-20T00:00:00Z',
+            screens: { ...BASE_SCREENS, rules: 'ru-old' },
+          }),
       });
       await pSlow;
       flush();

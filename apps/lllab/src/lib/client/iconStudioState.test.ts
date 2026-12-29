@@ -4,7 +4,7 @@ import type { IconStudioPayload } from '~/lib/client/api';
 
 const fetchIconCandidatesForPowerMock = vi.fn();
 
-vi.mock('@lablife/ui', async () => await import('@lablife/contract'));
+vi.mock('@lablife/ui', () => import('@lablife/contract'));
 vi.mock('~/lib/client/api', () => ({
   fetchIconCandidatesForPower: (...args: unknown[]) => fetchIconCandidatesForPowerMock(...args),
 }));

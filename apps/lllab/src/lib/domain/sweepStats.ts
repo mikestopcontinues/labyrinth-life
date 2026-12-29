@@ -22,7 +22,7 @@ import {
   type SweepConfig,
 } from './sweepSchemas';
 
-export type GuardrailLevel = 'ok' | 'caution' | 'heavy' | 'massive';
+type GuardrailLevel = 'ok' | 'caution' | 'heavy' | 'massive';
 
 export interface SweepStats {
   readonly totalConfigs: number;

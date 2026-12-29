@@ -60,7 +60,8 @@ const getSanctuaryCopy = (
         cardBlurb: 'shield self',
         description: 'Protect your explorer from opponent powers until your next turn.',
       };
-    default:
+    case 'self-or-perimeter':
+    case undefined:
       return {
         blurb: 'Sanctuary: shield self OR ring',
         cardBlurb: 'shield self or ring',
@@ -68,6 +69,7 @@ const getSanctuaryCopy = (
           'Choose to protect your explorer or the 7-card neighborhood around you until your next turn.',
       };
   }
+  return mode satisfies never;
 };
 
 /**

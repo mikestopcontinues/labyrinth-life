@@ -23,7 +23,7 @@ export const ROLE_DIMENSIONS = [
   'humanDomain',
 ] as const;
 
-export const RoleDimensionKeySchema = v.picklist(ROLE_DIMENSIONS);
+const RoleDimensionKeySchema = v.picklist(ROLE_DIMENSIONS);
 export type RoleDimensionKey = v.InferOutput<typeof RoleDimensionKeySchema>;
 
 export interface DimensionMeta {
@@ -66,7 +66,7 @@ export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> =
   },
 };
 
-export const MYTHIC_CREATURE_OR_ODDITY = 'mythic_creature_or_oddity';
+const MYTHIC_CREATURE_OR_ODDITY = 'mythic_creature_or_oddity';
 
 const LEGACY_NONHUMAN_ONTOLOGIES = new Set([
   MYTHIC_CREATURE_OR_ODDITY,
@@ -125,7 +125,7 @@ export function isNonHumanOntologySlug(slug?: string): boolean {
   return normalizeOntologySlug(slug) === MYTHIC_CREATURE_OR_ODDITY;
 }
 
-export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
+const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   // Who You Play
   human_vocational_aspirational: 'Jobs & ambitions',
   human_relational_persona: 'Relationships & social',
@@ -170,18 +170,12 @@ export function humanCategory(slug: string): string {
   return ownLookup(CATEGORY_LABELS, normalized) ?? normalized.replaceAll('_', ' ');
 }
 
-export function humanDimension(dim: RoleDimensionKey): string {
-  return DIMENSION_META[dim].title;
-}
-
 export interface LiveDimensionDistributions {
   readonly shares: Readonly<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
   readonly counts: Readonly<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
 }
 
-export type SoftSharesByDimension = Partial<
-  Record<RoleDimensionKey, Readonly<Record<string, number>>>
->;
+type SoftSharesByDimension = Partial<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
 
 export interface LiveDimensionCardInput extends Partial<Record<RoleDimensionKey, string>> {
   readonly softShares?: SoftSharesByDimension;

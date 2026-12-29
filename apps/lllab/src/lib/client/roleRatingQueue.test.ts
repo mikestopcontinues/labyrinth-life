@@ -85,14 +85,14 @@ describe('createRoleRatingWriteQueue', () => {
     let callIdx = 0;
 
     const queue = createRoleRatingWriteQueue({
-      persist: async (input) => {
+      persist: (input) => {
         const mode = outcomes[callIdx++] ?? 'ok';
         if (mode === 'fail') {
-          throw new Error(`disk failed for ${input.rating1To5}`);
+          return Promise.reject(new Error(`disk failed for ${input.rating1To5}`));
         }
-        return {
+        return Promise.resolve({
           entry: makeEntry(input.roleKey, input.rating1To5, '2026-12-28T00:01:00Z'),
-        };
+        });
       },
       onOptimistic: (ck, entry) => {
         optimistic[ck] = entry;
