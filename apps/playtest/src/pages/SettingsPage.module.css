@@ -4,6 +4,7 @@
     grid-template-rows: auto minmax(0, 1fr) auto;
     inline-size: 100%;
     block-size: 100%;
+    block-size: 100dvh;
     background: var(--bg-app);
     overflow: hidden;
   }
@@ -11,7 +12,8 @@
   .topHeader {
     background: var(--bg-surface);
     border-block-end: 1px solid var(--border-subtle);
-    padding: 16px 20px;
+    padding: calc(16px + var(--safe-top)) calc(20px + var(--safe-right)) 16px
+      calc(20px + var(--safe-left));
   }
 
   .headerInner {
@@ -36,7 +38,8 @@
 
   .content {
     overflow-y: auto;
-    padding: 20px 20px 44px;
+    overscroll-behavior: contain;
+    padding: 20px calc(20px + var(--safe-right)) 44px calc(20px + var(--safe-left));
     display: flex;
     flex-direction: column;
     gap: 24px;
@@ -51,8 +54,9 @@
   .stickyFooter {
     background: var(--bg-float-strong);
     border-block-start: 1px solid var(--border-strong);
-    backdrop-filter: blur(12px);
-    padding: 12px 20px;
+    backdrop-filter: blur(10px);
+    padding: 12px calc(20px + var(--safe-right)) calc(12px + var(--safe-bottom))
+      calc(20px + var(--safe-left));
   }
 
   .footerInner {
@@ -155,18 +159,19 @@
     border: 1.5px solid var(--border-subtle);
     background: var(--bg-surface);
     text-align: start;
+    -webkit-tap-highlight-color: transparent;
     transition:
       border-color 140ms ease,
-      box-shadow 140ms ease;
+      background-color 140ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      border-color: var(--border-strong);
-      box-shadow: var(--shadow-sm);
+    &:active {
+      transform: scale(0.98);
     }
 
     &.isActive {
       border-color: var(--ink-primary);
-      box-shadow: 0 0 0 1px var(--ink-primary);
+      background: var(--gray-50);
     }
 
     & p {
@@ -561,11 +566,22 @@
   .secondaryBtn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
+    min-block-size: 38px;
     padding: 9px 16px;
     border-radius: var(--radius-sm);
     font-size: 0.84rem;
     font-weight: 700;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active:not(:disabled) {
+      transform: scale(0.96);
+    }
   }
 
   .primaryBtn {
@@ -583,9 +599,44 @@
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
     color: var(--ink-primary);
+  }
 
-    &:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .presetCard:not(.isActive):hover {
+      border-color: var(--border-strong);
+    }
+
+    .secondaryBtn:hover {
       border-color: var(--ink-primary);
+      background: var(--bg-surface-soft);
+    }
+
+    .primaryBtn:not(:disabled):hover {
+      filter: brightness(1.1);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .segBtn,
+    .iconActionBtn,
+    .primaryBtn,
+    .secondaryBtn {
+      min-block-size: 44px;
+    }
+
+    .iconActionBtn {
+      inline-size: 44px;
+    }
+
+    .field input[type='text'],
+    .field input[type='number'],
+    .seatRow input,
+    .seatRow select,
+    .selectControl select,
+    .numberControl input[type='number'],
+    .nullableControl input[type='number'] {
+      font-size: 16px;
+      min-block-size: 42px;
     }
   }
 

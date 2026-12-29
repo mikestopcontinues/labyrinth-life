@@ -33,9 +33,11 @@ describe('TableMenuBar', () => {
     const onChangeAiSpeed = vi.fn();
     const onToggleHighlightGoals = vi.fn();
     const onOpenHowToPlay = vi.fn();
+    const onToggleRulesDrawer = vi.fn();
 
     const [canUndo, setCanUndo] = createSignal(false);
     const [historyOpen, setHistoryOpen] = createSignal(false);
+    const [rulesOpen, setRulesOpen] = createSignal(false);
     const [historyCount, setHistoryCount] = createSignal(0);
     const [aiSpeed] = createSignal<AiSpeed>('normal');
 
@@ -49,6 +51,12 @@ describe('TableMenuBar', () => {
         settingsHref="/settings?kit=kit1"
         homeHref="/"
         activeRulesSummary="Kit 1 · Choice"
+        activeRuleDiffCount={2}
+        rulesDrawerOpen={rulesOpen()}
+        onToggleRulesDrawer={() => {
+          onToggleRulesDrawer();
+          setRulesOpen((prev) => !prev);
+        }}
         onUndo={onUndo}
         onToggleHistory={() => {
           onToggleHistory();
@@ -81,6 +89,16 @@ describe('TableMenuBar', () => {
     flush();
     expect(onToggleHistory).toHaveBeenCalledTimes(1);
     expect(historyBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    const rulesBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle active rules drawer"]',
+    );
+    expect(rulesBtn?.textContent).toContain('2 tweaks');
+    expect(rulesBtn?.getAttribute('aria-pressed')).toBe('false');
+    rulesBtn?.click();
+    flush();
+    expect(onToggleRulesDrawer).toHaveBeenCalledTimes(1);
+    expect(rulesBtn?.getAttribute('aria-pressed')).toBe('true');
 
     // Open dropdown menu trigger and inspect controls
     const menuTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="Game menu"]');

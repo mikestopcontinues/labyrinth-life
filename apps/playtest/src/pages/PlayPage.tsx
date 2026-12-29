@@ -9,14 +9,17 @@ import {
   onSettled,
   Show,
 } from 'solid-js';
+import { ActiveRulesDrawer } from '../components/ActiveRulesDrawer';
 import { FloatingHandDock } from '../components/FloatingHandDock';
 import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
 import { HexBoard } from '../components/HexBoard';
 import { HistoryDrawer } from '../components/HistoryDrawer';
 import { InspectCardModal } from '../components/InspectCardModal';
+import { PlaytestFeedbackModal } from '../components/PlaytestFeedbackModal';
 import { TableMenuBar } from '../components/TableMenuBar';
 import { TurnPromptPill } from '../components/TurnPromptPill';
 import ui from '../components/ui.module.css';
+import { toHandPlayerView, toHistoryViewState } from '../controllers/tableSessionAdapter';
 import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
 import { useTabletopStaging } from '../controllers/useTabletopStaging';
@@ -31,6 +34,8 @@ const noop = () => {};
 
 function PlayTabletop() {
   const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [rulesOpen, setRulesOpen] = createSignal(false);
+  const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
   const [inspectedCard, setInspectedCard] = createSignal<{
     readonly cardId: number;
@@ -55,7 +60,7 @@ function PlayTabletop() {
     toReplayJson: session.toReplayJson,
     interactionMode: session.interactionMode,
     aiSpeed: session.aiSpeed,
-    pausedByModal: showHowToPlay,
+    pausedByModal: () => showHowToPlay() || feedbackOpen(),
     dispatch: session.dispatchAi,
     onError: session.setErrorMsg,
     onPauseSpeed: session.persistPausedSpeed,
@@ -83,8 +88,16 @@ function PlayTabletop() {
         setInspectedCard(null);
         return;
       }
+      if (feedbackOpen()) {
+        setFeedbackOpen(false);
+        return;
+      }
       if (showHowToPlay()) {
         setShowHowToPlay(false);
+        return;
+      }
+      if (rulesOpen()) {
+        setRulesOpen(false);
         return;
       }
       if (historyOpen()) {
@@ -101,13 +114,19 @@ function PlayTabletop() {
 
     if (shouldIgnoreGlobalShortcut(e)) return;
 
-    if ((e.key === 'h' || e.key === 'H') && inspectedCard() === null && !showHowToPlay()) {
+    if (
+      (e.key === 'h' || e.key === 'H') &&
+      inspectedCard() === null &&
+      !showHowToPlay() &&
+      !feedbackOpen()
+    ) {
       e.preventDefault();
+      setRulesOpen(false);
       setHistoryOpen((prev) => !prev);
       return;
     }
 
-    if (showHowToPlay() || inspectedCard() !== null) return;
+    if (showHowToPlay() || feedbackOpen() || inspectedCard() !== null) return;
     if (session.interactionMode().kind !== 'live-human') return;
     const s = session.getLatestState();
 
@@ -220,8 +239,17 @@ function PlayTabletop() {
         settingsHref={session.settingsHref()}
         homeHref={paths()}
         activeRulesSummary={session.activeRulesSummary()}
+        activeRuleDiffCount={session.activeRuleDiffCount()}
+        rulesDrawerOpen={rulesOpen()}
+        onToggleRulesDrawer={() => {
+          setHistoryOpen(false);
+          setRulesOpen((prev) => !prev);
+        }}
         onUndo={session.handleUndo}
-        onToggleHistory={() => setHistoryOpen((prev) => !prev)}
+        onToggleHistory={() => {
+          setRulesOpen(false);
+          setHistoryOpen((prev) => !prev);
+        }}
         onChangeAiSpeed={session.changeAiSpeed}
         onToggleHighlightGoals={session.toggleHighlightGoals}
         onOpenHowToPlay={() => setShowHowToPlay(true)}
@@ -251,6 +279,7 @@ function PlayTabletop() {
         onSaveReplay={() => {
           void session.handleSaveReplay();
         }}
+        onOpenFeedback={() => setFeedbackOpen(true)}
         onStepAi={() => {
           void ai.stepAiOnce();
         }}
@@ -262,8 +291,8 @@ function PlayTabletop() {
 
       {/* Bottom peeking tactile hand fan + Goal mini-card */}
       <FloatingHandDock
-        player={dockPlayer()}
-        state={session.displayedState()}
+        player={toHandPlayerView(dockPlayer())}
+        cardsById={session.displayedState().cardsById}
         selectedHandCardId={staging.selectedHandCardId()}
         elevated={isHandElevated()}
         isReplayMode={session.isReplayMode()}
@@ -276,12 +305,37 @@ function PlayTabletop() {
       {/* Hidden-by-default Turn Log & Replay Drawer (H) */}
       <HistoryDrawer
         open={historyOpen()}
-        state={session.displayedState()}
+        state={toHistoryViewState(session.displayedState())}
         historyLength={session.history().length}
         replayIndex={session.replayIndex()}
         onSetReplayIndex={session.setReplayIndex}
         onClose={() => setHistoryOpen(false)}
       />
+
+      {/* Active Rules & Canonical Diff Drawer */}
+      <ActiveRulesDrawer
+        open={rulesOpen()}
+        seed={session.seed()}
+        targetPoints={session.displayedState().targetPoints}
+        playerCount={session.playerCount()}
+        ruleset={session.ruleset()}
+        activeRulesSummary={session.activeRulesSummary()}
+        settingsHref={session.settingsHref()}
+        onClose={() => setRulesOpen(false)}
+      />
+
+      {/* Post-game Playtest Feedback & Rating Flow */}
+      <Show when={feedbackOpen()}>
+        <PlaytestFeedbackModal
+          open={true}
+          seed={session.seed()}
+          activeRulesSummary={session.activeRulesSummary()}
+          existingReplayId={session.savedReplayId()}
+          getReplayJson={session.toReplayJson}
+          onSavedReplayId={(id) => session.setSavedReplayId(id)}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      </Show>
 
       {/* Card Inspect Lightbox */}
       <Show when={inspectedCard()}>

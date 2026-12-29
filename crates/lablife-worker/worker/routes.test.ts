@@ -8,6 +8,7 @@ import {
   worker_max_replay_bytes,
   worker_ruleset_schema_version,
 } from '../pkg/lablife_worker.js';
+import { MAX_FEEDBACK_BODY_BYTES, type PlaytestFeedbackRow } from './feedback.js';
 import type { RoomEventsRpcResult, RoomRpcResult, RoomSnapshot } from './gameRoom.js';
 import {
   IMMUTABLE_CACHE_CONTROL,
@@ -66,6 +67,7 @@ interface FakeRoomStubHandlers {
 function createFakeEnv(extraEnv: Record<string, string> = {}) {
   const decks = new Map<string, StoredDeckRecord>();
   const replays = new Map<string, StoredReplayRow>();
+  const feedbacks = new Map<string, PlaytestFeedbackRow>();
   const r2Objects = new Map<string, FakeR2Entry>();
   const defaultSnapshot: RoomSnapshot = {
     roomId: 'room-alpha',
@@ -142,6 +144,9 @@ function createFakeEnv(extraEnv: Record<string, string> = {}) {
           if (sql.includes('FROM game_replay WHERE id = ?')) {
             return Promise.resolve((replays.get(String(params[0])) ?? null) as T | null);
           }
+          if (sql.includes('FROM playtest_feedback WHERE replay_id = ?')) {
+            return Promise.resolve((feedbacks.get(String(params[0])) ?? null) as T | null);
+          }
           return Promise.reject(new Error(`Unexpected D1 first() SQL: ${sql}`));
         },
         run() {
@@ -170,6 +175,20 @@ function createFakeEnv(extraEnv: Record<string, string> = {}) {
               id: replayId,
               replay_json: String(params[5]),
               created_at: String(params[6]),
+            });
+            return Promise.resolve({ success: true, meta: { changes: 1 } });
+          }
+          if (sql.includes('INSERT INTO playtest_feedback')) {
+            const replayId = String(params[0]);
+            feedbacks.set(replayId, {
+              replay_id: replayId,
+              fun_rating: Number(params[1]),
+              tension_rating: Number(params[2]),
+              clarity_rating: Number(params[3]),
+              notes: String(params[4]),
+              ruleset_summary: String(params[5]),
+              url_search: String(params[6]),
+              updated_at: String(params[7]),
             });
             return Promise.resolve({ success: true, meta: { changes: 1 } });
           }
@@ -342,6 +361,7 @@ describe('worker/routes health, decks, models, and replays', () => {
       ['/api/models/mp.alphazero.active', 'DELETE', 'GET'],
       ['/api/replays', 'GET', 'POST'],
       ['/api/replays/rpl-1', 'POST', 'GET'],
+      ['/api/replays/rpl-1/feedback', 'DELETE', 'GET, PUT'],
       ['/api/rooms/room-alpha', 'DELETE', 'GET, POST'],
       ['/api/rooms/room-alpha/events', 'PUT', 'GET, POST'],
       ['/api/rooms/room-alpha/ws', 'POST', 'GET'],
@@ -562,6 +582,120 @@ describe('worker/routes health, decks, models, and replays', () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  test('validates, persists, upserts, and retrieves /api/replays/:id/feedback cleanly', async () => {
+    const { env } = createFakeEnv();
+    const createdRes = await callRoute(env, '/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: makeValidReplayJson('feedback-unit-seed'),
+    });
+    const meta = await createdRes.json<{ id: string }>();
+
+    // Invalid replay IDs
+    expect((await callRoute(env, '/api/replays/bad%2Fid/feedback')).status).toBe(400);
+    expect((await callRoute(env, '/api/replays/a..b/feedback')).status).toBe(400);
+
+    // Missing replay feedback -> 404
+    expect((await callRoute(env, `/api/replays/${meta.id}/feedback`)).status).toBe(404);
+    expect(
+      (
+        await callRoute(env, '/api/replays/rpl-does-not-exist/feedback', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ funRating: 4, tensionRating: 3, clarityRating: 5 }),
+        })
+      ).status,
+    ).toBe(404);
+
+    // Oversize (413) & malformed (400) feedback payloads
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: 'x'.repeat(MAX_FEEDBACK_BODY_BYTES + 8),
+        })
+      ).status,
+    ).toBe(413);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: '{broken',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({ funRating: 6, tensionRating: 3, clarityRating: 4 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            funRating: 4,
+            tensionRating: 3,
+            clarityRating: 4,
+            notes: 123,
+          }),
+        })
+      ).status,
+    ).toBe(400);
+
+    // Create & retrieve feedback (200, no-store)
+    const putRes = await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        funRating: 5,
+        tensionRating: 4,
+        clarityRating: 4,
+        notes: 'Great ending tension with Open Market.',
+        rulesetSummary: 'Kit 1 · 1 custom',
+        urlSearch: '?mk=open-3',
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    expect(putRes.headers.get('cache-control')).toBe('no-store');
+    await expect(putRes.json()).resolves.toMatchObject({
+      replayId: meta.id,
+      funRating: 5,
+      tensionRating: 4,
+      clarityRating: 4,
+      notes: 'Great ending tension with Open Market.',
+      rulesetSummary: 'Kit 1 · 1 custom',
+      urlSearch: '?mk=open-3',
+    });
+
+    // Upsert updates existing feedback row
+    const upsertRes = await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        funRating: 4,
+        tensionRating: 5,
+        clarityRating: 3,
+        notes: 'Deviance sanctuary needed a second glance.',
+      }),
+    });
+    expect(upsertRes.status).toBe(200);
+    const getRes = await callRoute(env, `/api/replays/${meta.id}/feedback`);
+    expect(getRes.status).toBe(200);
+    await expect(getRes.json()).resolves.toMatchObject({
+      replayId: meta.id,
+      funRating: 4,
+      tensionRating: 5,
+      clarityRating: 3,
+      notes: 'Deviance sanctuary needed a second glance.',
+      rulesetSummary: '',
+      urlSearch: '',
+    });
   });
 });
 

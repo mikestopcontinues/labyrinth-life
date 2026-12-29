@@ -8,14 +8,14 @@ import {
   type CoordKey,
   type EdgeIdx,
   type Facing,
-  type GameState,
   type HexCoord,
   type PlacedCard,
   type PowerName,
   type TilePos,
 } from '@lablife/engine';
 import { CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT, svgButtonProps } from '@lablife/ui';
-import { createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
@@ -47,7 +47,7 @@ export type TileHighlight = {
 };
 
 export type HexBoardProps = {
-  readonly state: GameState;
+  readonly state: TableBoardViewState;
   readonly placementSlots: readonly HexCoord[];
   readonly previews: readonly PlacementPreview[];
   readonly onSelectSlot: (coord: HexCoord) => void;
@@ -88,6 +88,44 @@ const tileTargetKindClass = (kind: TileHighlight['kind']): string => {
 export function HexBoard(props: HexBoardProps) {
   const placedCards = createMemo(() => Object.values(props.state.board));
   const boardKeys = createMemo<CoordKey[]>(() => placedCards().map((c) => coordKey(c.coord)));
+  const [recentPlacedKey, setRecentPlacedKey] = createSignal<CoordKey | null>(null);
+  let knownBoardKeys: Set<CoordKey> | null = null;
+  let snapPulseTimer: number | null = null;
+
+  createEffect(
+    () => boardKeys(),
+    (keys) => {
+      if (knownBoardKeys === null) {
+        knownBoardKeys = new Set(keys);
+        return;
+      }
+      let addedKey: CoordKey | null = null;
+      for (const k of keys) {
+        if (!knownBoardKeys.has(k)) {
+          addedKey = k;
+        }
+      }
+      knownBoardKeys = new Set(keys);
+      if (addedKey !== null && typeof window !== 'undefined') {
+        if (snapPulseTimer !== null) {
+          window.clearTimeout(snapPulseTimer);
+        }
+        setRecentPlacedKey(addedKey);
+        snapPulseTimer = window.setTimeout(() => {
+          snapPulseTimer = null;
+          setRecentPlacedKey(null);
+        }, 420);
+      }
+    },
+  );
+
+  onCleanup(() => {
+    if (snapPulseTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(snapPulseTimer);
+      snapPulseTimer = null;
+    }
+  });
+
   const shieldVisuals = createMemo(() => computeShieldVisuals(props.state));
   const shieldedHexKeys = createMemo<CoordKey[]>(() =>
     Array.from(shieldVisuals().shieldedHexes.keys()),
@@ -119,7 +157,7 @@ export function HexBoard(props: HexBoardProps) {
   const explorerPreviewPlayer = createMemo(
     () =>
       props.state.players[
-        props.state.phase.kind === 'setup-explorer'
+        'playerIndex' in props.state.phase && typeof props.state.phase.playerIndex === 'number'
           ? props.state.phase.playerIndex
           : props.state.activePlayerIndex
       ],
@@ -301,6 +339,13 @@ export function HexBoard(props: HexBoardProps) {
                             class={styles.cardFlatShadow}
                             pointer-events="none"
                           />
+                          <Show when={recentPlacedKey() === key}>
+                            <path
+                              d={OUTER_HEX_PATH}
+                              class={styles.cardSnapPulse}
+                              pointer-events="none"
+                            />
+                          </Show>
                           <CardSvgGroup
                             roleText={getCardRolePrintText(def())}
                             powers={def().powers}

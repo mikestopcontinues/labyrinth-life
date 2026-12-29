@@ -1,0 +1,299 @@
+@layer components {
+  .drawer {
+    position: fixed;
+    inset-block: calc(62px + var(--safe-top)) calc(14px + var(--safe-bottom));
+    inset-inline-end: calc(14px + var(--safe-right));
+    z-index: 36;
+    inline-size: min(352px, calc(100vw - 28px));
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(12px);
+    animation: ll-drawer-enter 220ms var(--ease-drawer) both;
+  }
+
+  @keyframes ll-drawer-enter {
+    from {
+      opacity: 0;
+      transform: translateX(18px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+
+    & h2 {
+      margin: 0;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+  }
+
+  .subtitle {
+    margin: 2px 0 0;
+    font-size: 0.76rem;
+    color: var(--ink-muted);
+  }
+
+  .closeBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+    background: transparent;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.96);
+    }
+  }
+
+  .metaGrid {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-soft);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 12px;
+
+    & dt {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+    }
+
+    & dd {
+      margin: 2px 0 0;
+      font-size: 0.8rem;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .metaFull {
+    grid-column: 1 / -1;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .body {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .canonicalState {
+    padding: 14px;
+    border-radius: var(--radius-md);
+    border: 1px dashed var(--border-strong);
+    background: var(--bg-surface);
+    font-size: 0.8rem;
+
+    & strong {
+      display: block;
+      margin-block-end: 3px;
+    }
+
+    & p {
+      margin: 0;
+      color: var(--ink-muted);
+      line-height: 1.4;
+    }
+  }
+
+  .diffHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-muted);
+  }
+
+  .diffCount {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+  }
+
+  .diffList {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .diffRow {
+    padding: 9px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .diffLabel {
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .diffValues {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.74rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .oldValue {
+    color: var(--ink-muted);
+    text-decoration: line-through;
+  }
+
+  .arrow {
+    color: var(--ink-muted);
+  }
+
+  .newValue {
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--gray-100);
+    color: var(--ink-primary);
+  }
+
+  .footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .secondaryBtn,
+  .primaryLink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-block-size: 38px;
+    padding-inline: 12px;
+    border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.96);
+    }
+  }
+
+  .secondaryBtn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+  }
+
+  .primaryLink {
+    border: 1px solid var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .closeBtn:hover {
+      background: var(--gray-100);
+    }
+
+    .secondaryBtn:hover {
+      border-color: var(--ink-primary);
+      background: var(--bg-surface-soft);
+    }
+
+    .primaryLink:hover {
+      filter: brightness(1.1);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .closeBtn,
+    .secondaryBtn,
+    .primaryLink {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .drawer {
+      inset-inline: 10px;
+      inset-block-start: auto;
+      inset-block-end: calc(10px + var(--safe-bottom));
+      inline-size: auto;
+      max-block-size: min(74dvh, 520px);
+      animation-name: ll-drawer-enter-mobile;
+    }
+
+    @keyframes ll-drawer-enter-mobile {
+      from {
+        opacity: 0;
+        transform: translateY(20px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drawer {
+      animation-name: ll-fade-only;
+      animation-duration: 160ms;
+    }
+  }
+}

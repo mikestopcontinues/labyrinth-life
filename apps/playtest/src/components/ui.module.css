@@ -6,16 +6,23 @@
     align-items: center;
     justify-content: center;
     text-decoration: none;
+    min-block-size: 34px;
     padding-block: 6px;
     padding-inline: 12px;
     border-radius: var(--radius-sm);
     font-size: 0.8rem;
     font-weight: 600;
     border: 1px solid transparent;
+    -webkit-tap-highlight-color: transparent;
     transition:
       background-color 120ms ease,
       border-color 120ms ease,
-      opacity 120ms ease;
+      opacity 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active:not(:disabled) {
+      transform: scale(0.96);
+    }
 
     &:disabled {
       opacity: 0.45;
@@ -26,21 +33,12 @@
   .btnPrimary {
     background: var(--ink-primary);
     color: var(--gray-0);
-
-    &:hover:not(:disabled) {
-      background: var(--gray-800);
-    }
   }
 
   .btnSecondary {
     background: var(--bg-surface);
     border-color: var(--border-strong);
     color: var(--ink-primary);
-
-    &:hover:not(:disabled) {
-      border-color: var(--ink-primary);
-      background: var(--bg-surface-soft);
-    }
 
     &[data-active] {
       border-color: var(--ink-primary);
@@ -55,9 +53,28 @@
     padding-block: 4px;
     padding-inline: 8px;
     color: var(--ink-muted);
+  }
 
-    &:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .btnPrimary:hover:not(:disabled) {
+      background: var(--gray-800);
+    }
+
+    .btnSecondary:hover:not(:disabled) {
+      border-color: var(--ink-primary);
+      background: var(--bg-surface-soft);
+    }
+
+    .btnGhost:hover {
       color: var(--ink-primary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .btnPrimary,
+    .btnSecondary {
+      min-block-size: 42px;
+      padding-inline: 14px;
     }
   }
 
@@ -67,14 +84,15 @@
     background: rgb(23 23 27 / 48%);
     display: grid;
     place-items: center;
-    padding: 20px;
+    padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right))
+      calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
     z-index: 40;
     backdrop-filter: blur(3px);
   }
 
   .modalCard {
     inline-size: min(640px, 100%);
-    max-block-size: 90vh;
+    max-block-size: 90dvh;
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     background: var(--bg-surface);
@@ -114,6 +132,7 @@
     padding-block: 16px;
     padding-inline: 20px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 14px;

@@ -5,7 +5,6 @@ import {
   type EdgeIdx,
   type Facing,
   type GameAction,
-  type GameSessionClient,
   type GameState,
   type HexCoord,
   type PlayerState,
@@ -16,6 +15,7 @@ import { createMemo, createSignal, type Accessor } from 'solid-js';
 import type { PlacementPreview, StagedHexOverlay, TileHighlight } from '../components/HexBoard';
 import { findLegalDevianceAction } from '../playHelpers';
 import type { PlayInteractionMode } from './playSessionHelpers';
+import type { TableSessionAdapter } from './tableSessionAdapter';
 import {
   computeDevianceRotationStep,
   computeDimmedBoardKeys,
@@ -37,7 +37,7 @@ const EMPTY_PLACEMENT_INFO: PlacementInfo = {
 };
 
 export interface UseTabletopStagingOptions {
-  readonly session: Accessor<GameSessionClient>;
+  readonly session: Accessor<TableSessionAdapter>;
   readonly state: Accessor<GameState>;
   readonly actingPlayer: Accessor<PlayerState | null>;
   readonly interactionMode: Accessor<PlayInteractionMode>;

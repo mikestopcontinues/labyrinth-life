@@ -13,6 +13,9 @@ export type TableMenuBarProps = {
   readonly settingsHref: string;
   readonly homeHref: string;
   readonly activeRulesSummary: string;
+  readonly activeRuleDiffCount?: number;
+  readonly rulesDrawerOpen?: boolean;
+  readonly onToggleRulesDrawer?: () => void;
   readonly onUndo: () => void;
   readonly onToggleHistory: () => void;
   readonly onChangeAiSpeed: (speed: AiSpeed) => void;
@@ -30,6 +33,31 @@ const SPEED_LABELS: Readonly<Record<AiSpeed, string>> = {
 export function TableMenuBar(props: TableMenuBarProps) {
   return (
     <div class={styles.menuBar} aria-label="Game controls">
+      <Show when={props.onToggleRulesDrawer}>
+        <button
+          type="button"
+          class={`${styles.rulesChip}${props.rulesDrawerOpen ? ` ${styles.isActive}` : ''}${
+            (props.activeRuleDiffCount ?? 0) > 0 ? ` ${styles.hasOverrides}` : ''
+          }`}
+          title="Inspect active rules & tweaks"
+          aria-label="Toggle active rules drawer"
+          aria-pressed={props.rulesDrawerOpen ? 'true' : 'false'}
+          onClick={() => props.onToggleRulesDrawer?.()}
+        >
+          <SlidersHorizontal size={14} />
+          <span class={styles.rulesChipLabel}>
+            {(props.activeRuleDiffCount ?? 0) > 0
+              ? `${String(props.activeRuleDiffCount)} ${props.activeRuleDiffCount === 1 ? 'tweak' : 'tweaks'}`
+              : 'Rules'}
+          </span>
+          <Show when={(props.activeRuleDiffCount ?? 0) > 0}>
+            <span class={styles.rulesChipCount} aria-hidden="true">
+              {props.activeRuleDiffCount}
+            </span>
+          </Show>
+        </button>
+      </Show>
+
       <button
         type="button"
         class={styles.iconBtn}
@@ -100,6 +128,16 @@ export function TableMenuBar(props: TableMenuBarProps) {
               <BookOpen size={14} />
               <span>How to Play</span>
             </DropdownMenu.Item>
+
+            <Show when={props.onToggleRulesDrawer}>
+              <DropdownMenu.Item
+                class={styles.menuItem}
+                onSelect={() => props.onToggleRulesDrawer?.()}
+              >
+                <SlidersHorizontal size={14} />
+                <span>Active Rules &amp; Diff</span>
+              </DropdownMenu.Item>
+            </Show>
 
             <DropdownMenu.Item as="a" href={props.settingsHref} class={styles.menuItem}>
               <SlidersHorizontal size={14} />

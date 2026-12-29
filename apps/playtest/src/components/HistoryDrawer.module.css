@@ -1,8 +1,8 @@
 @layer components {
   .drawer {
     position: fixed;
-    inset-block: 62px 14px;
-    inset-inline-end: 14px;
+    inset-block: calc(62px + var(--safe-top)) calc(14px + var(--safe-bottom));
+    inset-inline-end: calc(14px + var(--safe-right));
     z-index: 35;
     inline-size: min(320px, calc(100vw - 28px));
     display: flex;
@@ -13,7 +13,19 @@
     border: 1px solid var(--border-strong);
     background: var(--bg-float-strong);
     box-shadow: var(--shadow-lg);
-    backdrop-filter: blur(14px);
+    backdrop-filter: blur(12px);
+    animation: ll-history-enter 220ms var(--ease-drawer) both;
+  }
+
+  @keyframes ll-history-enter {
+    from {
+      opacity: 0;
+      transform: translateX(18px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
   }
 
   .drawerHeader {
@@ -41,14 +53,18 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 28px;
-    block-size: 28px;
+    inline-size: 32px;
+    block-size: 32px;
     border-radius: var(--radius-pill);
     border: 1px solid transparent;
     background: transparent;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      background: var(--gray-100);
+    &:active {
+      transform: scale(0.96);
     }
   }
 
@@ -73,16 +89,20 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    block-size: 26px;
-    padding-inline: 6px;
+    block-size: 28px;
+    padding-inline: 7px;
     border-radius: 6px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-surface);
     font-size: 0.72rem;
     font-weight: 600;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      border-color 120ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover:not(:disabled) {
-      border-color: var(--ink-primary);
+    &:active:not(:disabled) {
+      transform: scale(0.96);
     }
 
     &:disabled {
@@ -105,6 +125,7 @@
 
   .replayMeta {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 0.68rem;
     color: var(--ink-muted);
   }
@@ -116,6 +137,7 @@
     padding: 0;
     list-style: none;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -137,7 +159,61 @@
 
   .logTurn {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 0.68rem;
-    color: var(--ink-subtle);
+    color: var(--ink-muted);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .closeBtn:hover {
+      background: var(--gray-100);
+    }
+
+    .replayBtn:hover:not(:disabled),
+    .replayLiveBtn:hover:not(:disabled) {
+      border-color: var(--ink-primary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .closeBtn {
+      inline-size: 40px;
+      block-size: 40px;
+    }
+
+    .replayBtn,
+    .replayLiveBtn {
+      block-size: 36px;
+      min-inline-size: 36px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .drawer {
+      inset-inline: 10px;
+      inset-block-start: auto;
+      inset-block-end: calc(10px + var(--safe-bottom));
+      inline-size: auto;
+      max-block-size: min(68dvh, 480px);
+      animation-name: ll-history-enter-mobile;
+    }
+
+    @keyframes ll-history-enter-mobile {
+      from {
+        opacity: 0;
+        transform: translateY(20px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drawer {
+      animation-name: ll-fade-only;
+      animation-duration: 150ms;
+    }
   }
 }
