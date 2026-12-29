@@ -839,8 +839,11 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
         std::fs::create_dir_all(&fake_dir).unwrap();
         let fake_bin = fake_dir.join("lablife-jury");
         let args_log = tmp.path().join("jury-args.log");
+        let args_tmp = tmp.path().join("jury-args.log.tmp");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexec sleep 30\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\" && mv \"{}\" \"{}\"\nexec sleep 30\n",
+            args_tmp.display(),
+            args_tmp.display(),
             args_log.display()
         );
         std::fs::write(&fake_bin, script).unwrap();
