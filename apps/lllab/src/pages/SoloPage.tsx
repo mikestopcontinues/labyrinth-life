@@ -1,11 +1,11 @@
 import { useSearchParams } from '@solidjs/router';
-import { createDeferred, createMemo, createSignal, For, Show } from 'solid-js';
+import { ArrowRight } from '@lucide/solid';
+import { createDeferred, createMemo, For, Show } from 'solid-js';
 import * as v from 'valibot';
 import { getSoloQuery } from '~/lib/client/queries';
 import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
 import { SoloSharedBoxPlate } from '~/lib/components/SoloSharedBoxPlate';
 import {
-  computeSoloParetoFrontier,
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
@@ -19,25 +19,22 @@ import {
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
 import { paths } from '~/router';
-import { Button, EmptyState, FilterBar, PageHeader, PageShell, Select } from '~/ui';
-import { SoloCalibrationPlate } from './solo/SoloCalibrationPlate';
+import {
+  EmptyState,
+  FilterBar,
+  LinkButton,
+  PageHeader,
+  PageShell,
+  SegmentedControl,
+  Select,
+} from '~/ui';
 import { SoloConfigDetailPlate } from './solo/SoloConfigDetailPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
-import { SoloFrontierPlate } from './solo/SoloFrontierPlate';
 
 export default function SoloPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo);
   const requestedDb = createMemo<SoloDatasetKey | null>(() => searchParams.db ?? null);
   const data = createDeferred(() => getSoloQuery(requestedDb()));
-
-  const [hideControls, setHideControls] = createSignal(false);
-  const archetypeFilter = createMemo(() => searchParams.archetype ?? 'all');
-
-  const archetypes = createMemo(() => {
-    const seen = new Set<string>();
-    for (const c of data().configs) seen.add(c.archetype);
-    return [...seen].toSorted((a, b) => humanSoloArchetype(a).localeCompare(humanSoloArchetype(b)));
-  });
 
   const champions = createMemo(() => pickArchetypeChampions(data().configs));
   const controlsByArchetype = createMemo(() => mapControlsByArchetype(data().configs));
@@ -46,16 +43,6 @@ export default function SoloPage() {
   const hasAblations = createMemo(() => data().ablations.length > 0);
   const hasAudienceOverlay = createMemo(() => Object.keys(data().audienceByArchetype).length > 0);
 
-  const filteredConfigs = createMemo(() => {
-    const arch = archetypeFilter();
-    const noCtrl = hideControls();
-    return data().configs.filter((c) => {
-      if (arch !== 'all' && c.archetype !== arch) return false;
-      if (noCtrl && c.isControl) return false;
-      return true;
-    });
-  });
-
   const selectedConfig = createMemo(() => {
     const id = searchParams.config;
     const all = data().configs;
@@ -63,8 +50,20 @@ export default function SoloPage() {
       const hit = all.find((c) => c.configId === id);
       if (hit) return hit;
     }
-    return filteredConfigs()[0] ?? all[0] ?? null;
+    const arch = searchParams.archetype;
+    if (arch) {
+      const champ = champions().find((c) => c.archetype === arch);
+      if (champ) return champ;
+    }
+    return champions()[0] ?? all[0] ?? null;
   });
+
+  const modeOptions = createMemo(() =>
+    champions().map((c) => ({
+      value: c.configId,
+      label: humanSoloArchetype(c.archetype),
+    })),
+  );
 
   const hasOracleTier = createMemo(() =>
     data().configs.some((c) => c.tiers.some((t) => isSoloOracleTier(t.agentTier))),
@@ -80,10 +79,6 @@ export default function SoloPage() {
 
   const hasStallRotary = createMemo(() =>
     data().configs.some((c) => c.tiers.some((t) => t.stallRotaryRate !== null)),
-  );
-
-  const maxTierCount = createMemo(() =>
-    data().configs.reduce((acc, c) => Math.max(acc, c.tiers.length), 0),
   );
 
   const primaryTierColLabel = createMemo(() => {
@@ -137,30 +132,6 @@ export default function SoloPage() {
     return sel ? getOracleEvalTier(sel.tiers) : null;
   });
 
-  const selectedArchetypeConfigs = createMemo(() => {
-    const sel = selectedConfig();
-    if (!sel) return [];
-    return data().configs.filter((c) => c.archetype === sel.archetype);
-  });
-
-  const selectedPareto = createMemo(() =>
-    computeSoloParetoFrontier(
-      selectedArchetypeConfigs(),
-      data().audienceByVariant,
-      data().audienceStudyLabel,
-    ),
-  );
-
-  const bggShortLabel = createMemo(() =>
-    data().audienceStudyLabel === 'SoloCQR v3' ? 'BGG v3' : 'BGG v2',
-  );
-
-  const selectedConvergence = createMemo(() => {
-    const sel = selectedConfig();
-    if (!sel) return [];
-    return data().convergenceByArchetype[sel.archetype] ?? [];
-  });
-
   const selectedRulesMode = createMemo(() => {
     const sel = selectedConfig();
     const report = data().rulesReport;
@@ -175,36 +146,43 @@ export default function SoloPage() {
   return (
     <PageShell>
       <PageHeader
-        title="Solo (1P)"
+        title="Solo Rules"
         actions={
-          <Show when={data().availableDatasets.length > 1}>
-            <Select
-              id="solo-dataset-select"
-              name="soloDataset"
-              aria-label="Solo sweep dataset"
-              value={data().dataset}
-              onChange={(e) => {
-                const parsed = v.safeParse(SoloDatasetKeySchema, e.currentTarget.value);
-                if (parsed.success) {
-                  setSearchParams(
-                    {
-                      db: parsed.output === data().availableDatasets[0] ? undefined : parsed.output,
-                      config: undefined,
-                    },
-                    { replace: true, scroll: false },
-                  );
-                }
-              }}
-            >
-              <For each={data().availableDatasets} keyed={(k) => k}>
-                {(k) => (
-                  <option value={k()}>
-                    {data().datasetLabels[k()] ?? SOLO_DATASET_META[k()].label}
-                  </option>
-                )}
-              </For>
-            </Select>
-          </Show>
+          <>
+            <LinkButton href={paths.rules.solo.progress({ db: searchParams.db })} variant="quiet">
+              <span>Solo Progress</span>
+              <ArrowRight size={12} strokeWidth={1.8} />
+            </LinkButton>
+            <Show when={data().availableDatasets.length > 1}>
+              <Select
+                id="solo-dataset-select"
+                name="soloDataset"
+                aria-label="Solo sweep dataset"
+                value={data().dataset}
+                onChange={(e) => {
+                  const parsed = v.safeParse(SoloDatasetKeySchema, e.currentTarget.value);
+                  if (parsed.success) {
+                    setSearchParams(
+                      {
+                        db:
+                          parsed.output === data().availableDatasets[0] ? undefined : parsed.output,
+                        config: undefined,
+                      },
+                      { replace: true, scroll: false },
+                    );
+                  }
+                }}
+              >
+                <For each={data().availableDatasets} keyed={(k) => k}>
+                  {(k) => (
+                    <option value={k()}>
+                      {data().datasetLabels[k()] ?? SOLO_DATASET_META[k()].label}
+                    </option>
+                  )}
+                </For>
+              </Select>
+            </Show>
+          </>
         }
       />
 
@@ -225,51 +203,22 @@ export default function SoloPage() {
       >
         {(sel) => (
           <>
-            <FilterBar
-              aria-label="Solo filters"
-              meta={
-                <>
-                  {filteredConfigs().length} configs · {archetypes().length} archetypes ·{' '}
-                  {maxTierCount()} tiers
-                  <Show
-                    when={
-                      data().run && data().run!.host && data().run!.host !== 'unknown'
-                        ? data().run!.host
-                        : null
-                    }
-                  >
-                    {(host) => <> · {host()}</>}
-                  </Show>
-                </>
-              }
-            >
-              <Select
-                id="solo-archetype-filter"
-                name="soloArchetype"
-                aria-label="Filter by archetype"
-                value={archetypeFilter()}
-                onChange={(e) => {
-                  const next = e.currentTarget.value;
-                  setSearchParams(
-                    { archetype: next === 'all' ? undefined : next },
-                    { replace: true, scroll: false },
-                  );
-                }}
+            <Show when={modeOptions().length > 1}>
+              <FilterBar
+                aria-label="Solo mode selector"
+                meta={`${champions().length} modes · ${data().configs.length} tested`}
               >
-                <option value="all">All archetypes ({archetypes().length})</option>
-                <For each={archetypes()} keyed={(a) => a}>
-                  {(a) => <option value={a()}>{humanSoloArchetype(a())}</option>}
-                </For>
-              </Select>
-
-              <Button
-                active={hideControls()}
-                aria-pressed={hideControls() ? 'true' : 'false'}
-                onClick={() => setHideControls((prev) => !prev)}
-              >
-                Hide controls
-              </Button>
-            </FilterBar>
+                <SegmentedControl
+                  aria-label="Select 1P solo mode"
+                  options={modeOptions()}
+                  value={
+                    champions().find((c) => c.archetype === sel().archetype)?.configId ??
+                    sel().configId
+                  }
+                  onChange={selectConfig}
+                />
+              </FilterBar>
+            </Show>
 
             <Show when={data().liveSharedBoxSummary}>
               {(sum) => (
@@ -285,6 +234,7 @@ export default function SoloPage() {
 
             <SoloConfigsTablePlate
               mode="champions"
+              distilled
               title="Archetype Champions"
               configs={champions()}
               selectedConfigId={sel().configId}
@@ -315,31 +265,6 @@ export default function SoloPage() {
               onSelectConfig={selectConfig}
             />
 
-            <Show when={selectedPareto().points.length >= 2 || selectedConvergence().length >= 2}>
-              <SoloFrontierPlate
-                archetype={sel().archetype}
-                selectedConfigId={sel().configId}
-                variantCount={selectedArchetypeConfigs().length}
-                pareto={selectedPareto()}
-                convergence={selectedConvergence()}
-                bggShortLabel={bggShortLabel()}
-                onSelectConfig={selectConfig}
-              />
-            </Show>
-
-            <Show when={data().audienceCalibration}>
-              {(cal) => (
-                <SoloCalibrationPlate
-                  calibration={cal()}
-                  audienceStudyLabel={data().audienceStudyLabel}
-                  selectedConfigId={sel().configId}
-                  configIdByLabel={configIdByLabel()}
-                  champions={champions()}
-                  onSelectConfig={selectConfig}
-                />
-              )}
-            </Show>
-
             <Show when={selectedRulesMode()}>
               {(mode) => (
                 <SoloRulesModeCard
@@ -356,23 +281,6 @@ export default function SoloPage() {
                 />
               )}
             </Show>
-
-            <SoloConfigsTablePlate
-              mode="all"
-              title="All Tested Configs"
-              configs={filteredConfigs()}
-              selectedConfigId={sel().configId}
-              hasControls={hasControls()}
-              hasAblations={hasAblations()}
-              hasOracleTier={hasOracleTier()}
-              hasStallRotary={hasStallRotary()}
-              primaryTierColLabel={primaryTierColLabel()}
-              oracleTierColLabel={oracleTierColLabel()}
-              controlsByArchetype={controlsByArchetype()}
-              ablationByConfig={ablationByConfig()}
-              audienceByVariant={data().audienceByVariant}
-              onSelectConfig={selectConfig}
-            />
           </>
         )}
       </Show>

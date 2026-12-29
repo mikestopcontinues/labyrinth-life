@@ -6,10 +6,10 @@ import {
   Compass,
   Eye,
   FileText,
-  FlaskConical,
   FolderOpen,
   GitBranch,
   LayoutDashboard,
+  LineChart,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
@@ -125,7 +125,7 @@ export function Sidebar(props: SidebarProps) {
 
           <div class={styles.navGroup}>
             <Show when={showLabels()}>
-              <div class={styles.groupLabel}>Rules</div>
+              <div class={styles.groupLabel}>Multi</div>
             </Show>
             <a
               href={paths.rules()}
@@ -135,12 +135,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/rules', true) && styles.isActive,
               )}
               aria-current={isActive('/rules', true) ? 'page' : undefined}
-              title="Rules Workbench"
+              title="Multi Rules — explore, filter, and shortlist multiplayer rulesets"
               onClick={handleNavClick}
             >
               <SlidersHorizontal size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Rules</span>
+                <span>Multi Rules</span>
               </Show>
             </a>
             <a
@@ -151,44 +151,50 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/rules/progress') && styles.isActive,
               )}
               aria-current={isActive('/rules/progress') ? 'page' : undefined}
-              title="Progress & Sweep Configuration"
+              title="Multi Progress — search convergence and sweep grid"
               onClick={handleNavClick}
             >
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Progress</span>
+                <span>Multi Progress</span>
               </Show>
             </a>
-            <a
-              href={paths.rules.ablations()}
-              class={cx(
-                styles.navItem,
-                showLabels() && styles.isChild,
-                isActive('/rules/ablations') && styles.isActive,
-              )}
-              aria-current={isActive('/rules/ablations') ? 'page' : undefined}
-              title="Mechanic Ablations & Counterfactuals"
-              onClick={handleNavClick}
-            >
-              <FlaskConical size={15} strokeWidth={1.75} />
-              <Show when={showLabels()}>
-                <span>Ablations</span>
-              </Show>
-            </a>
+          </div>
+
+          <div class={styles.navGroup}>
+            <Show when={showLabels()}>
+              <div class={styles.groupLabel}>Solo</div>
+            </Show>
             <a
               href={paths.rules.solo()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/rules/solo') && styles.isActive,
+                isActive('/rules/solo', true) && styles.isActive,
               )}
-              aria-current={isActive('/rules/solo') ? 'page' : undefined}
-              title="Solo (1P) Archetype Lab"
+              aria-current={isActive('/rules/solo', true) ? 'page' : undefined}
+              title="Solo Rules — compare 1P modes and shared-box impact"
               onClick={handleNavClick}
             >
               <Compass size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Solo (1P)</span>
+                <span>Solo Rules</span>
+              </Show>
+            </a>
+            <a
+              href={paths.rules.solo.progress()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/rules/solo/progress') && styles.isActive,
+              )}
+              aria-current={isActive('/rules/solo/progress') ? 'page' : undefined}
+              title="Solo Progress — wave evolution, calibration, and tested configs"
+              onClick={handleNavClick}
+            >
+              <LineChart size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Solo Progress</span>
               </Show>
             </a>
           </div>
@@ -205,12 +211,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/roles/cards') && styles.isActive,
               )}
               aria-current={isActive('/roles/cards') ? 'page' : undefined}
-              title="Role Cards & Table (120)"
+              title="Role Cards & Table"
               onClick={handleNavClick}
             >
               <FileText size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Cards (120)</span>
+                <span>Cards</span>
               </Show>
             </a>
             <a

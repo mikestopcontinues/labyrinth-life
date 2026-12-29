@@ -16,7 +16,7 @@ import {
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import { paths } from '~/router';
-import { EmptyState, LinkButton, PageHeader, PageShell } from '~/ui';
+import { Disclosure, EmptyState, LinkButton, PageHeader, PageShell } from '~/ui';
 
 export default function RoleHealthPage() {
   const data = createDeferred(() => getRoleStudioQuery());
@@ -112,7 +112,7 @@ export default function RoleHealthPage() {
         title="Deck Health"
         actions={
           <LinkButton href={paths.roles.cards()} variant="primary">
-            <span>Open Cards (120)</span>
+            <span>Open Cards</span>
             <ArrowRight size={13} strokeWidth={1.8} />
           </LinkButton>
         }
@@ -156,7 +156,12 @@ export default function RoleHealthPage() {
         )}
       </Show>
 
-      <RoleCalibrationStudies roleStudies={data().roleStudies} />
+      <Disclosure
+        title="Calibration studies & backtests"
+        summary="20-game BGG · fatigue · Plackett-Luce · 7-tone CRN"
+      >
+        <RoleCalibrationStudies roleStudies={data().roleStudies} />
+      </Disclosure>
     </PageShell>
   );
 }

@@ -16,8 +16,9 @@ test('Overview (/) summarizes active config across Rules, Sweep, Roles, and Icon
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Active Sweep' })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: 'Roles (120)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Roles', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: /Icons & Cards/ })).toBeVisible();
+  await expect(page.getByText('(120)')).toHaveCount(0);
 
   inv.assertClean();
 });
@@ -39,7 +40,9 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   ).toBeGreaterThan(0);
 
   await page.goto('/rules');
-  await expect(page.getByRole('heading', { level: 1, name: 'Rules' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Multi Rules' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Inspect Best' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Viewing Best' })).toHaveCount(0);
   await expect(page.getByText('Focus/Explore')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: /Local Peaks/ })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: /Audience Calibration/ })).toHaveCount(
@@ -52,6 +55,15 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–5P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Setbacks' })).toHaveCount(0);
+
+  // Secondary diagnostics start collapsed for calm default scan
+  const swapsDisclosure = page.locator('#multi-single-rule-swaps');
+  const curvesDisclosure = page.locator('#multi-target-curves');
+  await expect(swapsDisclosure).not.toHaveAttribute('open', '');
+  await expect(curvesDisclosure).not.toHaveAttribute('open', '');
+  await swapsDisclosure.locator('summary').click();
+  await curvesDisclosure.locator('summary').click();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
 
   const scatterCanvas = page.locator('canvas').first();
@@ -86,10 +98,20 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(targetCurvesSection.getByRole('button', { name: 'Stacked' })).toHaveCount(0);
   await expect(targetCurvesSection.getByRole('button', { name: 'Overlaid' })).toHaveCount(0);
 
-  // Canonical 5-category selector bar in exact order, pure value names (no selector prefixes)
+  // Canonical 5-category selector bar: Void & Market + Endgame share Row 2, Powers on Row 3
   const controlsSection = page.getByLabel('Active ruleset controls');
   const categoryLabels = await controlsSection.locator('.eyebrow').allTextContents();
-  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void & Market', 'Powers', 'Endgame']);
+  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void & Market', 'Endgame', 'Powers']);
+  const voidBox = await controlsSection
+    .locator('.eyebrow', { hasText: 'Void & Market' })
+    .boundingBox();
+  const endgameBox = await controlsSection
+    .locator('.eyebrow', { hasText: 'Endgame' })
+    .boundingBox();
+  const powersBox = await controlsSection.locator('.eyebrow', { hasText: 'Powers' }).boundingBox();
+  expect(Math.abs((endgameBox?.y ?? 0) - (voidBox?.y ?? 999))).toBeLessThan(10);
+  expect(endgameBox?.x ?? 0).toBeGreaterThan(voidBox?.x ?? 999);
+  expect(powersBox?.y ?? 0).toBeGreaterThan((voidBox?.y ?? 0) + 20);
 
   // Canonical multi-line formatting: 3 lines per trade-off row, zero raw slugs or selector prefixes
   const firstTradeOffLink = page.locator('table tbody tr a').first();
@@ -141,10 +163,11 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await page.locator('#rules-board-filter').selectOption('pm18');
   await expect(page).toHaveURL(/board=pm18/);
   await page.getByRole('button', { name: /Best AI score/ }).click();
-  await expect(page.getByRole('button', { name: 'Inspect Best', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Inspect Best', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Viewing Best', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Inspect Best' })).toHaveCount(0);
+  await page.locator('#rules-board-filter').selectOption('all');
   await expect(page).not.toHaveURL(/board=pm18/);
+  await bestTradeoffBtn.click();
+  await expect(bestTradeoffBtn).toHaveAttribute('aria-pressed', 'true');
 
   // Live Rust target-override rescoring via POST /api/rules/target-overrides
   const overrideResponsePromise = page.waitForResponse(
@@ -228,6 +251,7 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   await expect(page.getByRole('button', { name: /Board: Play Mat · 18 loops/ })).toBeVisible({
     timeout: 15_000,
   });
+  await page.locator('#multi-target-curves summary').click();
 
   const gpuButtons = page.getByRole('button', { name: 'Test on GPU (16g)' });
   await expect(gpuButtons).toHaveCount(4, { timeout: 15_000 });
@@ -254,6 +278,7 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   }
 
   await page.reload();
+  await page.locator('#multi-target-curves summary').click();
   await expect(page.getByText('Queued for GPU ✓')).toHaveCount(4, { timeout: 15_000 });
   await expect(page.getByText('4/4 queued for GPU')).toBeVisible();
 
@@ -267,7 +292,7 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   const sweepPath = path.join(E2E_DATA_DIR, 'sweep-config.json');
 
   await page.goto('/rules/progress');
-  await expect(page.getByRole('heading', { level: 1, name: 'Progress' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Multi Progress' })).toBeVisible();
 
   // Convergence figure kept; legacy loop logs and Live Data Files removed
   await expect(page.getByRole('heading', { level: 2, name: /Data Files/ })).toHaveCount(0);
@@ -340,7 +365,16 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/rules');
   await visitHop('/rules/progress');
   await visitHop('/rules/solo');
-  await expect(page.getByRole('heading', { level: 1, name: 'Solo (1P)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo Rules' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
+  await expect(page.getByText('Deep diagnostics')).toBeVisible();
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
+  ).toHaveCount(0);
+
+  await visitHop('/rules/solo/progress');
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toBeVisible();
   await expect(page.locator('aside[aria-label="Primary navigation"] a[href="/solo"]')).toHaveCount(
     0,
   );
@@ -354,17 +388,28 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/sweep"]'),
   ).toHaveCount(0);
 
-  // Roles -> Cards (120): no Deck Health tab, no calibration studies
+  // Roles -> Cards: zero hardcoded (120) in nav/heading, no Deck Health tab, no calibration studies
   await visitHop('/roles/cards');
-  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Role Cards', exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"]').getByText('(120)'),
+  ).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Deck Health', exact: true })).toHaveCount(0);
   await expect(
     page.getByRole('heading', { level: 2, name: 'Role Calibration Studies' }),
   ).toHaveCount(0);
 
-  // Roles -> Deck Health: Deck Health + Role Calibration Studies live ONLY here
+  // Roles -> Deck Health: Deck Health + collapsed Calibration Studies live ONLY here
   await visitHop('/roles/health');
   await expect(page.getByRole('heading', { level: 1, name: 'Deck Health' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open Cards', exact: true })).toBeVisible();
+  await expect(page.getByText('(120)')).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Role Calibration Studies' }),
+  ).toBeHidden();
+  await page.locator('summary', { hasText: 'Calibration studies & backtests' }).click();
   await expect(
     page.getByRole('heading', { level: 2, name: 'Role Calibration Studies' }),
   ).toBeVisible();
@@ -379,9 +424,15 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(page.getByRole('heading', { level: 1, name: 'Rater Insights' })).toBeVisible();
   await expect(page.locator('#human-role-insights')).toBeVisible();
 
-  // Style -> Overview: 16 powers (no metadata text), 8 cards, Card Legibility & Contrast
+  // Style -> Overview: 16 powers, 8 cards, legibility audit collapsed by default
   await visitHop('/style/overview');
   await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Card Legibility & Contrast/ }),
+  ).toBeHidden();
+  await page
+    .locator('summary', { hasText: 'Card legibility, contrast & rotational audit' })
+    .click();
   await expect(
     page.getByRole('heading', { level: 2, name: /Card Legibility & Contrast/ }),
   ).toBeVisible();
@@ -420,7 +471,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   // Verify bare parent routes redirect cleanly instead of rendering empty <main>
   await page.goto('/roles');
   await expect(page).toHaveURL(/\/roles\/cards$/);
-  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards' })).toBeVisible();
 
   await page.goto('/style');
   await expect(page).toHaveURL(/\/style\/overview$/);
@@ -434,28 +485,26 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
 }) => {
   const inv = trackPageInvariants(page);
 
-  // 1. /rules/solo (?config= selection persists across reload)
-  await page.goto('/rules/solo');
-  await expect(page.getByRole('heading', { level: 1, name: 'Solo (1P)' })).toBeVisible();
+  // 1. /rules/solo/progress -> click e2e-contender navigates to /rules/solo?config= and persists across reload
+  await page.goto('/rules/solo/progress');
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
   const secondSoloRow = page.locator('table tbody tr', { hasText: 'e2e-contender' }).first();
   await expect(secondSoloRow).toBeVisible({ timeout: 15_000 });
   await secondSoloRow.click();
   await expect(page).toHaveURL(
-    new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
+    new RegExp(`/rules/solo\\?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
   );
-  await expect(secondSoloRow).toHaveClass(/is-selected/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo Rules' })).toBeVisible();
 
   await page.reload();
   await expect(page).toHaveURL(
     new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
   );
-  await expect(page.locator('table tbody tr', { hasText: 'e2e-contender' }).first()).toHaveClass(
-    /is-selected/,
-  );
+  await expect(page.getByRole('heading', { level: 2, name: /e2e-contender/i })).toBeVisible();
 
   // 2. /roles/cards (custom draft persists in localStorage across reload)
   await page.goto('/roles/cards');
-  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards' })).toBeVisible();
   const firstTextarea = page.locator('textarea[id^="copy-"]').first();
   await expect(firstTextarea).toBeVisible({ timeout: 15_000 });
   const targetTextareaId = await firstTextarea.getAttribute('id');
@@ -549,22 +598,23 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
   inv.assertClean();
 });
 
-test('Ablations (/rules/ablations) navigates via sidebar and renders Paired CRN and CQR counterfactual fixtures cleanly', async ({
+test('Ablations live inside Reports (/reports/ablations) and /rules/ablations alias continues to work', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
 
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
+  ).toHaveCount(0);
 
-  const ablationsLink = page
-    .locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]')
-    .first();
-  await expect(ablationsLink).toBeVisible();
-  await ablationsLink.click();
+  await page.locator('aside[aria-label="Primary navigation"] a[href="/reports"]').first().click();
+  await expect(page).toHaveURL(/\/reports$/);
+  await page.getByRole('link', { name: 'Ablations Archive' }).click();
 
-  await expect(page).toHaveURL(/\/rules\/ablations(?:\\?|$)/, { timeout: 15_000 });
-  await expect(page.getByRole('heading', { level: 1, name: 'Ablations' })).toBeVisible();
+  await expect(page).toHaveURL(/\/reports\/ablations(?:\?|$)/, { timeout: 15_000 });
+  await expect(page.getByRole('heading', { level: 1, name: 'Ablations Archive' })).toBeVisible();
   await expect(page.getByText('No ablation studies yet')).toHaveCount(0);
 
   // Paired CRN ablation table and selected variant detail render fixture data
@@ -597,6 +647,11 @@ test('Ablations (/rules/ablations) navigates via sidebar and renders Paired CRN 
   ).toBeVisible();
   await expect(page.getByText('1–6P + Twin Explorers 2P', { exact: true })).toBeVisible();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 15_000 });
+
+  // Direct /rules/ablations alias stays functional
+  await page.goto('/rules/ablations');
+  await expect(page.getByRole('heading', { level: 1, name: 'Ablations' })).toBeVisible();
+  await expect(page.locator('#ablation-experiment-select')).toBeVisible();
 
   inv.assertClean();
 });

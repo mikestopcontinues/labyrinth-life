@@ -20,6 +20,7 @@ import styles from '../SoloPage.module.css';
 
 export interface SoloConfigsTablePlateProps {
   readonly mode: 'champions' | 'all';
+  readonly distilled?: boolean;
   readonly number?: string;
   readonly title: string;
   readonly configs: readonly SoloConfigEntry[];
@@ -41,6 +42,7 @@ export interface SoloConfigsTablePlateProps {
 
 export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
   const isChampions = () => props.mode === 'champions';
+  const showFullMetrics = () => !props.distilled;
   const showAudienceCols = () => isChampions() && Boolean(props.hasAudienceOverlay);
 
   return (
@@ -53,10 +55,10 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
               <Show when={!isChampions()}>
                 <th class="num">#</th>
               </Show>
-              <th>Archetype</th>
+              <th>{isChampions() ? 'Mode' : 'Archetype'}</th>
               <th>{isChampions() ? 'Champion' : 'Variant'}</th>
               <th class="num">SoloScore</th>
-              <Show when={props.hasControls}>
+              <Show when={showFullMetrics() && props.hasControls}>
                 <th
                   class="num"
                   title={isChampions() ? 'Champion SoloScore minus strip91 control' : undefined}
@@ -86,28 +88,30 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                   1P Ok
                 </th>
               </Show>
-              <th class="num" title={isChampions() ? 'Skill (25%)' : undefined}>
-                SK
-              </th>
-              <th class="num" title={isChampions() ? 'Deck Reuse (20%)' : undefined}>
-                DR
-              </th>
-              <th class="num" title={isChampions() ? 'Tension (20%)' : undefined}>
-                TN
-              </th>
-              <th class="num" title={isChampions() ? 'Anti-Exploit (15%)' : undefined}>
-                AE
-              </th>
-              <th class="num" title={isChampions() ? 'Spatial Flow (10%)' : undefined}>
-                SF
-              </th>
-              <Show when={isChampions()}>
-                <th class="num" title="Meaningfulness (10%)">
-                  MN
+              <Show when={showFullMetrics()}>
+                <th class="num" title={isChampions() ? 'Skill (25%)' : undefined}>
+                  SK
                 </th>
+                <th class="num" title={isChampions() ? 'Deck Reuse (20%)' : undefined}>
+                  DR
+                </th>
+                <th class="num" title={isChampions() ? 'Tension (20%)' : undefined}>
+                  TN
+                </th>
+                <th class="num" title={isChampions() ? 'Anti-Exploit (15%)' : undefined}>
+                  AE
+                </th>
+                <th class="num" title={isChampions() ? 'Spatial Flow (10%)' : undefined}>
+                  SF
+                </th>
+                <Show when={isChampions()}>
+                  <th class="num" title="Meaningfulness (10%)">
+                    MN
+                  </th>
+                </Show>
               </Show>
               <th class="num">{props.primaryTierColLabel}</th>
-              <Show when={props.hasAblations}>
+              <Show when={showFullMetrics() && props.hasAblations}>
                 <th
                   class="num"
                   title="Largest paired ablation win-rate shift (base Win% minus ablated Win%; hover cell for all ablations)"
@@ -115,22 +119,24 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                   Abl ΔWin
                 </th>
               </Show>
-              <Show when={props.hasOracleTier}>
+              <Show when={showFullMetrics() && props.hasOracleTier}>
                 <th class="num" title="Matched-budget omniscient Oracle ceiling win rate">
                   {props.oracleTierColLabel}
                 </th>
               </Show>
               <th class="num">Turns</th>
-              <th class="num" title="Single-hex rotary turn rate">
-                Rotary
-              </th>
-              <Show when={props.hasStallRotary}>
-                <th
-                  class="num"
-                  title="Stall rotary rate: 2+ consecutive in-hex turns without hazard"
-                >
-                  Stall
+              <Show when={showFullMetrics()}>
+                <th class="num" title="Single-hex rotary turn rate">
+                  Rotary
                 </th>
+                <Show when={props.hasStallRotary}>
+                  <th
+                    class="num"
+                    title="Stall rotary rate: 2+ consecutive in-hex turns without hazard"
+                  >
+                    Stall
+                  </th>
+                </Show>
               </Show>
             </tr>
           </thead>
@@ -176,7 +182,7 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                     <td class="num">
                       <strong>{cfg().score.total.toFixed(2)}</strong>
                     </td>
-                    <Show when={props.hasControls}>
+                    <Show when={showFullMetrics() && props.hasControls}>
                       <td class="num">
                         <Show when={ctrlDelta() !== null} fallback="—">
                           <span class={ctrlDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
@@ -193,13 +199,15 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                         {aud() ? `${Math.round(aud()!.unified1PApprovalPct)}%` : '—'}
                       </td>
                     </Show>
-                    <td class="num">{cfg().score.sk.toFixed(1)}</td>
-                    <td class="num">{cfg().score.dr.toFixed(1)}</td>
-                    <td class="num">{cfg().score.tn.toFixed(1)}</td>
-                    <td class="num">{cfg().score.ae.toFixed(1)}</td>
-                    <td class="num">{cfg().score.sf.toFixed(1)}</td>
-                    <Show when={isChampions()}>
-                      <td class="num">{cfg().score.mn.toFixed(1)}</td>
+                    <Show when={showFullMetrics()}>
+                      <td class="num">{cfg().score.sk.toFixed(1)}</td>
+                      <td class="num">{cfg().score.dr.toFixed(1)}</td>
+                      <td class="num">{cfg().score.tn.toFixed(1)}</td>
+                      <td class="num">{cfg().score.ae.toFixed(1)}</td>
+                      <td class="num">{cfg().score.sf.toFixed(1)}</td>
+                      <Show when={isChampions()}>
+                        <td class="num">{cfg().score.mn.toFixed(1)}</td>
+                      </Show>
                     </Show>
                     <td class="num">
                       {pTier() ? formatSoloPct(pTier()!.winRate) : '—'}
@@ -213,7 +221,7 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                         </span>
                       </Show>
                     </td>
-                    <Show when={props.hasAblations}>
+                    <Show when={showFullMetrics() && props.hasAblations}>
                       <td class="num" title={abl()?.tooltip}>
                         <Show when={abl()} fallback="—">
                           {(summary) => (
@@ -224,17 +232,20 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                         </Show>
                       </td>
                     </Show>
-                    <Show when={props.hasOracleTier}>
+                    <Show when={showFullMetrics() && props.hasOracleTier}>
                       <td class="num">{orc() ? formatSoloPct(orc()!.winRate) : '—'}</td>
                     </Show>
                     <td class="num">{pTier() ? pTier()!.avgTurns.toFixed(1) : '—'}</td>
-                    <td class="num">{pTier() ? formatSoloPct1(pTier()!.pureRotaryRate) : '—'}</td>
-                    <Show when={props.hasStallRotary}>
-                      <td class="num">
-                        {pTier()?.stallRotaryRate !== null && pTier()?.stallRotaryRate !== undefined
-                          ? formatSoloPct1(pTier()!.stallRotaryRate!)
-                          : '—'}
-                      </td>
+                    <Show when={showFullMetrics()}>
+                      <td class="num">{pTier() ? formatSoloPct1(pTier()!.pureRotaryRate) : '—'}</td>
+                      <Show when={props.hasStallRotary}>
+                        <td class="num">
+                          {pTier()?.stallRotaryRate !== null &&
+                          pTier()?.stallRotaryRate !== undefined
+                            ? formatSoloPct1(pTier()!.stallRotaryRate!)
+                            : '—'}
+                        </td>
+                      </Show>
                     </Show>
                   </tr>
                 );

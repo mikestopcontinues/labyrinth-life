@@ -1,6 +1,7 @@
 //! Audience calibration, Role Studio, Human Role Rater (via `lablife-jury`), browser state
 //! backup, and Icon Studio endpoints.
 
+use super::deck_tiles::{CanonicalTileLoops, load_canonical_tile_loops};
 use super::icon::{load_overview_icon_summary, load_overview_icon_summary_cached};
 pub use super::rater::{
     delete_human_role_rating, delete_human_role_rating_cached, load_human_role_rater_bundle,
@@ -307,6 +308,7 @@ fn build_role_studio_payload(
     fat: Option<&Value>,
     rank: Option<&Value>,
     cat: Option<&Value>,
+    canonical_tile_loops: Option<&CanonicalTileLoops>,
 ) -> Value {
     let initial_deck_health = compute_role_deck_health(
         audit,
@@ -323,6 +325,7 @@ fn build_role_studio_payload(
         "setGradient": set_grad,
         "workingBaselineAudit": wb,
         "initialDeckHealth": initial_deck_health,
+        "canonicalTileLoops": canonical_tile_loops,
         "roleStudies": {
             "externalBacktest": ext,
             "longitudinalFatigue": fat,
@@ -345,6 +348,7 @@ pub async fn load_role_studio_bytes_cached(cfg: &LabdConfig, cache: &LabdCache) 
     if let Some(bytes) = cache.get_role_studio_bytes(&stamps) {
         return bytes;
     }
+    let tile_loops = load_canonical_tile_loops(cfg);
     let (audit, wr, set_grad, wb, ext, fat, rank, cat) = tokio::join!(
         load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json"),
         async {
@@ -376,6 +380,7 @@ pub async fn load_role_studio_bytes_cached(cfg: &LabdConfig, cache: &LabdCache) 
             fat.as_ref().map(|(v, _, _)| v.as_ref()),
             rank.as_ref().map(|(v, _, _)| v.as_ref()),
             cat.as_ref().map(|(v, _, _)| v.as_ref()),
+            tile_loops.as_deref(),
         );
         Bytes::from(serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec()))
     })
@@ -397,6 +402,7 @@ pub fn load_role_studio_data(cfg: &LabdConfig) -> Value {
     let fat = load_audience_file(cfg, "longitudinal-5game-fatigue-study.json");
     let rank = load_audience_file(cfg, "role-card-ranking-calibration-study.json");
     let cat = load_audience_file(cfg, "role-category-calibration-study.json");
+    let tile_loops = load_canonical_tile_loops(cfg);
     build_role_studio_payload(
         audit.as_ref().map(|(v, _, _)| v),
         audit.as_ref().map_or("missing", |(_, src, _)| *src),
@@ -408,6 +414,7 @@ pub fn load_role_studio_data(cfg: &LabdConfig) -> Value {
         fat.as_ref().map(|(v, _, _)| v),
         rank.as_ref().map(|(v, _, _)| v),
         cat.as_ref().map(|(v, _, _)| v),
+        tile_loops.as_deref(),
     )
 }
 

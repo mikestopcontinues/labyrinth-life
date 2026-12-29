@@ -3,6 +3,7 @@ export { Button, buttonClassName, LinkButton } from './Button';
 export { FilterBar, SegmentedControl, Select } from './Controls';
 export { DataTable, TableScroll } from './DataTable';
 export { DefinitionGrid, DefinitionItem } from './DefinitionGrid';
+export { Disclosure } from './Disclosure';
 export { EmptyState } from './EmptyState';
 export { Cluster, Grid, Stack } from './Layout';
 export { MetricGrid, MetricTile } from './MetricTile';

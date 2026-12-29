@@ -2,6 +2,7 @@
 //! Human Role Rater & PPI++ Summary, Icon Studio, and Sweep / Priority Queue.
 
 pub mod audience;
+pub mod deck_tiles;
 pub mod icon;
 pub mod overview;
 pub mod rater;

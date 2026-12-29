@@ -24,6 +24,7 @@ import {
   type RoleStudioPayload,
   type RulesCalibrationPayload,
 } from '~/lib/domain/apiSchemas';
+import type { CanonicalTileLoops } from '~/lib/domain/deckTiles';
 import type {
   CalibrationPoolDocument,
   HumanPpiCalibrationSummary,
@@ -246,6 +247,7 @@ export function fetchHumanRoleRaterData(): Promise<{
   readonly pool: CalibrationPoolDocument | null;
   readonly store: HumanRoleRatingsStore;
   readonly summary: HumanPpiCalibrationSummary;
+  readonly canonicalTileLoops?: CanonicalTileLoops | null;
 }> {
   return apiJson('/api/roles/rater', HumanRoleRaterBundleSchema);
 }

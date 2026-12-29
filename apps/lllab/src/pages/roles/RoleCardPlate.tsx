@@ -11,8 +11,9 @@ import {
   type WritersRoomOption,
 } from '~/lib/client/roleStudioState';
 import type { EvaluateCustomRoleJob } from '~/lib/domain/jobs';
+import { resolveDeckCorridors, type CanonicalTileLoops } from '~/lib/domain/deckTiles';
 import { isNonHumanOntologySlug, selectVisibleRoleOptions } from '~/lib/domain/roleHealth';
-import { Badge, Button, Plate } from '~/ui';
+import { Badge, Button, Disclosure, Plate } from '~/ui';
 import styles from '../RolesPage.module.css';
 
 interface RankedOptionItem {
@@ -91,6 +92,7 @@ function RoleOptionRow(props: {
 export interface RoleCardPlateProps {
   readonly role: RoleItem;
   readonly rank: number;
+  readonly canonicalTileLoops?: CanonicalTileLoops | null;
   readonly optionsEntry: WritersRoomCard | undefined;
   readonly activeOption: WritersRoomOption | null;
   readonly chosenOptionNumber: number | undefined;
@@ -188,9 +190,6 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
           <Show when={!props.isEdited && props.role.iterateVotesOutOf4 >= 2}>
             <Badge tone="caution">{props.role.iterateVotesOutOf4}/4 flagged</Badge>
           </Show>
-          <Show when={!props.isEdited && props.role.wasInInitial18Clinic}>
-            <Badge tone="accent">original 18</Badge>
-          </Show>
         </div>
         <label class={styles.queueToggle}>
           <input
@@ -210,6 +209,11 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
             <CardSvg
               roleText={props.liveText}
               powers={props.role.powers}
+              corridors={resolveDeckCorridors(
+                props.canonicalTileLoops,
+                props.role.id,
+                props.role.powers,
+              )}
               clipId={`role-${props.role.id}`}
             />
           </div>
@@ -236,37 +240,6 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
         </div>
 
         <div class={styles.rcInfoCol}>
-          <div class={`${styles.scoreGrid} mono`}>
-            <div>
-              <span class="eyebrow">Grok</span>
-              <strong>{activeRaw().grok.toFixed(1)}</strong>
-            </div>
-            <div>
-              <span class="eyebrow">Fable</span>
-              <strong>{activeRaw().fable.toFixed(1)}</strong>
-            </div>
-            <div>
-              <span class="eyebrow">Astra</span>
-              <strong>{activeRaw().astra.toFixed(1)}</strong>
-            </div>
-            <div>
-              <span class="eyebrow">Carbon</span>
-              <strong>{activeRaw().carbon.toFixed(1)}</strong>
-            </div>
-            <div title="Playtest / player-appeal decision model score">
-              <span class="eyebrow">Play</span>
-              <strong>{activeRaw().decision2.toFixed(1)}</strong>
-            </div>
-            <div>
-              <span class="eyebrow">Punch</span>
-              <strong>{activePunch().toFixed(1)}</strong>
-            </div>
-            <div>
-              <span class="eyebrow">Appeal</span>
-              <strong>{activeAppeal().toFixed(1)}</strong>
-            </div>
-          </div>
-
           <div class={styles.editorBox}>
             <div class={styles.editorHead}>
               <label for={`copy-${props.role.id}`} class="eyebrow">
@@ -312,36 +285,72 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
             <Show when={props.evalError}>{(err) => <p class={styles.evalError}>{err()}</p>}</Show>
           </div>
 
-          <div class={styles.notesList}>
-            <Show when={activeNotes().grok}>
-              {(n) => (
-                <p>
-                  <strong>Grok 4.7:</strong> {n()}
-                </p>
-              )}
-            </Show>
-            <Show when={activeNotes().fable}>
-              {(n) => (
-                <p>
-                  <strong>Fable 5.2:</strong> {n()}
-                </p>
-              )}
-            </Show>
-            <Show when={activeNotes().astra}>
-              {(n) => (
-                <p>
-                  <strong>Astra 6.3:</strong> {n()}
-                </p>
-              )}
-            </Show>
-            <Show when={activeNotes().carbon}>
-              {(n) => (
-                <p>
-                  <strong>Carbon:</strong> {n()}
-                </p>
-              )}
-            </Show>
-          </div>
+          <Disclosure
+            title="Scores & notes"
+            summary={`Punch ${activePunch().toFixed(1)} · Appeal ${activeAppeal().toFixed(1)}`}
+          >
+            <div class={`${styles.scoreGrid} mono`}>
+              <div>
+                <span class="eyebrow">Grok</span>
+                <strong>{activeRaw().grok.toFixed(1)}</strong>
+              </div>
+              <div>
+                <span class="eyebrow">Fable</span>
+                <strong>{activeRaw().fable.toFixed(1)}</strong>
+              </div>
+              <div>
+                <span class="eyebrow">Astra</span>
+                <strong>{activeRaw().astra.toFixed(1)}</strong>
+              </div>
+              <div>
+                <span class="eyebrow">Carbon</span>
+                <strong>{activeRaw().carbon.toFixed(1)}</strong>
+              </div>
+              <div title="Playtest / player-appeal decision model score">
+                <span class="eyebrow">Play</span>
+                <strong>{activeRaw().decision2.toFixed(1)}</strong>
+              </div>
+              <div>
+                <span class="eyebrow">Punch</span>
+                <strong>{activePunch().toFixed(1)}</strong>
+              </div>
+              <div>
+                <span class="eyebrow">Appeal</span>
+                <strong>{activeAppeal().toFixed(1)}</strong>
+              </div>
+            </div>
+
+            <div class={styles.notesList}>
+              <Show when={activeNotes().grok}>
+                {(n) => (
+                  <p>
+                    <strong>Grok 4.7:</strong> {n()}
+                  </p>
+                )}
+              </Show>
+              <Show when={activeNotes().fable}>
+                {(n) => (
+                  <p>
+                    <strong>Fable 5.2:</strong> {n()}
+                  </p>
+                )}
+              </Show>
+              <Show when={activeNotes().astra}>
+                {(n) => (
+                  <p>
+                    <strong>Astra 6.3:</strong> {n()}
+                  </p>
+                )}
+              </Show>
+              <Show when={activeNotes().carbon}>
+                {(n) => (
+                  <p>
+                    <strong>Carbon:</strong> {n()}
+                  </p>
+                )}
+              </Show>
+            </div>
+          </Disclosure>
         </div>
 
         <Show when={visibleOpts().length > 0}>

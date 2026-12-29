@@ -32,6 +32,14 @@ describe('syncRouting', () => {
       screen: 'solo',
       queryKeys: ['lllab:solo'],
     });
+    expect(getRouteSyncTarget('/rules/solo/progress')).toEqual({
+      screen: 'solo',
+      queryKeys: ['lllab:solo'],
+    });
+    expect(getRouteSyncTarget('/reports/ablations')).toEqual({
+      screen: 'ablations',
+      queryKeys: ['lllab:ablations'],
+    });
     expect(getRouteSyncTarget('/roles/cards')).toEqual({
       screen: 'roles',
       queryKeys: ['lllab:roles'],

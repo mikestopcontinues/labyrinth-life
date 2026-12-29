@@ -16,8 +16,9 @@ import {
 import { readStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
+import { resolveDeckCorridors } from '~/lib/domain/deckTiles';
 import { paths } from '~/router';
-import { LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
+import { Disclosure, LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
 import styles from './StyleOverviewPage.module.css';
 
 export default function StyleOverviewPage() {
@@ -80,6 +81,7 @@ export default function StyleOverviewPage() {
                 <CardSvg
                   roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
                   powers={pair}
+                  corridors={resolveDeckCorridors(data().canonicalTileLoops, null, pair)}
                   clipId={`style-ov-spread-${idx()}`}
                   iconOverrides={store.iconOverrides()}
                 />
@@ -89,10 +91,15 @@ export default function StyleOverviewPage() {
         </div>
       </Plate>
 
-      <IconReadabilityStudies
-        iconAudit={data().iconStudies.iconAudit}
-        legibilityAudit={data().iconStudies.legibilityAudit}
-      />
+      <Disclosure
+        title="Card legibility, contrast & rotational audit"
+        summary="WCAG · CVD · shape IoU · tilt angle"
+      >
+        <IconReadabilityStudies
+          iconAudit={data().iconStudies.iconAudit}
+          legibilityAudit={data().iconStudies.legibilityAudit}
+        />
+      </Disclosure>
     </PageShell>
   );
 }

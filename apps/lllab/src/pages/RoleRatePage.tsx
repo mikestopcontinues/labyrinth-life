@@ -483,6 +483,7 @@ export default function RoleRatePage() {
         <RoleRaterStagePlate
           isSessionComplete={isSessionComplete()}
           currentRole={currentRole()}
+          canonicalTileLoops={data().canonicalTileLoops}
           raterName={raterName()}
           ratedCountForActive={ratingsByActiveRater().size}
           poolTotalCount={poolRoles().length}

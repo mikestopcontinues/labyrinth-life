@@ -12,7 +12,11 @@ import { EmptyState, FilterBar, PageHeader, PageShell, Select } from '~/ui';
 import { CqrCounterfactualView } from './ablations/CqrCounterfactualView';
 import { PairedAblationView } from './ablations/PairedAblationView';
 
-export default function AblationsPage() {
+export interface AblationsPageProps {
+  readonly embedded?: boolean;
+}
+
+export default function AblationsPage(props: AblationsPageProps = {}) {
   const data = createDeferred(() => getAblationsQuery());
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -68,61 +72,66 @@ export default function AblationsPage() {
     setSearchParams({ exp: id, variant: undefined, board: undefined }, { replace: true });
   }
 
+  const body = () => (
+    <Show
+      when={data().ready && activeExperiment()}
+      fallback={
+        <EmptyState
+          title="No ablation studies yet"
+          description="Drop an ablations/index.json manifest and experiment JSONs into lllab-data/ablations/ to inspect paired-CRN mechanic ablations and CQR counterfactuals here."
+        />
+      }
+    >
+      {(exp) => (
+        <>
+          <FilterBar aria-label="Ablation experiment selector" meta={filterMeta()}>
+            <Select
+              id="ablation-experiment-select"
+              aria-label="Select ablation study"
+              value={exp().id}
+              onChange={(e) => selectExperiment(e.currentTarget.value)}
+            >
+              <For each={data().experiments} keyed={(item) => item.id}>
+                {(item) => <option value={item().id}>{item().title}</option>}
+              </For>
+            </Select>
+          </FilterBar>
+
+          <Show when={pairedExperiment()}>
+            {(paired) => (
+              <PairedAblationView
+                experiment={paired()}
+                selectedVariantId={selectedVariantId()}
+                boardFilter={activeBoard()}
+                sortBy={activeSort()}
+                onSelectVariant={(variantId) =>
+                  setSearchParams({ variant: variantId }, { replace: true })
+                }
+                onChangeBoard={(board) =>
+                  setSearchParams(
+                    { board: board === 'all' ? undefined : board, variant: undefined },
+                    { replace: true },
+                  )
+                }
+                onChangeSort={(sort) => setSearchParams({ sort }, { replace: true })}
+              />
+            )}
+          </Show>
+
+          <Show when={cqrExperiment()}>
+            {(cqr) => <CqrCounterfactualView experiment={cqr()} />}
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+
   return (
-    <PageShell>
-      <PageHeader title="Ablations" />
-
-      <Show
-        when={data().ready && activeExperiment()}
-        fallback={
-          <EmptyState
-            title="No ablation studies yet"
-            description="Drop an ablations/index.json manifest and experiment JSONs into lllab-data/ablations/ to inspect paired-CRN mechanic ablations and CQR counterfactuals here."
-          />
-        }
-      >
-        {(exp) => (
-          <>
-            <FilterBar aria-label="Ablation experiment selector" meta={filterMeta()}>
-              <Select
-                id="ablation-experiment-select"
-                aria-label="Select ablation study"
-                value={exp().id}
-                onChange={(e) => selectExperiment(e.currentTarget.value)}
-              >
-                <For each={data().experiments} keyed={(item) => item.id}>
-                  {(item) => <option value={item().id}>{item().title}</option>}
-                </For>
-              </Select>
-            </FilterBar>
-
-            <Show when={pairedExperiment()}>
-              {(paired) => (
-                <PairedAblationView
-                  experiment={paired()}
-                  selectedVariantId={selectedVariantId()}
-                  boardFilter={activeBoard()}
-                  sortBy={activeSort()}
-                  onSelectVariant={(variantId) =>
-                    setSearchParams({ variant: variantId }, { replace: true })
-                  }
-                  onChangeBoard={(board) =>
-                    setSearchParams(
-                      { board: board === 'all' ? undefined : board, variant: undefined },
-                      { replace: true },
-                    )
-                  }
-                  onChangeSort={(sort) => setSearchParams({ sort }, { replace: true })}
-                />
-              )}
-            </Show>
-
-            <Show when={cqrExperiment()}>
-              {(cqr) => <CqrCounterfactualView experiment={cqr()} />}
-            </Show>
-          </>
-        )}
-      </Show>
-    </PageShell>
+    <Show when={!props.embedded} fallback={body()}>
+      <PageShell>
+        <PageHeader title="Ablations" />
+        {body()}
+      </PageShell>
+    </Show>
   );
 }
