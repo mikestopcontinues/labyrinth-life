@@ -54,7 +54,14 @@ const tryLoadSoloModelBytes = async (): Promise<void> => {
     const binRes = await fetch(`/api/models/${DEFAULT_SOLO_MODEL_SLOT}`);
     if (!binRes.ok) return;
     const bytes = new Uint8Array(await binRes.arrayBuffer());
-    loadSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT, bytes);
+    try {
+      loadSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT, bytes);
+    } catch (loadErr: unknown) {
+      console.warn(
+        `Failed to load solo model '${DEFAULT_SOLO_MODEL_SLOT}', falling back to ismcts32:`,
+        loadErr,
+      );
+    }
   } catch {
     // Gracefully fall back to ismcts32 if no solo model is served
   }
@@ -89,6 +96,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const [legalActions, setLegalActions] = createSignal<readonly WireSoloAction[]>([]);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [hintLabel, setHintLabel] = createSignal<string | null>(null);
+  const [hintEngine, setHintEngine] = createSignal<'az' | 'ismcts32' | null>(null);
   const [hintLoading, setHintLoading] = createSignal(false);
   const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
 
@@ -134,6 +142,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     setSelectedHandId(null);
     setPhilosophySlot(null);
     setHintLabel(null);
+    setHintEngine(null);
     setSavedReplayId(null);
     const created = SoloSessionClient.create(presetId, seed);
     if (!created.ok) {
@@ -166,6 +175,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     setHintLoading(false);
     setErrorMsg(null);
     setHintLabel(null);
+    setHintEngine(null);
     const res = client.applyAction(action);
     if (!res.ok) {
       setErrorMsg(res.error.message);
@@ -191,6 +201,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     clearDrafts();
     setPhilosophySlot(null);
     setHintLabel(null);
+    setHintEngine(null);
     syncFromClient(client);
   };
 
@@ -244,8 +255,9 @@ export function useSoloSession(options: UseSoloSessionOptions) {
         return;
       }
       const useAz = hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
+      const engineKind = useAz ? 'az' : 'ismcts32';
       const res = activeClient.chooseHintAction(
-        useAz ? 'az' : 'ismcts32',
+        engineKind,
         `hint-${options.seed()}-${String(startActionCount)}`,
         useAz ? 16 : 32,
         DEFAULT_SOLO_MODEL_SLOT,
@@ -255,6 +267,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
         setErrorMsg(res.error.message);
         return;
       }
+      setHintEngine(engineKind);
       setHintLabel(formatHintLabel(res.value));
     } finally {
       if (!disposed && reqId === hintReqSeq) setHintLoading(false);
@@ -533,6 +546,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     legalActions,
     errorMsg,
     hintLabel,
+    hintEngine,
     hintLoading,
     savedReplayId,
     setSavedReplayId,

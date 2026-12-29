@@ -188,7 +188,8 @@ describe('SoloPromptBar', () => {
         selectedPhilosophySlot={0}
         onSelectPhilosophySlot={() => {}}
         errorMsg={null}
-        hintLabel={null}
+        hintLabel="Hint: step forward"
+        hintEngine="az"
         hintLoading={false}
         onDispatch={() => {}}
         onHint={() => {}}
@@ -199,6 +200,9 @@ describe('SoloPromptBar', () => {
       />
     ));
 
+    expect(hostOver.querySelector('[data-hint-engine="az"]')?.textContent).toBe(
+      'Hint: step forward',
+    );
     findButtonByText(hostOver, 'New Seed').click();
     expect(onNewSeed).toHaveBeenCalledTimes(1);
   });

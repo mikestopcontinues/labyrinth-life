@@ -39,7 +39,9 @@ test('launches 1P Solo from Splash, takes legal actions, requests a hint, and de
 
   // Request AI hint using seeded solo.alphazero.active LLNN weights from local R2
   await page.getByRole('button', { name: 'Hint' }).click();
-  await expect(page.getByText(/^Hint:/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-hint-engine="az"]')).toContainText(/^Hint:/, {
+    timeout: 15_000,
+  });
   expect(
     soloModelStatuses.length > 0 && soloModelStatuses.every((s) => s === 200 || s === 304),
     `Expected /api/models/solo.alphazero.active 200/304, got ${JSON.stringify(soloModelStatuses)}`,

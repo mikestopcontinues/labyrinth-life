@@ -25,6 +25,7 @@ export type SoloPromptBarProps = {
   readonly onSelectPhilosophySlot: (slot: number) => void;
   readonly errorMsg: string | null;
   readonly hintLabel: string | null;
+  readonly hintEngine?: 'az' | 'ismcts32' | null;
   readonly hintLoading: boolean;
   readonly onDispatch: (action: WireSoloAction) => void;
   readonly onHint: () => void;
@@ -173,7 +174,13 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
   return (
     <div class={styles.promptStack} aria-live="polite">
       <Show when={props.errorMsg}>{(msg) => <div class={styles.errorToast}>{msg()}</div>}</Show>
-      <Show when={props.hintLabel}>{(hint) => <div class={styles.pill}>{hint()}</div>}</Show>
+      <Show when={props.hintLabel}>
+        {(hint) => (
+          <div class={styles.pill} data-hint-engine={props.hintEngine ?? undefined}>
+            {hint()}
+          </div>
+        )}
+      </Show>
 
       <Show
         when={props.state.phase.kind !== 'game-over'}

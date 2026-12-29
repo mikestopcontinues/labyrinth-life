@@ -42,6 +42,7 @@ describe('useSoloSession', () => {
       // Request hint with empty /api/models list -> clean ismcts32 fallback
       await api.handleRequestHint();
       flush();
+      expect(api.hintEngine()).toBe('ismcts32');
       expect(api.hintLabel()?.startsWith('Hint:')).toBe(true);
 
       // Step through opening action(s) to cover play-card staging, undo, and restart

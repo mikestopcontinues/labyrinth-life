@@ -34,6 +34,10 @@ describe('Solo LLNN fixture', () => {
       );
       const parsed: unknown = JSON.parse(hintRaw);
       expect(parsed).toMatchObject({ type: expect.any(String) });
+      const appliedRaw = session.apply_action_and_state_json(hintRaw, false);
+      const applied: unknown = JSON.parse(appliedRaw);
+      expect(applied).toMatchObject({ ok: true, value: { actionCount: 1 } });
+      expect(session.action_count()).toBe(1);
     } finally {
       session.free();
     }

@@ -200,6 +200,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           onSelectPhilosophySlot={(slot) => solo.setPhilosophySlot(slot)}
           errorMsg={solo.errorMsg()}
           hintLabel={solo.hintLabel()}
+          hintEngine={solo.hintEngine()}
           hintLoading={solo.hintLoading()}
           onDispatch={solo.dispatch}
           onHint={() => void solo.handleRequestHint()}
