@@ -276,8 +276,8 @@ export default function SoloPage() {
                 <SoloSharedBoxPlate
                   summary={sum()}
                   selectedEval={sel().liveAudience ?? null}
+                  selectedConfigId={sel().configId}
                   selectedLabel={sel().label}
-                  selectedArchetype={sel().archetype}
                   onSelectBest={() => selectConfig(sum().bestConfigId)}
                 />
               )}

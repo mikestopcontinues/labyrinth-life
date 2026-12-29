@@ -12,8 +12,8 @@ import styles from './SoloSharedBoxPlate.module.css';
 export interface SoloSharedBoxPlateProps {
   readonly summary: LiveSharedBoxSummary;
   readonly selectedEval: LiveSoloAudienceEval | null;
+  readonly selectedConfigId: string;
   readonly selectedLabel: string;
-  readonly selectedArchetype: string;
   readonly onSelectBest: () => void;
 }
 
@@ -43,7 +43,7 @@ export function SoloSharedBoxPlate(props: SoloSharedBoxPlateProps) {
       <PlateBody>
         <MetricGrid columns={4}>
           <MetricTile
-            label="Selected 1P BGG"
+            label={active() ? 'Selected 1P BGG' : 'Best 1P BGG'}
             value={soloBgg().toFixed(2)}
             note={
               active()?.profileTier
@@ -105,13 +105,17 @@ export function SoloSharedBoxPlate(props: SoloSharedBoxPlateProps) {
           )}
         </Show>
 
-        <Show when={active()?.bounceFlags.length}>
-          <ul class={styles.flags} aria-label="Solo bounce risks">
-            <For each={active()!.bounceFlags}>{(flag) => <li>{flag}</li>}</For>
-          </ul>
+        <Show when={active()?.bounceFlags.length ? active()?.bounceFlags : null}>
+          {(flags) => (
+            <ul class={styles.flags} aria-label="Solo bounce risks">
+              <For each={flags()}>{(flag) => <li>{flag}</li>}</For>
+            </ul>
+          )}
         </Show>
 
-        <Show when={props.summary.bestConfigId && props.selectedLabel !== props.summary.bestLabel}>
+        <Show
+          when={props.summary.bestConfigId && props.selectedConfigId !== props.summary.bestConfigId}
+        >
           <div class={styles.jumpRow}>
             <span class={styles.jumpCopy}>
               Highest live shared-box score:{' '}

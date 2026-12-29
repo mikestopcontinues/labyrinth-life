@@ -172,9 +172,19 @@ pub fn evaluate_config_live_audience(
         beat_your_own_score_only: false,
     };
 
+    let safe_base_mp = if base_mp_bgg.is_finite() {
+        base_mp_bgg
+    } else {
+        DEFAULT_BASE_MP_BGG
+    };
+    let safe_voter_share = if solo_voter_share.is_finite() {
+        solo_voter_share
+    } else {
+        DEFAULT_SOLO_VOTER_SHARE
+    };
     let solo_res: SoloAudienceResult = evaluate_solo_mode_bgg(&profile);
     let uplift: SharedBoxUplift =
-        evaluate_shared_box_uplift(base_mp_bgg, &solo_res, solo_voter_share);
+        evaluate_shared_box_uplift(safe_base_mp, &solo_res, safe_voter_share);
 
     Some(LiveSoloAudienceEval {
         profile_tier,
@@ -202,12 +212,22 @@ pub fn attach_live_solo_audience(
     base_mp_bgg_source: &'static str,
     solo_voter_share: f64,
 ) -> Option<LiveSharedBoxSummary> {
+    let safe_base_mp = if base_mp_bgg.is_finite() {
+        base_mp_bgg
+    } else {
+        DEFAULT_BASE_MP_BGG
+    };
+    let safe_voter_share = if solo_voter_share.is_finite() {
+        solo_voter_share
+    } else {
+        DEFAULT_SOLO_VOTER_SHARE
+    };
     let mut scored_count = 0usize;
     let mut best_non_ctrl: Option<(f64, String, String, String, LiveSoloAudienceEval)> = None;
     let mut best_any: Option<(f64, String, String, String, LiveSoloAudienceEval)> = None;
 
     for cfg in configs.iter_mut() {
-        let Some(eval) = evaluate_config_live_audience(cfg, base_mp_bgg, solo_voter_share) else {
+        let Some(eval) = evaluate_config_live_audience(cfg, safe_base_mp, safe_voter_share) else {
             continue;
         };
         scored_count += 1;
@@ -250,7 +270,7 @@ pub fn attach_live_solo_audience(
     Some(LiveSharedBoxSummary {
         base_mp_bgg: best_eval.base_mp_bgg,
         base_mp_bgg_source,
-        solo_voter_share,
+        solo_voter_share: safe_voter_share,
         best_config_id,
         best_archetype,
         best_label,
@@ -322,5 +342,13 @@ mod tests {
                 .as_array()
                 .is_some_and(|flags| !flags.is_empty())
         );
+
+        let non_finite =
+            attach_live_solo_audience(&mut configs, f64::NAN, "fallback", f64::INFINITY);
+        assert!(non_finite.as_ref().is_some_and(|s| {
+            (s.base_mp_bgg - DEFAULT_BASE_MP_BGG).abs() < 1e-6
+                && (s.solo_voter_share - DEFAULT_SOLO_VOTER_SHARE).abs() < 1e-6
+                && s.combined_box_bgg.is_finite()
+        }));
     }
 }

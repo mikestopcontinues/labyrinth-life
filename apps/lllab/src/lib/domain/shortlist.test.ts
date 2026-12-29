@@ -146,6 +146,13 @@ describe('curatePlaytestShortlist', () => {
     ];
     const list = curatePlaytestShortlist(sparse);
     expect(list.map((i) => i.key)).toEqual(['good-1', 'good-2']);
+
+    const oneHealthy = [
+      makeRec('bad-high', 99.0, {}, { coherent: false, okAll: false }),
+      makeRec('good-only', 82.0),
+      makeRec('dup-of-good', 81.0, {}, { coherent: false, okAll: false }),
+    ];
+    expect(curatePlaytestShortlist(oneHealthy).map((i) => i.key)).toEqual(['good-only']);
   });
 
   it('summarizes plain-English rule differences prioritized by player feel', () => {

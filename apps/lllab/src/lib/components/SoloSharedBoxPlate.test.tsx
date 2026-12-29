@@ -59,8 +59,8 @@ describe('SoloSharedBoxPlate', () => {
       <SoloSharedBoxPlate
         summary={SUMMARY}
         selectedEval={SELECTED_EVAL}
+        selectedConfigId="cfg-other"
         selectedLabel="v7-rival/r3-wake"
-        selectedArchetype="usurpers-wake"
         onSelectBest={onSelectBest}
       />
     ));
@@ -78,5 +78,20 @@ describe('SoloSharedBoxPlate', () => {
     expect(jumpBtn).toBeTruthy();
     jumpBtn?.click();
     expect(onSelectBest).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses Best 1P BGG fallback label and hides jump row when viewing best config', () => {
+    const host = mount(() => (
+      <SoloSharedBoxPlate
+        summary={SUMMARY}
+        selectedEval={null}
+        selectedConfigId="cfg-best"
+        selectedLabel="v7-shadow/r3-s5"
+        onSelectBest={vi.fn()}
+      />
+    ));
+
+    expect(host.textContent).toContain('Best 1P BGG');
+    expect(host.textContent).not.toContain('Inspect top mode');
   });
 });

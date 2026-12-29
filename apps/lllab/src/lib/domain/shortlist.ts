@@ -13,18 +13,18 @@ export interface PlaytestShortlistItem {
   readonly diffsFromReference: readonly string[];
 }
 
+function healthRank(r: JointRecord): number {
+  if (r.coherent && r.okAll) return 0;
+  if (r.coherent) return 1;
+  return 2;
+}
+
 function compareByTradeoff(a: JointRecord, b: JointRecord): number {
+  const rankDiff = healthRank(a) - healthRank(b);
+  if (rankDiff !== 0) return rankDiff;
   const scoreDiff = jointScoreValue(b) - jointScoreValue(a);
   if (Math.abs(scoreDiff) > 1e-6) return scoreDiff;
   return b.ai.avgN - a.ai.avgN || a.key.localeCompare(b.key);
-}
-
-function preferHealthy(records: readonly JointRecord[]): readonly JointRecord[] {
-  const healthy = records.filter((r) => r.coherent && r.okAll);
-  if (healthy.length >= 2) return healthy;
-  const coherent = records.filter((r) => r.coherent);
-  if (coherent.length >= 2) return coherent;
-  return records;
 }
 
 function countAxisDiffs(a: JointRecord, b: JointRecord): number {
@@ -73,7 +73,7 @@ export function curatePlaytestShortlist(
   maxItems = 4,
 ): readonly PlaytestShortlistItem[] {
   if (records.length === 0 || maxItems <= 0) return [];
-  const pool = preferHealthy(records);
+  const pool = records;
   const chosen: {
     readonly slot: ShortlistSlotKey;
     readonly slotLabel: string;
@@ -143,8 +143,7 @@ export function curatePlaytestShortlist(
     const remaining = pool.filter((r) => !usedKeys.has(r.key)).toSorted(compareByTradeoff);
     for (const rec of remaining) {
       if (chosen.length >= maxItems) break;
-      const anchor = chosen[0]?.record;
-      if (anchor && remaining.length > 1 && countAxisDiffs(anchor, rec) === 0) continue;
+      if (chosen.some((item) => countAxisDiffs(item.record, rec) === 0)) continue;
       usedKeys.add(rec.key);
       chosen.push({
         slot: 'alt',
