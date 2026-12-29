@@ -226,8 +226,11 @@ impl CartesianSpace {
         }
         let start = (rng.next_f64() * (n as f64)) as usize % n;
         let max_scan = n.min(4096);
+        let n_u128 = n as u128;
+        let stride_u128 = self.coprime_stride as u128;
+        let start_u128 = start as u128;
         for step in 0..max_scan {
-            let idx = (start + step * self.coprime_stride) % n;
+            let idx = ((start_u128 + (step as u128) * stride_u128) % n_u128) as usize;
             let cfg = self.decode_index(board, idx);
             if !exclude_keys.contains(&cfg.key) {
                 return Some(cfg);

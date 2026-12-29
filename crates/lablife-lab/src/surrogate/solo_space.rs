@@ -43,6 +43,11 @@ impl SoloFactorSpaceAdapter {
             let ib = base_space.axis_index(ax_b).ok_or_else(|| {
                 LabError::InvalidFactorSpace(format!("unknown forbidden axis `{ax_b}`"))
             })?;
+            if ia == ib {
+                return Err(LabError::InvalidFactorSpace(format!(
+                    "forbidden pair must span two distinct axes (got `{ax_a}`)"
+                )));
+            }
             let la = base_space.lookup_level(ia, lvl_a).ok_or_else(|| {
                 LabError::InvalidFactorSpace(format!(
                     "unknown level `{lvl_a}` on forbidden axis `{ax_a}`"

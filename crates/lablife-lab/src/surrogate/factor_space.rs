@@ -365,8 +365,11 @@ impl FactorSpace {
         }
         let start = draw_idx(next_unit());
         let max_scan = n.min(4096);
+        let n_u128 = n as u128;
+        let stride_u128 = self.coprime_stride as u128;
+        let start_u128 = start as u128;
         for step in 0..max_scan {
-            let idx = (start + (step * self.coprime_stride) % n) % n;
+            let idx = ((start_u128 + (step as u128) * stride_u128) % n_u128) as usize;
             if self.decode_index_into(idx, &mut buf) && self.is_coherent(&buf) && !exclude(&buf) {
                 return Some(buf);
             }
@@ -536,14 +539,24 @@ impl FactorFeatureBasis {
                 ses.len()
             )));
         }
-        if !base_prior_sd.is_finite() || base_prior_sd <= 0.0 {
+        let base_tau2 = base_prior_sd * base_prior_sd;
+        if !base_prior_sd.is_finite()
+            || base_prior_sd <= 0.0
+            || !base_tau2.is_finite()
+            || base_tau2 <= 0.0
+        {
             return Err(LabError::InvalidFactorSpace(format!(
-                "base_prior_sd must be finite and > 0, got {base_prior_sd}"
+                "base_prior_sd must be finite and > 0 with finite non-zero variance, got {base_prior_sd}"
             )));
         }
         if ys.iter().chain(ses.iter()).any(|v| !v.is_finite()) {
             return Err(LabError::InvalidFactorSpace(
                 "ridge observations contain non-finite y or se".to_owned(),
+            ));
+        }
+        if ses.iter().any(|&se| se < 0.0) {
+            return Err(LabError::InvalidFactorSpace(
+                "ridge observations contain negative se".to_owned(),
             ));
         }
         let csr = self.pack_csr(coords_list)?;
@@ -565,6 +578,17 @@ impl FactorFeatureBasis {
                 model_dim: fit.dim,
                 expected_dim: self.dim,
             });
+        }
+        let expected_cov = self.dim.checked_mul(self.dim).ok_or_else(|| {
+            LabError::InvalidFactorSpace("covariance matrix size overflowed usize".to_owned())
+        })?;
+        if fit.beta.len() != self.dim || fit.cov_beta.len() != expected_cov {
+            return Err(LabError::InvalidFactorSpace(format!(
+                "ridge fit buffer mismatch: beta={} (expected {}), cov_beta={} (expected {expected_cov})",
+                fit.beta.len(),
+                self.dim,
+                fit.cov_beta.len()
+            )));
         }
         let row = self.encode_coords(coords)?;
         Ok(predict_ridge_sparse(fit, &row))

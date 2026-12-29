@@ -363,3 +363,118 @@ fn mp_axis_space_adapter_preserves_factor_space_and_live_key_hashes() {
         "FeaturePlanSpec hash drifted from canonical baseline"
     );
 }
+
+#[test]
+fn factor_space_and_solo_adapter_edge_guards() {
+    // Radix overflow rejected cleanly
+    let huge_levels: Vec<String> = (0..1_024).map(|i| format!("l{i}")).collect();
+    let overflow_axes: Vec<FactorAxisSpec> = (0..7)
+        .map(|a| FactorAxisSpec::new(format!("a{a}"), huge_levels.iter().cloned()))
+        .collect();
+    assert!(FactorSpace::try_new(overflow_axes).is_err());
+
+    // Single-level axis has 0 non-reference main-effect columns and 1 intercept column
+    let singleton = FactorSpace::try_new(vec![FactorAxisSpec::new("fixed", ["only"])])
+        .expect("singleton space");
+    assert_eq!(singleton.total_size(), 1);
+    let singleton_basis = singleton
+        .feature_basis(Vec::new())
+        .expect("singleton basis");
+    assert_eq!(singleton_basis.dim(), 1);
+    assert_eq!(singleton_basis.main_end(), 1);
+
+    // Swapped duplicate interaction deduplicates to a single column
+    let two_axis = FactorSpace::try_new(vec![
+        FactorAxisSpec::new("x", ["x0", "x1"]),
+        FactorAxisSpec::new("y", ["y0", "y1"]),
+    ])
+    .expect("two-axis space");
+    let basis = two_axis
+        .feature_basis(vec![
+            FactorInteraction {
+                a_axis: 0,
+                a_level: 1,
+                b_axis: 1,
+                b_level: 1,
+            },
+            FactorInteraction {
+                a_axis: 1,
+                a_level: 1,
+                b_axis: 0,
+                b_level: 1,
+            },
+        ])
+        .expect("deduped interactions");
+    assert_eq!(basis.interactions().len(), 1);
+    assert_eq!(basis.dim(), 4);
+
+    // Same-axis forbidden pair rejected loudly in SoloFactorSpaceAdapter
+    assert!(
+        SoloFactorSpaceAdapter::try_new(&SoloFactorSpaceSpec {
+            axes: vec![
+                FactorAxisSpec::new("archetype", ["hunt", "tour"]),
+                FactorAxisSpec::new("tempo", ["calm", "brisk"]),
+            ],
+            forbidden_pairs: vec![(
+                "archetype".to_owned(),
+                "hunt".to_owned(),
+                "archetype".to_owned(),
+                "tour".to_owned(),
+            )],
+            interactions: Vec::new(),
+        })
+        .is_err()
+    );
+
+    // fit_ridge rejects negative SE and variance-overflowing / underflowing base_prior_sd
+    let pts: [&[usize]; 2] = [&[0, 0], &[1, 1]];
+    assert!(
+        basis
+            .fit_ridge(&pts, &[1.0, 2.0], &[-0.1, 0.1], 1.0)
+            .is_err()
+    );
+    assert!(
+        basis
+            .fit_ridge(&pts, &[1.0, 2.0], &[0.1, 0.1], 1e200)
+            .is_err()
+    );
+    assert!(
+        basis
+            .fit_ridge(&pts, &[1.0, 2.0], &[0.1, 0.1], 1e-200)
+            .is_err()
+    );
+
+    // predict_ridge rejects truncated beta / cov_beta buffers
+    let mut bad_fit = basis
+        .fit_ridge(&pts, &[1.0, 2.0], &[0.1, 0.1], 1.0)
+        .expect("valid fit");
+    bad_fit.beta.pop();
+    assert!(basis.predict_ridge(&bad_fit, &[0, 0]).is_err());
+    let mut bad_cov = basis
+        .fit_ridge(&pts, &[1.0, 2.0], &[0.1, 0.1], 1.0)
+        .expect("valid fit");
+    bad_cov.cov_beta.pop();
+    assert!(basis.predict_ridge(&bad_cov, &[0, 0]).is_err());
+
+    // u128 coprime fallback stays overflow-free even when total_size = 10^18
+    // (step * coprime_stride exceeds u64::MAX for steps > ~30!)
+    let labels: Vec<String> = (0..1_000usize).map(|i| format!("v{i}")).collect();
+    let large_space = FactorSpace::try_new(
+        (0..6)
+            .map(|a| FactorAxisSpec::new(format!("ax{a}"), labels.iter().cloned()))
+            .collect(),
+    )
+    .expect("10^18 factor space");
+    assert_eq!(large_space.total_size(), 1_000_000_000_000_000_000);
+    let checks = std::cell::Cell::new(0usize);
+    let sampled = large_space.sample_unmeasured(
+        |_| {
+            let n = checks.get();
+            checks.set(n + 1);
+            n < 96 // reject 32 random probes + 64 coprime fallback steps (> u64::MAX product!)
+        },
+        || 0.99,
+    );
+    assert!(sampled.is_some());
+    assert!(checks.get() >= 97);
+}

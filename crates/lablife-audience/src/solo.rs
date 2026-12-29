@@ -60,9 +60,14 @@ impl SoloModeProfile {
         ] {
             require_finite(name, val)?;
         }
-        if self.weight < 0.0 || self.play_time_min < 0.0 || self.teach_minutes < 0.0 {
+        if self.weight < 0.0
+            || self.play_time_min < 0.0
+            || self.teach_minutes < 0.0
+            || self.upkeep_friction < 0.0
+        {
             return Err(AudienceError::InvalidInput(
-                "solo weight, playTimeMin, and teachMinutes must be non-negative".to_owned(),
+                "solo weight, playTimeMin, teachMinutes, and upkeepFriction must be non-negative"
+                    .to_owned(),
             ));
         }
         if !(0.0..=1.0).contains(&self.win_rate) {
@@ -344,7 +349,7 @@ pub fn compute_ppi_estimate(
     // Optimal PPI++ tuning parameter: lambda* = Cov(Y, f) / ((1 + n/N) * Var(f))
     let ratio = if m > 0 { nf / (m as f64) } else { 1.0 };
     let denom = (1.0 + ratio) * var_f_lab;
-    let lambda = if denom > 1e-12 && m > 0 {
+    let lambda = if cov_yf.is_finite() && denom.is_finite() && denom > 1e-12 && m > 0 {
         (cov_yf / denom).clamp(0.0, 1.0)
     } else {
         0.0
