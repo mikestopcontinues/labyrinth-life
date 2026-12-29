@@ -67,7 +67,11 @@ pub trait AsyncLeafEvaluator<const STATE_DIM: usize, const ACTION_DIM: usize> {
     }
 }
 
-/// Drives a synchronous (`core::future::ready`-backed) future to completion with a noop waker.
+/// Drives an immediately-ready synchronous (`core::future::ready`-backed) future to completion
+/// with a noop waker.
+///
+/// Do NOT pass a genuinely asynchronous future that waits on an external reactor or GPU thread:
+/// polling repeatedly with `Waker::noop()` will busy-spin indefinitely until `Poll::Ready`.
 #[inline]
 pub fn poll_ready_once<F: Future>(fut: F) -> F::Output {
     let mut cx = Context::from_waker(Waker::noop());
@@ -79,12 +83,23 @@ pub fn poll_ready_once<F: Future>(fut: F) -> F::Output {
     }
 }
 
-/// Transforms a uniform random variate `u` (clamped safely away from `0` and `1`)
-/// into a standard `Gumbel(0, 1)` sample `-ln(-ln(u))`.
+/// Transforms a uniform random variate `u` (mapping non-finite inputs to the median `0.5`
+/// and clamping safely away from `0` and `1`) into a standard `Gumbel(0, 1)` sample
+/// `-ln(-ln(u))`.
 #[inline]
 pub fn sample_gumbel_from_unit(u: f32) -> f32 {
-    let clamped = u.clamp(1e-7, 1.0 - 1e-7);
+    let safe_u = if u.is_finite() { u } else { 0.5 };
+    let clamped = safe_u.clamp(1e-7, 1.0 - 1e-7);
     -(-clamped.ln()).ln()
+}
+
+#[inline]
+const fn sanitize_sort_score(score: f32) -> f32 {
+    if score.is_finite() {
+        score
+    } else {
+        f32::NEG_INFINITY
+    }
 }
 
 /// Calibrated Danihelka Gumbel-MuZero Q-value transform `(c_visit + max_visit) * c_scale * delta_q`.
@@ -172,7 +187,8 @@ impl GumbelHalving {
         }
         let mut active: Vec<usize> = (0..k).collect();
         active.sort_by(|&a, &b| {
-            (gumbels[b] + root_logits[b]).total_cmp(&(gumbels[a] + root_logits[a]))
+            sanitize_sort_score(gumbels[b] + root_logits[b])
+                .total_cmp(&sanitize_sort_score(gumbels[a] + root_logits[a]))
         });
         active.truncate(m_init);
         let phases = gumbel_phase_count(m_init);
@@ -214,8 +230,12 @@ impl GumbelHalving {
     ) {
         let gumbels = &self.gumbels;
         self.active.sort_by(|&a, &b| {
-            let sa = gumbels[a] + root_logits[a] + sigma.scale(q_for_slot(a), max_visit);
-            let sb = gumbels[b] + root_logits[b] + sigma.scale(q_for_slot(b), max_visit);
+            let sa = sanitize_sort_score(
+                gumbels[a] + root_logits[a] + sigma.scale(q_for_slot(a), max_visit),
+            );
+            let sb = sanitize_sort_score(
+                gumbels[b] + root_logits[b] + sigma.scale(q_for_slot(b), max_visit),
+            );
             sb.total_cmp(&sa)
         });
         let next_len = match self.rounding {
@@ -234,10 +254,22 @@ pub fn gumbel_v_mix(
     weighted_q_sum: f32,
     visited_prior_sum: f32,
 ) -> f32 {
-    if visited_prior_sum > 1e-6 {
-        (root_value + total_visits * (weighted_q_sum / visited_prior_sum)) / (1.0 + total_visits)
-    } else {
+    let safe_root = if root_value.is_finite() {
         root_value
+    } else {
+        0.0
+    };
+    if visited_prior_sum.is_finite()
+        && visited_prior_sum > 1e-6
+        && weighted_q_sum.is_finite()
+        && total_visits.is_finite()
+        && total_visits >= 0.0
+    {
+        let mixed = (safe_root + total_visits * (weighted_q_sum / visited_prior_sum))
+            / (1.0 + total_visits);
+        if mixed.is_finite() { mixed } else { safe_root }
+    } else {
+        safe_root
     }
 }
 
@@ -252,19 +284,30 @@ pub fn gumbel_completed_q_policy(
     sigma: GumbelSigma,
 ) -> (Vec<f32>, Vec<f32>) {
     let k = root_logits.len();
-    let total_v: f32 = visits.iter().sum();
+    let total_v: f32 = visits
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .sum();
     let (mut weighted_q_sum, mut visited_prior_sum, mut max_v) = (0.0f32, 0.0f32, 0.0f32);
     for i in 0..k {
-        if q_cnt[i] > 0.0 {
-            weighted_q_sum += priors[i] * (q_sum[i] / q_cnt[i]);
-            visited_prior_sum += priors[i];
-            max_v = max_v.max(visits[i]);
+        if q_cnt[i].is_finite() && q_cnt[i] > 0.0 && q_sum[i].is_finite() {
+            if priors[i].is_finite() && priors[i] > 0.0 {
+                let contrib = priors[i] * (q_sum[i] / q_cnt[i]);
+                if contrib.is_finite() {
+                    weighted_q_sum += contrib;
+                    visited_prior_sum += priors[i];
+                }
+            }
+            if visits[i].is_finite() && visits[i] > 0.0 {
+                max_v = max_v.max(visits[i]);
+            }
         }
     }
     let v_mix = gumbel_v_mix(root_value, total_v, weighted_q_sum, visited_prior_sum);
     let mut imp_logits = Vec::with_capacity(k);
     for i in 0..k {
-        let cq = if q_cnt[i] > 0.0 {
+        let cq = if q_cnt[i].is_finite() && q_cnt[i] > 0.0 && q_sum[i].is_finite() {
             q_sum[i] / q_cnt[i]
         } else {
             v_mix
@@ -324,13 +367,18 @@ pub fn select_weighted_index(
         return 0;
     }
     let mut thresh = next_unit() * wsum;
+    let mut last_pos = 0usize;
     for (i, w) in weights.into_iter().enumerate() {
+        if w <= 0.0 {
+            continue;
+        }
+        last_pos = i;
         thresh -= w;
         if thresh <= 0.0 {
             return i;
         }
     }
-    k - 1
+    last_pos
 }
 
 /// Chooses the final Gumbel root action index: greedy over finite visited `imp_logits` when
@@ -526,5 +574,53 @@ mod tests {
             0
         );
         assert_eq!(select_weighted_index(&[1.0, 500.0], 0.06, || 0.5), 1);
+        assert_eq!(
+            select_weighted_index(&[0.0, 1.0, 0.0], 1.0, || 1.0 + 1e-3),
+            1,
+            "rounding fallthrough must return the last positive-weight index"
+        );
+    }
+
+    #[test]
+    fn gumbel_sanitizes_non_finite_scores_samples_and_v_mix_inputs() {
+        assert!(sample_gumbel_from_unit(f32::NAN).is_finite());
+        assert!(sample_gumbel_from_unit(f32::INFINITY).is_finite());
+        assert!(sample_gumbel_from_unit(f32::NEG_INFINITY).is_finite());
+
+        let logits = [f32::NAN, -1.0, 0.5, f32::INFINITY];
+        let mut sched = GumbelHalving::new(&logits, 3, 0.0, HalvingRounding::Floor, || 0.5);
+        assert_eq!(
+            sched.active()[0],
+            2,
+            "+NaN and +Inf must not outrank finite action"
+        );
+
+        let sigma = GumbelSigma::new(50.0, 0.25);
+        sched.halve(
+            &logits,
+            4.0,
+            sigma,
+            |slot| {
+                if slot == 1 { 1.0 } else { f32::NAN }
+            },
+        );
+        assert_eq!(
+            sched.active(),
+            &[1],
+            "+NaN Q value must not outrank finite candidate during halving"
+        );
+
+        let (imp_logits, policy) = gumbel_completed_q_policy(
+            &[4.0, f32::NAN, 2.0],
+            &[f32::NAN, 1.0, 1.0],
+            &[4.0, 2.0, 2.0],
+            &[f32::INFINITY, 0.4, 0.6],
+            &[0.2, 0.1, -0.3],
+            f32::NAN,
+            sigma,
+        );
+        assert!(imp_logits.iter().all(|v| v.is_finite()));
+        assert!(policy.iter().all(|p| p.is_finite() && *p >= 0.0));
+        assert!((policy.iter().sum::<f32>() - 1.0).abs() < 1e-5);
     }
 }

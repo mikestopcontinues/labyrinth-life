@@ -96,8 +96,15 @@ impl BatchEvalBackend for CpuFastNetBackend {
     fn enqueue(&mut self, msg: ServerMsg, _ctx: &mut ServerContext<'_, Self::Sub>) -> bool {
         match msg {
             ServerMsg::Submit(sub) => {
-                self.queued_leaves += sub.items.len();
-                self.queue.push_back(sub);
+                if sub.items.is_empty() {
+                    let _ = sub.reply_tx.send(WorkerReply {
+                        tag: sub.tag,
+                        payload: ReplyPayload::Vec(Vec::new()),
+                    });
+                } else {
+                    self.queued_leaves += sub.items.len();
+                    self.queue.push_back(sub);
+                }
                 false
             }
             ServerMsg::Shutdown => true,
@@ -134,5 +141,37 @@ impl BatchEvalBackend for CpuFastNetBackend {
         _ctx: &mut ServerContext<'_, Self::Sub>,
     ) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn cpu_backend_replies_immediately_on_empty_submission_without_queueing() {
+        let mut backend = CpuFastNetBackend::new(Vec::new());
+        let metrics = SharedMetrics::default();
+        let mut ctx = ServerContext::new(&metrics, 0);
+        let (reply_tx, reply_rx) = mpsc::channel();
+
+        let shutdown = backend.enqueue(
+            ServerMsg::Submit(WorkerSubmission {
+                tag: 7,
+                model_id: 0,
+                items: Vec::new(),
+                reply_tx,
+            }),
+            &mut ctx,
+        );
+        assert!(!shutdown);
+        assert!(backend.queue.is_empty());
+        assert_eq!(backend.queued_leaves(), 0);
+        let reply = reply_rx
+            .try_recv()
+            .expect("empty submission must reply immediately");
+        assert_eq!(reply.tag, 7);
+        assert_eq!(reply.payload.into_eval_outputs().len(), 0);
     }
 }

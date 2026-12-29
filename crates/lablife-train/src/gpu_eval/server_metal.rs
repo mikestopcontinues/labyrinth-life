@@ -8,7 +8,7 @@ use super::slab_queue::{
     SlabRoute,
 };
 use crate::metal_eval::{MetalF16SlabSlice, MetalFastNetEngine, MetalFlatOutputs, MetalInFlight};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_ai::fast_net::FastNet;
 use std::rc::Rc;
@@ -34,6 +34,9 @@ impl MetalFp16Backend {
     /// Initializes one Metal FP16 engine per model and primes GPU clocks via a tiny warmup.
     /// Returns `Ok(None)` gracefully if no Metal device is available (e.g., headless VM).
     pub(super) fn try_new_multi(fast_clones: &[FastNet]) -> Result<Option<Self>> {
+        if fast_clones.is_empty() {
+            bail!("MetalFp16Backend requires at least one model");
+        }
         let mut engines = Vec::with_capacity(fast_clones.len());
         for fc in fast_clones {
             match MetalFastNetEngine::try_new(fc)? {
