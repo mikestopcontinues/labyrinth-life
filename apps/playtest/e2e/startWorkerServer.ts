@@ -10,7 +10,12 @@ import {
   workerConfig,
   wranglerBin,
 } from '../../../scripts/worker-local/helpers';
-import { resolveOrCreateLocalMpLlnnFile } from '../../../scripts/worker-local/llnnFixture';
+import {
+  MP_MODEL_R2_KEY,
+  resolveOrCreateLocalMpLlnnFile,
+  resolveOrCreateLocalSoloLlnnFile,
+  SOLO_MODEL_R2_KEY,
+} from '../../../scripts/worker-local/llnnFixture';
 
 const port = Number(process.env.PLAYTEST_E2E_PORT || 4173);
 const baseUrl = `http://127.0.0.1:${String(port)}`;
@@ -70,18 +75,35 @@ async function main(): Promise<void> {
       workerConfig,
     ]);
 
-    // 2. Seed local R2 with v12 LLNN weights (local checkpoint if present, else synthetic LLNN)
-    const modelFile = resolveOrCreateLocalMpLlnnFile(persistDir);
+    // 2. Seed local R2 with MP v12 + Solo v7b LLNN weights (real checkpoints if present, else synthetic)
+    const mpModelFile = resolveOrCreateLocalMpLlnnFile(persistDir);
     runWrangler([
       'r2',
       'object',
       'put',
-      'lablife-models/checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn',
+      MP_MODEL_R2_KEY,
       '--local',
       '--persist-to',
       persistDir,
       '--file',
-      modelFile,
+      mpModelFile,
+      '--content-type',
+      'application/octet-stream',
+      '--config',
+      workerConfig,
+    ]);
+
+    const soloModelFile = resolveOrCreateLocalSoloLlnnFile(persistDir);
+    runWrangler([
+      'r2',
+      'object',
+      'put',
+      SOLO_MODEL_R2_KEY,
+      '--local',
+      '--persist-to',
+      persistDir,
+      '--file',
+      soloModelFile,
       '--content-type',
       'application/octet-stream',
       '--config',

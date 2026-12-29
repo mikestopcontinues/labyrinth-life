@@ -5,11 +5,17 @@ test('launches 1P Solo from Splash, takes legal actions, requests a hint, and de
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
-  const notFoundUrls: string[] = [];
+  const httpErrors: string[] = [];
+  const soloModelStatuses: number[] = [];
 
   page.on('response', (res) => {
-    if (res.status() >= 400)
-      notFoundUrls.push(`${String(res.status())} ${new URL(res.url()).pathname}`);
+    const pathname = new URL(res.url()).pathname;
+    if (pathname === '/api/models/solo.alphazero.active') {
+      soloModelStatuses.push(res.status());
+    }
+    if (res.status() >= 400) {
+      httpErrors.push(`${String(res.status())} ${pathname}`);
+    }
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -31,9 +37,13 @@ test('launches 1P Solo from Splash, takes legal actions, requests a hint, and de
   await expect(page.getByLabel('Solo status')).toContainText('Shadow Hunt');
   await expect(page.locator('[data-solo-token="hunter"]').first()).toBeVisible();
 
-  // Request AI hint cleanly (falls back to ismcts32 if no solo R2 model uploaded — zero 404 errors)
+  // Request AI hint using seeded solo.alphazero.active LLNN weights from local R2
   await page.getByRole('button', { name: 'Hint' }).click();
   await expect(page.getByText(/^Hint:/)).toBeVisible({ timeout: 15_000 });
+  expect(
+    soloModelStatuses.length > 0 && soloModelStatuses.every((s) => s === 200 || s === 304),
+    `Expected /api/models/solo.alphazero.active 200/304, got ${JSON.stringify(soloModelStatuses)}`,
+  ).toBe(true);
 
   // Take a legal opening action (Shadow Hunt opens in play-card; handle choose-turn-order too)
   const moveFirst = page.getByRole('button', { name: 'Move First' });
@@ -66,21 +76,7 @@ test('launches 1P Solo from Splash, takes legal actions, requests a hint, and de
   await expect(page.getByText('1P Solo Modes')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Start Solo Match' })).toBeVisible();
 
-  // When local R2 does not yet host solo-v7b weights, /api/models lists solo.alphazero.active
-  // from manifest.toml while GET /api/models/solo.alphazero.active returns 404 and Hint falls back
-  // to ismcts32. Allow only that exact 404 so any other error fails loudly.
-  const unexpectedErrors = consoleErrors.filter(
-    (msg) =>
-      !(
-        notFoundUrls.length === 1 &&
-        notFoundUrls[0] === '404 /api/models/solo.alphazero.active' &&
-        msg.includes('404 (Not Found)')
-      ),
-  );
-  expect(
-    notFoundUrls.every((u) => u === '404 /api/models/solo.alphazero.active'),
-    `Unexpected HTTP errors: ${JSON.stringify(notFoundUrls)}`,
-  ).toBe(true);
-  expect(unexpectedErrors).toEqual([]);
+  expect(httpErrors, `Unexpected HTTP errors: ${JSON.stringify(httpErrors)}`).toEqual([]);
+  expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
