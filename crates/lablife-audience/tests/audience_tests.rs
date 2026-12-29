@@ -559,6 +559,83 @@ fn coalition_recalibration_and_solo_ppi_estimators_are_consistent() {
     )
     .expect("ppi estimate");
     assert!(ppi.lambda > 0.5 && ppi.ci95[0] < ppi.mean && ppi.mean < ppi.ci95[1]);
+
+    // Checked solo / uplift / PPI++ finite-float contracts
+    let valid_profile = SoloModeProfile {
+        mode_id: "shadow-hunt".into(),
+        weight: 2.1,
+        play_time_min: 18.0,
+        teach_minutes: 3.5,
+        win_rate: 0.44,
+        skill_lift: 0.72,
+        tension_score: 0.85,
+        agency_score: 0.84,
+        spatial_puzzle_depth: 0.88,
+        upkeep_friction: 0.14,
+        narrative_hook: 0.82,
+        beat_your_own_score_only: false,
+    };
+    let checked_solo =
+        lablife_audience::try_evaluate_solo_mode_bgg(&valid_profile).expect("checked solo");
+    assert_eq!(
+        checked_solo.solo_bgg.to_bits(),
+        crisp_solo.solo_bgg.to_bits()
+    );
+    let poll_sum =
+        checked_solo.solo_best_pct + checked_solo.solo_rec_pct + checked_solo.solo_not_rec_pct;
+    assert!(
+        (poll_sum - 100.0).abs() < 1e-3,
+        "solo poll percentages should sum to 100, got {poll_sum}"
+    );
+    let checked_uplift =
+        lablife_audience::try_evaluate_shared_box_uplift(7.45, &checked_solo, 0.20)
+            .expect("checked uplift");
+    assert_eq!(
+        checked_uplift.combined_box_bgg.to_bits(),
+        uplift.combined_box_bgg.to_bits()
+    );
+
+    let mut nan_profile = valid_profile.clone();
+    nan_profile.tension_score = f64::NAN;
+    assert!(lablife_audience::try_evaluate_solo_mode_bgg(&nan_profile).is_err());
+    let guarded = evaluate_solo_mode_bgg(&nan_profile);
+    assert!(guarded.solo_bgg.is_finite() && guarded.solo_not_rec_pct.is_finite());
+
+    let mut bad_win = valid_profile;
+    bad_win.win_rate = 1.2;
+    assert!(lablife_audience::try_evaluate_solo_mode_bgg(&bad_win).is_err());
+
+    assert!(
+        lablife_audience::try_evaluate_shared_box_uplift(f64::NAN, &checked_solo, 0.2).is_err()
+    );
+    assert!(lablife_audience::try_evaluate_shared_box_uplift(7.45, &checked_solo, 1.5).is_err());
+    let guarded_uplift = evaluate_shared_box_uplift(f64::NAN, &checked_solo, f64::INFINITY);
+    assert!(guarded_uplift.combined_box_bgg.is_finite());
+
+    assert!(compute_ppi_estimate(&[(f64::NAN, 7.1), (7.6, 7.5)], &[7.2]).is_err());
+    assert!(compute_ppi_estimate(&[(7.2, 7.1), (7.6, 7.5)], &[f64::INFINITY]).is_err());
+
+    let mut neg_upkeep = SoloModeProfile {
+        mode_id: "shadow-hunt".into(),
+        weight: 2.1,
+        play_time_min: 18.0,
+        teach_minutes: 3.5,
+        win_rate: 0.44,
+        skill_lift: 0.72,
+        tension_score: 0.85,
+        agency_score: 0.84,
+        spatial_puzzle_depth: 0.88,
+        upkeep_friction: -0.1,
+        narrative_hook: 0.82,
+        beat_your_own_score_only: false,
+    };
+    assert!(lablife_audience::try_evaluate_solo_mode_bgg(&neg_upkeep).is_err());
+    neg_upkeep.upkeep_friction = 0.14;
+    assert!(lablife_audience::try_evaluate_solo_mode_bgg(&neg_upkeep).is_ok());
+
+    // Extreme finite inputs must not produce NaN lambda when var_f_lab overflows f64
+    let huge_ppi = compute_ppi_estimate(&[(0.0, 1e200), (1.0, -1e200)], &[0.0]).expect("huge ppi");
+    assert_eq!(huge_ppi.lambda, 0.0);
 }
 
 #[test]

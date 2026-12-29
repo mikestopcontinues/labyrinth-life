@@ -1,14 +1,16 @@
-//! Pure zero-I/O Bayesian surrogate, uncapped mixed-radix Cartesian space,
+//! Pure zero-I/O Bayesian surrogate, game-agnostic declarative [`FactorSpace`] registry,
 //! CSR sparse weighted ridge regression, hierarchical pooling, CRN control variates,
 //! and target-curve optimization core.
 
 mod cokriging;
+mod factor_space;
 mod features;
 mod hierarchical;
 mod keys;
 mod metrics;
 mod ridge;
 mod scoring;
+mod solo_space;
 mod space_core;
 mod space_index;
 mod space_sampling;
@@ -20,6 +22,7 @@ pub use cokriging::{
     CrnControlVariateStats, adjust_cell_with_crn_cv, bivariate_margin_cokriging, cholesky_5x5,
     cokriging_update_5p, fit_crn_control_variates, sherman_morrison_update, try_cholesky_5x5,
 };
+pub use factor_space::{FactorAxisSpec, FactorFeatureBasis, FactorInteraction, FactorSpace};
 pub use features::{
     CANON_TARGET_BY_P, RuleBaseFeatures, build_feature_plan_spec, eval_feature_sparse_avg,
     eval_feature_sparse_for_cell, eval_feature_sparse_from_base, precompute_rule_base,
@@ -51,7 +54,8 @@ pub use ridge::{
 pub use scoring::{
     AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai,
 };
-pub use space_core::CartesianSpace;
+pub use solo_space::{SoloFactorSpaceAdapter, SoloFactorSpaceSpec};
+pub use space_core::{CartesianSpace, MpAxisSpaceAdapter};
 pub use space_index::GridConfigChoices;
 pub use space_sampling::enumerate_active_one_edit_keys;
 pub use target_opt::{

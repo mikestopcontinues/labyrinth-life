@@ -1,11 +1,31 @@
-//! Calibrated Solo 1P BGG audience evaluation, shared-box uplift estimation, and
+//! Game-agnostic Solo 1P BGG audience evaluation, shared-box uplift estimation, and
 //! Prediction-Powered Inference (PPI++) variance-reduced human-anchor calibration.
+//!
+//! This module contains zero Labyrinth Life-specific types and serves directly as part of the
+//! reusable platform core for Tabletoss and future games.
 
 use crate::cqr::round4;
 use crate::error::{AudienceError, AudienceResult};
 use serde::{Deserialize, Serialize};
 
+#[inline]
+fn finite_or(val: f64, fallback: f64) -> f64 {
+    if val.is_finite() { val } else { fallback }
+}
+
+fn require_finite(name: &str, val: f64) -> AudienceResult<()> {
+    if !val.is_finite() {
+        return Err(AudienceError::InvalidInput(format!(
+            "{name} must be finite, got {val}"
+        )));
+    }
+    Ok(())
+}
+
 /// Pure design & telemetry profile for a single 1P Solo mode candidate.
+///
+/// `weight` records estimated rules complexity (typically `1.0..=5.0`) for downstream UI and
+/// portfolio diagnostics; cohort rating math uses `teach_minutes` and `upkeep_friction` directly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoloModeProfile {
@@ -21,6 +41,43 @@ pub struct SoloModeProfile {
     pub upkeep_friction: f64,
     pub narrative_hook: f64,
     pub beat_your_own_score_only: bool,
+}
+
+impl SoloModeProfile {
+    /// Validates that every numeric field is finite and domain-bounded.
+    pub fn validate(&self) -> AudienceResult<()> {
+        for (name, val) in [
+            ("solo.weight", self.weight),
+            ("solo.playTimeMin", self.play_time_min),
+            ("solo.teachMinutes", self.teach_minutes),
+            ("solo.winRate", self.win_rate),
+            ("solo.skillLift", self.skill_lift),
+            ("solo.tensionScore", self.tension_score),
+            ("solo.agencyScore", self.agency_score),
+            ("solo.spatialPuzzleDepth", self.spatial_puzzle_depth),
+            ("solo.upkeepFriction", self.upkeep_friction),
+            ("solo.narrativeHook", self.narrative_hook),
+        ] {
+            require_finite(name, val)?;
+        }
+        if self.weight < 0.0
+            || self.play_time_min < 0.0
+            || self.teach_minutes < 0.0
+            || self.upkeep_friction < 0.0
+        {
+            return Err(AudienceError::InvalidInput(
+                "solo weight, playTimeMin, teachMinutes, and upkeepFriction must be non-negative"
+                    .to_owned(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.win_rate) {
+            return Err(AudienceError::InvalidInput(format!(
+                "solo.winRate must be in [0, 1], got {}",
+                self.win_rate
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Evaluated 1P Solo BGG audience output across calibrated solo gamer cohorts.
@@ -61,11 +118,19 @@ pub struct PpiEstimate {
     pub n_unlabeled: usize,
 }
 
-/// Scores a Solo 1P mode across 3 calibrated solo buyer archetypes and predicts the BGG 1P poll.
-#[must_use]
-pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
+fn score_solo_mode_bgg_finite(p: &SoloModeProfile) -> SoloAudienceResult {
+    let play_time_min = finite_or(p.play_time_min, 30.0);
+    let teach_minutes = finite_or(p.teach_minutes, 4.0);
+    let win_rate = finite_or(p.win_rate, 0.42);
+    let skill_lift = finite_or(p.skill_lift, 0.0);
+    let tension_score = finite_or(p.tension_score, 0.0);
+    let agency_score = finite_or(p.agency_score, 0.0);
+    let spatial_puzzle_depth = finite_or(p.spatial_puzzle_depth, 0.0);
+    let upkeep_friction = finite_or(p.upkeep_friction, 0.0);
+    let narrative_hook = finite_or(p.narrative_hook, 0.0);
+
     let mut bounce_flags = Vec::new();
-    let win_target_err = (p.win_rate - 0.42).abs();
+    let win_target_err = (win_rate - 0.42).abs();
     let win_sweet_bonus = (0.16 - 0.55 * win_target_err).clamp(-0.35, 0.16);
     let byos_pen = if p.beat_your_own_score_only {
         0.34
@@ -75,46 +140,46 @@ pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
     if p.beat_your_own_score_only {
         bounce_flags.push("BYOS-only solo loses ~0.34 BGG vs win/loss crisis modes".to_owned());
     }
-    if p.upkeep_friction > 0.45 {
+    if upkeep_friction > 0.45 {
         bounce_flags.push("High bot/upkeep overhead (>0.45) triggers solo table bounce".to_owned());
     }
-    if p.win_rate < 0.12 || p.win_rate > 0.85 {
+    if !(0.12..=0.85).contains(&win_rate) {
         bounce_flags.push(format!(
             "Extreme solo win rate ({:.0}%) breaks replayable tension",
-            p.win_rate * 100.0
+            win_rate * 100.0
         ));
     }
 
-    let brisk = (1.0 - (p.play_time_min - 20.0).max(0.0) / 40.0).clamp(0.0, 1.0);
-    let teach_pen = (p.teach_minutes - 4.0).max(0.0) * 0.12;
+    let brisk = (1.0 - (play_time_min - 20.0).max(0.0) / 40.0).clamp(0.0, 1.0);
+    let teach_pen = (teach_minutes - 4.0).max(0.0) * 0.12;
 
     let puzzle_tactician = (6.15
-        + 0.72 * p.agency_score
-        + 0.65 * p.spatial_puzzle_depth
-        + 0.48 * p.skill_lift
-        + 0.35 * p.tension_score
+        + 0.72 * agency_score
+        + 0.65 * spatial_puzzle_depth
+        + 0.48 * skill_lift
+        + 0.35 * tension_score
         + win_sweet_bonus
-        - 0.62 * p.upkeep_friction
+        - 0.62 * upkeep_friction
         - byos_pen)
         .clamp(3.0, 9.2);
 
     let brisk_lunchbreak = (6.05
         + 0.68 * brisk
-        + 0.45 * p.agency_score
-        + 0.38 * p.narrative_hook
-        + 0.28 * p.tension_score
+        + 0.45 * agency_score
+        + 0.38 * narrative_hook
+        + 0.28 * tension_score
         + win_sweet_bonus
-        - 0.85 * p.upkeep_friction
+        - 0.85 * upkeep_friction
         - teach_pen
         - 0.5 * byos_pen)
         .clamp(3.0, 9.2);
 
     let automa_skeptic = (5.85
-        + 0.58 * p.spatial_puzzle_depth
-        + 0.48 * p.narrative_hook
-        + 0.42 * p.agency_score
+        + 0.58 * spatial_puzzle_depth
+        + 0.48 * narrative_hook
+        + 0.42 * agency_score
         + win_sweet_bonus
-        - 1.15 * p.upkeep_friction
+        - 1.15 * upkeep_friction
         - 0.75 * byos_pen)
         .clamp(3.0, 9.2);
 
@@ -139,36 +204,93 @@ pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
     }
 }
 
+/// Fail-loud checked counterpart to [`evaluate_solo_mode_bgg`] rejecting non-finite or
+/// out-of-range profile inputs.
+pub fn try_evaluate_solo_mode_bgg(p: &SoloModeProfile) -> AudienceResult<SoloAudienceResult> {
+    p.validate()?;
+    Ok(score_solo_mode_bgg_finite(p))
+}
+
+/// Scores a Solo 1P mode across 3 calibrated solo buyer archetypes and predicts the BGG 1P poll.
+///
+/// Exact on all finite inputs and finite-float guarded against non-finite inputs so serialized
+/// outputs never emit `NaN` or `Infinity`. New callers that should fail loudly on invalid profiles
+/// should prefer [`try_evaluate_solo_mode_bgg`].
+#[must_use]
+pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
+    score_solo_mode_bgg_finite(p)
+}
+
+fn score_shared_box_uplift_finite(
+    base_mp_bgg: f64,
+    solo: &SoloAudienceResult,
+    solo_voter_share: f64,
+) -> SharedBoxUplift {
+    let mp = finite_or(base_mp_bgg, 6.5);
+    let sb = finite_or(solo.solo_bgg, mp);
+    let not_rec = finite_or(solo.solo_not_rec_pct, 50.0);
+    let share = finite_or(solo_voter_share, 0.0).clamp(0.0, 0.45);
+    let raw_delta = share * (sb - mp);
+    // Strong 1P (>= 7.3) also adds modest shelf/value halo even for non-solo voters
+    let halo = if sb >= 7.3 && not_rec < 25.0 {
+        0.03 * (sb - 7.2).min(0.8)
+    } else if sb < 6.4 {
+        -0.05 * (6.4 - sb).min(1.0)
+    } else {
+        0.0
+    };
+    let delta = raw_delta + halo;
+    let combined = (mp + delta).clamp(3.0, 9.5);
+    SharedBoxUplift {
+        base_mp_bgg: round4(mp),
+        solo_bgg: round4(sb),
+        combined_box_bgg: round4(combined),
+        solo_uplift_delta: round4(delta),
+        recommended_1p_on_box: not_rec <= 28.0 && sb >= 7.0,
+    }
+}
+
+/// Fail-loud checked counterpart to [`evaluate_shared_box_uplift`] rejecting non-finite ratings
+/// or `solo_voter_share` outside `[0, 1]`.
+pub fn try_evaluate_shared_box_uplift(
+    base_mp_bgg: f64,
+    solo: &SoloAudienceResult,
+    solo_voter_share: f64,
+) -> AudienceResult<SharedBoxUplift> {
+    require_finite("baseMpBgg", base_mp_bgg)?;
+    require_finite("solo.soloBgg", solo.solo_bgg)?;
+    require_finite("solo.soloNotRecPct", solo.solo_not_rec_pct)?;
+    require_finite("soloVoterShare", solo_voter_share)?;
+    if !(0.0..=1.0).contains(&solo_voter_share) {
+        return Err(AudienceError::InvalidInput(format!(
+            "soloVoterShare must be in [0, 1], got {solo_voter_share}"
+        )));
+    }
+    Ok(score_shared_box_uplift_finite(
+        base_mp_bgg,
+        solo,
+        solo_voter_share,
+    ))
+}
+
 /// Estimates net BGG uplift of shipping a 1P solo mode inside a 2P–6P multiplayer box.
+///
+/// Exact on all finite inputs and finite-float guarded so serialized outputs never contain `NaN`.
+/// New callers that should fail loudly on invalid inputs should prefer
+/// [`try_evaluate_shared_box_uplift`].
 #[must_use]
 pub fn evaluate_shared_box_uplift(
     base_mp_bgg: f64,
     solo: &SoloAudienceResult,
     solo_voter_share: f64,
 ) -> SharedBoxUplift {
-    let share = solo_voter_share.clamp(0.0, 0.45);
-    let raw_delta = share * (solo.solo_bgg - base_mp_bgg);
-    // Strong 1P (>= 7.3) also adds modest shelf/value halo even for non-solo voters
-    let halo = if solo.solo_bgg >= 7.3 && solo.solo_not_rec_pct < 25.0 {
-        0.03 * (solo.solo_bgg - 7.2).min(0.8)
-    } else if solo.solo_bgg < 6.4 {
-        -0.05 * (6.4 - solo.solo_bgg).min(1.0)
-    } else {
-        0.0
-    };
-    let delta = raw_delta + halo;
-    let combined = (base_mp_bgg + delta).clamp(3.0, 9.5);
-    SharedBoxUplift {
-        base_mp_bgg: round4(base_mp_bgg),
-        solo_bgg: solo.solo_bgg,
-        combined_box_bgg: round4(combined),
-        solo_uplift_delta: round4(delta),
-        recommended_1p_on_box: solo.solo_not_rec_pct <= 28.0 && solo.solo_bgg >= 7.0,
-    }
+    score_shared_box_uplift_finite(base_mp_bgg, solo, solo_voter_share)
 }
 
 /// Computes the optimal-tuning PPI++ mean estimator and 95% normal confidence interval
 /// combining `labeled_pairs = [(y_human, f_hat)]` with `unlabeled_preds = [f_hat_u]`.
+///
+/// Rejects fewer than 2 labeled pairs or any non-finite human/surrogate value.
 pub fn compute_ppi_estimate(
     labeled_pairs: &[(f64, f64)],
     unlabeled_preds: &[f64],
@@ -178,6 +300,20 @@ pub fn compute_ppi_estimate(
         return Err(AudienceError::InvalidInput(
             "PPI++ requires at least 2 labeled (human, surrogate) pairs".to_owned(),
         ));
+    }
+    for (idx, &(y, f)) in labeled_pairs.iter().enumerate() {
+        if !y.is_finite() || !f.is_finite() {
+            return Err(AudienceError::InvalidInput(format!(
+                "PPI++ labeled pair [{idx}] contains non-finite value ({y}, {f})"
+            )));
+        }
+    }
+    for (idx, &f) in unlabeled_preds.iter().enumerate() {
+        if !f.is_finite() {
+            return Err(AudienceError::InvalidInput(format!(
+                "PPI++ unlabeled prediction [{idx}] is non-finite ({f})"
+            )));
+        }
     }
     let m = unlabeled_preds.len();
     let nf = n as f64;
@@ -213,7 +349,7 @@ pub fn compute_ppi_estimate(
     // Optimal PPI++ tuning parameter: lambda* = Cov(Y, f) / ((1 + n/N) * Var(f))
     let ratio = if m > 0 { nf / (m as f64) } else { 1.0 };
     let denom = (1.0 + ratio) * var_f_lab;
-    let lambda = if denom > 1e-12 && m > 0 {
+    let lambda = if cov_yf.is_finite() && denom.is_finite() && denom > 1e-12 && m > 0 {
         (cov_yf / denom).clamp(0.0, 1.0)
     } else {
         0.0
