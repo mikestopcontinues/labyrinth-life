@@ -4,7 +4,7 @@ use crate::board::{
 use crate::cards::shares_any_power;
 use crate::types::{ArchetypeState, SoloState, UsurpersWakeState};
 use lablife_rules::graph::resolve_outer_neighbor;
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{BoardMap, CardDef, EdgeIdx, HexCoord, PlaymatSpec};
 
 /// Computes shortest 60° rotation step from `curr` toward `desired` (ties -> CW).

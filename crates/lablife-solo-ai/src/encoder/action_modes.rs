@@ -1,10 +1,10 @@
+use crate::encoder::ACTION_DIM;
 use crate::encoder::action::encode_actor_scalar;
 use crate::encoder::ctx::SoloActionEncodeCtx;
 use crate::encoder::geom::{board_bfs_portal_dist, patron_commission_pts_at_dist};
 use crate::encoder::outlook::write_outlook_slice;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
-use crate::encoder::ACTION_DIM;
-use lablife_rules::graph::{step_explorer_with_overlay2, BoardOverlay2, StepOutcome};
+use lablife_rules::graph::{BoardOverlay2, StepOutcome, step_explorer_with_overlay2};
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{CardId, Facing, Portal, Power};
 use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
@@ -284,16 +284,15 @@ pub(super) fn encode_power_charm_hunter_dir(
                 let (ray, _) = sightline_ray(&state.board, hc, edge, playmat);
                 out[81] =
                     f32::from(is_on_sightline(&state.board, hc, edge, exp_c, playmat).is_some());
-                let goal_hits = ray
-                    .as_slice()
-                    .iter()
-                    .filter(|&&c| {
-                        state
-                            .board
-                            .get(&c)
-                            .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0)
-                    })
-                    .count();
+                let goal_hits =
+                    ray.as_slice()
+                        .iter()
+                        .filter(|&&c| {
+                            state.board.get(&c).is_some_and(|p| {
+                                (state.card(p.card_id).power_mask() & pos_mask) != 0
+                            })
+                        })
+                        .count();
                 out[82] = (goal_hits as f32 / 3.0).clamp(0.0, 1.0);
                 out[83] = f32::from(!state.board.contains_key(&fwd));
             }
@@ -402,16 +401,15 @@ pub(super) fn encode_power_charm_hunter_dir(
                 out[81] =
                     f32::from(is_on_sightline(&state.board, rc, edge, exp_c, playmat).is_some());
                 let (ray, _) = sightline_ray(&state.board, rc, edge, playmat);
-                let spot_hits = ray
-                    .as_slice()
-                    .iter()
-                    .filter(|&&c| {
-                        state
-                            .board
-                            .get(&c)
-                            .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0)
-                    })
-                    .count();
+                let spot_hits =
+                    ray.as_slice()
+                        .iter()
+                        .filter(|&&c| {
+                            state.board.get(&c).is_some_and(|p| {
+                                (state.card(p.card_id).power_mask() & pos_mask) != 0
+                            })
+                        })
+                        .count();
                 out[82] = (spot_hits as f32 / 3.0).clamp(0.0, 1.0);
                 out[83] = f32::from(!state.board.contains_key(&fwd) || fwd == exp_c);
                 out[84] = f32::from(
@@ -531,10 +529,9 @@ pub(super) fn encode_power_philosophy(
             },
             ArchetypeState::PatronTour(pt),
         ) => pt.taste_persona.map_or(0, |c| state.card(c).power_mask()),
-        (
-            SoloArchetypeConfig::UsurpersWake { obsession, .. },
-            ArchetypeState::UsurpersWake(uw),
-        ) if !matches!(obsession, UsurperObsession::None) => {
+        (SoloArchetypeConfig::UsurpersWake { obsession, .. }, ArchetypeState::UsurpersWake(uw))
+            if !matches!(obsession, UsurperObsession::None) =>
+        {
             uw.usurper_persona.map_or(0, |c| state.card(c).power_mask())
         }
         _ => 0,

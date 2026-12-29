@@ -1,7 +1,9 @@
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{OtherYouSynergy, SoloArchetypeConfig};
 use crate::modes::queries::non_lead_actor;
-use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
+use crate::types::{
+    ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
+};
 use lablife_rules::hex::hex_distance;
 
 /// End-of-turn resolution for *The Other You* (tether, synergy, pending banks, Muse Wave-2,

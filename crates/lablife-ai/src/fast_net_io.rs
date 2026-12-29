@@ -1,12 +1,11 @@
 #![allow(clippy::needless_range_loop)]
 
 use crate::encoder::{
-    ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM, V11_ACTION_DIM, V6_ACTION_DIM,
+    ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM, V6_ACTION_DIM, V11_ACTION_DIM,
 };
 use crate::fast_net::{
     ACTION_HIDDEN_DIM, BinaryCursor, FastLayerNorm, FastLinear, FastNet, FastResBlock, HIDDEN_DIM,
-    LLNN_MAGIC, LlnnHeader, MP_MODEL_DIMS, ModelDims, ModelFamily, NUM_RES_BLOCKS,
-    RULE_HIDDEN_DIM,
+    LLNN_MAGIC, LlnnHeader, MP_MODEL_DIMS, ModelDims, ModelFamily, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
 };
 
 const LAZ4_MAGIC: &[u8; 4] = b"LAZ4";
@@ -309,12 +308,19 @@ mod tests {
 
         let mut net_ovf = FastNet::deterministic_random(99);
         net_ovf.act_out.w_t[0] = F16_MAX_FINITE + 10.0;
-        let err_ovf = net_ovf.validate_finite().expect_err("must reject f16 overflow");
+        let err_ovf = net_ovf
+            .validate_finite()
+            .expect_err("must reject f16 overflow");
         assert!(err_ovf.contains("f16-overflow") && err_ovf.contains("act_out.w_t[0]"));
 
         let mut net_eps = FastNet::deterministic_random(99);
         net_eps.attn_ln.eps = 0.0;
-        assert!(net_eps.validate_finite().expect_err("must reject eps=0").contains("attn_ln"));
+        assert!(
+            net_eps
+                .validate_finite()
+                .expect_err("must reject eps=0")
+                .contains("attn_ln")
+        );
 
         assert_eq!(f32_to_f16_sat(f32::NAN), 0);
         assert_eq!(f16_to_f32(f32_to_f16_sat(90_000.0)), F16_MAX_FINITE);

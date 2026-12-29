@@ -3033,9 +3033,7 @@ fn bench_m3_fast_net_and_cpu_mcts() {
 
     let make_actions = |k: usize| -> Vec<[f32; ACTION_DIM]> {
         (0..k)
-            .map(|i| {
-                core::array::from_fn(|j| (((i * 31 + j * 7 + 3) as f32) * 0.037).sin())
-            })
+            .map(|i| core::array::from_fn(|j| (((i * 31 + j * 7 + 3) as f32) * 0.037).sin()))
             .collect()
     };
     let make_states = |b: usize| -> Vec<[f32; STATE_DIM]> {
@@ -3169,7 +3167,8 @@ fn bench_m3_fast_net_and_cpu_mcts() {
                 sessions[prev_actor].advance_after_action_meta(meta, prev_act, state);
             }
             let meta = SessionPrevMeta::capture(state);
-            let res = run_mcts_with_session(state, &net, &gumbel_cfg, rng, Some(&mut sessions[actor]));
+            let res =
+                run_mcts_with_session(state, &net, &gumbel_cfg, rng, Some(&mut sessions[actor]));
             moves += 1;
             prev_meta = Some((actor, meta, res.chosen_action));
             res.chosen_action
@@ -3356,12 +3355,24 @@ fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
                     v_ws[p],
                     v_ref[p]
                 );
-                assert_eq!(v_ev[p].to_bits(), v_ref[p].to_bits(), "evaluate value must match");
+                assert_eq!(
+                    v_ev[p].to_bits(),
+                    v_ref[p].to_bits(),
+                    "evaluate value must match"
+                );
             }
             assert_eq!(l_ws.len(), k);
             assert_eq!(p_ws.len(), k);
-            assert_eq!(argmax(&l_ws), argmax(&l_ref), "logit argmax drift r={r_idx} k={k}");
-            assert_eq!(argmax(&p_ws), argmax(&p_ref), "prior argmax drift r={r_idx} k={k}");
+            assert_eq!(
+                argmax(&l_ws),
+                argmax(&l_ref),
+                "logit argmax drift r={r_idx} k={k}"
+            );
+            assert_eq!(
+                argmax(&p_ws),
+                argmax(&p_ref),
+                "prior argmax drift r={r_idx} k={k}"
+            );
             for i in 0..k {
                 assert!(
                     (l_ws[i] - l_ref[i]).abs() <= 1e-5,
@@ -3395,7 +3406,10 @@ fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
     let expected_d = net.evaluate_with_logits(&rule_states[3].0, &af_test, 3);
     let fallback_d =
         net.evaluate_with_rule_cache_ws(&rule_states[3].0, &af_test, 3, &cache0, &mut ws);
-    assert_eq!(fallback_d, expected_d, "mismatched MpRuleCache must fall back bit-identically");
+    assert_eq!(
+        fallback_d, expected_d,
+        "mismatched MpRuleCache must fall back bit-identically"
+    );
 
     // 3. Batched shared-FiLM parity across: all-same, two runs, outlier+run, and alternating
     let vary_board = |base: &[f32; STATE_DIM], tag: usize| -> [f32; STATE_DIM] {
@@ -3488,7 +3502,10 @@ fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
                 }
             }
             // Shared external cache vs on-demand local cache must be bit-identical
-            assert_eq!(out_plain[i], out_ext[i], "plain vs ext batch mismatch pattern={p_idx} row={i}");
+            assert_eq!(
+                out_plain[i], out_ext[i],
+                "plain vs ext batch mismatch pattern={p_idx} row={i}"
+            );
         }
     }
 

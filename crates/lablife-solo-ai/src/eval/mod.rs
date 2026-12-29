@@ -2,10 +2,10 @@ mod batch;
 mod jsd;
 mod score;
 
-use crate::agents::{choose_action_with_policy, is_progress_value, SoloAgentConfig};
+use crate::agents::{SoloAgentConfig, choose_action_with_policy, is_progress_value};
 use crate::encoder::encode_solo_rule_features;
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace};
-use crate::gumbel::{run_solo_gumbel_mcts_with_cache, SoloGumbelConfig};
+use crate::gumbel::{SoloGumbelConfig, run_solo_gumbel_mcts_with_cache};
 use lablife_rules::types::{CardDef, Power};
 use lablife_solo::config::{SoloArchetypeConfig, SoloConfig};
 use lablife_solo::engine::{apply_action_mut, create_solo_game};
@@ -22,7 +22,7 @@ pub use jsd::{
     measure_paired_crn_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_with_net,
     reduce_jsd_samples,
 };
-pub use score::{compute_solo_score, summarize_results, SoloAblationSignal, SoloScoreBreakdown};
+pub use score::{SoloAblationSignal, SoloScoreBreakdown, compute_solo_score, summarize_results};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SoloGameResult {
@@ -121,8 +121,16 @@ pub fn play_solo_game(
     Ok(extract_game_result(
         seed,
         &state,
-        if decision_count > 0 { q_gap_sum / denom } else { 0.0 },
-        if decision_count > 0 { q_cons_sum / denom } else { 0.0 },
+        if decision_count > 0 {
+            q_gap_sum / denom
+        } else {
+            0.0
+        },
+        if decision_count > 0 {
+            q_cons_sum / denom
+        } else {
+            0.0
+        },
         if decision_count > 0 {
             hopeless_decisions as f32 / denom
         } else {
@@ -190,8 +198,16 @@ pub fn play_solo_game_with_net(
     Ok(extract_game_result(
         seed,
         &state,
-        if decision_count > 0 { q_gap_sum / denom } else { 0.0 },
-        if decision_count > 0 { q_cons_sum / denom } else { 0.0 },
+        if decision_count > 0 {
+            q_gap_sum / denom
+        } else {
+            0.0
+        },
+        if decision_count > 0 {
+            q_cons_sum / denom
+        } else {
+            0.0
+        },
         if decision_count > 0 {
             hopeless_decisions as f32 / denom
         } else {
@@ -422,16 +438,25 @@ fn extract_game_result(
     let live_finish = live_in_last_3;
     let close_defeat = !won && progress_norm >= 0.78;
 
-    mode_metrics.insert("cards_eroded".into(), f64::from(state.telemetry.cards_eroded));
+    mode_metrics.insert(
+        "cards_eroded".into(),
+        f64::from(state.telemetry.cards_eroded),
+    );
     mode_metrics.insert(
         "peak_board_cards".into(),
         f64::from(state.telemetry.peak_board_cards),
     );
     mode_metrics.insert("solved_ahead_frac".into(), f64::from(solved_ahead_frac));
     mode_metrics.insert("victory_lap_frac".into(), victory_lap_frac);
-    mode_metrics.insert("late_reversal_rate".into(), f64::from(u8::from(late_reversal)));
+    mode_metrics.insert(
+        "late_reversal_rate".into(),
+        f64::from(u8::from(late_reversal)),
+    );
     mode_metrics.insert("live_finish_rate".into(), f64::from(u8::from(live_finish)));
-    mode_metrics.insert("close_defeat_rate".into(), f64::from(u8::from(close_defeat)));
+    mode_metrics.insert(
+        "close_defeat_rate".into(),
+        f64::from(u8::from(close_defeat)),
+    );
     mode_metrics.insert("avg_q_consequence".into(), f64::from(avg_q_consequence));
     mode_metrics.insert(
         "two_power_chains".into(),

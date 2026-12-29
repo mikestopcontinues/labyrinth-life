@@ -218,7 +218,8 @@ pub fn evaluate_icon_system_orthogonality<S: std::hash::BuildHasher>(
                     worst_deg = deg;
                 }
             }
-            let is_cvd = red_green_cvd_collision_pairs.contains(&(ga.power.clone(), gb.power.clone()))
+            let is_cvd = red_green_cvd_collision_pairs
+                .contains(&(ga.power.clone(), gb.power.clone()))
                 || red_green_cvd_collision_pairs.contains(&(gb.power.clone(), ga.power.clone()));
             pair_results.push(GlyphPairRotationalSimilarity {
                 power_a: ga.power.clone(),

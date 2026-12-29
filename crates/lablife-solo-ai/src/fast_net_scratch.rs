@@ -2,8 +2,7 @@
 
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
-    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
-    SoloFastNet,
+    SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastNet,
 };
 
 /// Maximum state batch width for AMX/SIMD batched `SoloFastNet` trunk GEMMs.

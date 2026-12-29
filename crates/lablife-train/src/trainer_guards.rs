@@ -68,9 +68,12 @@ pub const fn compute_round_warmup_steps(
 /// sibling temp `.bpk` path (`save_file` -> `sync_all` -> `rename`), cleaning up the temp file
 /// on any failure so existing checkpoints (like `best.bpk`) can never be torn or poisoned.
 pub fn save_bpk_atomic(model: &LabyrinthNet, path: &Path) -> Result<()> {
-    model
-        .validate_finite()
-        .map_err(|e| anyhow!("refusing to save non-finite checkpoint {}: {e}", path.display()))?;
+    model.validate_finite().map_err(|e| {
+        anyhow!(
+            "refusing to save non-finite checkpoint {}: {e}",
+            path.display()
+        )
+    })?;
     atomic_write_with_tmp(path, ".bpk", |tmp| {
         model
             .clone()
@@ -136,7 +139,10 @@ mod tests {
 
         net.res_blocks[4].film_fc.w_t[7] = f32::NAN;
         let err = validate_fast_net_finite(&net).expect_err("must reject NaN film_fc");
-        assert!(err.contains("res_blocks[4].film_fc.w_t[7]"), "unexpected err: {err}");
+        assert!(
+            err.contains("res_blocks[4].film_fc.w_t[7]"),
+            "unexpected err: {err}"
+        );
 
         let mut net2 = FastNet::deterministic_random(99);
         net2.attn_ln.gamma[3] = f32::INFINITY;
@@ -150,7 +156,10 @@ mod tests {
         assert_eq!(f16_to_f32(f32_to_f16_sat(90_000.0)), F16_MAX_FINITE);
         assert_eq!(f16_to_f32(f32_to_f16_sat(f32::INFINITY)), F16_MAX_FINITE);
         assert_eq!(f16_to_f32(f32_to_f16_sat(-90_000.0)), -F16_MAX_FINITE);
-        assert_eq!(f16_to_f32(f32_to_f16_sat(f32::NEG_INFINITY)), -F16_MAX_FINITE);
+        assert_eq!(
+            f16_to_f32(f32_to_f16_sat(f32::NEG_INFINITY)),
+            -F16_MAX_FINITE
+        );
     }
 
     #[test]

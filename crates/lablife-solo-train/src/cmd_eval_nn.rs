@@ -355,14 +355,8 @@ pub async fn run_eval_nn(
     let mut ranked = Vec::new();
     for (lbl, b) in &base_evals {
         let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
-        let score = compute_solo_score(
-            &b.rnd,
-            &b.grd,
-            &b.clb,
-            b.exp.as_ref(),
-            b.orc.as_ref(),
-            sigs,
-        );
+        let score =
+            compute_solo_score(&b.rnd, &b.grd, &b.clb, b.exp.as_ref(), b.orc.as_ref(), sigs);
         if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
         }
@@ -414,9 +408,8 @@ mod tests {
 
     #[test]
     fn parallel_neural_jsd_matches_sequential_bit_for_bit() {
-        let (cards, _) =
-            default_canonical_deck("solo-jsd-par-nn", DeckGenerationConfig::default())
-                .expect("deck");
+        let (cards, _) = default_canonical_deck("solo-jsd-par-nn", DeckGenerationConfig::default())
+            .expect("deck");
         let net = SoloFastNet::deterministic_random(2026);
         let search_cfg = SoloGumbelConfig::eval_az(8);
 

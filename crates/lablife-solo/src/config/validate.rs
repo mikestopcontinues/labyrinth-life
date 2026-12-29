@@ -149,7 +149,8 @@ impl SoloConfig {
                 }
                 if *auditor_spotlight && *rival_board_mode == RivalBoardMode::OffBoardMarket {
                     return Err(
-                        "UsurpersWake auditor_spotlight requires an on-maze rival_board_mode".into(),
+                        "UsurpersWake auditor_spotlight requires an on-maze rival_board_mode"
+                            .into(),
                     );
                 }
                 if let Some(wt) = win_race_target

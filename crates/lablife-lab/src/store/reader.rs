@@ -120,12 +120,11 @@ impl SweepSqliteReader {
     }
 
     pub async fn read_runs(&self) -> Result<Vec<RunMetadata>> {
-        let has_runs: Option<String> = sqlx::query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .and_then(|r| r.try_get::<String, _>(0).ok());
+        let has_runs: Option<String> =
+            sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'")
+                .fetch_optional(&self.pool)
+                .await?
+                .and_then(|r| r.try_get::<String, _>(0).ok());
         if has_runs.is_none() {
             return Ok(Vec::new());
         }

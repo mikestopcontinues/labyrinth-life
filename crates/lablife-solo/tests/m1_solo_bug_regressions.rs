@@ -1,20 +1,22 @@
 use lablife_core::DeckGenerationConfig;
-use lablife_rules::graph::{get_world_tile_type, resolve_outer_neighbor, step_explorer, StepOutcome};
+use lablife_rules::graph::{
+    StepOutcome, get_world_tile_type, resolve_outer_neighbor, step_explorer,
+};
 use lablife_rules::hex::{
-    get_playmat_rim_exit_with_spec, hex_distance, neighbor_coord, opposite_edge, ALL_EDGES,
+    ALL_EDGES, get_playmat_rim_exit_with_spec, hex_distance, neighbor_coord, opposite_edge,
 };
 use lablife_rules::types::{
-    default_canonical_deck, BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord,
-    PlacedCard, Portal, Power, TilePos, TileType, TurnOrderMode,
+    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, Portal, Power,
+    TilePos, TileType, TurnOrderMode, default_canonical_deck,
 };
 use lablife_solo::board::{
     best_connected_explorer_on, choose_hunter_branch, connected_occupied_component,
     is_on_sightline, prioritized_placement_coords, sightline_ray, step_sightline_hex,
 };
 use lablife_solo::config::{
-    BoardGeometry, CharmCommandTreatment, DefenseSlot, ErosionRule, HunterMotion,
-    OtherYouSynergy, PatronMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig,
-    SoloConfig, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
+    BoardGeometry, CharmCommandTreatment, DefenseSlot, ErosionRule, HunterMotion, OtherYouSynergy,
+    PatronMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig,
+    StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
 };
 use lablife_solo::engine::{
     apply_action, create_solo_game, get_all_legal_actions, get_legal_actions, is_power_live,
@@ -68,7 +70,10 @@ fn bug1_hunter_path_follow_chooses_ccw_branch_at_internal_fork() {
         panic!("expected internal Fork Choice on Facing::In");
     };
     assert_eq!(options[0].next.pos.coord, options[1].next.pos.coord);
-    assert_eq!(options[0].next.pos.world_edge, options[1].next.pos.world_edge);
+    assert_eq!(
+        options[0].next.pos.world_edge,
+        options[1].next.pos.world_edge
+    );
 
     // Explorer sits strictly closer to CCW neighbor (-1, 0) than CW neighbor (1, -1).
     let exp_ccw = HexCoord::new(-2, 0);
@@ -168,33 +173,38 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
         .copied()
         .filter(|&c| c != h_coord && hex_distance(c, h_coord) == 1)
         .collect();
-    assert!(adj_hexes.len() >= 2, "expected >= 2 occupied hexes adjacent to Hunter");
+    assert!(
+        adj_hexes.len() >= 2,
+        "expected >= 2 occupied hexes adjacent to Hunter"
+    );
     let dare_hex_1 = adj_hexes[0];
     let dare_hex_2 = adj_hexes[1];
 
     // Swap board cards at `dare_hex_1` and `dare_hex_2` with cards from `unseen_reserve` matching g0 & g1
     // (preserving exact 120-card partition!).
-    let swap_board_card = |board: &mut BoardMap, res: &mut Vec<CardId>, coord: HexCoord, mask: u16| {
-        let cur_id = board.get(&coord).expect("occupied").card_id;
-        if (cards[(cur_id as usize) - 1].power_mask() & mask) != 0 {
-            return;
-        }
-        let pos = res
-            .iter()
-            .position(|&c| (cards[(c as usize) - 1].power_mask() & mask) != 0)
-            .expect("matching card in reserve");
-        let repl = res[pos];
-        res[pos] = cur_id;
-        if let Some(p) = board.get_mut(&coord) {
-            p.card_id = repl;
-        }
-    };
+    let swap_board_card =
+        |board: &mut BoardMap, res: &mut Vec<CardId>, coord: HexCoord, mask: u16| {
+            let cur_id = board.get(&coord).expect("occupied").card_id;
+            if (cards[(cur_id as usize) - 1].power_mask() & mask) != 0 {
+                return;
+            }
+            let pos = res
+                .iter()
+                .position(|&c| (cards[(c as usize) - 1].power_mask() & mask) != 0)
+                .expect("matching card in reserve");
+            let repl = res[pos];
+            res[pos] = cur_id;
+            if let Some(p) = board.get_mut(&coord) {
+                p.card_id = repl;
+            }
+        };
     swap_board_card(&mut base.board, &mut res, dare_hex_1, g0_mask);
     swap_board_card(&mut base.board, &mut res, dare_hex_2, g1_mask);
     base.unseen_reserve = Arc::from(res);
     // Keep Explorer valid after card swaps.
-    base.explorer = best_connected_explorer_on(&base.board, &base.cards, base.explorer.pos.coord, None)
-        .expect("explorer");
+    base.explorer =
+        best_connected_explorer_on(&base.board, &base.cards, base.explorer.pos.coord, None)
+            .expect("explorer");
     assert_eq!(assert_solo_invariants(&base), Vec::<String>::new());
 
     // Simulate entering BOTH Dare hexes during Move phase (`turn_played_card == false`).
@@ -203,11 +213,21 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
     lablife_solo::modes::on_hex_entered(&mut base, SoloActor::Primary, dare_hex_2);
 
     if let ArchetypeState::ShadowHunt(sh) = &base.mode {
-        assert_eq!(sh.pending_dares.len(), 2, "both MoveThenPlay dares must be queued");
+        assert_eq!(
+            sh.pending_dares.len(),
+            2,
+            "both MoveThenPlay dares must be queued"
+        );
         assert!(sh.dared_this_turn);
         assert!(sh.dared_bounty_this_turn);
-        assert_eq!(sh.points, 2, "only base non-dare hits committed before PlayCard");
-        assert!(sh.banked_goals.is_empty(), "Dare-triggered bank must wait for !Command");
+        assert_eq!(
+            sh.points, 2,
+            "only base non-dare hits committed before PlayCard"
+        );
+        assert!(
+            sh.banked_goals.is_empty(),
+            "Dare-triggered bank must wait for !Command"
+        );
     }
 
     // Advance into ChoosePower (as after Move -> PlayCard).
@@ -220,15 +240,26 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
     };
 
     // Branch A: Invoke Power::Command -> MUST cancel ALL dares, bounties, and dare-triggered banks!
-    let mut with_cmd = apply_action(&base, SoloAction::ChoosePower { power: Power::Command })
-        .expect("choose Command");
+    let mut with_cmd = apply_action(
+        &base,
+        SoloAction::ChoosePower {
+            power: Power::Command,
+        },
+    )
+    .expect("choose Command");
     assert_eq!(assert_solo_invariants(&with_cmd), Vec::<String>::new());
     if let ArchetypeState::ShadowHunt(sh) = &with_cmd.mode {
         assert_eq!(sh.pending_dares.len(), 0);
         assert!(!sh.dared_this_turn);
         assert!(!sh.dared_bounty_this_turn);
-        assert_eq!(sh.points, 2, "Command must leave strictly the 2 base hits (0 dare pts, 0 bounty)");
-        assert!(sh.banked_goals.is_empty(), "Command must prevent dare-triggered Goal bank");
+        assert_eq!(
+            sh.points, 2,
+            "Command must leave strictly the 2 base hits (0 dare pts, 0 bounty)"
+        );
+        assert!(
+            sh.banked_goals.is_empty(),
+            "Command must prevent dare-triggered Goal bank"
+        );
         assert_eq!(sh.dares_scored, 0);
         assert_eq!(sh.bounties_scored, 0);
     }
@@ -246,9 +277,16 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
     assert_eq!(assert_solo_invariants(&no_cmd), Vec::<String>::new());
     if let ArchetypeState::ShadowHunt(sh) = &no_cmd.mode {
         assert_eq!(sh.pending_dares.len(), 0);
-        assert_eq!(sh.banked_goals.len(), 1, "without Command, Dare #1 must bank Goal 0");
+        assert_eq!(
+            sh.banked_goals.len(),
+            1,
+            "without Command, Dare #1 must bank Goal 0"
+        );
         assert!(sh.dares_scored >= 1);
-        assert_eq!(sh.bounties_scored, 1, "without Command, DareOnly bounty must pay");
+        assert_eq!(
+            sh.bounties_scored, 1,
+            "without Command, DareOnly bounty must pay"
+        );
         assert_eq!(
             sh.points, 4,
             "2 base hits + 1 Dare hit (Goal 0 banks, capping Goal 1 under 1-bank/turn) + 1 DareOnly bounty = 4"
@@ -262,7 +300,10 @@ fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
     post_play_dare.turn_scored_coords.clear();
     let _ = on_hex_entered(&mut post_play_dare, SoloActor::Primary, adj_hexes[0]);
     let _ = apply_end_of_turn_archetype(&mut post_play_dare);
-    assert_eq!(assert_solo_invariants(&post_play_dare), Vec::<String>::new());
+    assert_eq!(
+        assert_solo_invariants(&post_play_dare),
+        Vec::<String>::new()
+    );
     if let ArchetypeState::ShadowHunt(sh) = &post_play_dare.mode {
         assert_eq!(
             sh.bounties_scored, 1,
@@ -354,7 +395,8 @@ fn bug3_wake_collapse_retains_shared_hex_until_final_pawn_leaves() {
         hit_hazard_this_move: false,
         entered_other_hex_this_move: false,
     };
-    let after_b = apply_action(&b_move, SoloAction::StepMove { branch: None }).expect("partner exits");
+    let after_b =
+        apply_action(&b_move, SoloAction::StepMove { branch: None }).expect("partner exits");
     assert!(
         !after_b.board.contains_key(&shared),
         "shared hex MUST collapse the moment the second (final) pawn leaves it"
@@ -367,9 +409,10 @@ fn bug3_wake_collapse_retains_shared_hex_until_final_pawn_leaves() {
     if let ArchetypeState::OtherYou(oy) = &mut b_stealth.mode {
         oy.lead_is_a = false;
     }
-    let stealth_dest = best_connected_explorer_on(&b_stealth.board, &b_stealth.cards, dest_coord, None)
-        .expect("dest pos")
-        .pos;
+    let stealth_dest =
+        best_connected_explorer_on(&b_stealth.board, &b_stealth.cards, dest_coord, None)
+            .expect("dest pos")
+            .pos;
     b_stealth.phase = SoloPhase::ResolvePower {
         power: Power::Stealth,
         source_card_id: b_stealth.hand[0],
@@ -411,9 +454,12 @@ fn bug4_is_power_live_brawn_agrees_with_get_all_legal_actions_past_index_6() {
     // Build a 5-card vertical chain `(0,-1) -- (0,0)[Exp & Patron] -- (0,1) -- (0,2) -- (0,3)`
     // where `(0,-1)` is the sole uninhabited movable leaf and `(0,4)` (at index >= 6 in
     // `prioritized_placement_coords`) is the ONLY empty coordinate bordering an open Outer portal!
-    let mut st =
-        create_solo_game("bug4-brawn-frontier", SoloConfig::patron_tour_baseline(), cards)
-            .expect("game");
+    let mut st = create_solo_game(
+        "bug4-brawn-frontier",
+        SoloConfig::patron_tour_baseline(),
+        cards,
+    )
+    .expect("game");
     let mut all_board_cids: Vec<CardId> = st.board.values().map(|p| p.card_id).collect();
     all_board_cids.sort_unstable();
     st.board.clear();
@@ -435,11 +481,26 @@ fn bug4_is_power_live_brawn_agrees_with_get_all_legal_actions_past_index_6() {
     custom_cards[(c3 as usize) - 1].tiles = two_ns;
     st.cards = Arc::from(custom_cards);
 
-    st.board.insert(HexCoord::new(0, 0), PlacedCard::new(c0, HexCoord::new(0, 0), 0));
-    st.board.insert(HexCoord::new(0, -1), PlacedCard::new(cm1, HexCoord::new(0, -1), 3));
-    st.board.insert(HexCoord::new(0, 1), PlacedCard::new(c1, HexCoord::new(0, 1), 0));
-    st.board.insert(HexCoord::new(0, 2), PlacedCard::new(c2, HexCoord::new(0, 2), 0));
-    st.board.insert(HexCoord::new(0, 3), PlacedCard::new(c3, HexCoord::new(0, 3), 0));
+    st.board.insert(
+        HexCoord::new(0, 0),
+        PlacedCard::new(c0, HexCoord::new(0, 0), 0),
+    );
+    st.board.insert(
+        HexCoord::new(0, -1),
+        PlacedCard::new(cm1, HexCoord::new(0, -1), 3),
+    );
+    st.board.insert(
+        HexCoord::new(0, 1),
+        PlacedCard::new(c1, HexCoord::new(0, 1), 0),
+    );
+    st.board.insert(
+        HexCoord::new(0, 2),
+        PlacedCard::new(c2, HexCoord::new(0, 2), 0),
+    );
+    st.board.insert(
+        HexCoord::new(0, 3),
+        PlacedCard::new(c3, HexCoord::new(0, 3), 0),
+    );
 
     let origin_exp = ExplorerState {
         pos: TilePos {
@@ -618,7 +679,11 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
             .expect("matching card");
         let repl = res[pos];
         res[pos] = cur_cid;
-        st_mt.board.get_mut(&HexCoord::new(0, -1)).expect("hex").card_id = repl;
+        st_mt
+            .board
+            .get_mut(&HexCoord::new(0, -1))
+            .expect("hex")
+            .card_id = repl;
     }
     st_mt.unseen_reserve = Arc::from(res);
 
@@ -628,8 +693,13 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
         is_greed_bonus: false,
         greed_depth: 0,
     };
-    let mut after_mentor =
-        apply_action(&st_mt, SoloAction::ChoosePower { power: mentor_power }).expect("mentor");
+    let mut after_mentor = apply_action(
+        &st_mt,
+        SoloAction::ChoosePower {
+            power: mentor_power,
+        },
+    )
+    .expect("mentor");
     if let ArchetypeState::OtherYou(oy) = &after_mentor.mode {
         assert!(oy.mentor_triggered_this_turn);
         assert_eq!(oy.mentor_triggers, 1);
@@ -639,15 +709,25 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
     }
 
     // 2. Now score in mutual Eye Contact on the SAME turn -> MUST still grant +2 hits (1 -> 3)!
-    lablife_solo::modes::on_hex_entered(&mut after_mentor, SoloActor::Primary, HexCoord::new(0, -1));
+    lablife_solo::modes::on_hex_entered(
+        &mut after_mentor,
+        SoloActor::Primary,
+        HexCoord::new(0, -1),
+    );
     if let ArchetypeState::OtherYou(oy) = &after_mentor.mode {
         assert!(
             oy.eye_contact_triggered_this_turn,
             "Mentor trigger must NOT block TwinSightline Eye Contact"
         );
         assert_eq!(oy.eye_contact_triggers, 1);
-        assert_eq!(oy.mentor_triggers, 1, "Eye Contact must NOT inflate mentor_triggers");
-        assert_eq!(oy.hits_a, 3, "Mentor (+1) + Eye Contact (+2) must total 3 hits");
+        assert_eq!(
+            oy.mentor_triggers, 1,
+            "Eye Contact must NOT inflate mentor_triggers"
+        );
+        assert_eq!(
+            oy.hits_a, 3,
+            "Mentor (+1) + Eye Contact (+2) must total 3 hits"
+        );
     }
 
     // 3. Reverse order: Eye Contact first MUST NOT block Mentor on the same turn!
@@ -658,8 +738,13 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
         assert!(!oy.mentor_triggered_this_turn);
         assert_eq!(oy.hits_a, 2);
     }
-    let after_rev_mentor =
-        apply_action(&rev, SoloAction::ChoosePower { power: mentor_power }).expect("rev mentor");
+    let after_rev_mentor = apply_action(
+        &rev,
+        SoloAction::ChoosePower {
+            power: mentor_power,
+        },
+    )
+    .expect("rev mentor");
     if let ArchetypeState::OtherYou(oy) = &after_rev_mentor.mode {
         assert!(
             oy.mentor_triggered_this_turn,
@@ -674,8 +759,12 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
 #[test]
 fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     let cards = test_deck();
-    let pm9 = BoardGeometry::PlaymatR3Pm9.playmat_spec().expect("pm9 spec");
-    let pm18 = BoardGeometry::PlaymatR3Pm18.playmat_spec().expect("pm18 spec");
+    let pm9 = BoardGeometry::PlaymatR3Pm9
+        .playmat_spec()
+        .expect("pm9 spec");
+    let pm18 = BoardGeometry::PlaymatR3Pm18
+        .playmat_spec()
+        .expect("pm18 spec");
 
     // Locate an active rim U-turn loop `(rim_a, rim_edge) -> (rim_b, entry_edge)` on PlaymatR3Pm9.
     let mut found = None;
@@ -716,11 +805,20 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     assert_eq!(sightline_ray(&board, rim_a, rim_edge, None).0.len(), 0);
 
     // PlaymatR3Pm9: wraps across rim U-turn onto `rim_b` (dist 1) and bends inward onto `inward_c` (dist 2)!
-    assert_eq!(is_on_sightline(&board, rim_a, rim_edge, rim_b, Some(pm9)), Some(1));
-    assert_eq!(is_on_sightline(&board, rim_a, rim_edge, inward_c, Some(pm9)), Some(2));
+    assert_eq!(
+        is_on_sightline(&board, rim_a, rim_edge, rim_b, Some(pm9)),
+        Some(1)
+    );
+    assert_eq!(
+        is_on_sightline(&board, rim_a, rim_edge, inward_c, Some(pm9)),
+        Some(2)
+    );
     let (ray, _ext) = sightline_ray(&board, rim_a, rim_edge, Some(pm9));
     assert_eq!(ray.as_slice(), &[rim_b, inward_c]);
-    assert_eq!(step_sightline_hex(rim_a, rim_edge, Some(pm9)), (rim_b, cont_edge));
+    assert_eq!(
+        step_sightline_hex(rim_a, rim_edge, Some(pm9)),
+        (rim_b, cont_edge)
+    );
 
     // Cycle-guard check on a fully occupied R=3 PlaymatR3Pm18 board: NO ray can infinite-loop or duplicate coords!
     let mut full_r3 = BoardMap::new();
@@ -739,7 +837,10 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     assert!(comp[..comp_len].contains(&rim_b));
     for e in ALL_EDGES {
         let (r_pm18, _) = sightline_ray(&full_r3, rim_a, e, Some(pm18));
-        assert!(!r_pm18.contains(&rim_a), "sightline ray must never cycle back onto origin");
+        assert!(
+            !r_pm18.contains(&rim_a),
+            "sightline ray must never cycle back onto origin"
+        );
         let _ = is_on_sightline(&full_r3, rim_a, e, HexCoord::new(9, 9), Some(pm18));
     }
 
@@ -755,7 +856,9 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     for target_c in [rim_a, rim_b, inward_c] {
         if !st_pt.board.contains_key(&target_c) {
             let cid = extra_from_res.pop().expect("card from reserve");
-            st_pt.board.insert(target_c, PlacedCard::new(cid, target_c, 0));
+            st_pt
+                .board
+                .insert(target_c, PlacedCard::new(cid, target_c, 0));
         }
     }
     st_pt.unseen_reserve = Arc::from(extra_from_res);
@@ -796,7 +899,9 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     for target_c in [rim_a, rim_b, inward_c] {
         if !st_uw.board.contains_key(&target_c) {
             let cid = res_uw.pop().expect("card");
-            st_uw.board.insert(target_c, PlacedCard::new(cid, target_c, 0));
+            st_uw
+                .board
+                .insert(target_c, PlacedCard::new(cid, target_c, 0));
         }
     }
     // Connect `rim_a`/`inward_c` to ORIGIN via intermediate ring-2 hex so Rival is not marooned!
@@ -806,15 +911,18 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
         .expect("bridge");
     if !st_uw.board.contains_key(&step_to_origin) {
         let cid = res_uw.pop().expect("bridge card");
-        st_uw.board.insert(step_to_origin, PlacedCard::new(cid, step_to_origin, 0));
+        st_uw
+            .board
+            .insert(step_to_origin, PlacedCard::new(cid, step_to_origin, 0));
     }
     st_uw.unseen_reserve = Arc::from(res_uw);
     st_uw.explorer =
         best_connected_explorer_on(&st_uw.board, &st_uw.cards, HexCoord::ORIGIN, Some(pm9))
             .expect("exp");
     if let ArchetypeState::UsurpersWake(uw) = &mut st_uw.mode {
-        uw.rival_pawn =
-            Some(best_connected_explorer_on(&st_uw.board, &st_uw.cards, rim_a, Some(pm9)).expect("rp"));
+        uw.rival_pawn = Some(
+            best_connected_explorer_on(&st_uw.board, &st_uw.cards, rim_a, Some(pm9)).expect("rp"),
+        );
         uw.rival_edge = rim_edge;
     }
     let _ = apply_end_of_turn_archetype(&mut st_uw);
@@ -845,7 +953,9 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
     for target_c in [rim_a, rim_b, inward_c] {
         if !st_sh.board.contains_key(&target_c) {
             let cid = res_sh.pop().expect("card");
-            st_sh.board.insert(target_c, PlacedCard::new(cid, target_c, 0));
+            st_sh
+                .board
+                .insert(target_c, PlacedCard::new(cid, target_c, 0));
         }
     }
     st_sh.unseen_reserve = Arc::from(res_sh);
@@ -863,10 +973,7 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
             sh.hunters[0].pos.pos.coord, rim_b,
             "Hunter ClockworkPursue on PlaymatR3Pm9 must wrap across rim U-turn onto rim_b"
         );
-        assert_eq!(
-            resolve_outer_neighbor(rim_a, rim_edge, Some(pm9)).0,
-            rim_b
-        );
+        assert_eq!(resolve_outer_neighbor(rim_a, rim_edge, Some(pm9)).0, rim_b);
         assert_eq!(sh.hunters[0].gaze_edge, cont_edge);
     }
 }

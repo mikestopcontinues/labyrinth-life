@@ -21,10 +21,7 @@ use std::sync::Arc;
 /// evaluation or completes the root search.
 pub enum SearchStepStatus {
     /// Encoded `k` action feature rows into `leaf_actions_dst[..k]` and awaits `deliver_eval_and_advance`.
-    NeedsEval {
-        input: [f32; INPUT_DIM],
-        k: usize,
-    },
+    NeedsEval { input: [f32; INPUT_DIM], k: usize },
     /// Root search finished (or root was forced/empty).
     Done(SoloSearchOutcome),
 }
@@ -124,8 +121,12 @@ impl SoloSearchStepper {
         } else {
             0
         };
-        let (input, k) =
-            encode_solo_state_and_actions_into(root_state, &root_legal, rule_feat, leaf_actions_dst);
+        let (input, k) = encode_solo_state_and_actions_into(
+            root_state,
+            &root_legal,
+            rule_feat,
+            leaf_actions_dst,
+        );
         let root_actions = match cfg.record_features {
             SoloFeatureRecording::Full => leaf_actions_dst[..k].to_vec(),
             SoloFeatureRecording::None | SoloFeatureRecording::InputOnly => Vec::new(),
@@ -192,8 +193,7 @@ impl SoloSearchStepper {
                 visits: 1,
                 edges: root_edges,
             });
-            let (gumbels, active, phases) =
-                init_gumbel_schedule(k, &root_ev.logits, self.cfg, rng);
+            let (gumbels, active, phases) = init_gumbel_schedule(k, &root_ev.logits, self.cfg, rng);
             let mut m = ActiveMcts {
                 root_ev,
                 root_v,

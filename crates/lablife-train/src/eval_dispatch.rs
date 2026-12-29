@@ -77,10 +77,8 @@ mod tests {
             "eventNote": "Wave C launch",
             "customTag": "milestone-1"
         }"#;
-        let pt: ConvergencePoint =
-            serde_json::from_str(raw).expect("valid ConvergencePoint json");
-        let rt: serde_json::Value =
-            serde_json::to_value(&pt).expect("serialize ConvergencePoint");
+        let pt: ConvergencePoint = serde_json::from_str(raw).expect("valid ConvergencePoint json");
+        let rt: serde_json::Value = serde_json::to_value(&pt).expect("serialize ConvergencePoint");
         assert_eq!(rt["eventNote"], "Wave C launch");
         assert_eq!(rt["customTag"], "milestone-1");
     }

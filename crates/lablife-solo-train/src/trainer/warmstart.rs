@@ -83,10 +83,8 @@ pub(super) fn run_round0_warmstart(
         let this_steps = chunk.min(eff_ws_steps - steps_done);
         let prog0 = steps_done as f64 / eff_ws_steps.max(1) as f64;
         let prog1 = (steps_done + this_steps) as f64 / eff_ws_steps.max(1) as f64;
-        let lr0 =
-            6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
-        let lr1 =
-            6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
+        let lr0 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
+        let lr1 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
         let ws_val_w = (0.50 * (1.0 - 0.70 * prog0 as f32)).max(0.15);
         let (c_pl, c_bce, c_zm, c_aux) = run_gpu_train_epoch(
             model,
@@ -115,7 +113,9 @@ pub(super) fn run_round0_warmstart(
         steps_done += this_steps;
         let snap = model.to_fast_net()?;
         snap.validate_finite().map_err(|e| {
-            anyhow::anyhow!("non-finite weights during Round-00 warm-start at step {steps_done}: {e}")
+            anyhow::anyhow!(
+                "non-finite weights during Round-00 warm-start at step {steps_done}: {e}"
+            )
         })?;
         let g = evaluate_heldout_gate(&snap, replay, val_start);
         let val_score = g.small_ce * 0.25 + g.large_ce * 0.65 + g.brier.max(0.185) * 1.8;
@@ -161,8 +161,7 @@ pub(super) fn run_round0_warmstart(
 
     let gate = evaluate_heldout_gate(&r0_fast, replay, val_start);
     let et0 = Instant::now();
-    let (pol_w, az_w) =
-        evaluate_four_archetypes(&r0_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
+    let (pol_w, az_w) = evaluate_four_archetypes(&r0_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
     let eval_sec = et0.elapsed().as_secs_f32();
     let mean_pol = pol_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32;
     let mean_az = az_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32;

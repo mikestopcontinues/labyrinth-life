@@ -1,5 +1,5 @@
-use super::{scoring, shares_power_with_goal, turn_flow};
 use super::twin::{effective_chapter_target_points, effective_team_score};
+use super::{scoring, shares_power_with_goal, turn_flow};
 use crate::types::{
     ActiveMoveContext, AfterMove, CardId, ChaptersMode, DeckExhaustionMode, GamePhase, GameState,
     GoalSwapSource, PlayerId,

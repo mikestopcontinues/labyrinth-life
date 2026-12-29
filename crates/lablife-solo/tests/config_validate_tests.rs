@@ -199,10 +199,7 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
             *open_goal_count = bad_goals;
         }
         let err = cfg.validate().expect_err("bad open_goal_count must fail");
-        assert!(
-            err.contains("open_goal_count must be 1..=3"),
-            "got: {err}"
-        );
+        assert!(err.contains("open_goal_count must be 1..=3"), "got: {err}");
     }
     for ok_goals in [1u8, 3u8] {
         let mut cfg = SoloConfig::shadow_hunt_baseline();
@@ -340,7 +337,9 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         {
             *restless_burn_cards = bad_burn;
         }
-        let err = cfg.validate().expect_err("bad restless_burn_cards must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad restless_burn_cards must fail");
         assert!(
             err.contains("restless_burn_cards must be 1..=3"),
             "got: {err}"
@@ -368,7 +367,9 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         if let SoloArchetypeConfig::UsurpersWake { net_target, .. } = &mut cfg.archetype {
             *net_target = bad_target;
         }
-        let err = cfg.validate().expect_err("non-positive net_target must fail");
+        let err = cfg
+            .validate()
+            .expect_err("non-positive net_target must fail");
         assert!(err.contains("net_target must be >= 1"), "got: {err}");
     }
 
@@ -425,7 +426,9 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         {
             *win_race_target = Some(0);
         }
-        let err = cfg.validate().expect_err("win_race_target=Some(0) must fail");
+        let err = cfg
+            .validate()
+            .expect_err("win_race_target=Some(0) must fail");
         assert!(err.contains("win_race_target must be >= 1"), "got: {err}");
 
         if let SoloArchetypeConfig::UsurpersWake {
@@ -500,10 +503,7 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
             *open_commissions = bad_comm;
         }
         let err = cfg.validate().expect_err("bad open_commissions must fail");
-        assert!(
-            err.contains("open_commissions must be 1..=4"),
-            "got: {err}"
-        );
+        assert!(err.contains("open_commissions must be 1..=4"), "got: {err}");
     }
     for ok_comm in [1u8, 4u8] {
         let mut cfg = SoloConfig::patron_tour_baseline();
@@ -521,7 +521,9 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         if let SoloArchetypeConfig::PatronTour { target_points, .. } = &mut cfg.archetype {
             *target_points = bad_target;
         }
-        let err = cfg.validate().expect_err("non-positive target_points must fail");
+        let err = cfg
+            .validate()
+            .expect_err("non-positive target_points must fail");
         assert!(err.contains("target_points must be >= 1"), "got: {err}");
     }
 
@@ -556,7 +558,9 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         {
             *restless_burn_cards = bad_burn;
         }
-        let err = cfg.validate().expect_err("bad restless_burn_cards must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad restless_burn_cards must fail");
         assert!(
             err.contains("restless_burn_cards must be 1..=4"),
             "got: {err}"

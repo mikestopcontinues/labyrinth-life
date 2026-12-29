@@ -1,3 +1,4 @@
+use crate::encoder::ACTION_DIM;
 use crate::encoder::action_cross::write_power_choice_cross_terms;
 use crate::encoder::action_modes::{
     encode_power_charm_hunter_dir, encode_power_charm_pawn, encode_power_command_pawn,
@@ -10,10 +11,9 @@ use crate::encoder::masks::causal_persona_target_mask;
 use crate::encoder::outlook::write_outlook_slice;
 use crate::encoder::outlook_entry::exact_entry_points_at;
 use crate::encoder::outlook_sim::compute_5step_outlook_tracked;
-use crate::encoder::ACTION_DIM;
 use lablife_core::TileType;
-use lablife_rules::graph::{card_outer_portal_mask, BoardOverlay2, BoardOverlayEntry};
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry, card_outer_portal_mask};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{CardId, ExplorerState, HexCoord, Power};
 use lablife_solo::board::sightline_ray;
 use lablife_solo::config::SoloArchetypeConfig;
@@ -325,9 +325,9 @@ pub(super) fn encode_solo_action_features_with_ctx(
                 write_placement_action_geometry(&mut out, state, ctx, p.card_id, coord, rotation);
                 let cand_ov = BoardOverlay2::single_placed(coord, p.card_id, rotation);
                 let cm = state.card(p.card_id).power_mask();
-                out[80] =
-                    f32::from(exact_entry_points_at(state, cm, coord, cand_ov, pos_mask, sec_mask))
-                        / 5.0;
+                out[80] = f32::from(exact_entry_points_at(
+                    state, cm, coord, cand_ov, pos_mask, sec_mask,
+                )) / 5.0;
                 overlay = Some(cand_ov);
             }
         }
@@ -349,9 +349,9 @@ pub(super) fn encode_solo_action_features_with_ctx(
                     },
                 );
                 let cm = state.card(p.card_id).power_mask();
-                out[80] =
-                    f32::from(exact_entry_points_at(state, cm, to, cand_ov, pos_mask, sec_mask))
-                        / 5.0;
+                out[80] = f32::from(exact_entry_points_at(
+                    state, cm, to, cand_ov, pos_mask, sec_mask,
+                )) / 5.0;
                 overlay = Some(cand_ov);
             }
         }

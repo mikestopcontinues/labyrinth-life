@@ -75,9 +75,10 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
     flush_and_compact_state(&sidecar, &wal, &live_state);
 
     // Batches 101 and 102 run concurrently; batch 102 finishes FIRST, then compaction runs!
-    live_state
-        .cells
-        .insert("cell-102|4p|t18".to_owned(), sample_cell("cell-102", 4, 18, 12));
+    live_state.cells.insert(
+        "cell-102|4p|t18".to_owned(),
+        sample_cell("cell-102", 4, 18, 12),
+    );
     let mut keys_102 = vec!["cell-102|4p|t18".to_owned()];
     commit_batch_to_wal(&mut live_state, &wal, 102, 12, 12_000, &mut keys_102);
     assert_eq!(live_state.last_wal_seq, 101);
@@ -86,9 +87,10 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
     flush_and_compact_state(&sidecar, &wal, &live_state);
 
     // Batch 101 finishes AFTER batch 102 compacted (lower batch_id, higher wal_seq=102)!
-    live_state
-        .cells
-        .insert("cell-101|3p|t16".to_owned(), sample_cell("cell-101", 3, 16, 18));
+    live_state.cells.insert(
+        "cell-101|3p|t16".to_owned(),
+        sample_cell("cell-101", 3, 16, 18),
+    );
     let mut keys_101 = vec!["cell-101|3p|t16".to_owned()];
     commit_batch_to_wal(&mut live_state, &wal, 101, 18, 18_000, &mut keys_101);
     assert_eq!(live_state.last_wal_seq, 102);
@@ -140,15 +142,17 @@ fn out_of_order_uncompacted_wal_entries_both_replay_cleanly() {
     flush_and_compact_state(&sidecar, &wal, &live_state);
 
     // Without any intermediate compaction, batch 52 appends before batch 51.
-    live_state
-        .cells
-        .insert("cell-52|2p|t22".to_owned(), sample_cell("cell-52", 2, 22, 10));
+    live_state.cells.insert(
+        "cell-52|2p|t22".to_owned(),
+        sample_cell("cell-52", 2, 22, 10),
+    );
     let mut keys_52 = vec!["cell-52|2p|t22".to_owned()];
     commit_batch_to_wal(&mut live_state, &wal, 52, 10, 5_000, &mut keys_52);
 
-    live_state
-        .cells
-        .insert("cell-51|5p|t14".to_owned(), sample_cell("cell-51", 5, 14, 15));
+    live_state.cells.insert(
+        "cell-51|5p|t14".to_owned(),
+        sample_cell("cell-51", 5, 14, 15),
+    );
     let mut keys_51 = vec!["cell-51|5p|t14".to_owned()];
     commit_batch_to_wal(&mut live_state, &wal, 51, 15, 7_500, &mut keys_51);
 

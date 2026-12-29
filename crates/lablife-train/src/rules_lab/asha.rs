@@ -142,22 +142,21 @@ pub fn run_v8_asha(
     }
     let acc_path = Path::new(&format!("{}.acc.json", out_path.display())).to_path_buf();
 
-    let mut sidecar: AshaCheckpointSidecar = if acc_path.exists()
-        && std::fs::metadata(&acc_path).is_ok_and(|m| m.len() > 0)
-    {
-        let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
-        let loaded: AshaCheckpointSidecar =
-            serde_json::from_str(&raw).expect("parse asha acc sidecar");
-        println!(
-            "Resumed {} cell accumulators ({} recorded rung promotions) from {}",
-            loaded.accumulators.len(),
-            loaded.rung_survivors.len(),
-            acc_path.display()
-        );
-        loaded
-    } else {
-        AshaCheckpointSidecar::default()
-    };
+    let mut sidecar: AshaCheckpointSidecar =
+        if acc_path.exists() && std::fs::metadata(&acc_path).is_ok_and(|m| m.len() > 0) {
+            let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
+            let loaded: AshaCheckpointSidecar =
+                serde_json::from_str(&raw).expect("parse asha acc sidecar");
+            println!(
+                "Resumed {} cell accumulators ({} recorded rung promotions) from {}",
+                loaded.accumulators.len(),
+                loaded.rung_survivors.len(),
+                acc_path.display()
+            );
+            loaded
+        } else {
+            AshaCheckpointSidecar::default()
+        };
     let id_to_spec_idx: HashMap<String, usize> = specs
         .iter()
         .enumerate()
@@ -456,8 +455,10 @@ pub fn run_v8_asha(
                 let keep_k = keep_counts.get(ri).copied().unwrap_or(active_indices.len());
                 active_indices =
                     select_asha_survivors(&active_indices, &specs, &rows_by_spec, rung_n, keep_k);
-                let survivor_ids: Vec<String> =
-                    active_indices.iter().map(|&si| specs[si].id.clone()).collect();
+                let survivor_ids: Vec<String> = active_indices
+                    .iter()
+                    .map(|&si| specs[si].id.clone())
+                    .collect();
                 sidecar.rung_survivors.push(survivor_ids);
                 lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
                     .unwrap_or_else(|e| panic!("atomic write {}: {e}", acc_path.display()));

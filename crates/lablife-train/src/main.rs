@@ -10,8 +10,8 @@ use lablife_train::eval::{
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
 };
 use lablife_train::model::{LabyrinthNet, LabyrinthNetConfig};
-use lablife_train::trainer::{TrainConfig, load_fast_net_from_checkpoint, run_training};
 use lablife_train::rules_lab::{run_v7_calibration, run_v7_lab, run_v8_asha};
+use lablife_train::trainer::{TrainConfig, load_fast_net_from_checkpoint, run_training};
 use std::path::PathBuf;
 
 #[derive(Parser)]

@@ -1,3 +1,4 @@
+use crate::encoder::STATE_DIM;
 use crate::encoder::ctx::HexFootprint;
 use crate::encoder::geom::{compute_board_maze_health, open_frontier_portals_on};
 use crate::encoder::masks::{observable_target_masks, primary_nav_target};
@@ -7,10 +8,9 @@ use crate::encoder::state_modes::{
     write_state_mode_scalars, write_state_mode_tail, write_state_patron_sightline_extras,
     write_state_spatial_scalars,
 };
-use crate::encoder::STATE_DIM;
 use lablife_core::TileType;
-use lablife_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
-use lablife_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
+use lablife_rules::graph::{BoardOverlay2, card_outer_portal_mask, rotate_portal_mask};
+use lablife_rules::hex::{ALL_EDGES, hex_distance, neighbor_coord, opposite_edge};
 use lablife_rules::types::{ExplorerState, HexCoord, Power};
 use lablife_solo::engine::get_actor_explorer;
 use lablife_solo::modes::{lead_actor, objective_anchors};
@@ -256,8 +256,10 @@ pub(super) fn encode_solo_state_features_with_shared(
         };
         let card = state.card(placed.card_id);
         out[base] = 1.0;
-        let wmask =
-            rotate_portal_mask(card_outer_portal_mask(&state.cards, placed.card_id), placed.rotation);
+        let wmask = rotate_portal_mask(
+            card_outer_portal_mask(&state.cards, placed.card_id),
+            placed.rotation,
+        );
         for e in ALL_EDGES {
             out[base + 1 + e as usize] = f32::from((wmask & (1u8 << e)) != 0);
         }

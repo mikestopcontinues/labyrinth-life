@@ -1,10 +1,8 @@
 use anyhow::Result;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{SoloEvalSummary, SoloScoreBreakdown};
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
-};
 use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use std::path::Path;
 use std::time::Duration;
 
@@ -312,9 +310,17 @@ mod tests {
         let dir = TestTempDir::new("lablife solo store test");
         let db_path = dir.0.join("solo wave5.sqlite");
         let pool = open_solo_db(&db_path).await.expect("open db");
-        insert_run(&pool, "run-1", "2026-01-01T00:00:00Z", "abc123", "host", 8, "test")
-            .await
-            .expect("insert_run");
+        insert_run(
+            &pool,
+            "run-1",
+            "2026-01-01T00:00:00Z",
+            "abc123",
+            "host",
+            8,
+            "test",
+        )
+        .await
+        .expect("insert_run");
         let cfg = SoloConfig::shadow_hunt_baseline();
         upsert_config(&pool, &cfg).await.expect("upsert_config");
         checkpoint_and_close(pool).await.expect("checkpoint");

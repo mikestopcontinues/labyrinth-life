@@ -80,8 +80,18 @@ fn compute_goldilocks_score(
     };
     let pf = (p.clamp(2, 6) - 2) as f32;
     let s_turns = band_score(turns, 28.0, 75.0, 35.0);
-    let s_exp = band_score(exp_clb, 1.20 + pf * 0.05, 1.85 + pf * 0.25, 0.70 + pf * 0.15);
-    let s_nov = band_score(clb_nov, 1.30 + pf * 0.22, 1.72 + pf * 0.52, 0.50 + pf * 0.20);
+    let s_exp = band_score(
+        exp_clb,
+        1.20 + pf * 0.05,
+        1.85 + pf * 0.25,
+        0.70 + pf * 0.15,
+    );
+    let s_nov = band_score(
+        clb_nov,
+        1.30 + pf * 0.22,
+        1.72 + pf * 0.52,
+        0.50 + pf * 0.20,
+    );
     let s_lead = band_score(lead_changes, 2.8, 7.5 + pf * 0.8, 2.8);
     let s_clean = (1.0 - (sd_plus_draw - 0.10).max(0.0) / 0.45).clamp(0.0, 1.0);
     let s_ent = ((ent - 0.58) / 0.12).clamp(0.0, 1.0);
@@ -271,7 +281,11 @@ pub fn run_balance_lab(
                         11i16
                     };
                     for &(vd_id, vd_lbl, vb) in &[
-                        ("auto-replace", "Auto-Replace Goal", VoidBehavior::ReplaceGoal),
+                        (
+                            "auto-replace",
+                            "Auto-Replace Goal",
+                            VoidBehavior::ReplaceGoal,
+                        ),
                         (
                             "optional-swap",
                             "Voluntary Void Swap",
@@ -284,7 +298,10 @@ pub fn run_balance_lab(
                         ] {
                             for &(pw_id, pw_lbl) in &[
                                 ("canonical", "Canonical 16 Powers"),
-                                ("rework-kh", "Rework A (Sanctuary→KH + Luck D2K3 + Cmd Pos3)"),
+                                (
+                                    "rework-kh",
+                                    "Rework A (Sanctuary→KH + Luck D2K3 + Cmd Pos3)",
+                                ),
                                 (
                                     "rework-dev",
                                     "Rework B (Sanctuary→Dev + KH Draw1/Keep3 + Luck D2K3 + Cmd Pos3)",

@@ -1,14 +1,14 @@
 use super::state_ext::fill_v12_state_block;
 use super::{
-    is_effective_sabotage, is_power_sanctuary, local_neighborhood_stats, EncodedContext,
-    MAX_PLAYERS, RULE_DIM, STATE_DIM,
+    EncodedContext, MAX_PLAYERS, RULE_DIM, STATE_DIM, is_effective_sabotage, is_power_sanctuary,
+    local_neighborhood_stats,
 };
 use lablife_rules::engine::{
     active_goal_power_mask, is_coord_perimeter_shielded, is_player_sabotage_protected,
     shares_power_with_goal,
 };
-use lablife_rules::graph::{step_explorer, StepOutcome};
-use lablife_rules::hex::{hex_distance, INFINITE_PLAYMAT_RADIUS};
+use lablife_rules::graph::{StepOutcome, step_explorer};
+use lablife_rules::hex::{INFINITE_PLAYMAT_RADIUS, hex_distance};
 use lablife_rules::types::{
     ChaptersMode, CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode,
     DevianceMode, FaithMode, FreshHexMode, GamePhase, GameState, GoalSwapMode, HazardMoveMode,
@@ -109,10 +109,18 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     idx += 3;
 
     f[idx] = if rs.infinite_playmat { 1.0 } else { 0.0 };
-    f[idx + 1] = if rs.board_radius_limit.is_some() { 1.0 } else { 0.0 };
+    f[idx + 1] = if rs.board_radius_limit.is_some() {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 2] = if state.sudden_death { 1.0 } else { 0.0 };
     f[idx + 3] = if rs.reorient_must_flip { 1.0 } else { 0.0 };
-    f[idx + 4] = if rs.command_can_win_on_other_turn { 1.0 } else { 0.0 };
+    f[idx + 4] = if rs.command_can_win_on_other_turn {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 5] = (deck_total / 120.0).clamp(0.0, 2.0);
     f[idx + 6] = active_power_count / 16.0;
     f[idx + 7] = (rs.initial_hand_size as f32) / 5.0;
@@ -149,7 +157,11 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     } else {
         0.0
     };
-    f[idx + 5] = if rs.stealth_allow_revisit_card { 1.0 } else { 0.0 };
+    f[idx + 5] = if rs.stealth_allow_revisit_card {
+        1.0
+    } else {
+        0.0
+    };
     // Reclaimed dead slot f[40]: proportional ChaptersMode!
     f[idx + 6] = match rs.chapters_mode {
         ChaptersMode::Off => 0.0,
@@ -157,7 +169,11 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         ChaptersMode::LateTwist66 => 0.67,
         ChaptersMode::ThreeAct33_66 => 1.0,
     };
-    f[idx + 7] = if rs.deadlock_mode == DeadlockMode::DrawTie { 1.0 } else { 0.0 };
+    f[idx + 7] = if rs.deadlock_mode == DeadlockMode::DrawTie {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 8] = if rs.faith_mode == FaithMode::TableGoalFallback {
         1.0
     } else {
@@ -194,17 +210,49 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         }
     }
     // LuckMode one-hot (53..55; DiscardAndDraw = [0, 0])
-    f[idx + 9] = if rs.luck_mode == LuckMode::Draw2Keep3 { 1.0 } else { 0.0 };
-    f[idx + 10] = if rs.luck_mode == LuckMode::Draw3Keep3 { 1.0 } else { 0.0 };
+    f[idx + 9] = if rs.luck_mode == LuckMode::Draw2Keep3 {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 10] = if rs.luck_mode == LuckMode::Draw3Keep3 {
+        1.0
+    } else {
+        0.0
+    };
     idx += 11;
 
     // Extended Rule Conditioning (9 dims: 55..64)
-    f[idx] = if rs.deviance_mode == DevianceMode::Sanctuary { 1.0 } else { 0.0 };
-    f[idx + 1] = if rs.know_how_mode == KnowHowMode::Sanctuary { 1.0 } else { 0.0 };
-    f[idx + 2] = if rs.know_how_mode == KnowHowMode::RemoveAndDraw { 1.0 } else { 0.0 };
-    f[idx + 3] = if rs.command_mode == CommandMode::PositionalOnly { 1.0 } else { 0.0 };
-    f[idx + 4] = if rs.void_behavior == VoidBehavior::OptionalSwap { 1.0 } else { 0.0 };
-    f[idx + 5] = if rs.void_behavior == VoidBehavior::KeepGoal { 1.0 } else { 0.0 };
+    f[idx] = if rs.deviance_mode == DevianceMode::Sanctuary {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 1] = if rs.know_how_mode == KnowHowMode::Sanctuary {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 2] = if rs.know_how_mode == KnowHowMode::RemoveAndDraw {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 3] = if rs.command_mode == CommandMode::PositionalOnly {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 4] = if rs.void_behavior == VoidBehavior::OptionalSwap {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 5] = if rs.void_behavior == VoidBehavior::KeepGoal {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 6] = match rs.hazard_move_mode {
         HazardMoveMode::StopOnHazard => 0.0,
         HazardMoveMode::RicochetWallsStopVoid => 0.5,
@@ -312,10 +360,22 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         10 => -1.0,
         _ => 0.0,
     };
-    f[idx + 1] = if state.is_overdrive_active() { 1.0 } else { 0.0 };
+    f[idx + 1] = if state.is_overdrive_active() {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 2] = if any_perim { 1.0 } else { 0.0 };
-    f[idx + 3] = if me.perimeter_shield_until_turn > state.turn { 1.0 } else { 0.0 };
-    f[idx + 4] = if is_player_sabotage_protected(state, actor_id) { 1.0 } else { 0.0 };
+    f[idx + 3] = if me.perimeter_shield_until_turn > state.turn {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 4] = if is_player_sabotage_protected(state, actor_id) {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 5] = if rs.deviance_mode == DevianceMode::Sanctuary
         || rs.know_how_mode == KnowHowMode::Sanctuary
         || rs.luck_mode == LuckMode::Sanctuary
@@ -351,7 +411,8 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
                 let runway = ctx.runway_before[pid as usize];
                 let step = step_explorer(&state.board, &state.cards, ex, playmat_rad);
                 let void_or_dead = matches!(step, StepOutcome::Void | StepOutcome::DeadEnd);
-                let on_rim = hex_distance(HexCoord::ORIGIN, ex.pos.coord) >= INFINITE_PLAYMAT_RADIUS;
+                let on_rim =
+                    hex_distance(HexCoord::ORIGIN, ex.pos.coord) >= INFINITE_PLAYMAT_RADIUS;
                 f[idx + 8] = (outlook / 5.0).clamp(-1.5, 2.0);
                 f[idx + 9] = runway / f32::from(lablife_rules::types::STEPS_PER_MOVE);
                 f[idx + 10] = if void_or_dead { 1.0 } else { 0.0 };
@@ -366,12 +427,24 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
             }
             f[idx + 12] = (p.avatar_charges as f32 / 2.0).clamp(0.0, 1.5);
             f[idx + 13 + p.avatar_ability.index()] = 1.0;
-            f[idx + 17] = if is_player_sabotage_protected(state, pid) { 1.0 } else { 0.0 };
+            f[idx + 17] = if is_player_sabotage_protected(state, pid) {
+                1.0
+            } else {
+                0.0
+            };
             // 2 new Sanctuary Perimeter Shield features per seat!
-            f[idx + 18] = if p.perimeter_shield_until_turn > state.turn { 1.0 } else { 0.0 };
-            f[idx + 19] = p
-                .explorer
-                .map_or(0.0, |e| if is_coord_perimeter_shielded(state, e.pos.coord) { 1.0 } else { 0.0 });
+            f[idx + 18] = if p.perimeter_shield_until_turn > state.turn {
+                1.0
+            } else {
+                0.0
+            };
+            f[idx + 19] = p.explorer.map_or(0.0, |e| {
+                if is_coord_perimeter_shielded(state, e.pos.coord) {
+                    1.0
+                } else {
+                    0.0
+                }
+            });
         }
         idx += 20;
     }
@@ -467,8 +540,9 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     let t1_coord = t1_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
     let t2_coord = t2_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
 
-    let (my_occ, my_nmatch, my_on_match) = my_coord
-        .map_or((0.0, 0.0, 0.0), |c| local_neighborhood_stats(state, actor_id, c));
+    let (my_occ, my_nmatch, my_on_match) = my_coord.map_or((0.0, 0.0, 0.0), |c| {
+        local_neighborhood_stats(state, actor_id, c)
+    });
     let (t1_occ, t1_nmatch, t1_on_match) = match (t1_opt, t1_coord) {
         (Some(id), Some(c)) => local_neighborhood_stats(state, id, c),
         _ => (0.0, 0.0, 0.0),
@@ -478,14 +552,19 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         _ => (0.0, 0.0, 0.0),
     };
 
-    let t1_score = t1_opt.map_or(0, |id| lablife_rules::engine::effective_team_score(state, id));
-    let t2_score = t2_opt.map_or(0, |id| lablife_rules::engine::effective_team_score(state, id));
+    let t1_score = t1_opt.map_or(0, |id| {
+        lablife_rules::engine::effective_team_score(state, id)
+    });
+    let t2_score = t2_opt.map_or(0, |id| {
+        lablife_rules::engine::effective_team_score(state, id)
+    });
     let my_eff_score = lablife_rules::engine::effective_team_score(state, actor_id);
 
     f[idx] = my_occ;
     f[idx + 1] = my_nmatch;
-    f[idx + 2] = my_coord
-        .map_or(0.0, |c| (hex_distance(HexCoord::ORIGIN, c) as f32 / 6.0).clamp(0.0, 1.5));
+    f[idx + 2] = my_coord.map_or(0.0, |c| {
+        (hex_distance(HexCoord::ORIGIN, c) as f32 / 6.0).clamp(0.0, 1.5)
+    });
     f[idx + 3] = match (my_coord, t1_coord) {
         (Some(a), Some(b)) => 1.0 / (1.0 + hex_distance(a, b) as f32),
         _ => 0.0,
@@ -522,8 +601,16 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
         }
         GamePhase::ChoosePower { played_card_id, .. } => {
             let c = state.card(*played_card_id);
-            f[idx + 4] = if is_power_sanctuary(c.powers[0], rs) { 1.0 } else { 0.0 };
-            f[idx + 5] = if is_power_sanctuary(c.powers[1], rs) { 1.0 } else { 0.0 };
+            f[idx + 4] = if is_power_sanctuary(c.powers[0], rs) {
+                1.0
+            } else {
+                0.0
+            };
+            f[idx + 5] = if is_power_sanctuary(c.powers[1], rs) {
+                1.0
+            } else {
+                0.0
+            };
             f[idx + 1] = if is_effective_sabotage(c.powers[0], rs)
                 || is_effective_sabotage(c.powers[1], rs)
             {
@@ -576,8 +663,20 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     idx += 8;
 
     // 4 new v5 tactical context dims (380..384)
-    f[idx] = my_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
-    f[idx + 1] = t1_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
+    f[idx] = my_coord.map_or(0.0, |c| {
+        if is_coord_perimeter_shielded(state, c) {
+            1.0
+        } else {
+            0.0
+        }
+    });
+    f[idx + 1] = t1_coord.map_or(0.0, |c| {
+        if is_coord_perimeter_shielded(state, c) {
+            1.0
+        } else {
+            0.0
+        }
+    });
     f[idx + 2] = ctx.matches_before[actor_id as usize] / board_denom;
     let mut hand_pmask = 0u16;
     for &cid in &me.hand {

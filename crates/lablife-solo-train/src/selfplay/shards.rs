@@ -80,8 +80,8 @@ pub fn load_solo_replay_shards(
             continue;
         }
         let raw = std::fs::read(&p).with_context(|| format!("read LLRB shard {}", p.display()))?;
-        let samples = decode_solo_llrb(&raw)
-            .with_context(|| format!("decode LLRB shard {}", p.display()))?;
+        let samples =
+            decode_solo_llrb(&raw).with_context(|| format!("decode LLRB shard {}", p.display()))?;
         for s in samples {
             if buf.len() >= capacity {
                 buf.pop_front();
@@ -301,7 +301,10 @@ mod tests {
         };
         let batch = run_solo_selfplay_batch(&net, 1, &cfg).expect("selfplay batch");
         assert_eq!(batch.games, 4);
-        assert!(!batch.samples.is_empty(), "expected non-empty self-play samples");
+        assert!(
+            !batch.samples.is_empty(),
+            "expected non-empty self-play samples"
+        );
 
         let dir = TestTempDir::new("lablife-solo-llrb-test");
         let shard = dir.0.join("replay-r00.lrb");

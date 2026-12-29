@@ -6,13 +6,16 @@ use crate::fast_net::{
     SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastNet, SoloFastWorkspace, SoloNetEval,
     SoloRuleCache, fast_gelu, fast_sigmoid, gelu_in_place,
 };
-pub use crate::fast_net_scratch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
 use crate::fast_net_scratch::MAX_BATCH_TOKENS;
+pub use crate::fast_net_scratch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
 use lablife_nn::{axpy_32, dot_f32, softmax_in_place};
 
 #[inline]
 fn rule_feat_eq(a: &[f32], b: &[f32]) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.to_bits() == y.to_bits())
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 impl SoloFastNet {
@@ -81,7 +84,10 @@ impl SoloFastNet {
             bws.rule_in[r].copy_from_slice(&inputs[r][0..RULE_DIM]);
         }
         self.rule_fc1
-            .forward_batch::<RULE_DIM, SOLO_RULE_HIDDEN_DIM>(&bws.rule_in[..b], &mut bws.rule_h1[..b]);
+            .forward_batch::<RULE_DIM, SOLO_RULE_HIDDEN_DIM>(
+                &bws.rule_in[..b],
+                &mut bws.rule_h1[..b],
+            );
         for r in 0..b {
             gelu_in_place(&mut bws.rule_h1[r]);
         }
@@ -309,11 +315,10 @@ impl SoloFastNet {
                 }
             }
 
-            self.act_score
-                .forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(
-                    &bws.tokens[..total_k],
-                    &mut bws.score_h[..total_k],
-                );
+            self.act_score.forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(
+                &bws.tokens[..total_k],
+                &mut bws.score_h[..total_k],
+            );
             let act_out_b = self.act_out.b[0];
             let act_out_w = &self.act_out.w_t;
             for r in r_start..r_end {
@@ -331,7 +336,8 @@ impl SoloFastNet {
                 let mut logits = Vec::with_capacity(k);
                 for t in off..off + k {
                     gelu_in_place(&mut bws.score_h[t]);
-                    logits.push(bws.skip_logits[t] + act_out_b + dot_f32(act_out_w, &bws.score_h[t]));
+                    logits
+                        .push(bws.skip_logits[t] + act_out_b + dot_f32(act_out_w, &bws.score_h[t]));
                 }
                 let mut priors = logits.clone();
                 softmax_in_place(&mut priors);
@@ -365,7 +371,12 @@ impl SoloFastNet {
             return;
         }
         if total == 1 {
-            out.push(self.evaluate_with_rule_cache_ws(&inputs[0], action_slices[0], rule_cache, ws));
+            out.push(self.evaluate_with_rule_cache_ws(
+                &inputs[0],
+                action_slices[0],
+                rule_cache,
+                ws,
+            ));
             return;
         }
         let mut offset = 0usize;

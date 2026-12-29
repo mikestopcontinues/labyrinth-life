@@ -880,16 +880,16 @@ async fn tgc_shipper_parallelizes_deletes_rasterization_and_uploads_with_exact_i
                     let cur = up_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     up_peak.fetch_max(cur, Ordering::SeqCst);
                     if up_entered.fetch_add(1, Ordering::SeqCst) < EXPECTED_UPLOAD_CONCURRENCY {
-                        let _ = tokio::time::timeout(Duration::from_secs(5), up_barrier.wait())
-                            .await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(5), up_barrier.wait()).await;
                     }
                 }
                 if is_del_card {
                     let cur = del_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     del_peak.fetch_max(cur, Ordering::SeqCst);
                     if del_entered.fetch_add(1, Ordering::SeqCst) < EXPECTED_DELETE_CONCURRENCY {
-                        let _ = tokio::time::timeout(Duration::from_secs(5), del_barrier.wait())
-                            .await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(5), del_barrier.wait()).await;
                     }
                 }
 
@@ -1685,11 +1685,8 @@ async fn tgc_shipper_rolls_back_staged_cards_and_files_on_mid_stage_and_update_d
                 if signal_game_003 || signal_sibling_card {
                     let _ = stream.shutdown().await;
                     let mut eof = [0u8; 1];
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(500),
-                        stream.read(&mut eof),
-                    )
-                    .await;
+                    let _ = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut eof))
+                        .await;
                     if signal_game_003 {
                         game_003.store(true, Ordering::SeqCst);
                     }

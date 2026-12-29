@@ -437,9 +437,7 @@ pub(super) fn core_phase_to_wire<'a>(
                         let name = player_name(wid as usize);
                         let eff_score = lablife_rules::engine::effective_team_score(core, wid);
                         let eff_target = core.effective_target_points();
-                        format!(
-                            "{name} reached {eff_score} points (target {eff_target})."
-                        )
+                        format!("{name} reached {eff_score} points (target {eff_target}).")
                     } else {
                         "Target reached.".to_string()
                     }

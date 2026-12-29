@@ -99,7 +99,10 @@ pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
 }
 
 pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
-    if matches!(path.extension().and_then(|e| e.to_str()), Some("laz" | "llnn")) {
+    if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("laz" | "llnn")
+    ) {
         let bytes = std::fs::read(path).expect("read LLNN/LAZ file");
         return FastNet::from_bytes(&bytes).expect("parse LLNN/LAZ weights");
     }
@@ -109,7 +112,11 @@ pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
     model.to_fast_net()
 }
 
-pub(super) fn load_league_checkpoints(dir: &Path, up_to_round: usize, round: usize) -> Vec<FastNet> {
+pub(super) fn load_league_checkpoints(
+    dir: &Path,
+    up_to_round: usize,
+    round: usize,
+) -> Vec<FastNet> {
     let mut nets = Vec::new();
     // Sample 2 historical checkpoints per round (latest + rotating older anchor) so self-play
     // maintains full historical opponent diversity across rounds while keeping <= 3 simultaneous

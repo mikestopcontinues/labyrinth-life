@@ -37,7 +37,11 @@ fn pack_bucketed_batch(
     let p_small = (small_indices.len() as f64) / (total as f64);
     let use_small = !small_indices.is_empty()
         && (large_indices.is_empty() || rng.random_range(0.0f64..1.0f64) < p_small);
-    let pool = if use_small { small_indices } else { large_indices };
+    let pool = if use_small {
+        small_indices
+    } else {
+        large_indices
+    };
     let k_pad = if use_small {
         SMALL_K_BUCKET_MAX
     } else {
@@ -221,16 +225,16 @@ fn train_step_packed(
     let bs = batch.batch_size;
     let k_pad = batch.k_pad;
 
-    let states_t = Tensor::<1>::from_floats(batch.state_flat.as_slice(), device)
-        .reshape([bs, STATE_DIM]);
+    let states_t =
+        Tensor::<1>::from_floats(batch.state_flat.as_slice(), device).reshape([bs, STATE_DIM]);
     let actions_t = Tensor::<1>::from_floats(batch.action_flat.as_slice(), device)
         .reshape([bs, k_pad, ACTION_DIM]);
-    let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let policy_weight_t = Tensor::<1>::from_floats(batch.policy_weight_flat.as_slice(), device)
-        .reshape([bs, 1]);
+    let action_mask_t =
+        Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device).reshape([bs, k_pad]);
+    let policy_target_t =
+        Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device).reshape([bs, k_pad]);
+    let policy_weight_t =
+        Tensor::<1>::from_floats(batch.policy_weight_flat.as_slice(), device).reshape([bs, 1]);
     let player_mask_t = Tensor::<1>::from_floats(batch.player_mask_flat.as_slice(), device)
         .reshape([bs, MAX_PLAYERS]);
     let value_target_t = Tensor::<1>::from_floats(batch.value_target_flat.as_slice(), device)
@@ -239,15 +243,11 @@ fn train_step_packed(
         .reshape([bs, MAX_PLAYERS]);
     let margin_target_t = Tensor::<1>::from_floats(batch.margin_target_flat.as_slice(), device)
         .reshape([bs, MAX_PLAYERS]);
-    let turns_target_t = Tensor::<1>::from_floats(batch.turns_target_flat.as_slice(), device)
-        .reshape([bs, 1]);
+    let turns_target_t =
+        Tensor::<1>::from_floats(batch.turns_target_flat.as_slice(), device).reshape([bs, 1]);
 
-    let (v_log_probs, p_log_probs, aux_rank, aux_margin, aux_turns) = model.forward_batch_with_aux(
-        states_t,
-        actions_t,
-        action_mask_t,
-        player_mask_t.clone(),
-    );
+    let (v_log_probs, p_log_probs, aux_rank, aux_margin, aux_turns) =
+        model.forward_batch_with_aux(states_t, actions_t, action_mask_t, player_mask_t.clone());
 
     let v_loss = -(value_target_t * v_log_probs).sum_dim(1).mean();
     let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
@@ -284,8 +284,7 @@ pub(super) fn train_step(
 ) -> (f32, f32, f32) {
     let all: Vec<usize> = (0..replay.len()).collect();
     let batch = pack_bucketed_batch(replay, &[], &all, batch_size, rng);
-    let (v_loss, p_loss, aux_loss) =
-        train_step_packed(model, optim, &batch, lr, aux_scale, device);
+    let (v_loss, p_loss, aux_loss) = train_step_packed(model, optim, &batch, lr, aux_scale, device);
     (
         v_loss.into_scalar(),
         p_loss.into_scalar(),
@@ -306,7 +305,9 @@ mod tests {
         let action_feats: Vec<[f32; ACTION_DIM]> = (0..k)
             .map(|a| [tag + (a as f32) * 0.1; ACTION_DIM])
             .collect();
-        let visit_policy: Vec<f32> = (0..k).map(|a| 1.0 / (k.max(1) as f32) + (a as f32) * 0.001).collect();
+        let visit_policy: Vec<f32> = (0..k)
+            .map(|a| 1.0 / (k.max(1) as f32) + (a as f32) * 0.001)
+            .collect();
         let mut ego_value_target = [9.0; MAX_PLAYERS];
         let mut ego_rank_target = [8.0; MAX_PLAYERS];
         let mut ego_margin_target = [7.0; MAX_PLAYERS];
@@ -351,23 +352,41 @@ mod tests {
             for a in 0..k {
                 assert_eq!(b_small.action_mask_flat[b * b_small.k_pad + a], 1.0);
                 let off = (b * b_small.k_pad + a) * ACTION_DIM;
-                assert_eq!(&b_small.action_flat[off..off + ACTION_DIM], &replay[0].action_feats[a]);
-                assert!((b_small.policy_target_flat[b * b_small.k_pad + a] - replay[0].visit_policy[a]).abs() < 1e-6);
+                assert_eq!(
+                    &b_small.action_flat[off..off + ACTION_DIM],
+                    &replay[0].action_feats[a]
+                );
+                assert!(
+                    (b_small.policy_target_flat[b * b_small.k_pad + a] - replay[0].visit_policy[a])
+                        .abs()
+                        < 1e-6
+                );
             }
             for a in k..b_small.k_pad {
                 assert_eq!(b_small.action_mask_flat[b * b_small.k_pad + a], 0.0);
                 assert_eq!(b_small.policy_target_flat[b * b_small.k_pad + a], 0.0);
                 let off = (b * b_small.k_pad + a) * ACTION_DIM;
                 assert!(
-                    b_small.action_flat[off..off + ACTION_DIM].iter().all(|&v| v == 0.0),
+                    b_small.action_flat[off..off + ACTION_DIM]
+                        .iter()
+                        .all(|&v| v == 0.0),
                     "inactive action feature padding must be strictly zero"
                 );
             }
             for p in 0..2 {
                 assert_eq!(b_small.player_mask_flat[b * MAX_PLAYERS + p], 1.0);
-                assert_eq!(b_small.value_target_flat[b * MAX_PLAYERS + p], replay[0].ego_value_target[p]);
-                assert_eq!(b_small.rank_target_flat[b * MAX_PLAYERS + p], replay[0].ego_rank_target[p]);
-                assert_eq!(b_small.margin_target_flat[b * MAX_PLAYERS + p], replay[0].ego_margin_target[p]);
+                assert_eq!(
+                    b_small.value_target_flat[b * MAX_PLAYERS + p],
+                    replay[0].ego_value_target[p]
+                );
+                assert_eq!(
+                    b_small.rank_target_flat[b * MAX_PLAYERS + p],
+                    replay[0].ego_rank_target[p]
+                );
+                assert_eq!(
+                    b_small.margin_target_flat[b * MAX_PLAYERS + p],
+                    replay[0].ego_margin_target[p]
+                );
             }
             for p in 2..MAX_PLAYERS {
                 assert_eq!(b_small.player_mask_flat[b * MAX_PLAYERS + p], 0.0);
@@ -392,7 +411,11 @@ mod tests {
                 assert_eq!(b_large.action_mask_flat[b * b_large.k_pad + a], 0.0);
                 assert_eq!(b_large.policy_target_flat[b * b_large.k_pad + a], 0.0);
                 let off = (b * b_large.k_pad + a) * ACTION_DIM;
-                assert!(b_large.action_flat[off..off + ACTION_DIM].iter().all(|&v| v == 0.0));
+                assert!(
+                    b_large.action_flat[off..off + ACTION_DIM]
+                        .iter()
+                        .all(|&v| v == 0.0)
+                );
             }
             let active_p: usize = (0..MAX_PLAYERS)
                 .filter(|&p| b_large.player_mask_flat[b * MAX_PLAYERS + p] > 0.5)
@@ -429,8 +452,14 @@ mod tests {
                 assert!(row[0] > 0.0, "non-dropout prefix must remain intact");
             }
         }
-        assert!(saw_small && saw_large, "mixed pool must route to both small and large K buckets");
-        assert!(saw_dropout && saw_kept, "20% hidden-info dropout must both trigger and preserve");
+        assert!(
+            saw_small && saw_large,
+            "mixed pool must route to both small and large K buckets"
+        );
+        assert!(
+            saw_dropout && saw_kept,
+            "20% hidden-info dropout must both trigger and preserve"
+        );
     }
 
     impl PackedBatch {

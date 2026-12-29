@@ -86,7 +86,8 @@ fn score_cohort_system1(
                     reason: "Low table legibility slows brisk multi-player banter and route reading",
                 });
             }
-            self_select_out = (0.12 + 0.55 * p.peaceful_cozy_signal - 0.2 * p.direct_conflict_teeth)
+            self_select_out = (0.12 + 0.55 * p.peaceful_cozy_signal
+                - 0.2 * p.direct_conflict_teeth)
                 .clamp(0.03, 0.85);
         }
         "C4_design_spatial_strategists" => {
@@ -145,9 +146,9 @@ fn score_cohort_system1(
                     reason: "Respects visual polish but lacks character hooks or card-combo verbs",
                 });
             }
-            self_select_out =
-                (0.14 + 0.6 * p.sterile_nameless_abstract - 0.2 * p.character_satire_warmth)
-                    .clamp(0.04, 0.9);
+            self_select_out = (0.14 + 0.6 * p.sterile_nameless_abstract
+                - 0.2 * p.character_satire_warmth)
+                .clamp(0.04, 0.9);
         }
         "C5_chaos_allergic_euro_purists" => {
             u += 0.42 * p.craft_visual_presence
@@ -173,8 +174,7 @@ fn score_cohort_system1(
                 });
             }
             let interactive_sharpness = p.direct_conflict_teeth.max(0.7 * p.living_spatial_map);
-            self_select_out = (0.15
-                + 0.78 * interactive_sharpness * p.honest_expectation_framing
+            self_select_out = (0.15 + 0.78 * interactive_sharpness * p.honest_expectation_framing
                 - 0.35 * p.peaceful_cozy_signal)
                 .clamp(0.05, 0.94);
             top_pull = (0.45 * p.craft_visual_presence + 0.35 * p.peaceful_cozy_signal
@@ -199,10 +199,10 @@ fn score_cohort_system1(
                     reason: "Aggressive route sabotage alienates casual/family gateway players",
                 });
             }
-            let complexity_or_conflict =
-                ((w - 1.75) / 0.9).clamp(0.0, 1.0).max(p.direct_conflict_teeth);
-            self_select_out = (0.12
-                + 0.8 * complexity_or_conflict * p.honest_expectation_framing
+            let complexity_or_conflict = ((w - 1.75) / 0.9)
+                .clamp(0.0, 1.0)
+                .max(p.direct_conflict_teeth);
+            self_select_out = (0.12 + 0.8 * complexity_or_conflict * p.honest_expectation_framing
                 - 0.35 * p.peaceful_cozy_signal)
                 .clamp(0.04, 0.95);
             top_pull = (0.45 * p.peaceful_cozy_signal + 0.3 * p.brisk_pacing

@@ -1,5 +1,5 @@
-use lablife_rules::graph::{resolve_outer_neighbor, BoardOverlay2};
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::graph::{BoardOverlay2, resolve_outer_neighbor};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::HexCoord;
 use lablife_solo::board::{is_on_sightline, sightline_ray, step_sightline_hex};
 use lablife_solo::config::{
@@ -82,15 +82,18 @@ impl LookaheadOutlook {
 /// Evaluates whether ending `actor`'s movement on `coord` avoids immediate end-of-turn hazard
 /// (`ShadowHunt` Gaze/co-location, `Auditor's Spotlight` Red-Handed Catch, `OtherYou` `LoseLife`
 /// Twin collision).
-pub(super) fn coord_is_end_of_move_safe(state: &SoloState, actor: SoloActor, coord: HexCoord) -> bool {
+pub(super) fn coord_is_end_of_move_safe(
+    state: &SoloState,
+    actor: SoloActor,
+    coord: HexCoord,
+) -> bool {
     if state.is_sanctuary_active() {
         return true;
     }
     match (&state.config.archetype, &state.mode) {
-        (
-            SoloArchetypeConfig::ShadowHunt { predator_mode, .. },
-            ArchetypeState::ShadowHunt(sh),
-        ) if actor == SoloActor::Primary => {
+        (SoloArchetypeConfig::ShadowHunt { predator_mode, .. }, ArchetypeState::ShadowHunt(sh))
+            if actor == SoloActor::Primary =>
+        {
             for h in &sh.hunters {
                 // Stepping onto ANY Hunter (even stunned under StayPutStun1!) triggers lethal strike!
                 if h.pos.pos.coord == coord {
@@ -215,7 +218,11 @@ pub(super) fn patron_best_charm_reachable_pts(
                     && ((cm | patron_mask) & c_m) == c_m;
                 let base = match scoring {
                     PatronScoring::StrictSightline => {
-                        if dist >= 2 { 2u8 } else { 1u8 }
+                        if dist >= 2 {
+                            2u8
+                        } else {
+                            1u8
+                        }
                     }
                     PatronScoring::DualLens => {
                         if is_dual {
@@ -287,7 +294,11 @@ pub(super) fn evaluate_pawn_sightline_at(
                         && ((cm | patron_mask) & c_m) == c_m;
                     let base = match scoring {
                         PatronScoring::StrictSightline => {
-                            if dist >= 2 { 2u8 } else { 1u8 }
+                            if dist >= 2 {
+                                2u8
+                            } else {
+                                1u8
+                            }
                         }
                         PatronScoring::DualLens => {
                             if is_dual {
@@ -316,12 +327,9 @@ pub(super) fn evaluate_pawn_sightline_at(
                     min_d = min_d.min(hex_distance(exp_c, rc));
                 }
             }
-            let fwd = resolve_outer_neighbor(
-                pawn_coord,
-                edge,
-                state.config.common.board.playmat_spec(),
-            )
-            .0;
+            let fwd =
+                resolve_outer_neighbor(pawn_coord, edge, state.config.common.board.playmat_spec())
+                    .0;
             let fwd_stall = !state.board.contains_key(&fwd)
                 || fwd == exp_c
                 || state

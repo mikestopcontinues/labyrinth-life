@@ -365,7 +365,10 @@ impl MazeGraph {
         Self { tiles, edges }
     }
 
-    fn carve_spanning_tree(&mut self, rng: &mut Mulberry32) -> PrintResult<(usize, Vec<(usize, usize)>)> {
+    fn carve_spanning_tree(
+        &mut self,
+        rng: &mut Mulberry32,
+    ) -> PrintResult<(usize, Vec<(usize, usize)>)> {
         let entry_tiles: Vec<usize> = self
             .tiles
             .iter()
@@ -426,7 +429,11 @@ impl MazeGraph {
                     if e.status != PathStatus::Unset {
                         continue;
                     }
-                    let other = if e.tile1 == curr { e.tile2 } else { Some(e.tile1) };
+                    let other = if e.tile1 == curr {
+                        e.tile2
+                    } else {
+                        Some(e.tile1)
+                    };
                     if other.is_some_and(|o| visited[o]) {
                         continue;
                     }
@@ -473,7 +480,11 @@ impl MazeGraph {
                     if e.status != PathStatus::Unset {
                         continue;
                     }
-                    let other = if e.tile1 == tid { e.tile2 } else { Some(e.tile1) };
+                    let other = if e.tile1 == tid {
+                        e.tile2
+                    } else {
+                        Some(e.tile1)
+                    };
                     if other.is_some_and(|o| visited[o]) {
                         self.edges[eid].status = PathStatus::Wall;
                     } else {

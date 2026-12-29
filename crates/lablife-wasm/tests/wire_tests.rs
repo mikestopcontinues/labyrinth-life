@@ -701,7 +701,9 @@ fn bench_m3_wasm_session_80_turn_latency() {
 
     let mut ws = sample_wire_state(OverdriveMode::None, 0);
     // High target so a 2P match easily exceeds 80 turns with realistic board & event growth.
-    ws.ruleset.target_points_by_player_count.insert("2".to_owned(), 60);
+    ws.ruleset
+        .target_points_by_player_count
+        .insert("2".to_owned(), 60);
     let req_json = serde_json::json!({
         "seed": "m3-wasm-80-turn-bench",
         "players": [
@@ -741,7 +743,10 @@ fn bench_m3_wasm_session_80_turn_latency() {
         let res = driver
             .apply_action_and_state_inner(&act_json, false)
             .expect("apply");
-        assert!(res.contains("\"ok\":true"), "action failed at turn {cur_turn}");
+        assert!(
+            res.contains("\"ok\":true"),
+            "action failed at turn {cur_turn}"
+        );
         action_log.push((cur_turn, act_json));
     }
 
@@ -994,12 +999,12 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
     // 1. Invalid magic bytes are rejected, leave slot unloaded, and populate wasm_last_weight_load_error.
     let bad_err = load_model_slot_inner(slot_a, b"NOPE-INVALID-MAGIC-BYTES")
         .expect_err("invalid magic bytes must be rejected");
-    assert_ne!(
-        bad_err, "",
-        "expected descriptive invalid-magic error"
-    );
+    assert_ne!(bad_err, "", "expected descriptive invalid-magic error");
     assert!(!wasm_has_model_slot(slot_a));
-    assert_eq!(wasm_last_weight_load_error().as_deref(), Some(bad_err.as_str()));
+    assert_eq!(
+        wasm_last_weight_load_error().as_deref(),
+        Some(bad_err.as_str())
+    );
 
     // 2. Valid LLNN bytes load into slot A via wasm_load_model_slot and clear last_weight_load_error.
     let bytes_a1 = FastNet::deterministic_random(101).to_bytes();
@@ -1016,9 +1021,8 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
     let ws = sample_wire_state(OverdriveMode::None, 0);
     let live_core = wire_state_to_core(&ws).expect("live core");
     let mut rng = 77u32;
-    let chosen_a1 =
-        choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
-            .expect("AZ action on slot A");
+    let chosen_a1 = choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
+        .expect("AZ action on slot A");
     assert!(get_legal_actions(&live_core, 64).contains(&chosen_a1));
     assert!(
         model_slot_has_rule_cache(slot_a),
@@ -1036,8 +1040,8 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
     assert!(model_slot_has_rule_cache(slot_a));
     assert!(!model_slot_has_rule_cache(slot_b));
 
-    let bad_b_err = load_model_slot_inner(slot_b, b"BAD!")
-        .expect_err("corrupt reload on slot B must fail");
+    let bad_b_err =
+        load_model_slot_inner(slot_b, b"BAD!").expect_err("corrupt reload on slot B must fail");
     assert_eq!(
         wasm_last_weight_load_error().as_deref(),
         Some(bad_b_err.as_str())
@@ -1061,9 +1065,8 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
         !model_slot_has_rule_cache(slot_a),
         "overwriting an existing slot MUST reset its rule_cache cleanly"
     );
-    let chosen_a2 =
-        choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
-            .expect("AZ action on overwritten slot A");
+    let chosen_a2 = choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
+        .expect("AZ action on overwritten slot A");
     assert!(get_legal_actions(&live_core, 64).contains(&chosen_a2));
     assert!(model_slot_has_rule_cache(slot_a));
 }

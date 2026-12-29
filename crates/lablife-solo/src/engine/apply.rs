@@ -85,8 +85,10 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                     state.discard_pile.push(uid);
                 }
             }
-            state.telemetry.peak_board_cards =
-                state.telemetry.peak_board_cards.max(state.board.len() as u16);
+            state.telemetry.peak_board_cards = state
+                .telemetry
+                .peak_board_cards
+                .max(state.board.len() as u16);
             state.turn_played_card = true;
             state.last_placed_coord = Some(coord);
 
@@ -240,7 +242,13 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
             else {
                 return Err("not in ResolvePower".into());
             };
-            apply_power_resolution(state, power_act, source_card_id, is_greed_bonus, greed_depth)?;
+            apply_power_resolution(
+                state,
+                power_act,
+                source_card_id,
+                is_greed_bonus,
+                greed_depth,
+            )?;
         }
     }
 
@@ -315,7 +323,10 @@ pub(super) fn record_power_activation(
         ArchetypeState::OtherYou(oy),
     ) = (&cfg_clone.archetype, &mut state.mode)
         && !oy.mentor_triggered_this_turn
-        && (2..=3).contains(&hex_distance(state.explorer.pos.coord, oy.partner.pos.coord))
+        && (2..=3).contains(&hex_distance(
+            state.explorer.pos.coord,
+            oy.partner.pos.coord,
+        ))
     {
         let trigger_card = if *mentor_persona {
             oy.mentor_persona

@@ -1,11 +1,11 @@
 use super::{
-    get_world_tile_type, resolve_outer_neighbor, tile_internal_exits, BoardOverlay2,
-    BoardOverlayEntry,
+    BoardOverlay2, BoardOverlayEntry, get_world_tile_type, resolve_outer_neighbor,
+    tile_internal_exits,
 };
-use crate::hex::{ccw_edge, cw_edge, world_to_local_edge, ALL_EDGES};
+use crate::hex::{ALL_EDGES, ccw_edge, cw_edge, world_to_local_edge};
 use crate::types::{
-    board_grid_slot, BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, Facing, HexCoord,
-    PlacedCard, PlaymatSpec, Portal, TileLoop,
+    BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, Facing, HexCoord, PlacedCard,
+    PlaymatSpec, Portal, TileLoop, board_grid_slot,
 };
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
@@ -374,8 +374,7 @@ pub fn has_any_path_connection_overlay2(
         let Some((n_card_id, n_rot)) = overlay.resolve(board, n_coord) else {
             continue;
         };
-        if cards[(n_card_id as usize) - 1].tiles
-            [world_to_local_edge(target_edge, n_rot) as usize]
+        if cards[(n_card_id as usize) - 1].tiles[world_to_local_edge(target_edge, n_rot) as usize]
             .has_outer_portal()
         {
             return true;

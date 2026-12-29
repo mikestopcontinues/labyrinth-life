@@ -1,13 +1,15 @@
 use anyhow::{Result, anyhow, bail};
 use burn::config::Config;
 use burn::module::Module;
-use burn::nn::{Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::nn::{
+    Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig,
+};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax, tanh};
 use lablife_solo_ai::{
-    SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock, ACTION_DIM, INPUT_DIM,
-    RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS,
-    SOLO_RULE_HIDDEN_DIM,
+    ACTION_DIM, INPUT_DIM, RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM,
+    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear, SoloFastNet,
+    SoloFastResBlock,
 };
 
 #[derive(Config, Debug)]
@@ -186,8 +188,13 @@ impl SoloNet {
         let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
         let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
         let act_film = self.act_film_fc.forward(rule_emb);
-        let act_gamma = act_film.clone().slice([0..batch, 0..ad]).unsqueeze_dim::<3>(1);
-        let act_beta = act_film.slice([0..batch, ad..(2 * ad)]).unsqueeze_dim::<3>(1);
+        let act_gamma = act_film
+            .clone()
+            .slice([0..batch, 0..ad])
+            .unsqueeze_dim::<3>(1);
+        let act_beta = act_film
+            .slice([0..batch, ad..(2 * ad)])
+            .unsqueeze_dim::<3>(1);
         let a_mod = a_proj * (act_gamma + 1.0) + act_beta;
         let mut tokens = gelu(s_proj + a_mod);
 
@@ -213,10 +220,7 @@ impl SoloNet {
         let key_mask: Tensor<4> = action_mask.reshape([batch, 1, 1, k]);
         let neg_large = (key_mask.neg() + 1.0) * (-1e4);
         let attn_w = softmax(scores + neg_large, 3);
-        let ctx = attn_w
-            .matmul(v)
-            .swap_dims(1, 2)
-            .reshape([batch, k, ad]);
+        let ctx = attn_w.matmul(v).swap_dims(1, 2).reshape([batch, k, ad]);
         let attn_res = self.attn_out.forward(ctx);
         tokens = tokens
             + if apply_dropout {
@@ -261,7 +265,9 @@ impl SoloNet {
         let [batch, _] = inputs.dims();
         let (h, _) = self.trunk(inputs, true);
 
-        let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let vh = self
+            .val_dropout
+            .forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(vh);
         let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
         let pwin_logit = v_raw.slice([0..batch, 1..2]);
@@ -289,7 +295,9 @@ impl SoloNet {
         let [batch, _] = inputs.dims();
         let (h, rule_emb) = self.trunk(inputs, true);
 
-        let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let vh = self
+            .val_dropout
+            .forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(vh);
         let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
         let pwin_logit = v_raw.slice([0..batch, 1..2]);
@@ -405,11 +413,7 @@ impl SoloNet {
     }
 }
 
-fn load_linear_from_fast(
-    mut lin: Linear,
-    src: &SoloFastLinear,
-    device: &Device,
-) -> Result<Linear> {
+fn load_linear_from_fast(mut lin: Linear, src: &SoloFastLinear, device: &Device) -> Result<Linear> {
     let in_dim = src.in_dim;
     let out_dim = src.out_dim;
     let expected = in_dim.saturating_mul(out_dim);
@@ -560,12 +564,9 @@ mod tests {
         let (cards, _) =
             default_canonical_deck("solo-burn-parity", DeckGenerationConfig::default())
                 .expect("deck");
-        let st = lablife_solo::create_solo_game(
-            "parity-0",
-            SoloConfig::usurpers_wake_baseline(),
-            cards,
-        )
-        .expect("state");
+        let st =
+            lablife_solo::create_solo_game("parity-0", SoloConfig::usurpers_wake_baseline(), cards)
+                .expect("state");
         let legal = lablife_solo::get_legal_actions(&st, 12);
         let (inp, acts) = encode_solo_state_and_actions(&st, &legal);
         let k = acts.len();
@@ -575,7 +576,8 @@ mod tests {
             act_flat.extend_from_slice(a);
         }
         let inputs_t = Tensor::<1>::from_floats(inp.as_slice(), &device).reshape([1, INPUT_DIM]);
-        let actions_t = Tensor::<1>::from_floats(act_flat.as_slice(), &device).reshape([1, k, ACTION_DIM]);
+        let actions_t =
+            Tensor::<1>::from_floats(act_flat.as_slice(), &device).reshape([1, k, ACTION_DIM]);
         let mask_t = Tensor::<1>::from_floats(vec![1.0f32; k].as_slice(), &device).reshape([1, k]);
 
         let (vz_t, vp_t, pr_t) = model.forward_inference(inputs_t, actions_t, mask_t);
@@ -584,7 +586,11 @@ mod tests {
         let b_pr = pr_t.into_data().try_to_vec::<f32>().expect("pr");
 
         let f_ev = fast.evaluate_with_logits(&inp, &acts);
-        assert!((b_vz - f_ev.val_z).abs() < 1e-4, "Burn vs F32 val_z: {b_vz} vs {}", f_ev.val_z);
+        assert!(
+            (b_vz - f_ev.val_z).abs() < 1e-4,
+            "Burn vs F32 val_z: {b_vz} vs {}",
+            f_ev.val_z
+        );
         assert!(
             (b_vp - f_ev.val_pwin).abs() < 1e-4,
             "Burn vs F32 val_pwin: {b_vp} vs {}",

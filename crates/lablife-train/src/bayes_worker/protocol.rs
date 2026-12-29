@@ -194,10 +194,7 @@ impl TelemetrySnapshot {
         let gpu_us_delta = gs_now.total_gpu_us.saturating_sub(self.gpu_us);
         let wait_us_delta = gs_now.total_wait_us.saturating_sub(self.wait_us);
         let pack_us_delta = gs_now.total_pack_us.saturating_sub(self.pack_us);
-        let dt_us = now
-            .saturating_duration_since(self.at)
-            .as_micros()
-            .max(1) as f64;
+        let dt_us = now.saturating_duration_since(self.at).as_micros().max(1) as f64;
         self.leaves = gs_now.total_leaves;
         self.tokens = gs_now.total_tokens;
         self.dispatches = gs_now.total_dispatches;

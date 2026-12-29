@@ -258,7 +258,13 @@ fn build_target_curve_points(
         play_time_min: None,
     };
     let base_raw_bgg = cqr_model.and_then(|model| {
-        evaluate_cqr_mean_bgg(model, axes, &build_cqr_telemetry_from_cells(&base_refs), &aud_in).ok()
+        evaluate_cqr_mean_bgg(
+            model,
+            axes,
+            &build_cqr_telemetry_from_cells(&base_refs),
+            &aud_in,
+        )
+        .ok()
     });
 
     let mut target_curves = Vec::new();

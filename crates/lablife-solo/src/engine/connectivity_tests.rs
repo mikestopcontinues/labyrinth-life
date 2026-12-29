@@ -6,9 +6,7 @@ use lablife_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, resolve_outer_neighbor,
 };
 use lablife_rules::hex::ALL_EDGES;
-use lablife_rules::types::{
-    BoardMap, CardDef, HexCoord, PlacedCard, PlaymatSpec, board_grid_slot,
-};
+use lablife_rules::types::{BoardMap, CardDef, HexCoord, PlacedCard, PlaymatSpec, board_grid_slot};
 
 fn oracle_coord_has_path_neighbor(
     board: &BoardMap,
@@ -114,9 +112,8 @@ fn oracle_preserves(
 
 #[test]
 fn before_connectivity_matches_clone_oracle_across_240_random_states() {
-    let (cards, _) =
-        default_canonical_deck("connectivity-parity", DeckGenerationConfig::default())
-            .expect("deck");
+    let (cards, _) = default_canonical_deck("connectivity-parity", DeckGenerationConfig::default())
+        .expect("deck");
     let mut rng = SplitMix64::new(0xC0DE_5010_7777_1234);
     let playmats = [
         None,
@@ -141,7 +138,10 @@ fn before_connectivity_matches_clone_oracle_across_240_random_states() {
             pool.swap(i, j);
         }
         let target_n = 2 + rng.gen_range_usize(18);
-        board.insert(HexCoord::ORIGIN, PlacedCard::new(pool[0], HexCoord::ORIGIN, 0));
+        board.insert(
+            HexCoord::ORIGIN,
+            PlacedCard::new(pool[0], HexCoord::ORIGIN, 0),
+        );
         let mut pi = 1usize;
         while board.len() < target_n && pi < 80 {
             let (cands, _) = get_candidate_placement_coords_unsorted(&board, &[], radius);
@@ -224,7 +224,10 @@ fn before_connectivity_matches_clone_oracle_across_240_random_states() {
                 tmp.insert(ca, pb);
                 let exp = oracle_preserves(&board, &tmp, &cards, &[ca, cb], playmat);
                 let got = before.deviance_preserves(&board, &cards, ca, cb, ra, rb);
-                assert_eq!(got, exp, "Deviance mismatch case={case} ca={ca:?} cb={cb:?}");
+                assert_eq!(
+                    got, exp,
+                    "Deviance mismatch case={case} ca={ca:?} cb={cb:?}"
+                );
                 total_checks += 1;
             }
         }
@@ -236,7 +239,10 @@ fn before_connectivity_matches_clone_oracle_across_240_random_states() {
             tmp.insert(t, PlacedCard::new(hand_cid, t, rot));
             let exp = oracle_preserves(&board, &tmp, &cards, &[t], playmat);
             let got = before.creativity_preserves(&cards, hand_cid, t, rot);
-            assert_eq!(got, exp, "Creativity mismatch case={case} t={t:?} rot={rot}");
+            assert_eq!(
+                got, exp,
+                "Creativity mismatch case={case} t={t:?} rot={rot}"
+            );
             total_checks += 1;
         }
 
@@ -334,7 +340,10 @@ fn before_connectivity_matches_oracle_on_drifted_out_of_grid_chains_and_loops() 
             illegal_removals += 1;
         }
     }
-    assert_eq!(legal_removals, 2, "only the 2 chain endpoints can be removed");
+    assert_eq!(
+        legal_removals, 2,
+        "only the 2 chain endpoints can be removed"
+    );
     assert_eq!(
         illegal_removals, 22,
         "all 22 interior cards must reject component-splitting removal"
@@ -455,7 +464,10 @@ fn before_connectivity_matches_oracle_on_drifted_out_of_grid_chains_and_loops() 
         tmp.remove(&c);
         let exp = oracle_preserves(&ring_board, &tmp, &cards, &[], None);
         let got = before_ring.removal_preserves(&cards, c);
-        assert!(exp, "removing {c:?} from a 24-card out-of-grid ring is legal");
+        assert!(
+            exp,
+            "removing {c:?} from a 24-card out-of-grid ring is legal"
+        );
         assert_eq!(
             got, exp,
             "drifted 24-card ring removal falsely rejected at {c:?}"

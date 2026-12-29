@@ -6,7 +6,7 @@ use crate::types::{
     AfterSoloMove, ArchetypeState, HunterPawn, OtherYouState, ShadowHuntState, SoloActor,
     SoloPhase, UsurpersWakeState,
 };
-use lablife_rules::hex::{neighbor_coord, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, neighbor_coord};
 use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, HexCoord};
 
 /// Sets up the starting board, Explorer, and archetype-specific state from a shuffled `pool`.
@@ -76,10 +76,10 @@ pub fn setup_archetype(
         } => {
             let c_a = neighbor_coord(HexCoord::ORIGIN, 0);
             let c_b = neighbor_coord(HexCoord::ORIGIN, 3);
-            let exp_a = best_connected_explorer_on(&board, cards, c_a, playmat)
-                .unwrap_or(default_explorer);
-            let exp_b = best_connected_explorer_on(&board, cards, c_b, playmat)
-                .unwrap_or(default_explorer);
+            let exp_a =
+                best_connected_explorer_on(&board, cards, c_a, playmat).unwrap_or(default_explorer);
+            let exp_b =
+                best_connected_explorer_on(&board, cards, c_b, playmat).unwrap_or(default_explorer);
             let goal_a = take_card(pool)?;
             let goal_b = match take_disjoint_card(cards, pool, goal_a) {
                 Some(c) => c,
@@ -230,7 +230,12 @@ pub fn setup_archetype(
                 if let SoloPhase::Move { start_coord, .. } = &mut initial_phase {
                     *start_coord = exp.pos.coord;
                 }
-                return Ok((board, exp, ArchetypeState::UsurpersWake(uw_state), initial_phase));
+                return Ok((
+                    board,
+                    exp,
+                    ArchetypeState::UsurpersWake(uw_state),
+                    initial_phase,
+                ));
             }
             let w = *market_width as usize;
             let mut slots = Vec::with_capacity(w);
@@ -287,12 +292,19 @@ pub fn setup_archetype(
             if let SoloPhase::Move { start_coord, .. } = &mut initial_phase {
                 *start_coord = exp.pos.coord;
             }
-            Ok((board, exp, ArchetypeState::PatronTour(pt_state), initial_phase))
+            Ok((
+                board,
+                exp,
+                ArchetypeState::PatronTour(pt_state),
+                initial_phase,
+            ))
         }
     }
 }
 
 fn take_disjoint_card(cards: &[CardDef], pool: &mut Vec<CardId>, avoid: CardId) -> Option<CardId> {
-    let idx = pool.iter().position(|&c| !shares_any_power(cards, c, avoid))?;
+    let idx = pool
+        .iter()
+        .position(|&c| !shares_any_power(cards, c, avoid))?;
     Some(pool.remove(idx))
 }

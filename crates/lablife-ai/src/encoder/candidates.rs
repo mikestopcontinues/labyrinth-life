@@ -3,7 +3,6 @@ use crate::heuristic::prune_candidate_indices;
 use lablife_rules::engine::{get_acting_player_index, get_legal_actions};
 use lablife_rules::types::{ConnectivityMode, GameAction, GamePhase, GameState};
 
-
 /// Deterministic, stratified high-recall candidate action selector (up to `MAX_CANDIDATE_ACTIONS = 64`).
 pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<GameAction> {
     let raw_limit = if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
@@ -32,7 +31,8 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             true
         }
     };
-    let is_seen = |seen: &[u64; 6], idx: usize| -> bool { (seen[idx >> 6] & (1u64 << (idx & 63))) != 0 };
+    let is_seen =
+        |seen: &[u64; 6], idx: usize| -> bool { (seen[idx >> 6] & (1u64 << (idx & 63))) != 0 };
 
     for (idx, &a) in raw.iter().enumerate() {
         if matches!(
@@ -59,7 +59,9 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         for (idx, &a) in raw.iter().enumerate() {
             if let GameAction::PlayCard { card_id, .. } | GameAction::SetupPlace { card_id, .. } = a
             {
-                if n_ranges > 0 && ranges[n_ranges - 1].0 == card_id && ranges[n_ranges - 1].2 == idx
+                if n_ranges > 0
+                    && ranges[n_ranges - 1].0 == card_id
+                    && ranges[n_ranges - 1].2 == idx
                 {
                     ranges[n_ranges - 1].2 = idx + 1;
                 } else if n_ranges < 8 && !ranges[..n_ranges].iter().any(|r| r.0 == card_id) {
@@ -79,7 +81,13 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             let mut extra_budget = budget.saturating_sub(per_card * n_cards);
             for &(_, start, end) in &ranges[..n_ranges] {
                 let len = end - start;
-                let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
+                let take = per_card
+                    + if extra_budget > 0 {
+                        extra_budget -= 1;
+                        1
+                    } else {
+                        0
+                    };
                 let near_take = ((take * 3) / 4).max(1).min(len);
                 for (offset, &act) in raw[start..(start + near_take)].iter().enumerate() {
                     let idx = start + offset;
@@ -118,7 +126,13 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             let per_card = (budget / n_cards).max(1);
             let mut extra_budget = budget.saturating_sub(per_card * n_cards);
             for (_, list) in by_card {
-                let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
+                let take = per_card
+                    + if extra_budget > 0 {
+                        extra_budget -= 1;
+                        1
+                    } else {
+                        0
+                    };
                 let near_take = ((take * 3) / 4).max(1).min(list.len());
                 for &idx in &list[..near_take] {
                     if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
@@ -202,9 +216,11 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             hand_card_id: card_id,
             ..
         } = a
-            && mark_card(card_id) && mark_idx(&mut seen_idx, idx) {
-                selected.push(a);
-            }
+            && mark_card(card_id)
+            && mark_idx(&mut seen_idx, idx)
+        {
+            selected.push(a);
+        }
     }
 
     if selected.len() < MAX_CANDIDATE_ACTIONS {
@@ -231,4 +247,3 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
 
     selected
 }
-

@@ -41,14 +41,16 @@ pub use keys::{
 };
 pub use metrics::{
     METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,
-    NUM_METRICS, PerPlayer, PlayerCount, cell_to_metrics, empirical_bayes_block_se,
-    row_to_metrics, sampling_se_for_metric, sampling_se_for_metric_id,
+    NUM_METRICS, PerPlayer, PlayerCount, cell_to_metrics, empirical_bayes_block_se, row_to_metrics,
+    sampling_se_for_metric, sampling_se_for_metric_id,
 };
 pub use ridge::{
     cholesky_invert, fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
     predict_ridge_sparse, quad_form_sparse, unpack_beta_f32, unpack_cov_upper_f32,
 };
-pub use scoring::{AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai};
+pub use scoring::{
+    AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai,
+};
 pub use space_core::CartesianSpace;
 pub use space_index::GridConfigChoices;
 pub use space_sampling::enumerate_active_one_edit_keys;

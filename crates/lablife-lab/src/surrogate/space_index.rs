@@ -190,11 +190,20 @@ impl CartesianSpace {
         let ref_fh = self.fresh_hexes.first().map_or("off", String::as_str);
         let ref_ch = self.chapters_modes.first().map_or("off", String::as_str);
         let ref_sh = self.side_hustle_modes.first().map_or("off", String::as_str);
-        let ref_gr = self.greed_reinventions.first().map_or("off", String::as_str);
+        let ref_gr = self
+            .greed_reinventions
+            .first()
+            .map_or("off", String::as_str);
         let ref_ll = self.last_lap_finales.first().map_or("off", String::as_str);
         let ref_mid = self.mid_stride_plays.first().map_or("off", String::as_str);
-        let ref_fa = self.faith_modes.first().map_or("own-goal-only", String::as_str);
-        let ref_tp = self.two_player_modes.first().map_or("standard", String::as_str);
+        let ref_fa = self
+            .faith_modes
+            .first()
+            .map_or("own-goal-only", String::as_str);
+        let ref_tp = self
+            .two_player_modes
+            .first()
+            .map_or("standard", String::as_str);
 
         let base = &self.feature_plan;
         for ax in wal_axes {
@@ -217,19 +226,68 @@ impl CartesianSpace {
             push_extra(n.goal_swap, ref_gs, &base.goal_swaps, &mut ex_gs);
             push_extra(n.market_mode, ref_mkt, &base.market_modes, &mut ex_mkt);
             push_extra(n.chapters_mode, ref_ch, &base.chapters_modes, &mut ex_ch);
-            push_extra(n.side_hustle_mode, ref_sh, &base.side_hustle_modes, &mut ex_sh);
-            push_extra(n.greed_reinvention, ref_gr, &base.greed_reinventions, &mut ex_gr);
-            push_extra(n.last_lap_finale, ref_ll, &base.last_lap_finales, &mut ex_ll);
-            push_extra(n.mid_stride_play, ref_mid, &base.mid_stride_plays, &mut ex_mid);
-            push_extra(n.creativity_mode, ref_cr, &base.creativity_modes, &mut ex_cr);
+            push_extra(
+                n.side_hustle_mode,
+                ref_sh,
+                &base.side_hustle_modes,
+                &mut ex_sh,
+            );
+            push_extra(
+                n.greed_reinvention,
+                ref_gr,
+                &base.greed_reinventions,
+                &mut ex_gr,
+            );
+            push_extra(
+                n.last_lap_finale,
+                ref_ll,
+                &base.last_lap_finales,
+                &mut ex_ll,
+            );
+            push_extra(
+                n.mid_stride_play,
+                ref_mid,
+                &base.mid_stride_plays,
+                &mut ex_mid,
+            );
+            push_extra(
+                n.creativity_mode,
+                ref_cr,
+                &base.creativity_modes,
+                &mut ex_cr,
+            );
             push_extra(n.faith_mode, ref_fa, &base.faith_modes, &mut ex_fa);
-            push_extra(n.two_player_mode, ref_tp, &base.two_player_modes, &mut ex_tp);
+            push_extra(
+                n.two_player_mode,
+                ref_tp,
+                &base.two_player_modes,
+                &mut ex_tp,
+            );
         }
 
         let any_extra = [
-            &ex_boards, &ex_turns, &ex_hazards, &ex_voids, &ex_hmoves, &ex_lucks, &ex_sks,
-            &ex_cmds, &ex_decks, &ex_ms, &ex_pu, &ex_fh, &ex_gs, &ex_mkt, &ex_ch, &ex_sh, &ex_gr,
-            &ex_ll, &ex_mid, &ex_cr, &ex_fa, &ex_tp,
+            &ex_boards,
+            &ex_turns,
+            &ex_hazards,
+            &ex_voids,
+            &ex_hmoves,
+            &ex_lucks,
+            &ex_sks,
+            &ex_cmds,
+            &ex_decks,
+            &ex_ms,
+            &ex_pu,
+            &ex_fh,
+            &ex_gs,
+            &ex_mkt,
+            &ex_ch,
+            &ex_sh,
+            &ex_gr,
+            &ex_ll,
+            &ex_mid,
+            &ex_cr,
+            &ex_fa,
+            &ex_tp,
         ]
         .iter()
         .any(|s| !s.is_empty());

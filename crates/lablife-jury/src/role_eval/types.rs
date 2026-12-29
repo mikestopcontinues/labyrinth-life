@@ -27,27 +27,72 @@ pub struct PooledModelStats {
 }
 
 pub const DEFAULT_POOLED_582_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair { mean10: 7.9253, sd10: 1.2745 },
-    fable: ModelStatPair { mean10: 7.5886, sd10: 1.0527 },
-    astra: ModelStatPair { mean10: 8.2815, sd10: 1.0816 },
-    carbon: ModelStatPair { mean10: 7.9442, sd10: 1.0952 },
-    decision2: ModelStatPair { mean10: 6.5013, sd10: 1.0796 },
+    grok: ModelStatPair {
+        mean10: 7.9253,
+        sd10: 1.2745,
+    },
+    fable: ModelStatPair {
+        mean10: 7.5886,
+        sd10: 1.0527,
+    },
+    astra: ModelStatPair {
+        mean10: 8.2815,
+        sd10: 1.0816,
+    },
+    carbon: ModelStatPair {
+        mean10: 7.9442,
+        sd10: 1.0952,
+    },
+    decision2: ModelStatPair {
+        mean10: 6.5013,
+        sd10: 1.0796,
+    },
 };
 
 pub const CANONICAL_120_POOLED_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair { mean10: 6.5368, sd10: 1.8201 },
-    fable: ModelStatPair { mean10: 7.1738, sd10: 1.3075 },
-    astra: ModelStatPair { mean10: 7.9428, sd10: 1.3795 },
-    carbon: ModelStatPair { mean10: 7.5260, sd10: 1.3575 },
-    decision2: ModelStatPair { mean10: 5.1388, sd10: 1.3339 },
+    grok: ModelStatPair {
+        mean10: 6.5368,
+        sd10: 1.8201,
+    },
+    fable: ModelStatPair {
+        mean10: 7.1738,
+        sd10: 1.3075,
+    },
+    astra: ModelStatPair {
+        mean10: 7.9428,
+        sd10: 1.3795,
+    },
+    carbon: ModelStatPair {
+        mean10: 7.5260,
+        sd10: 1.3575,
+    },
+    decision2: ModelStatPair {
+        mean10: 5.1388,
+        sd10: 1.3339,
+    },
 };
 
 pub const AI_1222_POOLED_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair { mean10: 8.1422, sd10: 0.9888 },
-    fable: ModelStatPair { mean10: 7.5567, sd10: 1.0616 },
-    astra: ModelStatPair { mean10: 8.3583, sd10: 1.0305 },
-    carbon: ModelStatPair { mean10: 7.9225, sd10: 1.0682 },
-    decision2: ModelStatPair { mean10: 6.6760, sd10: 0.8303 },
+    grok: ModelStatPair {
+        mean10: 8.1422,
+        sd10: 0.9888,
+    },
+    fable: ModelStatPair {
+        mean10: 7.5567,
+        sd10: 1.0616,
+    },
+    astra: ModelStatPair {
+        mean10: 8.3583,
+        sd10: 1.0305,
+    },
+    carbon: ModelStatPair {
+        mean10: 7.9225,
+        sd10: 1.0682,
+    },
+    decision2: ModelStatPair {
+        mean10: 6.6760,
+        sd10: 0.8303,
+    },
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

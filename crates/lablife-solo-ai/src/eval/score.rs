@@ -282,13 +282,9 @@ pub fn compute_solo_score(
         .unwrap_or(0.0) as f32;
     let drama_score = (live_finish / 0.45).clamp(0.0, 1.0) * 5.0
         + (best.clutch_rate / 0.25).clamp(0.0, 1.0) * 5.0;
-    let tn = (w_score
-        + club_access
-        + turn_score
-        + hopeless_score
-        + victory_lap_score
-        + drama_score)
-        .clamp(0.0, 100.0);
+    let tn =
+        (w_score + club_access + turn_score + hopeless_score + victory_lap_score + drama_score)
+            .clamp(0.0, 100.0);
 
     // AE (15%): aggregate unique scored coords + true stall_rotary <= 8% + raw rotary hinge + streaks.
     let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 40.0;
@@ -401,7 +397,10 @@ mod tests {
         let mut cfg_sanc = SoloConfig::patron_tour_baseline();
         cfg_sanc.common.defense_slot = DefenseSlot::Sanctuary;
         let sum_sanc = summarize_results(&cfg_sanc, SoloAgentTier::Greedy, &res);
-        assert_eq!(sum_sanc.mode_metrics.get("sanctuary_pick_rate"), Some(&0.75));
+        assert_eq!(
+            sum_sanc.mode_metrics.get("sanctuary_pick_rate"),
+            Some(&0.75)
+        );
         assert!(!sum_sanc.mode_metrics.contains_key("know_how_pick_rate"));
 
         let mut cfg_kh = SoloConfig::patron_tour_baseline();

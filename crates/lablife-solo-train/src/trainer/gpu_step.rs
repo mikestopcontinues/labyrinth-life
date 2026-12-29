@@ -212,96 +212,97 @@ pub(super) fn run_gpu_train_epoch(
     let has_recent = recent_start.is_some();
 
     let seed_prefetch: u64 = rng.random();
-    let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| -> Result<(f32, f32, f32, f32)> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
-        let pol_ref = &pol_buckets;
-        let rec_ref = has_recent.then_some(&rec_pol_buckets);
-        scope.spawn(move || {
-            let mut prng = StdRng::seed_from_u64(seed_prefetch);
-            for _ in 0..steps_run {
-                let batch = pack_decoupled_solo_batch(
-                    replay,
-                    limit,
-                    recent_start,
-                    pol_ref,
-                    rec_ref,
-                    batch_size,
-                    &mut prng,
-                );
-                if tx.send(batch).is_err() {
+    let (p_sum, bce_sum, z_sum, a_sum) =
+        std::thread::scope(|scope| -> Result<(f32, f32, f32, f32)> {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
+            let pol_ref = &pol_buckets;
+            let rec_ref = has_recent.then_some(&rec_pol_buckets);
+            scope.spawn(move || {
+                let mut prng = StdRng::seed_from_u64(seed_prefetch);
+                for _ in 0..steps_run {
+                    let batch = pack_decoupled_solo_batch(
+                        replay,
+                        limit,
+                        recent_start,
+                        pol_ref,
+                        rec_ref,
+                        batch_size,
+                        &mut prng,
+                    );
+                    if tx.send(batch).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let mut p_loss_sum = 0.0f32;
+            let mut bce_loss_sum = 0.0f32;
+            let mut z_mse_sum = 0.0f32;
+            let mut aux_loss_sum = 0.0f32;
+            let mut p_acc: Option<Tensor<1>> = None;
+            let mut b_acc: Option<Tensor<1>> = None;
+            let mut z_acc: Option<Tensor<1>> = None;
+            let mut a_acc: Option<Tensor<1>> = None;
+
+            for step_idx in 0..steps_run {
+                let Ok(batch) = rx.recv() else {
                     break;
+                };
+                let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
+                    lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
+                } else if let Some(end_lr) = cosine_end_lr {
+                    let rem = steps_run.saturating_sub(warmup_steps).max(1) as f64;
+                    let prog = (step_idx.saturating_sub(warmup_steps) as f64 / rem).clamp(0.0, 1.0);
+                    end_lr + (lr - end_lr) * 0.5 * (1.0 + (std::f64::consts::PI * prog).cos())
+                } else {
+                    lr
+                };
+                let aux_scale = if ramp_aux {
+                    ((step_idx + 1) as f32 / (steps_run.max(1) as f32)).clamp(0.05, 1.0)
+                } else {
+                    1.0
+                };
+
+                let (pl, bce, zm, al) = train_step_packed(
+                    model,
+                    optim,
+                    &batch,
+                    step_lr,
+                    val_loss_weight,
+                    aux_scale,
+                    device,
+                );
+                p_acc = Some(match p_acc {
+                    Some(acc) => acc + pl.detach(),
+                    None => pl.detach(),
+                });
+                b_acc = Some(match b_acc {
+                    Some(acc) => acc + bce.detach(),
+                    None => bce.detach(),
+                });
+                z_acc = Some(match z_acc {
+                    Some(acc) => acc + zm.detach(),
+                    None => zm.detach(),
+                });
+                a_acc = Some(match a_acc {
+                    Some(acc) => acc + al.detach(),
+                    None => al.detach(),
+                });
+
+                if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
+                    let p_win = p_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                    let b_win = b_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                    let z_win = z_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                    let a_win = a_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
+                    ensure_finite_losses(step_idx + 1, p_win, b_win, z_win, a_win)?;
+                    p_loss_sum += p_win;
+                    bce_loss_sum += b_win;
+                    z_mse_sum += z_win;
+                    aux_loss_sum += a_win;
                 }
             }
-        });
-
-        let mut p_loss_sum = 0.0f32;
-        let mut bce_loss_sum = 0.0f32;
-        let mut z_mse_sum = 0.0f32;
-        let mut aux_loss_sum = 0.0f32;
-        let mut p_acc: Option<Tensor<1>> = None;
-        let mut b_acc: Option<Tensor<1>> = None;
-        let mut z_acc: Option<Tensor<1>> = None;
-        let mut a_acc: Option<Tensor<1>> = None;
-
-        for step_idx in 0..steps_run {
-            let Ok(batch) = rx.recv() else {
-                break;
-            };
-            let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
-                lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
-            } else if let Some(end_lr) = cosine_end_lr {
-                let rem = steps_run.saturating_sub(warmup_steps).max(1) as f64;
-                let prog = (step_idx.saturating_sub(warmup_steps) as f64 / rem).clamp(0.0, 1.0);
-                end_lr + (lr - end_lr) * 0.5 * (1.0 + (std::f64::consts::PI * prog).cos())
-            } else {
-                lr
-            };
-            let aux_scale = if ramp_aux {
-                ((step_idx + 1) as f32 / (steps_run.max(1) as f32)).clamp(0.05, 1.0)
-            } else {
-                1.0
-            };
-
-            let (pl, bce, zm, al) = train_step_packed(
-                model,
-                optim,
-                &batch,
-                step_lr,
-                val_loss_weight,
-                aux_scale,
-                device,
-            );
-            p_acc = Some(match p_acc {
-                Some(acc) => acc + pl.detach(),
-                None => pl.detach(),
-            });
-            b_acc = Some(match b_acc {
-                Some(acc) => acc + bce.detach(),
-                None => bce.detach(),
-            });
-            z_acc = Some(match z_acc {
-                Some(acc) => acc + zm.detach(),
-                None => zm.detach(),
-            });
-            a_acc = Some(match a_acc {
-                Some(acc) => acc + al.detach(),
-                None => al.detach(),
-            });
-
-            if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
-                let p_win = p_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
-                let b_win = b_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
-                let z_win = z_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
-                let a_win = a_acc.take().map_or(0.0, Tensor::into_scalar::<f32>);
-                ensure_finite_losses(step_idx + 1, p_win, b_win, z_win, a_win)?;
-                p_loss_sum += p_win;
-                bce_loss_sum += b_win;
-                z_mse_sum += z_win;
-                aux_loss_sum += a_win;
-            }
-        }
-        Ok((p_loss_sum, bce_loss_sum, z_mse_sum, aux_loss_sum))
-    })?;
+            Ok((p_loss_sum, bce_loss_sum, z_mse_sum, aux_loss_sum))
+        })?;
 
     let d = steps_run as f32;
     let avg = (p_sum / d, bce_sum / d, z_sum / d, a_sum / d);
@@ -351,9 +352,8 @@ fn train_step_packed(
             .reshape([pbs, k_pad, ACTION_DIM]);
         let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
             .reshape([pbs, k_pad]);
-        let policy_target_t =
-            Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
-                .reshape([pbs, k_pad]);
+        let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
+            .reshape([pbs, k_pad]);
         let p_log_probs = model.forward_policy(pol_inputs_t, actions_t, action_mask_t);
         (-(policy_target_t * p_log_probs).sum_dim(1)).mean()
     } else {
@@ -462,20 +462,35 @@ mod tests {
 
             let active_k = raw_k.min(expected_k_pad);
             for b in 0..4 {
-                assert_eq!(batch.pol_input_flat[b * INPUT_DIM].to_bits(), 7.0f32.to_bits());
+                assert_eq!(
+                    batch.pol_input_flat[b * INPUT_DIM].to_bits(),
+                    7.0f32.to_bits()
+                );
                 for a in 0..expected_k_pad {
                     let mask = batch.action_mask_flat[b * expected_k_pad + a];
                     let target = batch.policy_target_flat[b * expected_k_pad + a];
                     let off = (b * expected_k_pad + a) * ACTION_DIM;
                     let af = &batch.action_flat[off..off + ACTION_DIM];
                     if a < active_k {
-                        assert_eq!(mask.to_bits(), 1.0f32.to_bits(), "active slot {a} must have mask 1.0");
+                        assert_eq!(
+                            mask.to_bits(),
+                            1.0f32.to_bits(),
+                            "active slot {a} must have mask 1.0"
+                        );
                         assert!((target - 1.0 / raw_k as f32).abs() < 1e-6);
                         assert_eq!(af[0].to_bits(), ((700 + a) as f32).to_bits());
                         assert_eq!(af[ACTION_DIM - 1].to_bits(), ((a + 1) as f32).to_bits());
                     } else {
-                        assert_eq!(mask.to_bits(), 0.0f32.to_bits(), "padded slot {a} must have mask 0.0");
-                        assert_eq!(target.to_bits(), 0.0f32.to_bits(), "padded slot {a} must have target 0.0");
+                        assert_eq!(
+                            mask.to_bits(),
+                            0.0f32.to_bits(),
+                            "padded slot {a} must have mask 0.0"
+                        );
+                        assert_eq!(
+                            target.to_bits(),
+                            0.0f32.to_bits(),
+                            "padded slot {a} must have target 0.0"
+                        );
                         assert!(
                             af.iter().all(|&v| v.to_bits() == 0.0f32.to_bits()),
                             "padded action_flat slot {a} must be all zeros"

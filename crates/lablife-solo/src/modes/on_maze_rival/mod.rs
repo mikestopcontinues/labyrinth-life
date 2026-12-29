@@ -11,7 +11,7 @@ use crate::types::{
     ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
 };
 use lablife_rules::graph::resolve_outer_neighbor;
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance, neighbor_coord};
 use lablife_rules::types::{BoardMap, CardDef, CardId, ExplorerState, HexCoord, PlaymatSpec};
 
 /// Sets up Wave-3 On-Maze Rival (`Usurper's Court` & `Auditor's Spotlight`):

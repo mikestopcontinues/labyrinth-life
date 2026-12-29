@@ -23,7 +23,9 @@ pub(crate) use ctx::SoloActionEncodeCtx;
 pub(crate) use masks::causal_persona_target_mask;
 pub(crate) use outlook_entry::exact_entry_points_at;
 pub(crate) use outlook_sim::quick_step_branch_score;
-pub(crate) use quick_scores::{quick_overlay_action_score_with_ctx, quick_play_card_score_with_ctx};
+pub(crate) use quick_scores::{
+    quick_overlay_action_score_with_ctx, quick_play_card_score_with_ctx,
+};
 
 /// Fixed tensor dimensions matching 2P–6P `lablife-ai` / Metal GPU `FastNet`.
 pub const RULE_DIM: usize = 64;
@@ -87,8 +89,7 @@ pub fn encode_solo_state_and_actions_into(
     let mut input = [0.0f32; INPUT_DIM];
     input[0..RULE_DIM].copy_from_slice(rule_feat);
     input[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
-    let ctx =
-        SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
+    let ctx = SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
     let k = legal.len().min(dst.len());
     for (i, &a) in legal.iter().take(k).enumerate() {
         dst[i] = action::encode_solo_action_features_with_ctx(state, &ctx, a);
@@ -109,8 +110,7 @@ pub fn encode_solo_state_and_actions(
     let mut input = [0.0f32; INPUT_DIM];
     input[0..RULE_DIM].copy_from_slice(&rule);
     input[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
-    let ctx =
-        SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
+    let ctx = SoloActionEncodeCtx::from_state_shared(state, shared, need_base, need_overlay_extras);
     let actions = legal
         .iter()
         .map(|&a| action::encode_solo_action_features_with_ctx(state, &ctx, a))

@@ -1,6 +1,4 @@
-use super::{
-    coord_key, parse_coord_key, validate_nonzero_card_id, validate_rotation, WireTilePos,
-};
+use super::{WireTilePos, coord_key, parse_coord_key, validate_nonzero_card_id, validate_rotation};
 use lablife_core::{CardId, EdgeIdx, Portal};
 use lablife_rules::types::{
     ExhaustionChoice, Facing, GameAction, HexCoord, PlayerId, Power, TurnOrderChoice,
@@ -18,7 +16,9 @@ pub enum WireExhaustionModeChoice {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
-    SetupGoal { card_id: CardId },
+    SetupGoal {
+        card_id: CardId,
+    },
     #[serde(rename_all = "camelCase")]
     SetupPlace {
         card_id: CardId,
@@ -26,9 +26,14 @@ pub enum WireGameAction {
         rotation: EdgeIdx,
     },
     #[serde(rename_all = "camelCase")]
-    SetupExplorer { pos: WireTilePos, facing: Facing },
+    SetupExplorer {
+        pos: WireTilePos,
+        facing: Facing,
+    },
     #[serde(rename_all = "camelCase")]
-    ChooseTurnOrder { order: TurnOrderChoice },
+    ChooseTurnOrder {
+        order: TurnOrderChoice,
+    },
     UseAvatarAbility,
     #[serde(rename_all = "camelCase")]
     StepMove {
@@ -36,9 +41,13 @@ pub enum WireGameAction {
         branch: Option<Portal>,
     },
     #[serde(rename_all = "camelCase")]
-    ChooseVoidGoal { swap_goal: bool },
+    ChooseVoidGoal {
+        swap_goal: bool,
+    },
     #[serde(rename_all = "camelCase")]
-    SelectSwappedGoal { card_id: CardId },
+    SelectSwappedGoal {
+        card_id: CardId,
+    },
     #[serde(rename_all = "camelCase")]
     PlayCard {
         card_id: CardId,
@@ -46,11 +55,15 @@ pub enum WireGameAction {
         rotation: EdgeIdx,
     },
     #[serde(rename_all = "camelCase")]
-    ChoosePower { power: Power },
+    ChoosePower {
+        power: Power,
+    },
     DeclinePower,
     PowerFizzle,
     #[serde(rename_all = "camelCase")]
-    PowerCuriosity { facing: Facing },
+    PowerCuriosity {
+        facing: Facing,
+    },
     #[serde(rename_all = "camelCase")]
     PowerCharm {
         target_player_id: PlayerId,
@@ -58,9 +71,14 @@ pub enum WireGameAction {
     },
     PowerGusto,
     #[serde(rename_all = "camelCase")]
-    PowerCommand { target_player_id: PlayerId },
+    PowerCommand {
+        target_player_id: PlayerId,
+    },
     #[serde(rename_all = "camelCase")]
-    PowerStealth { dest: WireTilePos, facing: Facing },
+    PowerStealth {
+        dest: WireTilePos,
+        facing: Facing,
+    },
     #[serde(rename_all = "camelCase")]
     PowerLogic {
         card_key: String,
@@ -91,16 +109,26 @@ pub enum WireGameAction {
         market_card_id: CardId,
     },
     #[serde(rename_all = "camelCase")]
-    PowerKnowHow { card_key: String },
+    PowerKnowHow {
+        card_key: String,
+    },
     #[serde(rename_all = "camelCase")]
-    PowerSanctuary { protect_perimeter: bool },
+    PowerSanctuary {
+        protect_perimeter: bool,
+    },
     PowerLuck,
     #[serde(rename_all = "camelCase")]
-    PowerPhilosophy { new_goal_card_id: CardId },
+    PowerPhilosophy {
+        new_goal_card_id: CardId,
+    },
     #[serde(rename_all = "camelCase")]
-    PowerFaith { power: Power },
+    PowerFaith {
+        power: Power,
+    },
     #[serde(rename_all = "camelCase")]
-    PowerWit { power: Power },
+    PowerWit {
+        power: Power,
+    },
     PowerGreed,
     #[serde(rename_all = "camelCase")]
     PowerLust {
@@ -108,13 +136,21 @@ pub enum WireGameAction {
         power: Power,
     },
     #[serde(rename_all = "camelCase")]
-    DiscardHandCard { card_id: CardId },
+    DiscardHandCard {
+        card_id: CardId,
+    },
     #[serde(rename_all = "camelCase")]
-    DraftMarketCard { card_id: Option<CardId> },
+    DraftMarketCard {
+        card_id: Option<CardId>,
+    },
     #[serde(rename_all = "camelCase")]
-    ChooseExhaustion { mode: WireExhaustionModeChoice },
+    ChooseExhaustion {
+        mode: WireExhaustionModeChoice,
+    },
     #[serde(rename_all = "camelCase")]
-    GreedReinventGoal { card_id: CardId },
+    GreedReinventGoal {
+        card_id: CardId,
+    },
     PauseMoveToPlay,
 }
 

@@ -150,8 +150,7 @@ impl WasmGameSession {
             role_names.clone(),
         )
         .map_err(|e| e.to_string())?;
-        let (wire_events, wire_events_json) =
-            build_wire_events_cache(&init_event, inner.events())?;
+        let (wire_events, wire_events_json) = build_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             seed: seed.into_inner(),
@@ -241,8 +240,7 @@ impl WasmGameSession {
             inner.apply(action).map_err(|e| e.to_string())?;
         }
 
-        let (wire_events, wire_events_json) =
-            build_wire_events_cache(&init_event, inner.events())?;
+        let (wire_events, wire_events_json) = build_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             seed: replay.seed.into_inner(),

@@ -175,10 +175,7 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
 
 const MAX_CONCURRENT_CONVERGENCE_WAVES: usize = 6;
 
-async fn join_bounded<'a, F, T>(
-    mut pending: VecDeque<(usize, F)>,
-    max_in_flight: usize,
-) -> Vec<T>
+async fn join_bounded<'a, F, T>(mut pending: VecDeque<(usize, F)>, max_in_flight: usize) -> Vec<T>
 where
     F: Future<Output = T> + 'a,
 {

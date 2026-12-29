@@ -177,11 +177,7 @@ pub(crate) fn build_v7_lab_row(
     }
     let mean_play_rate = play_rates.iter().sum::<f32>() / 16.0;
     let min_hand_play_ratio = if mean_play_rate > 1e-6 {
-        play_rates
-            .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min)
-            / mean_play_rate
+        play_rates.iter().copied().fold(f32::INFINITY, f32::min) / mean_play_rate
     } else {
         1.0
     };

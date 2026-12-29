@@ -4,9 +4,7 @@
 use crate::audience_api::{
     load_overview_audience_summary_cached, load_rater_overview_stats_cached,
 };
-use crate::cache::{
-    FileStamp, LabdCache, OverviewCacheKey, read_json_value_blocking, stat_file,
-};
+use crate::cache::{FileStamp, LabdCache, OverviewCacheKey, read_json_value_blocking, stat_file};
 use crate::config::{LabdConfig, format_bytes, read_json_with_stat, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached};
@@ -188,8 +186,7 @@ fn has_any_frontier_audience_file(cfg: &LabdConfig) -> bool {
         {
             return true;
         }
-        if check_repo_dir
-            && safe_resolve(&repo_aud, name).is_some_and(|p| stat_file(&p).is_some())
+        if check_repo_dir && safe_resolve(&repo_aud, name).is_some_and(|p| stat_file(&p).is_some())
         {
             return true;
         }

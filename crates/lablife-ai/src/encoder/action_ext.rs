@@ -1,16 +1,16 @@
-use super::{is_power_sanctuary, EncodedContext, ACTION_DIM};
+use super::{ACTION_DIM, EncodedContext, is_power_sanctuary};
 use crate::heuristic::{evaluate_move_outlook, evaluate_move_outlook_and_runway_with_overlay2};
 use lablife_core::CardId;
 use lablife_rules::engine::{
     active_goal_power_mask, apply_action, get_legal_actions, is_player_sabotage_protected,
     is_teammate, legal_faith_choices, power_is_live, shares_power_with_goal,
 };
-use lablife_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
+use lablife_rules::graph::{BoardOverlay2, card_outer_portal_mask, rotate_portal_mask};
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{
     ChaptersMode, CreativityMode, Facing, GameAction, GamePhase, GameState, HexCoord, LuckMode,
-    MarketMode, PendingPowerContext, PlayerId, Power, PowerSourceKey, TwoPlayerMode,
-    STEPS_PER_MOVE,
+    MarketMode, PendingPowerContext, PlayerId, Power, PowerSourceKey, STEPS_PER_MOVE,
+    TwoPlayerMode,
 };
 
 #[inline]
@@ -22,9 +22,9 @@ pub(super) fn action_kind_index(action: GameAction) -> usize {
         GameAction::StepMove { .. } => 3,
         GameAction::PlayCard { .. } => 4,
         GameAction::ChoosePower { .. } => 5,
-        GameAction::PowerFizzle | GameAction::DeclinePower | GameAction::ChooseExhaustion { .. } => {
-            6
-        }
+        GameAction::PowerFizzle
+        | GameAction::DeclinePower
+        | GameAction::ChooseExhaustion { .. } => 6,
         GameAction::PowerCuriosity { .. } => 7,
         GameAction::PowerCharm { .. } => 8,
         GameAction::PowerGusto => 9,
@@ -61,62 +61,164 @@ pub(super) fn extract_action_meta(
     my_coord: Option<HexCoord>,
     t1_opt: Option<PlayerId>,
     my_goal: Option<CardId>,
-) -> (Option<CardId>, Option<Power>, Option<HexCoord>, f32, Option<PlayerId>) {
+) -> (
+    Option<CardId>,
+    Option<Power>,
+    Option<HexCoord>,
+    f32,
+    Option<PlayerId>,
+) {
     match action {
         GameAction::SetupGoal { card_id } => (Some(card_id), None, None, 0.0, None),
-        GameAction::SetupPlace { card_id, coord, rotation }
-        | GameAction::PlayCard { card_id, coord, rotation } => {
-            (Some(card_id), None, Some(coord), (rotation as f32) / 5.0, None)
+        GameAction::SetupPlace {
+            card_id,
+            coord,
+            rotation,
         }
+        | GameAction::PlayCard {
+            card_id,
+            coord,
+            rotation,
+        } => (
+            Some(card_id),
+            None,
+            Some(coord),
+            (rotation as f32) / 5.0,
+            None,
+        ),
         GameAction::SetupExplorer { pos, facing } => (
-            state.board.get(&pos.coord).map(|p| p.card_id), None, Some(pos.coord),
-            if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+            state.board.get(&pos.coord).map(|p| p.card_id),
+            None,
+            Some(pos.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 },
+            None,
         ),
         GameAction::ChoosePower { power }
         | GameAction::PowerFaith { power }
         | GameAction::PowerWit { power } => (None, Some(power), None, 0.0, None),
-        GameAction::PowerLust { hand_card_id, power } => (Some(hand_card_id), Some(power), None, 1.0, None),
+        GameAction::PowerLust {
+            hand_card_id,
+            power,
+        } => (Some(hand_card_id), Some(power), None, 1.0, None),
         GameAction::PowerLogic { coord, rotation } => (
-            state.board.get(&coord).map(|p| p.card_id), Some(Power::Logic), Some(coord), (rotation as f32) / 5.0, None,
+            state.board.get(&coord).map(|p| p.card_id),
+            Some(Power::Logic),
+            Some(coord),
+            (rotation as f32) / 5.0,
+            None,
         ),
-        GameAction::PowerBrawn { to, rotation, .. } => (None, Some(Power::Brawn), Some(to), (rotation as f32) / 5.0, None),
-        GameAction::PowerDeviance { coord_a, .. } => (None, Some(Power::Deviance), Some(coord_a), 0.5, None),
-        GameAction::PowerCreativity { hand_card_id, target, rotation } => (
-            Some(hand_card_id), Some(Power::Creativity), Some(target), (rotation as f32) / 5.0, None,
+        GameAction::PowerBrawn { to, rotation, .. } => (
+            None,
+            Some(Power::Brawn),
+            Some(to),
+            (rotation as f32) / 5.0,
+            None,
         ),
-        GameAction::PowerCreativityMarket { market_card_id, .. } => (Some(market_card_id), Some(Power::Creativity), None, 0.5, None),
-        GameAction::DraftMarketCard { card_id } => (card_id, None, None, if card_id.is_some() { 1.0 } else { -1.0 }, None),
+        GameAction::PowerDeviance { coord_a, .. } => {
+            (None, Some(Power::Deviance), Some(coord_a), 0.5, None)
+        }
+        GameAction::PowerCreativity {
+            hand_card_id,
+            target,
+            rotation,
+        } => (
+            Some(hand_card_id),
+            Some(Power::Creativity),
+            Some(target),
+            (rotation as f32) / 5.0,
+            None,
+        ),
+        GameAction::PowerCreativityMarket { market_card_id, .. } => (
+            Some(market_card_id),
+            Some(Power::Creativity),
+            None,
+            0.5,
+            None,
+        ),
+        GameAction::DraftMarketCard { card_id } => (
+            card_id,
+            None,
+            None,
+            if card_id.is_some() { 1.0 } else { -1.0 },
+            None,
+        ),
         GameAction::PowerKnowHow { coord } => (
-            state.board.get(&coord).map(|p| p.card_id), Some(Power::KnowHow), Some(coord), 0.0, None,
+            state.board.get(&coord).map(|p| p.card_id),
+            Some(Power::KnowHow),
+            Some(coord),
+            0.0,
+            None,
         ),
-        GameAction::PowerCharm { target_player_id, facing } => (
-            None, Some(Power::Charm), state.players[target_player_id as usize].explorer.map(|e| e.pos.coord),
-            if facing == Facing::Out { 1.0 } else { 0.0 }, Some(target_player_id),
+        GameAction::PowerCharm {
+            target_player_id,
+            facing,
+        } => (
+            None,
+            Some(Power::Charm),
+            state.players[target_player_id as usize]
+                .explorer
+                .map(|e| e.pos.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 },
+            Some(target_player_id),
         ),
         GameAction::PowerCommand { target_player_id } => (
-            None, Some(Power::Command), state.players[target_player_id as usize].explorer.map(|e| e.pos.coord),
-            if Some(target_player_id) == t1_opt { 1.0 } else { 0.0 }, Some(target_player_id),
+            None,
+            Some(Power::Command),
+            state.players[target_player_id as usize]
+                .explorer
+                .map(|e| e.pos.coord),
+            if Some(target_player_id) == t1_opt {
+                1.0
+            } else {
+                0.0
+            },
+            Some(target_player_id),
         ),
         GameAction::PowerStealth { dest, facing } => (
-            state.board.get(&dest.coord).map(|p| p.card_id), Some(Power::Stealth), Some(dest.coord),
-            if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+            state.board.get(&dest.coord).map(|p| p.card_id),
+            Some(Power::Stealth),
+            Some(dest.coord),
+            if facing == Facing::Out { 1.0 } else { 0.0 },
+            None,
         ),
         GameAction::PowerPhilosophy { new_goal_card_id }
-        | GameAction::SelectSwappedGoal { card_id: new_goal_card_id }
-        | GameAction::GreedReinventGoal { card_id: new_goal_card_id } => {
-            (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None)
+        | GameAction::SelectSwappedGoal {
+            card_id: new_goal_card_id,
         }
+        | GameAction::GreedReinventGoal {
+            card_id: new_goal_card_id,
+        } => (
+            Some(new_goal_card_id),
+            Some(Power::Philosophy),
+            None,
+            0.0,
+            None,
+        ),
         GameAction::PauseMoveToPlay => (None, None, my_coord, 1.0, None),
         GameAction::PowerCuriosity { facing } => (
-            None, Some(Power::Curiosity), my_coord, if facing == Facing::Out { 1.0 } else { 0.0 }, None,
+            None,
+            Some(Power::Curiosity),
+            my_coord,
+            if facing == Facing::Out { 1.0 } else { 0.0 },
+            None,
         ),
         GameAction::PowerGusto => (None, Some(Power::Gusto), my_coord, 0.0, None),
         GameAction::PowerGreed => (None, Some(Power::Greed), None, 0.0, None),
         GameAction::PowerSanctuary { protect_perimeter } => (
-            None, None, my_coord, if protect_perimeter { 1.0 } else { 0.0 }, None,
+            None,
+            None,
+            my_coord,
+            if protect_perimeter { 1.0 } else { 0.0 },
+            None,
         ),
         GameAction::PowerLuck => (None, Some(Power::Luck), None, 0.0, None),
-        GameAction::ChooseVoidGoal { swap_goal } => (my_goal, None, my_coord, if swap_goal { 1.0 } else { 0.0 }, None),
+        GameAction::ChooseVoidGoal { swap_goal } => (
+            my_goal,
+            None,
+            my_coord,
+            if swap_goal { 1.0 } else { 0.0 },
+            None,
+        ),
         GameAction::DiscardHandCard { card_id } => (Some(card_id), None, None, -1.0, None),
         GameAction::DeclinePower => (None, None, None, -1.0, None),
         GameAction::ChooseTurnOrder { .. }
@@ -144,13 +246,12 @@ pub(super) fn has_imminent_turn_end_hook(state: &GameState) -> bool {
             return true;
         }
         let eff_target = state.effective_target_points();
-        let ctarget = if state.is_twin_explorers
-            && rs.two_player_mode == TwoPlayerMode::TwinExplorersSum
-        {
-            (eff_target + 1) / 2
-        } else {
-            eff_target
-        };
+        let ctarget =
+            if state.is_twin_explorers && rs.two_player_mode == TwoPlayerMode::TwinExplorersSum {
+                (eff_target + 1) / 2
+            } else {
+                eff_target
+            };
         let (thresholds, n_thresh) = rs.chapters_mode.thresholds(ctarget);
         let aid = state.active_player_index;
         let me = &state.players[aid as usize];
@@ -234,7 +335,9 @@ pub(super) fn preview_playcard_powers(
                     );
                     hand_len_after > 0
                         || !state.draw_pile.is_empty()
-                        || (!state.sudden_death && allows_reshuffle && !state.discard_pile.is_empty())
+                        || (!state.sudden_death
+                            && allows_reshuffle
+                            && !state.discard_pile.is_empty())
                         || (!state.sudden_death
                             && rs.market_mode != MarketMode::BlindDeck
                             && !state.market_cards.is_empty())
@@ -332,12 +435,7 @@ fn market_card_signals(
     }
     let new_powers = (cmask & !hand_pmask).count_ones() as f32;
     let diversity = (new_powers * 0.5).clamp(0.0, 1.0);
-    let exits = card
-        .tiles
-        .iter()
-        .filter(|t| t.has_outer_portal())
-        .count() as f32
-        / 6.0;
+    let exits = card.tiles.iter().filter(|t| t.has_outer_portal()).count() as f32 / 6.0;
     (self_match, hate_val, diversity, exits)
 }
 
@@ -421,14 +519,7 @@ pub(super) fn fill_extended_action_features(
         a[117] = 1.0;
         a[118] = f32::from(mv.steps_remaining) / f32::from(STEPS_PER_MOVE);
         if let Some(ex) = state.players[actor_id as usize].explorer {
-            let base_out = evaluate_move_outlook(
-                state,
-                actor_id,
-                ex,
-                mv.steps_remaining,
-                true,
-                2,
-            );
+            let base_out = evaluate_move_outlook(state, actor_id, ex, mv.steps_remaining, true, 2);
             if let Ok(paused_state) = apply_action(state, GameAction::PauseMoveToPlay) {
                 let mut best_out = base_out;
                 let play_acts = get_legal_actions(&paused_state, 18);
@@ -459,26 +550,27 @@ pub(super) fn fill_extended_action_features(
     }
 
     // 3. Rotated 6-edge world-portal bits (120..126) for card placement / rotation actions
-    let portal_spec: Option<(CardId, u8)> = if let GameAction::PlayCard {
-        card_id, rotation, ..
-    }
-    | GameAction::SetupPlace {
-        card_id, rotation, ..
-    }
-    | GameAction::PowerCreativity {
-        hand_card_id: card_id,
-        rotation,
-        ..
-    } = action
-    {
-        Some((card_id, rotation))
-    } else if let GameAction::PowerLogic { coord, rotation } = action {
-        state.board.get(&coord).map(|p| (p.card_id, rotation))
-    } else if let GameAction::PowerBrawn { from, rotation, .. } = action {
-        state.board.get(&from).map(|p| (p.card_id, rotation))
-    } else {
-        None
-    };
+    let portal_spec: Option<(CardId, u8)> =
+        if let GameAction::PlayCard {
+            card_id, rotation, ..
+        }
+        | GameAction::SetupPlace {
+            card_id, rotation, ..
+        }
+        | GameAction::PowerCreativity {
+            hand_card_id: card_id,
+            rotation,
+            ..
+        } = action
+        {
+            Some((card_id, rotation))
+        } else if let GameAction::PowerLogic { coord, rotation } = action {
+            state.board.get(&coord).map(|p| (p.card_id, rotation))
+        } else if let GameAction::PowerBrawn { from, rotation, .. } = action {
+            state.board.get(&from).map(|p| (p.card_id, rotation))
+        } else {
+            None
+        };
     if let Some((cid, rot)) = portal_spec {
         let world_mask = rotate_portal_mask(card_outer_portal_mask(&state.cards, cid), rot);
         for e in 0..6usize {

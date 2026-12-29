@@ -1,12 +1,12 @@
 use crate::agents::greedy::{fast_rollout, greedy_action_score, rollout_eval_pair};
 use crate::agents::value::evaluate_state_lexicographic;
 use crate::agents::{
-    cmp_f32_desc_finite_first, safe_max_finite, softmax_visit_weighted_q, SoloActionDecision,
-    SoloAgentConfig, SoloAgentTier,
+    SoloActionDecision, SoloAgentConfig, SoloAgentTier, cmp_f32_desc_finite_first, safe_max_finite,
+    softmax_visit_weighted_q,
 };
 use crate::encoder::{
-    quick_overlay_action_score_with_ctx, quick_play_card_score_with_ctx, SoloActionEncodeCtx,
-    MAX_CANDIDATE_ACTIONS,
+    MAX_CANDIDATE_ACTIONS, SoloActionEncodeCtx, quick_overlay_action_score_with_ctx,
+    quick_play_card_score_with_ctx,
 };
 use lablife_nn::softmax_in_place;
 use lablife_solo::cards::determinize_hidden_cards;
@@ -264,8 +264,7 @@ pub(super) fn run_so_ismcts_inner(
     };
     let (root_legal, root_priors): (Vec<SoloAction>, Vec<f32>) =
         if q_sharpened_dist && (all_root_legal.len() > 12 || full_k_shrinkage) {
-            let picked =
-                select_widened_root_candidates(root_state, all_root_legal, &quick_scores);
+            let picked = select_widened_root_candidates(root_state, all_root_legal, &quick_scores);
             // Carbon High `[MEDIUM-B5]`: softened prior temperature (`0.18`) + `15%` uniform floor
             // ensures all 12 widened candidates receive meaningful exploration sims!
             let mut priors: Vec<f32> = picked.iter().map(|&(_, sc)| sc / 0.18).collect();
@@ -488,7 +487,10 @@ pub(super) fn run_so_ismcts_inner(
             }
         })
         .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| cmp_f32_desc_finite_first(a.2, b.2)));
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| cmp_f32_desc_finite_first(a.2, b.2))
+    });
 
     let best_act = ranked[0].0;
     let q_best = ranked[0].2;
@@ -535,11 +537,7 @@ pub(super) fn run_so_ismcts_inner(
             .fold((0.0f32, 0u32), |(acc, n), e| {
                 (acc + e.value_sum / e.visits as f32, n + 1)
             });
-        let q_baseline = if q_cnt > 0 {
-            q_sum / q_cnt as f32
-        } else {
-            0.0
-        };
+        let q_baseline = if q_cnt > 0 { q_sum / q_cnt as f32 } else { 0.0 };
         let q_var = if q_cnt >= 2 {
             arena[0]
                 .edges
@@ -564,8 +562,10 @@ pub(super) fn run_so_ismcts_inner(
             } else {
                 f32::NEG_INFINITY
             };
-            let mut l = if let Some(e) =
-                arena[0].edges.iter().find(|e| e.action == a && e.visits > 0)
+            let mut l = if let Some(e) = arena[0]
+                .edges
+                .iter()
+                .find(|e| e.action == a && e.visits > 0)
             {
                 let v = e.visits as f32;
                 let q = e.value_sum / v;
@@ -584,18 +584,10 @@ pub(super) fn run_so_ismcts_inner(
     } else if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };
-        let max_q = safe_max_finite(
-            ranked
-                .iter()
-                .filter(|x| x.1 >= min_visits)
-                .map(|x| x.2),
-        );
+        let max_q = safe_max_finite(ranked.iter().filter(|x| x.1 >= min_visits).map(|x| x.2));
         let filtered: Vec<(SoloAction, u32, f32)> = ranked
             .iter()
-            .filter(|x| {
-                x.1 >= min_visits
-                    && max_q.is_none_or(|mq| !(x.1 <= 4 && x.2 < mq - 0.12))
-            })
+            .filter(|x| x.1 >= min_visits && max_q.is_none_or(|mq| !(x.1 <= 4 && x.2 < mq - 0.12)))
             .map(|&(a, v, q, _)| (a, v, q))
             .collect();
         if filtered.is_empty() {

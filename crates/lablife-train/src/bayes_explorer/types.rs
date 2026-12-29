@@ -164,7 +164,10 @@ pub(super) fn is_pruned_scout_rule(cells: &[PosteriorCell; 5], p_gate_pass: f64)
 pub(super) fn lookup_manifest_model_info(ckpt: &Path) -> Option<(String, String)> {
     let p = [
         "data/models/manifest.toml",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/models/manifest.toml"),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/models/manifest.toml"
+        ),
     ]
     .into_iter()
     .map(Path::new)
@@ -210,7 +213,10 @@ pub(super) fn round_n(x: f64, mult: f64) -> f64 {
     (x * mult).round() / mult
 }
 
-pub(super) fn to_telemetry_slice(p: usize, raw_m: &[f64; NUM_METRICS]) -> PlayerCountTelemetrySlice {
+pub(super) fn to_telemetry_slice(
+    p: usize,
+    raw_m: &[f64; NUM_METRICS],
+) -> PlayerCountTelemetrySlice {
     let m = MetricVec(*raw_m);
     let lift = (0.5 * m[MetricId::ExpMinusClb] + 0.5 * m[MetricId::ClbMinusPol]).clamp(0.0, 1.0);
     let skill_wr = 1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * lift;
@@ -231,7 +237,9 @@ pub(super) fn to_telemetry_slice(p: usize, raw_m: &[f64; NUM_METRICS]) -> Player
     }
 }
 
-pub(super) fn load_sweep_config_with_mtime(path: &Path) -> Result<(SweepConfig, Option<SystemTime>)> {
+pub(super) fn load_sweep_config_with_mtime(
+    path: &Path,
+) -> Result<(SweepConfig, Option<SystemTime>)> {
     let meta = std::fs::metadata(path)
         .with_context(|| format!("stat sweep-config at {}", path.display()))?;
     let mtime = meta.modified().ok();
@@ -378,7 +386,12 @@ pub(super) struct SnapshotCtx<'a> {
 
 impl SnapshotCtx<'_> {
     #[inline]
-    pub(super) fn lookup_measured_at(&self, c: &GridConfig, p: usize, t: i16) -> Option<&CellOutput> {
+    pub(super) fn lookup_measured_at(
+        &self,
+        c: &GridConfig,
+        p: usize,
+        t: i16,
+    ) -> Option<&CellOutput> {
         self.measured.get(&semantic_cell_key(&c.axes, p, t))
     }
 

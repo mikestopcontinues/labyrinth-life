@@ -7,11 +7,10 @@ pub use eval::{
 };
 pub(crate) use eval::{evaluate_state_after_resolution, should_swap_void_goal};
 pub use outlook::{
-    evaluate_hijack_command_outlook, evaluate_move_outlook,
+    OutlookMemo, evaluate_hijack_command_outlook, evaluate_move_outlook,
     evaluate_move_outlook_and_runway_with_overlay2,
     evaluate_move_outlook_and_runway_with_overlay2_memo, evaluate_move_outlook_with_overlay,
     measure_safe_runway, measure_safe_runway_with_overlay, measure_safe_runway_with_overlay2,
-    OutlookMemo,
 };
 
 use crate::heuristic_market::pick_best_by_score;
@@ -137,9 +136,9 @@ pub fn choose_ai_action(
                                 continue;
                             }
                             if let Ok(after_play) = apply_action(&next, pa) {
-                                let out = after_play.players[target_id as usize]
-                                    .explorer
-                                    .map_or(0.0, |ex| {
+                                let out = after_play.players[target_id as usize].explorer.map_or(
+                                    0.0,
+                                    |ex| {
                                         evaluate_move_outlook(
                                             &after_play,
                                             target_id,
@@ -148,7 +147,8 @@ pub fn choose_ai_action(
                                             true,
                                             runway,
                                         ) * 12.0
-                                    });
+                                    },
+                                );
                                 if out > best_pause {
                                     best_pause = out;
                                 }
@@ -167,16 +167,14 @@ pub fn choose_ai_action(
                     } else {
                         0
                     };
-                    let outlook = next.players[target_id as usize]
-                        .explorer
-                        .map_or(0.0, |ex| {
-                            if is_hijack {
-                                evaluate_hijack_command_outlook(&next, scorer_id, ex, rem) * 12.0
-                            } else {
-                                evaluate_move_outlook(&next, target_id, ex, rem, maximize, runway)
-                                    * 12.0
-                            }
-                        });
+                    let outlook = next.players[target_id as usize].explorer.map_or(0.0, |ex| {
+                        if is_hijack {
+                            evaluate_hijack_command_outlook(&next, scorer_id, ex, rem) * 12.0
+                        } else {
+                            evaluate_move_outlook(&next, target_id, ex, rem, maximize, runway)
+                                * 12.0
+                        }
+                    });
                     let total = score_gain + outlook;
                     if maximize { total } else { -total }
                 },

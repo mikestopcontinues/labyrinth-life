@@ -1,9 +1,9 @@
 use crate::agents::{
-    choose_action_with_policy, choose_action_with_q_policy, SoloAgentConfig, SoloAgentTier,
+    SoloAgentConfig, SoloAgentTier, choose_action_with_policy, choose_action_with_q_policy,
 };
 use crate::encoder::encode_solo_rule_features;
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloRuleCache};
-use crate::gumbel::{run_solo_gumbel_mcts_with_cache, SoloGumbelConfig};
+use crate::gumbel::{SoloGumbelConfig, run_solo_gumbel_mcts_with_cache};
 use lablife_rules::types::CardDef;
 use lablife_solo::config::{SoloArchetypeConfig, SoloConfig};
 use lablife_solo::engine::{apply_action_mut, create_solo_game};
@@ -267,20 +267,10 @@ pub fn measure_identity_policy_jsd_seed_with_net(
                 let mut rng_b = SplitMix64::new(crn_seed);
                 let mut rng_a = SplitMix64::new(crn_seed);
                 let out_b = run_solo_gumbel_mcts_with_cache(
-                    &s_base,
-                    net,
-                    rule_cache,
-                    ws,
-                    paired_cfg,
-                    &mut rng_b,
+                    &s_base, net, rule_cache, ws, paired_cfg, &mut rng_b,
                 );
                 let out_a = run_solo_gumbel_mcts_with_cache(
-                    &s_cf,
-                    net,
-                    rule_cache,
-                    ws,
-                    paired_cfg,
-                    &mut rng_a,
+                    &s_cf, net, rule_cache, ws, paired_cfg, &mut rng_a,
                 );
                 if !out_b.is_forced || !out_a.is_forced {
                     jsd_sum += compute_policy_jsd(&out_b.improved_policy, &out_a.improved_policy);

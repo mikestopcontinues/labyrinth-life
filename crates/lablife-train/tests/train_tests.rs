@@ -1,9 +1,9 @@
 use burn::prelude::*;
 use lablife_ai::encoder::{
-    encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
+    ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state, get_candidate_actions,
 };
 use lablife_ai::fast_net::FastNet;
-use lablife_ai::mcts::{determinize_hidden_info, run_mcts, AlphaZeroTier, MctsConfig};
+use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, determinize_hidden_info, run_mcts};
 use lablife_core::hash_seed;
 use lablife_rules::engine::create_game;
 use lablife_rules::types::RulesetConfig;
@@ -43,7 +43,8 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     let pm_t = Tensor::<1>::from_floats([1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0].as_slice(), &device)
         .reshape([1, MAX_PLAYERS]);
 
-    let (burn_v_t, burn_p_t) = model.forward_probs(s_t.clone(), a_t.clone(), am_t.clone(), pm_t.clone());
+    let (burn_v_t, burn_p_t) =
+        model.forward_probs(s_t.clone(), a_t.clone(), am_t.clone(), pm_t.clone());
     let burn_v = burn_v_t
         .into_data()
         .try_to_vec::<f32>()
@@ -129,10 +130,16 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
         .try_to_vec::<f32>()
         .expect("loaded policy vec");
     for i in 0..4 {
-        assert!((lb_v[i] - f16_v[i]).abs() < 1e-4, "load_from_fast_net value mismatch");
+        assert!(
+            (lb_v[i] - f16_v[i]).abs() < 1e-4,
+            "load_from_fast_net value mismatch"
+        );
     }
     for i in 0..k {
-        assert!((lb_p[i] - f16_p[i]).abs() < 1e-4, "load_from_fast_net policy mismatch");
+        assert!(
+            (lb_p[i] - f16_p[i]).abs() < 1e-4,
+            "load_from_fast_net policy mismatch"
+        );
     }
 
     // 5. Verify Root Determinization preserves actor hand, public board/goals, and total card conservation
@@ -142,7 +149,12 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     assert_eq!(det.draw_pile.len(), state.draw_pile.len());
 
     // 6. Verify Policy-Only Novice tier (0 sims) and batched MCTS search tier both produce valid normalized policies
-    let novice_res = run_mcts(&state, &reloaded, &AlphaZeroTier::Novice.mcts_config(), &mut rng);
+    let novice_res = run_mcts(
+        &state,
+        &reloaded,
+        &AlphaZeroTier::Novice.mcts_config(),
+        &mut rng,
+    );
     assert!((novice_res.visit_policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
 
     let mcts_res = run_mcts(
@@ -173,8 +185,14 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     let mut states_vec = Vec::new();
     let mut actions_vec = Vec::new();
     for (gi, &np) in [2usize, 4, 6].iter().enumerate() {
-        let mut st = create_game(&format!("gpu-par-{gi}"), np, 7, RulesetConfig::canonical(), None)
-            .expect("valid config");
+        let mut st = create_game(
+            &format!("gpu-par-{gi}"),
+            np,
+            7,
+            RulesetConfig::canonical(),
+            None,
+        )
+        .expect("valid config");
         for _ in 0..18 {
             if matches!(st.phase, lablife_rules::types::GamePhase::GameOver { .. }) {
                 break;
@@ -277,7 +295,7 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
 #[test]
 #[ignore = "manual end-to-end GPU throughput benchmark"]
 fn bench_gpu_mcts_end_to_end() {
-    use lablife_ai::mcts::{run_mcts_with_session_async, MctsSession};
+    use lablife_ai::mcts::{MctsSession, run_mcts_with_session_async};
     use lablife_rules::engine::apply_action_mut;
     use lablife_rules::types::GamePhase;
     use lablife_train::gpu_eval::GpuEvalServer;

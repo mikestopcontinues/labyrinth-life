@@ -1,6 +1,6 @@
 use crate::heuristic::{
-    evaluate_state_after_resolution, evaluate_state_for_player, prune_candidate_actions,
-    AiDifficulty,
+    AiDifficulty, evaluate_state_after_resolution, evaluate_state_for_player,
+    prune_candidate_actions,
 };
 use lablife_core::next_rng;
 use lablife_rules::engine::{
@@ -304,12 +304,7 @@ pub(crate) fn score_draft_market_action(
     }
 }
 
-fn score_market_card(
-    state: &GameState,
-    actor_id: PlayerId,
-    hand: &[CardId],
-    cid: CardId,
-) -> f32 {
+fn score_market_card(state: &GameState, actor_id: PlayerId, hand: &[CardId], cid: CardId) -> f32 {
     let me = &state.players[actor_id as usize];
     let card = state.card(cid);
     let mut score = 0.0f32;
@@ -326,9 +321,7 @@ fn score_market_card(
     score += exits * 0.12;
     let cmask = card.power_mask();
     for p in &state.players {
-        if !is_teammate(state, p.id, actor_id)
-            && (active_goal_power_mask(state, p) & cmask) != 0
-        {
+        if !is_teammate(state, p.id, actor_id) && (active_goal_power_mask(state, p) & cmask) != 0 {
             score += if p.score >= me.score { 0.45 } else { 0.15 };
         }
     }

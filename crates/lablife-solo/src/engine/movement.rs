@@ -6,14 +6,15 @@ use crate::board::{
 };
 use crate::config::{ShadowPredatorMode, SoloArchetypeConfig};
 use crate::modes::{has_swappable_goal, on_hazard_hit, on_hex_entered, on_restless_violation};
-use crate::types::{
-    AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState,
-};
-use lablife_rules::graph::{resolve_outer_neighbor, StepOutcome};
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState};
+use lablife_rules::graph::{StepOutcome, resolve_outer_neighbor};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{ExplorerState, HexCoord, Portal};
 
-pub(super) fn resolve_step_move(state: &mut SoloState, branch: Option<Portal>) -> Result<(), String> {
+pub(super) fn resolve_step_move(
+    state: &mut SoloState,
+    branch: Option<Portal>,
+) -> Result<(), String> {
     let SoloPhase::Move {
         actor,
         steps_remaining,

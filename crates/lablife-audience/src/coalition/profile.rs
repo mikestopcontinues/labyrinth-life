@@ -332,8 +332,7 @@ pub fn translate_telemetry_to_design_profile(
         FreshHexMode::OncePerTurn => 0.015,
         FreshHexMode::Off | FreshHexMode::ExcludeTurnStart => 0.0,
     };
-    let playmat_spatial_score = (base_playmat_spatial
-        + fresh_hex_spatial_bonus
+    let playmat_spatial_score = (base_playmat_spatial + fresh_hex_spatial_bonus
         - 0.34 * diag.exploit_gameyness_penalty
         - 0.42 * diag.low_stakes_flatness_penalty)
         .clamp(0.45, 0.96);

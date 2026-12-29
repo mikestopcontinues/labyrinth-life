@@ -1,9 +1,9 @@
+use crate::encoder::ACTION_DIM;
 use crate::encoder::ctx::SoloActionEncodeCtx;
 use crate::encoder::outlook::{coord_is_end_of_move_safe, evaluate_pawn_sightline_at};
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
-use crate::encoder::ACTION_DIM;
-use lablife_rules::graph::{resolve_outer_neighbor, BoardOverlay2};
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::graph::{BoardOverlay2, resolve_outer_neighbor};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::Power;
 use lablife_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
 use lablife_solo::config::{HunterMotion, OtherYouSynergy, SoloArchetypeConfig};
@@ -39,8 +39,10 @@ pub(super) fn write_power_choice_cross_terms(
                 let triggers = !oy.mentor_triggered_this_turn
                     && trigger_card
                         .is_some_and(|tc| (state.card(tc).power_mask() & power.bit()) != 0)
-                    && (2..=3)
-                        .contains(&hex_distance(state.explorer.pos.coord, oy.partner.pos.coord));
+                    && (2..=3).contains(&hex_distance(
+                        state.explorer.pos.coord,
+                        oy.partner.pos.coord,
+                    ));
                 out[80] = f32::from(triggers);
             } else {
                 // Carbon High `[solo-v7b]` Point #5: Wave-5.5 TwinSightline + O5 Muse `ChoosePower`
@@ -192,14 +194,14 @@ pub(super) fn write_power_choice_cross_terms(
                 out[82] = -1.0;
             }
         }
-        (
-            SoloArchetypeConfig::PatronTour { diva_selfie, .. },
-            ArchetypeState::PatronTour(pt),
-        ) => {
+        (SoloArchetypeConfig::PatronTour { diva_selfie, .. }, ArchetypeState::PatronTour(pt)) => {
             let pc = pt.patron.pos.coord;
-            let fwd =
-                resolve_outer_neighbor(pc, pt.patron_edge, state.config.common.board.playmat_spec())
-                    .0;
+            let fwd = resolve_outer_neighbor(
+                pc,
+                pt.patron_edge,
+                state.config.common.board.playmat_spec(),
+            )
+            .0;
             let diva_threat = *diva_selfie
                 && !pt.patron_locked_this_turn
                 && !pt.patron_command_moved_this_turn
@@ -267,7 +269,8 @@ pub(super) fn write_power_choice_cross_terms(
                 let rc = rp.pos.coord;
                 let exp_c = state.explorer.pos.coord;
                 let playmat = state.config.common.board.playmat_spec();
-                let fwd = lablife_rules::graph::resolve_outer_neighbor(rc, uw.rival_edge, playmat).0;
+                let fwd =
+                    lablife_rules::graph::resolve_outer_neighbor(rc, uw.rival_edge, playmat).0;
                 let steal_threat = !uw.rival_frozen_this_turn
                     && !uw.rival_embargoed_this_turn
                     && fwd != exp_c
@@ -325,8 +328,9 @@ pub(super) fn write_power_choice_cross_terms(
             / 3.0;
         out[84] = f32::from(flip_o.leaves_start) - f32::from(base_o.leaves_start);
     } else if state.is_sanctuary_power(power) {
-        let threat = !coord_is_end_of_move_safe(state, SoloActor::Primary, state.explorer.pos.coord)
-            || (state.config.common.restless_labyrinth && state.primary_idle_turns >= 1);
+        let threat =
+            !coord_is_end_of_move_safe(state, SoloActor::Primary, state.explorer.pos.coord)
+                || (state.config.common.restless_labyrinth && state.primary_idle_turns >= 1);
         out[85] = f32::from(threat);
     } else if power == Power::Gusto {
         // Carbon High `[solo-v7b]` Point #5: direct Gusto scoring / Restless un-stall signal

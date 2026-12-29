@@ -38,7 +38,10 @@ fn incoherent_zero_pt_void_optional_swap_is_excluded() {
         ..Default::default()
     };
     assert!(!is_coherent_void(&make_ax("canonical", "optional-swap")));
-    assert!(!is_coherent_void(&make_ax("mismatch-only", "optional-swap")));
+    assert!(!is_coherent_void(&make_ax(
+        "mismatch-only",
+        "optional-swap"
+    )));
     assert!(is_coherent_void(&make_ax("all-three", "optional-swap")));
     assert!(is_coherent_void(&make_ax("physical-only", "optional-swap")));
     assert!(is_coherent_void(&make_ax("canonical", "auto-replace")));
@@ -236,7 +239,10 @@ fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
     let r_none_rd = build_ruleset_from_axes(&mk("none", "none", "remove-and-draw"));
     assert_eq!(r_none_rd.know_how_mode, KnowHowMode::RemoveAndDraw);
     assert_eq!(r_none_rd.deviance_mode, DevianceMode::SwapCards);
-    assert_eq!(count_rules_weight(&mk("none", "none", "remove-and-draw")), 6);
+    assert_eq!(
+        count_rules_weight(&mk("none", "none", "remove-and-draw")),
+        6
+    );
 
     for (mode_str, expected_mode) in [
         ("perim-only", SanctuaryMode::PerimeterOnly),

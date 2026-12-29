@@ -56,7 +56,8 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
                 ) {
                     // Audit Loop 5 [MEDIUM-2]: anchor `[explorer, rival, ext]` (omitting occupied ray
                     // tiles so off-axis empty cells beside the ray don't crowd Explorer's frontier!).
-                    let (_, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
+                    let (_, ext) =
+                        sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                     if let Some(ec) = ext {
                         anchors.push(ec);
                     }
@@ -65,7 +66,8 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
         }
         ArchetypeState::PatronTour(pt) => {
             anchors.push(pt.patron.pos.coord);
-            let (_, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
+            let (_, ext) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             if let Some(ec) = ext {
                 anchors.push(ec);
             }
@@ -227,11 +229,13 @@ pub fn record_scored_coord(state: &mut SoloState, coord: HexCoord) {
     record_scored_telemetry(&mut state.telemetry, coord);
 }
 
-pub(super) fn record_scored_telemetry(telemetry: &mut crate::types::SoloTelemetry, coord: HexCoord) {
+pub(super) fn record_scored_telemetry(
+    telemetry: &mut crate::types::SoloTelemetry,
+    coord: HexCoord,
+) {
     telemetry.scoring_entries += 1;
     if !telemetry.unique_scored_coords.contains(&coord) {
         telemetry.unique_scored_coords.push(coord);
     }
     telemetry.made_progress_this_turn = true;
 }
-

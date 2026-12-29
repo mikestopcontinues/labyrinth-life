@@ -158,14 +158,7 @@ pub fn axpy_32(dst: &mut [f32], src: &[f32], w: f32) {
 
 /// Hardware-accelerated matrix-vector product `out = w_t * x + b` (`w_t` laid out `[out_dim, in_dim]`).
 #[inline]
-pub fn matvec(
-    w_t: &[f32],
-    b: &[f32],
-    x: &[f32],
-    out: &mut [f32],
-    in_dim: usize,
-    out_dim: usize,
-) {
+pub fn matvec(w_t: &[f32], b: &[f32], x: &[f32], out: &mut [f32], in_dim: usize, out_dim: usize) {
     assert_eq!(x.len(), in_dim);
     assert_eq!(out.len(), out_dim);
     assert!(b.len() >= out_dim);
@@ -355,7 +348,11 @@ pub fn softmax_in_place(vals: &mut [f32]) {
     }
     let mut sum = 0.0f32;
     for v in vals.iter_mut() {
-        *v = if v.is_finite() { (*v - max_v).exp() } else { 0.0 };
+        *v = if v.is_finite() {
+            (*v - max_v).exp()
+        } else {
+            0.0
+        };
         sum += *v;
     }
     if !sum.is_finite() || sum <= 0.0 {

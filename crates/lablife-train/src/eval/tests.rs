@@ -558,7 +558,10 @@ fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
         let async_res = async_acc.finalize();
 
         assert!(
-            mock_eval.eval_calls.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            mock_eval
+                .eval_calls
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0,
             "{label}: mock ArenaModelEvaluator must be exercised"
         );
         assert_results_close(&sync_res, &async_res, 1e-6);

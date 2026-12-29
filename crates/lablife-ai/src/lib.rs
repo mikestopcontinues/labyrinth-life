@@ -12,11 +12,9 @@ pub mod mcts;
 pub mod simulate;
 
 pub use fast_net::{FastNet, MpFastWorkspace, MpRuleCache};
-pub use heuristic::{choose_ai_action, AiDifficulty};
+pub use heuristic::{AiDifficulty, choose_ai_action};
 pub use mcts::{
-    determinize_hidden_info, run_mcts, run_mcts_with_cached_net, run_mcts_with_session,
-    AlphaZeroTier, CachedFastNet, MctsConfig, MctsSession, SearchStrategy,
+    AlphaZeroTier, CachedFastNet, MctsConfig, MctsSession, SearchStrategy, determinize_hidden_info,
+    run_mcts, run_mcts_with_cached_net, run_mcts_with_session,
 };
-pub use simulate::{
-    run_single_game_with_policy, run_simulation_with_policy, SimulationReport,
-};
+pub use simulate::{SimulationReport, run_simulation_with_policy, run_single_game_with_policy};

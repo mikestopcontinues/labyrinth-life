@@ -9,7 +9,9 @@ use lablife_rules::types::{
     TwoPlayerMode, VoidBehavior,
 };
 
-fn advance_past_setup(mut state: lablife_rules::types::GameState) -> lablife_rules::types::GameState {
+fn advance_past_setup(
+    mut state: lablife_rules::types::GameState,
+) -> lablife_rules::types::GameState {
     for _ in 0..64 {
         if !matches!(
             state.phase,
@@ -87,9 +89,8 @@ fn chapters_opponent_turn_command_queue_and_bottom_of_deck_return() {
     rs.chapters_mode = ChaptersMode::Midlife50;
     rs.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
 
-    let mut s = advance_past_setup(
-        create_game("wave-b-chapters", 3, 18, rs, None).expect("create_game"),
-    );
+    let mut s =
+        advance_past_setup(create_game("wave-b-chapters", 3, 18, rs, None).expect("create_game"));
     // Simulate Player 1 being pushed past 50% (9 pts) on Player 0's turn via Command!
     s.active_player_index = 0;
     s.players[1].score = 10;
@@ -131,7 +132,10 @@ fn chapters_opponent_turn_command_queue_and_bottom_of_deck_return() {
     let acts = get_legal_actions(&after_end, 8);
     assert_eq!(acts.len(), 2);
     let chosen_act = acts[0];
-    let GameAction::SelectSwappedGoal { card_id: unchosen_id } = acts[1] else {
+    let GameAction::SelectSwappedGoal {
+        card_id: unchosen_id,
+    } = acts[1]
+    else {
         panic!("unexpected action {:?}", acts[1]);
     };
     let next = apply_action(&after_end, chosen_act).expect("resolve chapter pivot");
@@ -150,9 +154,8 @@ fn creativity_splits_across_hand_cards_and_swaps_with_open_market() {
     rs.market_mode = MarketMode::Open2;
     rs.creativity_mode = CreativityMode::BoardOrMarket;
 
-    let mut s = advance_past_setup(
-        create_game("wave-b-creativity", 3, 18, rs, None).expect("create_game"),
-    );
+    let mut s =
+        advance_past_setup(create_game("wave-b-creativity", 3, 18, rs, None).expect("create_game"));
     let a_idx = s.active_player_index as usize;
     assert!(s.players[a_idx].hand.len() >= 2);
     assert_eq!(s.market_cards.len(), 2);
@@ -175,7 +178,10 @@ fn creativity_splits_across_hand_cards_and_swaps_with_open_market() {
         .copied()
         .filter(|a| matches!(a, GameAction::PowerCreativityMarket { .. }))
         .collect();
-    assert!(!mkt_acts.is_empty(), "expected PowerCreativityMarket options");
+    assert!(
+        !mkt_acts.is_empty(),
+        "expected PowerCreativityMarket options"
+    );
 
     let next = apply_action(&s, mkt_acts[0]).expect("apply creativity market swap");
     assert_eq!(validate_invariants(&next), [] as [String; 0]);
@@ -205,9 +211,8 @@ fn faith_table_goal_fallback_fires_when_own_goal_is_dead() {
     // Disable every power EXCEPT Faith and Curiosity so we can construct a dead own Goal cleanly
     rs.disabled_powers_mask = u16::MAX ^ Power::Faith.bit() ^ Power::Curiosity.bit();
 
-    let mut s = advance_past_setup(
-        create_game("wave-b-faith", 3, 18, rs, None).expect("create_game"),
-    );
+    let mut s =
+        advance_past_setup(create_game("wave-b-faith", 3, 18, rs, None).expect("create_game"));
     let a_idx = s.active_player_index as usize;
     // Find a card with Faith (and a disabled second power) for own goal, and a Curiosity card for P1's goal.
     let faith_only_card = s
@@ -244,9 +249,7 @@ fn twin_explorers_spawns_four_seats_excludes_teammate_sabotage_and_wins_as_team(
     rs.two_player_mode = TwoPlayerMode::TwinExplorersMin;
     rs.void_behavior = VoidBehavior::KeepGoal;
     let rs_replay = rs.clone();
-    let s = advance_past_setup(
-        create_game("wave-b-twin", 2, 12, rs, None).expect("create_game"),
-    );
+    let s = advance_past_setup(create_game("wave-b-twin", 2, 12, rs, None).expect("create_game"));
     assert!(s.is_twin_explorers);
     assert_eq!(s.players.len(), 4);
     assert!(is_teammate(&s, 0, 2));
@@ -269,9 +272,12 @@ fn twin_explorers_spawns_four_seats_excludes_teammate_sabotage_and_wins_as_team(
     };
     let cmd_acts = get_legal_actions(&s_cmd, 10);
     assert!(
-        cmd_acts
-            .iter()
-            .all(|a| !matches!(a, GameAction::PowerCommand { target_player_id: 2 })),
+        cmd_acts.iter().all(|a| !matches!(
+            a,
+            GameAction::PowerCommand {
+                target_player_id: 2
+            }
+        )),
         "Twin Explorers Command must not target teammate seat 2"
     );
 

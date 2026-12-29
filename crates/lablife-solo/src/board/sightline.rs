@@ -1,7 +1,7 @@
 use super::CoordSet8;
 use crate::config::{PatronMotion, RivalBoardMode, SoloArchetypeConfig};
 use crate::types::{ArchetypeState, SoloState};
-use lablife_rules::graph::{resolve_outer_neighbor, BoardOverlay2, BoardOverlayEntry};
+use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry, resolve_outer_neighbor};
 use lablife_rules::hex::{hex_distance, opposite_edge};
 use lablife_rules::types::{BoardMap, EdgeIdx, ExplorerState, Facing, HexCoord, PlaymatSpec};
 
@@ -20,11 +20,7 @@ pub fn step_sightline_hex(
 }
 
 #[inline]
-fn board_contains_with_overlay(
-    board: &BoardMap,
-    overlay: BoardOverlay2,
-    coord: HexCoord,
-) -> bool {
+fn board_contains_with_overlay(board: &BoardMap, overlay: BoardOverlay2, coord: HexCoord) -> bool {
     let check_entry = |e: BoardOverlayEntry| -> Option<bool> {
         match e {
             BoardOverlayEntry::Placed { coord: c, .. } if c == coord => Some(true),
@@ -104,7 +100,9 @@ pub fn sightline_ray_with_overlay(
             return (ray, None);
         }
         if !board_contains_with_overlay(board, overlay, probe) {
-            let ext = if playmat.is_some_and(|spec| hex_distance(HexCoord::ORIGIN, probe) > spec.radius) {
+            let ext = if playmat
+                .is_some_and(|spec| hex_distance(HexCoord::ORIGIN, probe) > spec.radius)
+            {
                 None
             } else {
                 Some(probe)
@@ -169,7 +167,12 @@ pub fn predict_next_sightline_ray_with_overlay(
     let pick_vista_ov = |from: HexCoord, cur_e: EdgeIdx| -> EdgeIdx {
         (1..=5u8)
             .map(|d| (cur_e + d) % 6)
-            .find(|&e| sightline_ray_with_overlay(&state.board, from, e, overlay, playmat).0.len() >= 2)
+            .find(|&e| {
+                sightline_ray_with_overlay(&state.board, from, e, overlay, playmat)
+                    .0
+                    .len()
+                    >= 2
+            })
             .or_else(|| {
                 (1..=5u8).map(|d| (cur_e + d) % 6).find(|&e| {
                     board_contains_with_overlay(
@@ -192,27 +195,39 @@ pub fn predict_next_sightline_ray_with_overlay(
             } else {
                 match motion {
                     PatronMotion::Rotate60Cw => (pt.patron.pos.coord, (pt.patron_edge + 1) % 6),
-                    PatronMotion::TurnAwayOnScore => (pt.patron.pos.coord, (pt.patron_edge + 3) % 6),
+                    PatronMotion::TurnAwayOnScore => {
+                        (pt.patron.pos.coord, (pt.patron_edge + 3) % 6)
+                    }
                     PatronMotion::WanderingCelebrity => {
                         let (fwd, fwd_edge) =
                             step_sightline_hex(pt.patron.pos.coord, pt.patron_edge, playmat);
-                        if board_contains_with_overlay(&state.board, overlay, fwd) && fwd != exp_coord
+                        if board_contains_with_overlay(&state.board, overlay, fwd)
+                            && fwd != exp_coord
                         {
                             let (ahead, _) = resolve_outer_neighbor(fwd, fwd_edge, playmat);
-                            let next_e = if board_contains_with_overlay(&state.board, overlay, ahead)
-                            {
-                                fwd_edge
-                            } else {
-                                pick_vista_ov(fwd, fwd_edge)
-                            };
+                            let next_e =
+                                if board_contains_with_overlay(&state.board, overlay, ahead) {
+                                    fwd_edge
+                                } else {
+                                    pick_vista_ov(fwd, fwd_edge)
+                                };
                             (fwd, next_e)
                         } else {
-                            (pt.patron.pos.coord, pick_vista_ov(pt.patron.pos.coord, pt.patron_edge))
+                            (
+                                pt.patron.pos.coord,
+                                pick_vista_ov(pt.patron.pos.coord, pt.patron_edge),
+                            )
                         }
                     }
                 }
             };
-            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay, playmat))
+            Some(sightline_ray_with_overlay(
+                &state.board,
+                nc,
+                ne,
+                overlay,
+                playmat,
+            ))
         }
         (
             SoloArchetypeConfig::UsurpersWake {
@@ -235,12 +250,12 @@ pub fn predict_next_sightline_ray_with_overlay(
                             && fwd != exp_coord
                         {
                             let (ahead, _) = resolve_outer_neighbor(fwd, fwd_edge, playmat);
-                            let next_e = if board_contains_with_overlay(&state.board, overlay, ahead)
-                            {
-                                fwd_edge
-                            } else {
-                                pick_vista_ov(fwd, fwd_edge)
-                            };
+                            let next_e =
+                                if board_contains_with_overlay(&state.board, overlay, ahead) {
+                                    fwd_edge
+                                } else {
+                                    pick_vista_ov(fwd, fwd_edge)
+                                };
                             (fwd, next_e)
                         } else if uw.rival_edge_locked_this_turn {
                             (rp.pos.coord, uw.rival_edge)
@@ -257,12 +272,12 @@ pub fn predict_next_sightline_ray_with_overlay(
                             })
                         {
                             let (ahead, _) = resolve_outer_neighbor(step_c, step_cont_e, playmat);
-                            let next_e = if board_contains_with_overlay(&state.board, overlay, ahead)
-                            {
-                                step_cont_e
-                            } else {
-                                pick_vista_ov(step_c, step_cont_e)
-                            };
+                            let next_e =
+                                if board_contains_with_overlay(&state.board, overlay, ahead) {
+                                    step_cont_e
+                                } else {
+                                    pick_vista_ov(step_c, step_cont_e)
+                                };
                             (step_c, next_e)
                         } else {
                             (rp.pos.coord, pick_vista_ov(rp.pos.coord, uw.rival_edge))
@@ -282,7 +297,13 @@ pub fn predict_next_sightline_ray_with_overlay(
                     RivalBoardMode::OffBoardMarket => (rp.pos.coord, uw.rival_edge),
                 }
             };
-            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay, playmat))
+            Some(sightline_ray_with_overlay(
+                &state.board,
+                nc,
+                ne,
+                overlay,
+                playmat,
+            ))
         }
         _ => None,
     }

@@ -1,7 +1,6 @@
 use super::metrics::{MetricId, MetricVec, NUM_METRICS};
 use serde::{Deserialize, Serialize};
 
-
 #[inline]
 fn band(x: f64, lo: f64, hi: f64, falloff: f64) -> f64 {
     if x >= lo && x <= hi {

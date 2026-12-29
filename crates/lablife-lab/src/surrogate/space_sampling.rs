@@ -248,7 +248,11 @@ fn sweep_axis_list(sweep: Option<&Value>, axis: &str, fallback: &[&str]) -> Vec<
     fallback.iter().map(|s| (*s).to_owned()).collect()
 }
 
-type AxisMutator = (&'static str, &'static [&'static str], fn(&mut RulesetAxes, String));
+type AxisMutator = (
+    &'static str,
+    &'static [&'static str],
+    fn(&mut RulesetAxes, String),
+);
 
 /// Enumerates all coherent 1-edit active-sweep neighbors of `focus_key`.
 #[must_use]
@@ -267,10 +271,7 @@ pub fn enumerate_active_one_edit_keys(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let mut try_push = |a: RulesetAxes| {
-        if require_coherent
-            && a.void_rule == "optional-swap"
-            && is_zero_void_hazard(&a.hazards)
-        {
+        if require_coherent && a.void_rule == "optional-swap" && is_zero_void_hazard(&a.hazards) {
             return;
         }
         if try_build_ruleset_from_axes(&a).is_ok() {
@@ -280,26 +281,38 @@ pub fn enumerate_active_one_edit_keys(
 
     let axes_single: &[AxisMutator] = &[
         ("board", &["open", "pm9"], |a, v| a.board = v),
-        ("turn_order", &["move-first", "choice"], |a, v| a.turn_order = v),
+        ("turn_order", &["move-first", "choice"], |a, v| {
+            a.turn_order = v
+        }),
         (
             "hazards",
             &["physical-only", "mismatch-only", "canonical", "all-three"],
             |a, v| a.hazards = v,
         ),
-        ("void_rule", &["auto-replace", "optional-swap"], |a, v| a.void_rule = v),
+        ("void_rule", &["auto-replace", "optional-swap"], |a, v| {
+            a.void_rule = v
+        }),
         (
             "hazard_move",
             &["stop", "ricochet", "ricochet-walls-stop-void"],
             |a, v| a.hazard_move = v,
         ),
-        ("command", &["canon3", "canon5", "hijack3"], |a, v| a.command = v),
-        ("power_use", &["mandatory", "optional"], |a, v| a.power_use = v),
+        ("command", &["canon3", "canon5", "hijack3"], |a, v| {
+            a.command = v
+        }),
+        ("power_use", &["mandatory", "optional"], |a, v| {
+            a.power_use = v
+        }),
         (
             "fresh_hex",
             &["off", "once-per-turn", "exclude-turn-start"],
             |a, v| a.fresh_hex = v,
         ),
-        ("goal_swap", &["blind-top", "draw2-pick1", "crossroads3"], |a, v| a.goal_swap = v),
+        (
+            "goal_swap",
+            &["blind-top", "draw2-pick1", "crossroads3"],
+            |a, v| a.goal_swap = v,
+        ),
         (
             "chapters_mode",
             &["off", "midlife-50", "three-act-33-66"],
@@ -319,12 +332,20 @@ pub fn enumerate_active_one_edit_keys(
         ("mid_stride_play", &["off", "on"], |a, v| {
             effective_mid_stride_play(&v).clone_into(&mut a.mid_stride_play);
         }),
-        ("creativity_mode", &["board-only", "board-or-market"], |a, v| {
-            a.creativity_mode = v;
-        }),
-        ("faith_mode", &["own-goal-only", "table-goal-fallback"], |a, v| {
-            effective_faith_mode(&v).clone_into(&mut a.faith_mode);
-        }),
+        (
+            "creativity_mode",
+            &["board-only", "board-or-market"],
+            |a, v| {
+                a.creativity_mode = v;
+            },
+        ),
+        (
+            "faith_mode",
+            &["own-goal-only", "table-goal-fallback"],
+            |a, v| {
+                effective_faith_mode(&v).clone_into(&mut a.faith_mode);
+            },
+        ),
         (
             "two_player_mode",
             &["standard", "twin-explorers-min", "twin-explorers-sum"],
@@ -356,7 +377,11 @@ pub fn enumerate_active_one_edit_keys(
         .iter()
         .find(|s| s.as_str() != "crossroads3")
         .map_or("blind-top", String::as_str);
-    for v in sweep_axis_list(active_sweep, "market_mode", &["blind-deck", "open-2", "open-3"]) {
+    for v in sweep_axis_list(
+        active_sweep,
+        "market_mode",
+        &["blind-deck", "open-2", "open-3"],
+    ) {
         let mut a = base.clone();
         let eff = effective_market_mode(&v);
         if eff == "blind-deck" {
@@ -373,9 +398,7 @@ pub fn enumerate_active_one_edit_keys(
         "know_how_override",
         &["remove-only", "remove-and-draw"],
     );
-    let default_kh = kh_list
-        .first()
-        .map_or("remove-only", String::as_str);
+    let default_kh = kh_list.first().map_or("remove-only", String::as_str);
     if base.sanctuary_slot != "know-how" {
         for kh in &kh_list {
             let mut a = base.clone();
@@ -387,7 +410,12 @@ pub fn enumerate_active_one_edit_keys(
     let luck_list = sweep_axis_list(
         active_sweep,
         "luck",
-        &["replace-hand", "draw2-keep3", "draw3-keep3", "top-deck-power"],
+        &[
+            "replace-hand",
+            "draw2-keep3",
+            "draw3-keep3",
+            "top-deck-power",
+        ],
     );
     for v in &luck_list {
         if v != "sanctuary" {

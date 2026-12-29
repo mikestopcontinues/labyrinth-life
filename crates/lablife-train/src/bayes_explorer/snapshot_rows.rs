@@ -388,7 +388,8 @@ pub(super) fn build_target_curve_rows(
             target_opts[ci].distinct_targets_measured >= 2 && !curve_persist_set.contains(&ci)
         })
         .collect();
-    multi_target_stats.sort_by(|&a, &b| stats_per_cfg[b].j_mean.total_cmp(&stats_per_cfg[a].j_mean));
+    multi_target_stats
+        .sort_by(|&a, &b| stats_per_cfg[b].j_mean.total_cmp(&stats_per_cfg[a].j_mean));
     for idx in multi_target_stats.into_iter().take(400) {
         curve_persist_set.insert(stats_per_cfg[idx].ci);
     }

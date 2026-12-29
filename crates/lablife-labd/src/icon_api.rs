@@ -147,7 +147,10 @@ fn assemble_icon_studio(
 
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
-    let power_cands = idx.by_power.get(&active_power).map_or(&[][..], Vec::as_slice);
+    let power_cands = idx
+        .by_power
+        .get(&active_power)
+        .map_or(&[][..], Vec::as_slice);
     for c in idx.set_referenced.iter().chain(power_cands.iter()) {
         if let Some(id) = c.get("id").and_then(Value::as_str)
             && seen.insert(id.to_owned())

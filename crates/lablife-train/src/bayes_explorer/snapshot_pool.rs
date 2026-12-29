@@ -115,8 +115,7 @@ pub(super) fn build_active_pool(
                             {
                                 let pi = p - 2;
                                 let pm = f64::from(h.row.pareto_mean);
-                                best_by_p[pi] =
-                                    Some(best_by_p[pi].map_or(pm, |prev| prev.max(pm)));
+                                best_by_p[pi] = Some(best_by_p[pi].map_or(pm, |prev| prev.max(pm)));
                             }
                         }
                     }
@@ -176,7 +175,10 @@ pub(super) fn build_active_pool(
             let probe_target = ((PROBE_TOTAL_BUDGET as f64 * bw).round() as usize).max(80);
             let mut added = 0usize;
             while added < probe_target {
-                let Some(c) = ctx.space.sample_unmeasured(bd, &pool_keys_set, &mut pool_rng) else {
+                let Some(c) = ctx
+                    .space
+                    .sample_unmeasured(bd, &pool_keys_set, &mut pool_rng)
+                else {
                     break;
                 };
                 pool_keys_set.insert(c.key.clone());

@@ -90,10 +90,8 @@ fn submit_metal_batch(
     metrics: &SharedMetrics,
 ) -> PendingMetalBatch {
     let t_pack = Instant::now();
-    let slices: Vec<MetalF16SlabSlice<'_>> = batch
-        .iter()
-        .map(|s| s.slab.slice(s.start, s.end))
-        .collect();
+    let slices: Vec<MetalF16SlabSlice<'_>> =
+        batch.iter().map(|s| s.slab.slice(s.start, s.end)).collect();
     let inflight = engine.submit_slot_f16_slabs(slot_idx, &slices);
     let mut b_len = 0usize;
     let routes: Vec<SlabRoute> = batch
@@ -237,7 +235,9 @@ fn finish_metal_batch(
             (gpu_us, l_slice.len() as u64, kb_counts)
         });
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
-    metrics.total_tokens.fetch_add(total_tokens, Ordering::Relaxed);
+    metrics
+        .total_tokens
+        .fetch_add(total_tokens, Ordering::Relaxed);
     metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
     metrics.total_gpu_us.fetch_add(gpu_us, Ordering::Relaxed);
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
@@ -261,9 +261,8 @@ pub(super) fn native_metal_server_loop_multi(
     let mut shutting_down = false;
     let mut in_flight: Option<PendingMetalBatch> = None;
 
-    let total_queued = |qs: &[F16SlabQueue]| -> usize {
-        qs.iter().map(F16SlabQueue::total_leaves).sum()
-    };
+    let total_queued =
+        |qs: &[F16SlabQueue]| -> usize { qs.iter().map(F16SlabQueue::total_leaves).sum() };
     let best_model_queue = |qs: &[F16SlabQueue]| -> Option<usize> {
         qs.iter()
             .enumerate()
@@ -304,7 +303,13 @@ pub(super) fn native_metal_server_loop_multi(
 
     loop {
         while let Ok(msg) = rx.try_recv() {
-            handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
+            handle_msg(
+                msg,
+                &mut subs,
+                &mut free_ids,
+                &mut queues,
+                &mut shutting_down,
+            );
         }
 
         if total_queued(&queues) == 0 {
@@ -327,12 +332,24 @@ pub(super) fn native_metal_server_loop_multi(
                     metrics
                         .total_wait_us
                         .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
-                    handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
+                    handle_msg(
+                        msg,
+                        &mut subs,
+                        &mut free_ids,
+                        &mut queues,
+                        &mut shutting_down,
+                    );
                 }
                 Err(_) => break,
             }
             while let Ok(msg) = rx.try_recv() {
-                handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
+                handle_msg(
+                    msg,
+                    &mut subs,
+                    &mut free_ids,
+                    &mut queues,
+                    &mut shutting_down,
+                );
             }
             if shutting_down && total_queued(&queues) == 0 {
                 break;
@@ -394,7 +411,13 @@ pub(super) fn native_metal_server_loop_multi(
                 }
                 match rx.recv_timeout(rem) {
                     Ok(msg) => {
-                        handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
+                        handle_msg(
+                            msg,
+                            &mut subs,
+                            &mut free_ids,
+                            &mut queues,
+                            &mut shutting_down,
+                        );
                         while let Ok(m2) = rx.try_recv() {
                             handle_msg(
                                 m2,

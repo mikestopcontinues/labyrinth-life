@@ -25,10 +25,8 @@ fn compute_pacing(p: &AxisProjections<'_>, ai: &CqrTelemetryInput) -> PacingSumm
         Some(sr) => (0.55 - sr).clamp(0.0, 0.35),
         None => ((90.0 - ai.pacing.clamp(30.0, 100.0)) / 180.0).clamp(0.0, 0.25),
     };
-    let sec_per_turn_4p = p.base_sec_4p
-        + p.steps_sec
-        + p.wave.sec_4p
-        + if p.infinite_playmat { -2.0 } else { 0.0 };
+    let sec_per_turn_4p =
+        p.base_sec_4p + p.steps_sec + p.wave.sec_4p + if p.infinite_playmat { -2.0 } else { 0.0 };
     let est_turns_4p = (ai.turns * 0.93).clamp(10.0, 160.0);
     let play_time_minutes = js_round(((est_turns_4p * sec_per_turn_4p) / 60.0).clamp(10.0, 120.0));
     let brisk_pacing = round4(
@@ -197,8 +195,7 @@ fn compute_latent_and_exec(
     let live_void_exploit_term = 0.22 * (excess_live_void_per_100t / 1.0).clamp(0.0, 1.6);
     let scaled_exploit_penalty = (wall_dodge_term + live_void_exploit_term).clamp(0.0, 0.45);
 
-    let scaled_flatness_penalty = if p.neg_dead_end == 0 && p.neg_mismatch == 0 && p.neg_void == 0
-    {
+    let scaled_flatness_penalty = if p.neg_dead_end == 0 && p.neg_mismatch == 0 && p.neg_void == 0 {
         0.36
     } else if p.neg_dead_end == 0 && p.neg_mismatch == 0 {
         0.25
@@ -271,7 +268,8 @@ fn compute_latent_and_exec(
             .clamp(0.35, 0.96),
     );
     let agency_control = round4(
-        (0.42 + 0.38 * pacing.empirical_skill
+        (0.42
+            + 0.38 * pacing.empirical_skill
             + p.turn_agency
             + if p.has_sanctuary { 0.02 } else { 0.0 }
             + p.power_agency
@@ -290,7 +288,8 @@ fn compute_latent_and_exec(
             .clamp(0.08, 0.98),
     );
     let stall_ap_lockout_risk = round4(
-        (0.04 + 0.55 * mean_dl
+        (0.04
+            + 0.55 * mean_dl
             + 0.38 * mean_sd
             + 0.28 * ((pacing.est_turns_4p + p.steps_sec * 0.8 - 36.0) / 28.0).clamp(0.0, 1.0)
             + 0.32 * derived_loss_penalty
@@ -303,11 +302,12 @@ fn compute_latent_and_exec(
             .clamp(0.02, 0.95),
     );
 
-    let theft_sharpness = 0.2 + if axes.sanctuary_slot == "deviance" {
-        0.0
-    } else {
-        0.08
-    };
+    let theft_sharpness = 0.2
+        + if axes.sanctuary_slot == "deviance" {
+            0.0
+        } else {
+            0.08
+        };
     let wall_trap_teeth_factor = if scaled_flatness_penalty >= 0.3 {
         0.56
     } else if scaled_flatness_penalty >= 0.2 {
@@ -322,7 +322,8 @@ fn compute_latent_and_exec(
     );
     let peaceful_cozy_signal = round4((0.08 + 1.55 * scaled_flatness_penalty).clamp(0.08, 0.72));
     let arbitrary_chaos_risk = round4(
-        (0.08 + 0.32 * mean_sd
+        (0.08
+            + 0.32 * mean_sd
             + 0.22 * derived_loss_penalty
             + 0.32 * scaled_exploit_penalty
             + if p.has_sanctuary { 0.0 } else { 0.025 }
@@ -336,12 +337,11 @@ fn compute_latent_and_exec(
             .clamp(0.03, 0.88),
     );
 
-    let core_loop_health = (0.45 * agency_control
-        + 0.25 * pacing.brisk_pacing
-        + 0.3 * living_spatial_map
-        - 0.35 * stall_ap_lockout_risk
-        - 0.28 * arbitrary_chaos_risk)
-        .clamp(0.0, 1.0);
+    let core_loop_health =
+        (0.45 * agency_control + 0.25 * pacing.brisk_pacing + 0.3 * living_spatial_map
+            - 0.35 * stall_ap_lockout_risk
+            - 0.28 * arbitrary_chaos_risk)
+            .clamp(0.0, 1.0);
     let craft_loop_coupling_alpha = 0.5;
     let coupling_multiplier = 1.0
         - craft_loop_coupling_alpha * (1.0 - (0.35 + 0.72 * core_loop_health).clamp(0.35, 1.05));
@@ -362,10 +362,11 @@ fn compute_latent_and_exec(
         round4((0.91 + p.board_table_bonus * 0.5 - unprinted_legib_tax).clamp(0.2, 0.98));
 
     let rule_clutter_incidence = round4(
-        (0.03 + 0.11 * teach_extra
+        (0.03
+            + 0.11 * teach_extra
             + 2.1 * unprinted_legib_tax
             + if neg_channels >= 3.0 { 0.14 } else { 0.0 })
-            .clamp(0.0, 1.0),
+        .clamp(0.0, 1.0),
     );
     let flat_toothless_incidence = round4(
         (1.15 * scaled_flatness_penalty
@@ -374,10 +375,13 @@ fn compute_latent_and_exec(
             } else {
                 0.0
             })
-            .clamp(0.0, 1.0),
+        .clamp(0.0, 1.0),
     );
     let tactical_combo_crispness_centered = round4(
-        (pacing.empirical_skill - 0.58 + 1.1 * p.luck_filter + p.turn_crisp + p.wave.crisp
+        (pacing.empirical_skill - 0.58
+            + 1.1 * p.luck_filter
+            + p.turn_crisp
+            + p.wave.crisp
             + if p.has_sanctuary { 0.04 } else { -0.04 }
             + 0.8 * p.swap_agency
             - 0.4 * mean_fizzle
@@ -417,7 +421,7 @@ fn compute_latent_and_exec(
             (arbitrary_chaos_risk
                 + 0.12 * excess_live_void_ratio
                 + if p.hm_blind_void < 0.0 { 0.035 } else { 0.0 })
-                .clamp(0.0, 1.0),
+            .clamp(0.0, 1.0),
         ),
         rule_clutter_incidence,
         flat_toothless_incidence,

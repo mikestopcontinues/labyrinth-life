@@ -6,14 +6,14 @@ use super::placement::sort_coords_by_explorer_proximity;
 use super::powers::finish_after_power;
 use super::sanctuary::{apply_sanctuary_action, push_sanctuary_actions};
 use super::{
-    get_inhabited_coords, get_modifiable_coords, is_coord_in_scope, is_coord_perimeter_shielded,
-    place_card_in_board, remove_card_from_board, update_max_board, InhabitedCoords,
+    InhabitedCoords, get_inhabited_coords, get_modifiable_coords, is_coord_in_scope,
+    is_coord_perimeter_shielded, place_card_in_board, remove_card_from_board, update_max_board,
 };
 use crate::graph::{
-    card_outer_portal_mask, compute_neighbor_portal_mask, get_candidate_placement_coords_unsorted,
-    get_candidate_placement_coords_unsorted_excluding, is_board_connectivity_valid,
-    is_board_connectivity_valid_with_overlay2, neighbor_outer_portal_mask,
-    neighbor_outer_portal_mask_with_peer, rotate_portal_mask, BoardOverlay2, BoardOverlayEntry,
+    BoardOverlay2, BoardOverlayEntry, card_outer_portal_mask, compute_neighbor_portal_mask,
+    get_candidate_placement_coords_unsorted, get_candidate_placement_coords_unsorted_excluding,
+    is_board_connectivity_valid, is_board_connectivity_valid_with_overlay2,
+    neighbor_outer_portal_mask, neighbor_outer_portal_mask_with_peer, rotate_portal_mask,
 };
 use crate::hex::ALL_EDGES;
 use crate::types::{

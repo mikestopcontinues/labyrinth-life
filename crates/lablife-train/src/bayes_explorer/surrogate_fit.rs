@@ -44,8 +44,12 @@ pub(super) fn fit_surrogate_stage(
             );
             let (t_adj, t_sc) =
                 adjust_cell_with_crn_cv(m[MetricId::Turns.index()], &h.uncertainty, &crn_cv, 0);
-            let (sd_adj, sd_sc) =
-                adjust_cell_with_crn_cv(m[MetricId::SdPlusDraw.index()], &h.uncertainty, &crn_cv, 1);
+            let (sd_adj, sd_sc) = adjust_cell_with_crn_cv(
+                m[MetricId::SdPlusDraw.index()],
+                &h.uncertainty,
+                &crn_cv,
+                1,
+            );
             let (de_adj, de_sc) =
                 adjust_cell_with_crn_cv(m[MetricId::DeadEnds.index()], &h.uncertainty, &crn_cv, 2);
             let (vo_adj, vo_sc) =

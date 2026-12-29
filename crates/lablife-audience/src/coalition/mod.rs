@@ -8,9 +8,7 @@ pub use eval::{
     AudienceInput, evaluate_single_permutation, rank_permutations_on_audience_pareto_frontier,
 };
 pub use poll::predict_bgg_player_count_poll;
-pub use profile::{
-    compute_deduction_and_teach_diagnostics, translate_telemetry_to_design_profile,
-};
+pub use profile::{compute_deduction_and_teach_diagnostics, translate_telemetry_to_design_profile};
 
 use serde::{Deserialize, Serialize};
 

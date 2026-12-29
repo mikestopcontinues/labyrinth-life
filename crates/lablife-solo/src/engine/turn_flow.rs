@@ -224,8 +224,12 @@ fn finish_turn_rollover(state: &mut SoloState) {
     // Ensure explorer (and Twin B in The Other You) are valid in case an edge case removed a card beneath them.
     let playmat = state.config.common.board.playmat_spec();
     if !is_valid_tile_pos(&state.board, &state.cards, state.explorer.pos)
-        && let Some(e) =
-            best_connected_explorer_on(&state.board, &state.cards, state.explorer.pos.coord, playmat)
+        && let Some(e) = best_connected_explorer_on(
+            &state.board,
+            &state.cards,
+            state.explorer.pos.coord,
+            playmat,
+        )
     {
         state.explorer = e;
     }

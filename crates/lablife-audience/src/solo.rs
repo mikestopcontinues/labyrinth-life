@@ -67,7 +67,11 @@ pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
     let mut bounce_flags = Vec::new();
     let win_target_err = (p.win_rate - 0.42).abs();
     let win_sweet_bonus = (0.16 - 0.55 * win_target_err).clamp(-0.35, 0.16);
-    let byos_pen = if p.beat_your_own_score_only { 0.34 } else { 0.0 };
+    let byos_pen = if p.beat_your_own_score_only {
+        0.34
+    } else {
+        0.0
+    };
     if p.beat_your_own_score_only {
         bounce_flags.push("BYOS-only solo loses ~0.34 BGG vs win/loss crisis modes".to_owned());
     }
@@ -114,8 +118,8 @@ pub fn evaluate_solo_mode_bgg(p: &SoloModeProfile) -> SoloAudienceResult {
         - 0.75 * byos_pen)
         .clamp(3.0, 9.2);
 
-    let solo_bgg = (0.45 * puzzle_tactician + 0.35 * brisk_lunchbreak + 0.20 * automa_skeptic)
-        .clamp(3.0, 9.2);
+    let solo_bgg =
+        (0.45 * puzzle_tactician + 0.35 * brisk_lunchbreak + 0.20 * automa_skeptic).clamp(3.0, 9.2);
 
     let approval = ((solo_bgg - 5.2) / 2.6).clamp(0.05, 0.96);
     let not_rec = ((1.0 - approval) * 90.0).clamp(2.0, 92.0);
@@ -227,7 +231,12 @@ pub fn compute_ppi_estimate(
         .map(|&(y, f)| ((y - lambda * f) - rect_mean).powi(2))
         .sum::<f64>()
         / (nf - 1.0);
-    let var_est = var_rect / nf + if m > 0 { (lambda * lambda * var_f_unlab) / (m as f64) } else { 0.0 };
+    let var_est = var_rect / nf
+        + if m > 0 {
+            (lambda * lambda * var_f_unlab) / (m as f64)
+        } else {
+            0.0
+        };
     let se = var_est.max(0.0).sqrt();
 
     Ok(PpiEstimate {

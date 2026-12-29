@@ -59,66 +59,133 @@ pub fn build_wave5_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(pt5_mk("w5-patron/r1-panorama-cozy-t13-d32", false, false, 13, 32));
-    cfgs.push(pt5_mk("w5-patron/r2-panorama-diva-notaste-t13-d30", true, false, 13, 30));
-    cfgs.push(pt5_mk("w5-patron/r2-panorama-diva-notaste-t14-d30", true, false, 14, 30));
-    cfgs.push(pt5_mk("w5-patron/r2-panorama-diva-taste1-t14-d30", true, true, 14, 30));
-    cfgs.push(pt5_mk("w5-patron/r3-panorama-diva-taste1-t15-d30", true, true, 15, 30));
+    cfgs.push(pt5_mk(
+        "w5-patron/r1-panorama-cozy-t13-d32",
+        false,
+        false,
+        13,
+        32,
+    ));
+    cfgs.push(pt5_mk(
+        "w5-patron/r2-panorama-diva-notaste-t13-d30",
+        true,
+        false,
+        13,
+        30,
+    ));
+    cfgs.push(pt5_mk(
+        "w5-patron/r2-panorama-diva-notaste-t14-d30",
+        true,
+        false,
+        14,
+        30,
+    ));
+    cfgs.push(pt5_mk(
+        "w5-patron/r2-panorama-diva-taste1-t14-d30",
+        true,
+        true,
+        14,
+        30,
+    ));
+    cfgs.push(pt5_mk(
+        "w5-patron/r3-panorama-diva-taste1-t15-d30",
+        true,
+        true,
+        15,
+        30,
+    ));
 
     // ---- Stack 2: Shadow Hunt — Cozy R1 + S3+S2 Re-Centered + S5 Bank-Time Stalker Stun (6 cells) ----
-    let sh5_mk = |lbl: &str,
-                  entries: u8,
-                  target: i16,
-                  deck: u8,
-                  torches: u8,
-                  s5_stun: bool|
-     -> SoloConfig {
-        let mut c = SoloConfig::shadow_hunt_baseline();
-        c.label = lbl.into();
-        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
-        c.common.restless_labyrinth = true;
-        if let SoloArchetypeConfig::ShadowHunt {
-            hunter_count,
-            hunter_motion,
-            hunger_ambush,
-            strike_severity,
-            torches: t,
-            target_points,
-            goal_entries_to_bank,
-            strike_relocation,
-            stalker_signature,
-            predator_mode,
-            dare_bonus,
-            open_goal_count,
-            stalker_bounty,
-            gaze_dare,
-            stalker_stun_on_match,
-        } = &mut c.archetype
-        {
-            *hunter_count = 1;
-            *hunter_motion = HunterMotion::AlwaysOneHexToward;
-            *hunger_ambush = false;
-            *strike_severity = StrikeSeverity::OneTorchOnly;
-            *t = torches;
-            *target_points = target;
-            *goal_entries_to_bank = entries;
-            *strike_relocation = HunterRelocation::StayPutStun1;
-            *stalker_signature = false;
-            *predator_mode = ShadowPredatorMode::TheGaze;
-            *dare_bonus = false;
-            *open_goal_count = 3;
-            *stalker_bounty = StalkerBountyMode::None;
-            *gaze_dare = true;
-            *stalker_stun_on_match = s5_stun;
-        }
-        c
-    };
-    cfgs.push(sh5_mk("w5-shadow/r1-s3-cozy-t10-d30-l4", 2, 10, 30, 4, false));
-    cfgs.push(sh5_mk("w5-shadow/s3-s2-1entry-t9-d30-l3", 1, 9, 30, 3, false));
-    cfgs.push(sh5_mk("w5-shadow/s3-s2-1entry-t10-d30-l3", 1, 10, 30, 3, false));
-    cfgs.push(sh5_mk("w5-shadow/s3-s2-1entry-t11-d30-l3", 1, 11, 30, 3, false));
-    cfgs.push(sh5_mk("w5-shadow/s5-stalker-stun-2entry-t11-d30-l3", 2, 11, 30, 3, true));
-    cfgs.push(sh5_mk("w5-shadow/s5-stalker-stun-1entry-t10-d30-l3", 1, 10, 30, 3, true));
+    let sh5_mk =
+        |lbl: &str, entries: u8, target: i16, deck: u8, torches: u8, s5_stun: bool| -> SoloConfig {
+            let mut c = SoloConfig::shadow_hunt_baseline();
+            c.label = lbl.into();
+            c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+            c.common.restless_labyrinth = true;
+            if let SoloArchetypeConfig::ShadowHunt {
+                hunter_count,
+                hunter_motion,
+                hunger_ambush,
+                strike_severity,
+                torches: t,
+                target_points,
+                goal_entries_to_bank,
+                strike_relocation,
+                stalker_signature,
+                predator_mode,
+                dare_bonus,
+                open_goal_count,
+                stalker_bounty,
+                gaze_dare,
+                stalker_stun_on_match,
+            } = &mut c.archetype
+            {
+                *hunter_count = 1;
+                *hunter_motion = HunterMotion::AlwaysOneHexToward;
+                *hunger_ambush = false;
+                *strike_severity = StrikeSeverity::OneTorchOnly;
+                *t = torches;
+                *target_points = target;
+                *goal_entries_to_bank = entries;
+                *strike_relocation = HunterRelocation::StayPutStun1;
+                *stalker_signature = false;
+                *predator_mode = ShadowPredatorMode::TheGaze;
+                *dare_bonus = false;
+                *open_goal_count = 3;
+                *stalker_bounty = StalkerBountyMode::None;
+                *gaze_dare = true;
+                *stalker_stun_on_match = s5_stun;
+            }
+            c
+        };
+    cfgs.push(sh5_mk(
+        "w5-shadow/r1-s3-cozy-t10-d30-l4",
+        2,
+        10,
+        30,
+        4,
+        false,
+    ));
+    cfgs.push(sh5_mk(
+        "w5-shadow/s3-s2-1entry-t9-d30-l3",
+        1,
+        9,
+        30,
+        3,
+        false,
+    ));
+    cfgs.push(sh5_mk(
+        "w5-shadow/s3-s2-1entry-t10-d30-l3",
+        1,
+        10,
+        30,
+        3,
+        false,
+    ));
+    cfgs.push(sh5_mk(
+        "w5-shadow/s3-s2-1entry-t11-d30-l3",
+        1,
+        11,
+        30,
+        3,
+        false,
+    ));
+    cfgs.push(sh5_mk(
+        "w5-shadow/s5-stalker-stun-2entry-t11-d30-l3",
+        2,
+        11,
+        30,
+        3,
+        true,
+    ));
+    cfgs.push(sh5_mk(
+        "w5-shadow/s5-stalker-stun-1entry-t10-d30-l3",
+        1,
+        10,
+        30,
+        3,
+        true,
+    ));
 
     // ---- Stack 3: Auditor's Spotlight — R4 Burn-2 Anti-Stall + Live Rival Race (5 cells) ----
     let riv5_mk = |lbl: &str,
@@ -248,11 +315,46 @@ pub fn build_wave5_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(oy5_mk("w5-orbit/r1-zerodeath-53-burn1-d34", TwinCollisionRule::SwapGoals, 1, 4, 34, false));
-    cfgs.push(oy5_mk("w5-orbit/r2-zerodeath-53-burn1-d32", TwinCollisionRule::SwapGoals, 1, 4, 32, false));
-    cfgs.push(oy5_mk("w5-orbit/r2-zerodeath-53-burn2-d32", TwinCollisionRule::SwapGoals, 2, 4, 32, false));
-    cfgs.push(oy5_mk("w5-orbit/o5-muse-zerodeath-53-burn1-d32", TwinCollisionRule::SwapGoals, 1, 4, 32, true));
-    cfgs.push(oy5_mk("w5-orbit/o5-muse-lives-53-d32-l3", TwinCollisionRule::LoseLife, 0, 3, 32, true));
+    cfgs.push(oy5_mk(
+        "w5-orbit/r1-zerodeath-53-burn1-d34",
+        TwinCollisionRule::SwapGoals,
+        1,
+        4,
+        34,
+        false,
+    ));
+    cfgs.push(oy5_mk(
+        "w5-orbit/r2-zerodeath-53-burn1-d32",
+        TwinCollisionRule::SwapGoals,
+        1,
+        4,
+        32,
+        false,
+    ));
+    cfgs.push(oy5_mk(
+        "w5-orbit/r2-zerodeath-53-burn2-d32",
+        TwinCollisionRule::SwapGoals,
+        2,
+        4,
+        32,
+        false,
+    ));
+    cfgs.push(oy5_mk(
+        "w5-orbit/o5-muse-zerodeath-53-burn1-d32",
+        TwinCollisionRule::SwapGoals,
+        1,
+        4,
+        32,
+        true,
+    ));
+    cfgs.push(oy5_mk(
+        "w5-orbit/o5-muse-lives-53-d32-l3",
+        TwinCollisionRule::LoseLife,
+        0,
+        3,
+        32,
+        true,
+    ));
 
     // Matched 120-card CRN `#dead-cc` ablation on EVERY Wave-5 cell!
     let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
@@ -416,8 +518,8 @@ mod tests {
             .chain(cfgs5_fin.iter())
             .chain(abls5_fin.iter().map(|a| &a.ablated))
         {
-            let st = lablife_solo::create_solo_game("obs-0", c.clone(), cards.clone())
-                .expect("create");
+            let st =
+                lablife_solo::create_solo_game("obs-0", c.clone(), cards.clone()).expect("create");
             let mut det = st.clone();
             lablife_solo::cards::determinize_hidden_cards(&mut det, &mut rng);
             let s1 = lablife_solo_ai::encode_solo_state_features(&st);

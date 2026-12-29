@@ -3,7 +3,7 @@ use lablife_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
     resolve_outer_neighbor,
 };
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, PlaymatSpec,
     Portal, TilePos,

@@ -1,5 +1,7 @@
 use super::fiber_eval::LocalBankEval;
-use super::pool::{GpuStreamingPool, StreamingQueue, run_streaming_worker_loop, run_worker_event_driven};
+use super::pool::{
+    GpuStreamingPool, StreamingQueue, run_streaming_worker_loop, run_worker_event_driven,
+};
 use super::protocol::{
     GPU_B_BUCKETS_K4, GPU_B_BUCKETS_K64, GPU_K_BUCKETS, GpuEvalStats, LeafItem, NUM_K_BUCKETS,
     ServerMsg, SharedMetrics, StagingBuffers, WorkerSubmission,
@@ -169,8 +171,11 @@ impl GpuEvalServer {
             .name("labyrinth-gpu-eval".to_string())
             .spawn(move || {
                 let device = Device::default();
-                let model = LabyrinthNet::new(&cfg_clone, &device)
-                    .load_from_fast_net_dtype(&fast_clone, &device, dtype);
+                let model = LabyrinthNet::new(&cfg_clone, &device).load_from_fast_net_dtype(
+                    &fast_clone,
+                    &device,
+                    dtype,
+                );
                 let mut stagings = [StagingBuffers::new_for_kb(0), StagingBuffers::new_for_kb(1)];
 
                 for kb in 0..NUM_K_BUCKETS {
@@ -194,12 +199,10 @@ impl GpuEvalServer {
                             staging.action_mask[i * k_pad] = 1.0;
                             staging.player_mask[i * MAX_PLAYERS] = 1.0;
                         }
-                        let mut s_t =
-                            Tensor::<1>::from_floats(&staging.states[..s_len], &device)
-                                .reshape([b_pad, STATE_DIM]);
-                        let mut a_t =
-                            Tensor::<1>::from_floats(&staging.actions[..a_len], &device)
-                                .reshape([b_pad, k_pad, ACTION_DIM]);
+                        let mut s_t = Tensor::<1>::from_floats(&staging.states[..s_len], &device)
+                            .reshape([b_pad, STATE_DIM]);
+                        let mut a_t = Tensor::<1>::from_floats(&staging.actions[..a_len], &device)
+                            .reshape([b_pad, k_pad, ACTION_DIM]);
                         let mut am_t =
                             Tensor::<1>::from_floats(&staging.action_mask[..am_len], &device)
                                 .reshape([b_pad, k_pad]);
@@ -420,9 +423,7 @@ impl GpuEvalServer {
             return Vec::new();
         }
         let workers = num_workers.max(1).min(total);
-        let fibers_per_worker = (2 * fibers_per_bank)
-            .min(total.div_ceil(workers))
-            .max(1);
+        let fibers_per_worker = (2 * fibers_per_bank).min(total.div_ceil(workers)).max(1);
         let next_idx = AtomicUsize::new(0);
         let out_slots: Vec<std::sync::Mutex<Option<Out>>> =
             (0..total).map(|_| std::sync::Mutex::new(None)).collect();

@@ -3,8 +3,8 @@ mod placement;
 mod sightline;
 
 use crate::types::{ArchetypeState, SoloState};
-use lablife_rules::graph::{resolve_outer_neighbor, step_explorer, StepOutcome};
-use lablife_rules::hex::{neighbor_coord, opposite_edge, ALL_EDGES};
+use lablife_rules::graph::{StepOutcome, resolve_outer_neighbor, step_explorer};
+use lablife_rules::hex::{ALL_EDGES, neighbor_coord, opposite_edge};
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec, board_grid_slot,
 };

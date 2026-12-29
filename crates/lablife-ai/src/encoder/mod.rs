@@ -7,12 +7,9 @@ mod state_ext;
 #[cfg(test)]
 mod tests;
 
-pub use candidates::get_candidate_actions;
+use crate::heuristic::{evaluate_move_outlook_and_runway_with_overlay2, opponent_threat_weight};
 use action::encode_actions_with_ctx;
-use state::encode_state_with_ctx;
-use crate::heuristic::{
-    evaluate_move_outlook_and_runway_with_overlay2, opponent_threat_weight,
-};
+pub use candidates::get_candidate_actions;
 use lablife_rules::engine::{
     active_goal_power_mask, get_acting_player_index, is_teammate, shares_power_with_goal,
 };
@@ -22,6 +19,7 @@ use lablife_rules::types::{
     CommandMode, DevianceMode, GameAction, GamePhase, GameState, GoalSwapSource, HexCoord,
     KnowHowMode, LuckMode, PlayerId, Power, RulesetConfig,
 };
+use state::encode_state_with_ctx;
 
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
@@ -76,13 +74,19 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
         },
         Power::KnowHow => match rs.know_how_mode {
             KnowHowMode::Sanctuary => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            KnowHowMode::RemoveAndDraw => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.8],
+            KnowHowMode::RemoveAndDraw => {
+                [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.8]
+            }
             KnowHowMode::RemoveOnly => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         },
         Power::Command => match rs.command_mode {
-            CommandMode::PositionalOnly => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5],
+            CommandMode::PositionalOnly => {
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5]
+            }
             CommandMode::Canonical => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
-            CommandMode::HijackScore => [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5],
+            CommandMode::HijackScore => {
+                [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5]
+            }
         },
         Power::Charm => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
         Power::Philosophy => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -106,7 +110,10 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
 }
 
 #[inline]
-pub(super) fn find_top_threats(state: &GameState, actor_id: PlayerId) -> (Option<PlayerId>, Option<PlayerId>) {
+pub(super) fn find_top_threats(
+    state: &GameState,
+    actor_id: PlayerId,
+) -> (Option<PlayerId>, Option<PlayerId>) {
     let my_score = state.players[actor_id as usize].score;
     let mut best1: Option<(PlayerId, f32)> = None;
     let mut best2: Option<(PlayerId, f32)> = None;
@@ -342,7 +349,6 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let ctx = EncodedContext::compute(state, false);
     encode_state_with_ctx(state, &ctx)
 }
-
 
 /// Extracts a 112-dim v7/v8/v9 feature vector for every candidate action, including multi-opponent
 /// 1-step tactical deltas, `PlayCard` best-power preview, ruleset-aware semantic power tags,

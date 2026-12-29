@@ -134,8 +134,12 @@ pub(super) fn round_warmup_steps(
 }
 
 pub(super) fn write_llnn_atomic(net: &SoloFastNet, path: &Path) -> Result<()> {
-    net.validate_finite()
-        .map_err(|e| anyhow::anyhow!("refusing to persist non-finite LLNN {}: {e}", path.display()))?;
+    net.validate_finite().map_err(|e| {
+        anyhow::anyhow!(
+            "refusing to persist non-finite LLNN {}: {e}",
+            path.display()
+        )
+    })?;
     atomic_write_bytes(path, &net.to_bytes())
         .with_context(|| format!("atomic write LLNN {}", path.display()))?;
     Ok(())
@@ -322,11 +326,12 @@ pub fn run_solo_training(cfg: &SoloTrainConfig, stop_flag: &AtomicBool) -> Resul
 
         let new_fast = model.to_fast_net()?;
         new_fast.validate_finite().map_err(|e| {
-            anyhow::anyhow!(
-                "refusing to persist non-finite checkpoint after round {round:02}: {e}"
-            )
+            anyhow::anyhow!("refusing to persist non-finite checkpoint after round {round:02}: {e}")
         })?;
-        save_bpk_atomic(&model, &cfg.checkpoint_dir.join(format!("round-{round:02}.bpk")))?;
+        save_bpk_atomic(
+            &model,
+            &cfg.checkpoint_dir.join(format!("round-{round:02}.bpk")),
+        )?;
         write_llnn_atomic(
             &new_fast,
             &cfg.checkpoint_dir.join(format!("round-{round:02}.llnn")),

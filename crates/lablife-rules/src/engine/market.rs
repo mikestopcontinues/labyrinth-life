@@ -7,7 +7,10 @@ use crate::types::{
     GamePhase, GameState, MarketMode, RulesetConfig,
 };
 
-pub(super) fn init_market_cards(draw_pile: &mut Vec<CardId>, ruleset: &RulesetConfig) -> Vec<CardId> {
+pub(super) fn init_market_cards(
+    draw_pile: &mut Vec<CardId>,
+    ruleset: &RulesetConfig,
+) -> Vec<CardId> {
     let want = ruleset.market_mode.size();
     if want == 0 {
         return Vec::new();

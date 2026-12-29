@@ -13,7 +13,10 @@ use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 
 #[derive(Debug, Parser)]
-#[command(name = "lablife-labd", about = "Labyrinth Life local research daemon & dev orchestrator")]
+#[command(
+    name = "lablife-labd",
+    about = "Labyrinth Life local research daemon & dev orchestrator"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,

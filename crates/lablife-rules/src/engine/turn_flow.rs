@@ -11,7 +11,7 @@ use crate::types::{
     MarketMode, PendingPowerContext, PlayerId, Power, PowerSourceKey, TurnOrderMode, VoidBehavior,
     VoidOnEmptyDeck,
 };
-use lablife_core::{shuffle_with_rng, CardId};
+use lablife_core::{CardId, shuffle_with_rng};
 
 #[inline]
 pub(super) fn replace_player_goal(state: &mut GameState, player_idx: usize, new_goal: CardId) {

@@ -3,7 +3,9 @@ use super::queries::active_goal_power_mask;
 use crate::board::{discard_hex_with_stack, occupied_or_pinned_coords};
 use crate::cards::draw_top;
 use crate::config::SoloArchetypeConfig;
-use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
+use crate::types::{
+    ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
+};
 use lablife_rules::hex::hex_distance;
 
 /// Applies hazard penalty (Dead End or Void). Returns `true` if movement/turn terminates immediately

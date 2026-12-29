@@ -157,9 +157,7 @@ pub(super) fn run_worker_event_driven<'a, J, Out, F, Fut>(
                 col.recycled_slabs.push(slab);
             }
             in_flight_count -= 1;
-            let refs = in_flight_refs[reply.tag]
-                .take()
-                .expect("leaf refs for tag");
+            let refs = in_flight_refs[reply.tag].take().expect("leaf refs for tag");
             free_tags.push(reply.tag);
             deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
         }
@@ -462,9 +460,7 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
                 col.recycled_slabs.push(slab);
             }
             in_flight_count -= 1;
-            let refs = in_flight_refs[reply.tag]
-                .take()
-                .expect("leaf refs for tag");
+            let refs = in_flight_refs[reply.tag].take().expect("leaf refs for tag");
             free_tags.push(reply.tag);
             deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
         }

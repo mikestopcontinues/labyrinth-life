@@ -318,39 +318,40 @@ pub fn sample_v12_game_spec(round: usize, game_idx: usize) -> GameSpec {
     let is_fast = ruleset.mismatch_points == 0
         && (ruleset.mid_stride_play || ruleset.turn_order_mode != TurnOrderMode::MoveThenPlay);
     let is_sd_only = ruleset.deck_exhaustion_mode == DeckExhaustionMode::SuddenDeathOnly;
-    let (lo, hi): (i16, i16) = if player_count == 2 && ruleset.two_player_mode == TwoPlayerMode::TwinExplorersMin {
-        if is_sd_only { (10, 16) } else { (12, 20) }
-    } else if player_count == 2 && ruleset.two_player_mode == TwoPlayerMode::TwinExplorersSum {
-        if is_sd_only { (20, 32) } else { (24, 38) }
-    } else if is_sd_only {
-        match (is_fast, player_count) {
-            (true, 2) => (14, 26),
-            (true, 3) => (12, 22),
-            (true, 4) => (11, 19),
-            (true, 5) => (10, 17),
-            (true, _) | (false, 4) => (10, 16),
-            (false, 2) => (12, 20),
-            (false, 3) => (10, 18),
-            (false, 5) => (10, 14),
-            (false, _) => (10, 13),
-        }
-    } else if is_fast {
-        match player_count {
-            2 => (20, 34),
-            3 => (16, 28),
-            4 => (14, 24),
-            5 => (12, 22),
-            _ => (12, 20),
-        }
-    } else {
-        match player_count {
-            2 => (16, 28),
-            3 => (13, 24),
-            4 => (11, 20),
-            5 => (10, 18),
-            _ => (10, 16),
-        }
-    };
+    let (lo, hi): (i16, i16) =
+        if player_count == 2 && ruleset.two_player_mode == TwoPlayerMode::TwinExplorersMin {
+            if is_sd_only { (10, 16) } else { (12, 20) }
+        } else if player_count == 2 && ruleset.two_player_mode == TwoPlayerMode::TwinExplorersSum {
+            if is_sd_only { (20, 32) } else { (24, 38) }
+        } else if is_sd_only {
+            match (is_fast, player_count) {
+                (true, 2) => (14, 26),
+                (true, 3) => (12, 22),
+                (true, 4) => (11, 19),
+                (true, 5) => (10, 17),
+                (true, _) | (false, 4) => (10, 16),
+                (false, 2) => (12, 20),
+                (false, 3) => (10, 18),
+                (false, 5) => (10, 14),
+                (false, _) => (10, 13),
+            }
+        } else if is_fast {
+            match player_count {
+                2 => (20, 34),
+                3 => (16, 28),
+                4 => (14, 24),
+                5 => (12, 22),
+                _ => (12, 20),
+            }
+        } else {
+            match player_count {
+                2 => (16, 28),
+                3 => (13, 24),
+                4 => (11, 20),
+                5 => (10, 18),
+                _ => (10, 16),
+            }
+        };
     let target_points = lo + ((draw() * ((hi - lo + 1) as f64)).floor() as i16).min(hi - lo);
 
     GameSpec {

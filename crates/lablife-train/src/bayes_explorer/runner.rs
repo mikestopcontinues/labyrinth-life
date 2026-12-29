@@ -317,7 +317,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     let mut next_submit_id = live.iteration;
     let mut in_flight: VecDeque<InFlightBatch> = VecDeque::new();
     let mut batches_since_publish: u64 = 0;
-    let priority_requests_path = cfg.sweep_config_path.with_file_name("priority-requests.json");
+    let priority_requests_path = cfg
+        .sweep_config_path
+        .with_file_name("priority-requests.json");
 
     while (!stop_flag.load(Ordering::SeqCst)
         && live.iteration < cfg.max_iterations
@@ -520,7 +522,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let reloaded = live.maybe_reload(&cfg.sweep_config_path);
         let cap_reached = live.iteration >= cfg.max_iterations
             || (!unlimited_games && live.total_games >= cfg.max_games);
-        let stopping_now = (stop_flag.load(Ordering::SeqCst) || cap_reached) && in_flight.is_empty();
+        let stopping_now =
+            (stop_flag.load(Ordering::SeqCst) || cap_reached) && in_flight.is_empty();
         let publish_cadence = adaptive_publish_cadence(measured.len());
         let has_prio_now = has_pending_priority_requests(
             &priority_requests_path,

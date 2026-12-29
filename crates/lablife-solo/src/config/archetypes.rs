@@ -43,7 +43,10 @@ pub enum TwinCollisionRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HunterMotion {
-    PathFollow { quiet_steps: u8, surge_steps: u8 },
+    PathFollow {
+        quiet_steps: u8,
+        surge_steps: u8,
+    },
     /// Moves 1 occupied hex toward Explorer every 2nd turn (0.5 hex/turn, Law #1).
     WallPhaseHalfPerTurn,
     /// Sims + Carbon High synthesis: slides 1 occupied hex toward Explorer whenever the player's
@@ -324,9 +327,7 @@ impl SoloArchetypeConfig {
     #[inline]
     pub const fn supports_verbatim_pawn(&self) -> bool {
         match self {
-            Self::TheOtherYou { .. }
-            | Self::ShadowHunt { .. }
-            | Self::PatronTour { .. } => true,
+            Self::TheOtherYou { .. } | Self::ShadowHunt { .. } | Self::PatronTour { .. } => true,
             Self::UsurpersWake {
                 rival_board_mode, ..
             } => !matches!(rival_board_mode, RivalBoardMode::OffBoardMarket),

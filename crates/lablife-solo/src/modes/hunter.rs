@@ -8,9 +8,11 @@ use crate::cards::draw_top;
 use crate::config::{
     HunterMotion, HunterRelocation, ShadowPredatorMode, SoloArchetypeConfig, StrikeSeverity,
 };
-use crate::types::{ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
-use lablife_rules::graph::{resolve_outer_neighbor, StepOutcome};
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use crate::types::{
+    ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
+};
+use lablife_rules::graph::{StepOutcome, resolve_outer_neighbor};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::ExplorerState;
 
 /// Helper building occupied coords excluding `hunter_idx` itself so a 2-card board never
@@ -167,7 +169,6 @@ pub(super) fn apply_hunter_strike(
     true
 }
 
-
 pub(super) fn run_hunter_phase(
     state: &mut SoloState,
     motion: HunterMotion,
@@ -263,8 +264,10 @@ pub(super) fn run_hunter_phase(
                             sh.hunters[hi].pos = next_pos;
                         }
                         // Devour exited tile if uninhabited by ANY pawn and not Sanctuary-warded.
-                        let other_pawn_on_prev = occupied_or_pinned_coords(state).contains(&prev_coord);
-                        let warded = sanc && hex_distance(prev_coord, state.explorer.pos.coord) <= 1;
+                        let other_pawn_on_prev =
+                            occupied_or_pinned_coords(state).contains(&prev_coord);
+                        let warded =
+                            sanc && hex_distance(prev_coord, state.explorer.pos.coord) <= 1;
                         if !other_pawn_on_prev
                             && !warded
                             && discard_hex_with_stack(state, prev_coord)
@@ -331,10 +334,9 @@ pub(super) fn run_hunter_phase(
                             }
                             let warded =
                                 sanc && hex_distance(cur_coord, state.explorer.pos.coord) <= 1;
-                            let other_on_cur = occupied_or_pinned_coords(state).contains(&cur_coord);
-                            if !other_on_cur
-                                && !warded
-                                && discard_hex_with_stack(state, cur_coord)
+                            let other_on_cur =
+                                occupied_or_pinned_coords(state).contains(&cur_coord);
+                            if !other_on_cur && !warded && discard_hex_with_stack(state, cur_coord)
                             {
                                 state.telemetry.hunter_devours += 1;
                             }
@@ -358,7 +360,9 @@ pub(super) fn run_hunter_phase(
                         false
                     }
                 }
-                HunterMotion::LoudTriggeredOneHex => state.turn_loud || state.turn_score_gained >= 1,
+                HunterMotion::LoudTriggeredOneHex => {
+                    state.turn_loud || state.turn_score_gained >= 1
+                }
                 HunterMotion::AlwaysOneHexToward | HunterMotion::ClockworkPursue => true,
                 HunterMotion::ScoreTriggeredOneHex => state.turn_score_gained >= 1,
                 HunterMotion::PathFollow { .. } => false,
@@ -431,9 +435,7 @@ pub(super) fn run_hunter_phase(
                             h_gaze = step_edge;
                         }
                         if nc == exp_coord {
-                            if !sanc
-                                && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
-                            {
+                            if !sanc && let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
                                 sh.hunters[hi].pos = np;
                                 sh.hunters[hi].gaze_edge = h_gaze;
                             }
@@ -459,12 +461,18 @@ pub(super) fn run_hunter_phase(
                             .values()
                             .filter(|p| {
                                 p.coord != h_coord
-                                    && (state.cards[(p.card_id as usize) - 1].power_mask() & goal_mask)
+                                    && (state.cards[(p.card_id as usize) - 1].power_mask()
+                                        & goal_mask)
                                         != 0
                             })
                             .map(|p| p.coord)
                             .min_by_key(|&c| {
-                                (hex_distance(h_coord, c), hex_distance(exp_coord, c), c.q, c.r)
+                                (
+                                    hex_distance(h_coord, c),
+                                    hex_distance(exp_coord, c),
+                                    c.q,
+                                    c.r,
+                                )
                             })
                     } else {
                         None
@@ -475,7 +483,7 @@ pub(super) fn run_hunter_phase(
                             (state.board.contains_key(&nc)
                                 && nc != exp_coord
                                 && !other_hunters.contains(&nc))
-                                .then_some(nc)
+                            .then_some(nc)
                         });
                         let best_adj = forced_adj.or_else(|| {
                             ALL_EDGES
@@ -486,10 +494,13 @@ pub(super) fn run_hunter_phase(
                                         && *c != exp_coord
                                         && !other_hunters.contains(c)
                                 })
-                                .min_by_key(|c| (hex_distance(*c, tg), hex_distance(*c, exp_coord), c.q, c.r))
+                                .min_by_key(|c| {
+                                    (hex_distance(*c, tg), hex_distance(*c, exp_coord), c.q, c.r)
+                                })
                         });
                         if let Some(nc) = best_adj
-                            && let Some(np) = first_valid_explorer_on(&state.board, &state.cards, nc)
+                            && let Some(np) =
+                                first_valid_explorer_on(&state.board, &state.cards, nc)
                             && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
                         {
                             sh.hunters[hi].pos = np;
@@ -546,8 +557,11 @@ pub(super) fn run_hunter_phase(
                                 && !sanc
                                 && prev_occupied != cur_h_coord
                                 && !other_hunters.contains(&prev_occupied)
-                                && let Some(charge_pos) =
-                                    first_valid_explorer_on(&state.board, &state.cards, prev_occupied)
+                                && let Some(charge_pos) = first_valid_explorer_on(
+                                    &state.board,
+                                    &state.cards,
+                                    prev_occupied,
+                                )
                                 && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
                             {
                                 sh.hunters[hi].pos = charge_pos;
@@ -570,4 +584,3 @@ pub(super) fn run_hunter_phase(
     }
     false
 }
-

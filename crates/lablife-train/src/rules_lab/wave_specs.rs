@@ -54,7 +54,8 @@ pub(super) fn build_wave_specs(
         1 => {
             // Wave 1B: 100% exhaustive 3 TurnOrder × 4 Hazards × 2 Void × 2 HazardMove × 3 Top Power Pkgs = 144 Open-Table configs!
             // Power packages can be overridden via `--power-pkgs "luck:slot:sm:cmd,..."` from Wave 1A winners!
-            let pkgs: Vec<(String, String, String, String)> = if let Some(csv) = top_power_pkgs_csv {
+            let pkgs: Vec<(String, String, String, String)> = if let Some(csv) = top_power_pkgs_csv
+            {
                 csv.split(',')
                     .map(|entry| {
                         let p: Vec<&str> = entry.split(':').collect();
@@ -64,9 +65,24 @@ pub(super) fn build_wave_specs(
                     .collect()
             } else {
                 vec![
-                    ("replace-hand".into(), "none".into(), "none".into(), "canon5".into()),
-                    ("draw2-keep3".into(), "know-how".into(), "perim-only".into(), "pos3".into()),
-                    ("draw2-keep3".into(), "deviance".into(), "perim-only".into(), "pos3".into()),
+                    (
+                        "replace-hand".into(),
+                        "none".into(),
+                        "none".into(),
+                        "canon5".into(),
+                    ),
+                    (
+                        "draw2-keep3".into(),
+                        "know-how".into(),
+                        "perim-only".into(),
+                        "pos3".into(),
+                    ),
+                    (
+                        "draw2-keep3".into(),
+                        "deviance".into(),
+                        "perim-only".into(),
+                        "pos3".into(),
+                    ),
                 ]
             };
             for &to in &["move-first", "play-then-move", "choice"] {
@@ -101,11 +117,18 @@ pub(super) fn build_wave_specs(
         2 | 3 => {
             let src_path = from_wave_path.expect("Wave 2/3 requires --from-wave <json>");
             let raw = std::fs::read_to_string(src_path).expect("read --from-wave JSON");
-            let prev_rows: Vec<V7LabRow> = serde_json::from_str(&raw).expect("parse prev wave JSON");
+            let prev_rows: Vec<V7LabRow> =
+                serde_json::from_str(&raw).expect("parse prev wave JSON");
             let promoted = select_promoted_axes(&prev_rows, wave);
             let ch_cnt = promoted.iter().filter(|a| a.turn_order == "choice").count();
-            let ptm_cnt = promoted.iter().filter(|a| a.turn_order == "play-then-move").count();
-            let mf_cnt = promoted.iter().filter(|a| a.turn_order == "move-first").count();
+            let ptm_cnt = promoted
+                .iter()
+                .filter(|a| a.turn_order == "play-then-move")
+                .count();
+            let mf_cnt = promoted
+                .iter()
+                .filter(|a| a.turn_order == "move-first")
+                .count();
             println!(
                 "  Promoted {} Open-Table configs to Wave {wave} (choice={ch_cnt}, play-then-move={ptm_cnt}, move-first={mf_cnt})",
                 promoted.len()
@@ -175,14 +198,18 @@ pub(super) fn build_wave_specs(
         }
         13 => {
             // Gap 3: Expanded Play Mat (PM9 / PM18 / PM0) on the 28 remaining Wave 2 configs not in Wave 3!
-            let src_path = from_wave_path.expect("Wave 13 requires --from-wave <v7-wave2-top36.json>");
+            let src_path =
+                from_wave_path.expect("Wave 13 requires --from-wave <v7-wave2-top36.json>");
             let raw = std::fs::read_to_string(src_path).expect("read Wave 2 JSON");
             let prev_rows: Vec<V7LabRow> = serde_json::from_str(&raw).expect("parse Wave 2 JSON");
             let w3_axes = select_promoted_axes(&prev_rows, 3);
             let w3_ids: HashSet<String> = w3_axes.into_iter().map(|ax| make_spec(ax).id).collect();
             let mut seen_open = HashSet::new();
             for r in &prev_rows {
-                if r.axes.board == "open" && !w3_ids.contains(&r.id) && seen_open.insert(r.id.clone()) {
+                if r.axes.board == "open"
+                    && !w3_ids.contains(&r.id)
+                    && seen_open.insert(r.id.clone())
+                {
                     for &bd in &["pm9", "pm18"] {
                         let mut ax = r.axes.clone();
                         ax.board = bd.into();
@@ -230,10 +257,13 @@ pub(super) fn build_wave_specs(
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 let sp = make_spec(ax);
-                                if p_counts
-                                    .iter()
-                                    .any(|&p| !existing_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p])))
-                                {
+                                if p_counts.iter().any(|&p| {
+                                    !existing_cells.contains(&(
+                                        sp.id.clone(),
+                                        p,
+                                        sp.targets_by_p[p],
+                                    ))
+                                }) {
                                     specs.push(sp);
                                 }
                             }
@@ -277,7 +307,11 @@ pub(super) fn build_wave_specs(
                                         ax.rules_weight = count_rules_weight(&ax);
                                         let sp = make_spec(ax);
                                         if p_counts.iter().any(|&p| {
-                                            !existing_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p]))
+                                            !existing_cells.contains(&(
+                                                sp.id.clone(),
+                                                p,
+                                                sp.targets_by_p[p],
+                                            ))
                                         }) {
                                             specs.push(sp);
                                         }
@@ -345,19 +379,91 @@ fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
     };
 
     // 4 core archetypes (Kit 2, Kit 1, Kit 3, Kit 4)
-    let kit2 = ("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3");
-    let kit1 = ("choice", "canonical", "auto-replace", "stop", "draw2-keep3", "deviance", "perim-inhab", "pos3");
-    let kit3 = ("choice", "mismatch-only", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3");
-    let kit4 = ("move-first", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3");
+    let kit2 = (
+        "choice",
+        "physical-only",
+        "optional-swap",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+    );
+    let kit1 = (
+        "choice",
+        "canonical",
+        "auto-replace",
+        "stop",
+        "draw2-keep3",
+        "deviance",
+        "perim-inhab",
+        "pos3",
+    );
+    let kit3 = (
+        "choice",
+        "mismatch-only",
+        "auto-replace",
+        "stop",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+    );
+    let kit4 = (
+        "move-first",
+        "physical-only",
+        "optional-swap",
+        "stop",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+    );
     let arch4 = [kit2, kit1, kit3, kit4];
     let arch3 = [kit2, kit1, kit3];
 
     // 1A. Wall-Ricochet + Void-Stop (`ricochet-walls-stop-void`) across 6 spatial contexts
     for (to, hz, vr, _, lk, ss, sm, cmd) in arch4 {
-        push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
+        push_unique(make_ax(
+            to,
+            hz,
+            vr,
+            "ricochet-walls-stop-void",
+            lk,
+            ss,
+            sm,
+            cmd,
+            "",
+            "",
+            0,
+        ));
     }
-    push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 0));
-    push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 0));
+    push_unique(make_ax(
+        "choice",
+        "physical-only",
+        "auto-replace",
+        "ricochet-walls-stop-void",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "",
+        0,
+    ));
+    push_unique(make_ax(
+        "choice",
+        "all-three",
+        "optional-swap",
+        "ricochet-walls-stop-void",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "",
+        0,
+    ));
 
     // 1B. Decoupled Command across top 3 Choice archetypes
     for (to, hz, vr, hm, lk, ss, sm, _) in arch3 {
@@ -369,7 +475,19 @@ fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
     // 1C. 1-Edit Deviance->Sanctuary + Printed Know-How (RemoveOnly) across 3 scopes x 4 archetypes
     for (to, hz, vr, hm, lk, _, _, cmd) in arch4 {
         for sm in ["self-and-perim", "perim-inhab", "perim-only"] {
-            push_unique(make_ax(to, hz, vr, hm, lk, "deviance", sm, cmd, "remove-only", "", 0));
+            push_unique(make_ax(
+                to,
+                hz,
+                vr,
+                hm,
+                lk,
+                "deviance",
+                sm,
+                cmd,
+                "remove-only",
+                "",
+                0,
+            ));
         }
     }
 
@@ -378,27 +496,147 @@ fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", -2));
         push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 2));
     }
-    push_unique(make_ax("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 1));
-    push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", -2));
-    push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 2));
+    push_unique(make_ax(
+        "choice",
+        "physical-only",
+        "optional-swap",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "",
+        1,
+    ));
+    push_unique(make_ax(
+        "choice",
+        "all-three",
+        "optional-swap",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "",
+        -2,
+    ));
+    push_unique(make_ax(
+        "choice",
+        "all-three",
+        "optional-swap",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "",
+        2,
+    ));
 
     // 1E. No-Reshuffle Deck Exhaustion (SuddenDeathOnly) across 8 contexts
     for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
-        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "no-reshuffle-sd", 0));
+        push_unique(make_ax(
+            to,
+            hz,
+            vr,
+            hm,
+            lk,
+            ss,
+            sm,
+            cmd,
+            "",
+            "no-reshuffle-sd",
+            0,
+        ));
     }
-    push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
-    push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
-    push_unique(make_ax("play-then-move", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
-    push_unique(make_ax("move-first", "canonical", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
+    push_unique(make_ax(
+        "choice",
+        "physical-only",
+        "auto-replace",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "no-reshuffle-sd",
+        0,
+    ));
+    push_unique(make_ax(
+        "choice",
+        "all-three",
+        "optional-swap",
+        "ricochet",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "no-reshuffle-sd",
+        0,
+    ));
+    push_unique(make_ax(
+        "play-then-move",
+        "physical-only",
+        "optional-swap",
+        "stop",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "no-reshuffle-sd",
+        0,
+    ));
+    push_unique(make_ax(
+        "move-first",
+        "canonical",
+        "auto-replace",
+        "stop",
+        "replace-hand",
+        "know-how",
+        "self-and-perim",
+        "hijack3",
+        "",
+        "no-reshuffle-sd",
+        0,
+    ));
 
     // 1F. High-value cross-interactions
     for (to, hz, vr, _, lk, ss, sm, _) in [kit2, kit1] {
         for cmd in ["canon3", "pos5", "hijack3"] {
-            push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
+            push_unique(make_ax(
+                to,
+                hz,
+                vr,
+                "ricochet-walls-stop-void",
+                lk,
+                ss,
+                sm,
+                cmd,
+                "",
+                "",
+                0,
+            ));
         }
     }
     for (to, hz, vr, hm, lk, ss, sm, cmd) in arch3 {
-        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "no-reshuffle-sd", -2));
+        push_unique(make_ax(
+            to,
+            hz,
+            vr,
+            hm,
+            lk,
+            ss,
+            sm,
+            cmd,
+            "",
+            "no-reshuffle-sd",
+            -2,
+        ));
     }
 }
 
@@ -415,10 +653,30 @@ fn default_top4_power_pkgs(
             .collect()
     } else {
         vec![
-            ("replace-hand".into(), "know-how".into(), "self-and-perim".into(), "pos5".into()),
-            ("draw2-keep3".into(), "deviance".into(), "self-and-perim".into(), "hijack3".into()),
-            ("draw2-keep3".into(), "deviance".into(), "perim-inhab".into(), "pos3".into()),
-            ("draw2-keep3".into(), "know-how".into(), "perim-inhab".into(), "canon5".into()),
+            (
+                "replace-hand".into(),
+                "know-how".into(),
+                "self-and-perim".into(),
+                "pos5".into(),
+            ),
+            (
+                "draw2-keep3".into(),
+                "deviance".into(),
+                "self-and-perim".into(),
+                "hijack3".into(),
+            ),
+            (
+                "draw2-keep3".into(),
+                "deviance".into(),
+                "perim-inhab".into(),
+                "pos3".into(),
+            ),
+            (
+                "draw2-keep3".into(),
+                "know-how".into(),
+                "perim-inhab".into(),
+                "canon5".into(),
+            ),
         ]
     }
 }

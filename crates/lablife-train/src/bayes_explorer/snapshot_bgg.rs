@@ -1,7 +1,5 @@
 use super::snapshot_mc::Stage3Output;
-use super::types::{
-    COST_FACTOR, CfgStat, JointDrawTuple, SnapshotCtx, cap_for_players, round_n,
-};
+use super::types::{COST_FACTOR, CfgStat, JointDrawTuple, SnapshotCtx, cap_for_players, round_n};
 use anyhow::{Context, Result};
 use lablife_audience::{
     AudienceInput, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrTelemetryInput,
@@ -133,9 +131,7 @@ pub(super) fn run_stage4_and_stage5(
         vec![None; pool.len()]
     };
     let primary_bgg_by_ci: Vec<f64> = (0..pool.len())
-        .map(|ci| {
-            cqr_by_ci[ci].map_or_else(|| aud_by_key[&pool[ci].key].coalition, |c| c.cqr_bgg)
-        })
+        .map(|ci| cqr_by_ci[ci].map_or_else(|| aud_by_key[&pool[ci].key].coalition, |c| c.cqr_bgg))
         .collect();
 
     // Fit players=0 Audience ridge surrogates on entire Active Evaluation Pool (Rayon-parallel!)

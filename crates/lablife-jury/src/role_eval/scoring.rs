@@ -179,7 +179,14 @@ pub fn compute_unified_set_fit_score_100(input: &SetFitScoreInput<'_>) -> f64 {
 }
 
 const GENERIC_ALLOWED_MULTI_STEMS: &[&str] = &[
-    "maze", "quadrangle", "corridor", "hallway", "shortcut", "detour", "theseus", "professor",
+    "maze",
+    "quadrangle",
+    "corridor",
+    "hallway",
+    "shortcut",
+    "detour",
+    "theseus",
+    "professor",
     "minister",
 ];
 

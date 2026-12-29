@@ -67,9 +67,7 @@ impl RawCellAccumulator {
                 .min(self.ec.as_ref().map_or(0, |a| a.games))
                 .min(self.cp.as_ref().map_or(0, |a| a.games))
         } else {
-            self.sym
-                .games
-                .min(self.mix.as_ref().map_or(0, |a| a.games))
+            self.sym.games.min(self.mix.as_ref().map_or(0, |a| a.games))
         }
     }
 
@@ -94,9 +92,7 @@ impl RawCellAccumulator {
     }
 
     pub(crate) fn effective_games(&self) -> usize {
-        self.sym_games()
-            .max(self.ec_games())
-            .max(self.cp_games())
+        self.sym_games().max(self.ec_games()).max(self.cp_games())
     }
 }
 

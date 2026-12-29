@@ -5158,7 +5158,11 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
     // =========================================================================
 
     // 1a. GET /api/loops (missing loops.json)
-    let loops_empty_res = client.get(format!("{base}/api/loops")).send().await.unwrap();
+    let loops_empty_res = client
+        .get(format!("{base}/api/loops"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(loops_empty_res.status(), StatusCode::OK);
     let loops_empty: Value = loops_empty_res.json().await.unwrap();
     assert_eq!(loops_empty["loops"], Value::Null);
@@ -5285,7 +5289,11 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
     assert_eq!(ab_pop["updatedAt"], "2026-12-28T12:00:00Z");
     assert_eq!(ab_pop["index"].as_array().unwrap().len(), 3);
     let exps = ab_pop["experiments"].as_array().unwrap();
-    assert_eq!(exps.len(), 2, "traversal entry must not be loaded: {exps:?}");
+    assert_eq!(
+        exps.len(),
+        2,
+        "traversal entry must not be loaded: {exps:?}"
+    );
     assert_eq!(exps[0]["id"], "exp-turn-order");
     assert_eq!(exps[1]["id"], "exp-sanctuary");
 
@@ -5330,9 +5338,18 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
         .unwrap();
     assert!(icons_default["permutationsMtime"].is_string());
     assert_eq!(icons_default["permutations"]["totalCandidates"], 3);
-    assert_eq!(icons_default["permutations"]["loadedPowers"], json!(["lust"]));
-    assert_eq!(icons_default["iconStudies"]["iconAudit"]["minRotationalSep"], 0.61);
-    assert_eq!(icons_default["iconStudies"]["legibilityAudit"]["testedDpi"], 300);
+    assert_eq!(
+        icons_default["permutations"]["loadedPowers"],
+        json!(["lust"])
+    );
+    assert_eq!(
+        icons_default["iconStudies"]["iconAudit"]["minRotationalSep"],
+        0.61
+    );
+    assert_eq!(
+        icons_default["iconStudies"]["legibilityAudit"]["testedDpi"],
+        300
+    );
     let default_ids: std::collections::HashSet<&str> = icons_default["permutations"]["candidates"]
         .as_array()
         .unwrap()
@@ -5361,7 +5378,10 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
         .json()
         .await
         .unwrap();
-    assert_eq!(icons_logic["permutations"]["loadedPowers"], json!(["logic"]));
+    assert_eq!(
+        icons_logic["permutations"]["loadedPowers"],
+        json!(["logic"])
+    );
     let logic_ids: std::collections::HashSet<&str> = icons_logic["permutations"]["candidates"]
         .as_array()
         .unwrap()
@@ -5534,7 +5554,10 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
         let mut writer = SweepSqliteWriter::open(&db_path).await.unwrap();
         writer
             .publish_snapshot(
-                &[("featurePlanJson", fp_json), ("model", "single-worker-test".to_owned())],
+                &[
+                    ("featurePlanJson", fp_json),
+                    ("model", "single-worker-test".to_owned()),
+                ],
                 &[mat_row],
                 &surrogates,
                 &[],
@@ -5584,7 +5607,11 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
         let client = reqwest::Client::new();
 
         // Warm TCP connection & CQR model before timing single-worker non-blocking health.
-        let warm_ok = client.get(format!("{base}/api/health")).send().await.unwrap();
+        let warm_ok = client
+            .get(format!("{base}/api/health"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(warm_ok.status(), StatusCode::OK);
 
         // 1. POST /api/rules/details (16 unmaterialized keys) concurrent with /api/health & ticks.
@@ -5821,7 +5848,11 @@ async fn repo_audience_dir_edit_advances_manifest_rules_overview_and_manifest_sc
         "adding FRONTIER_AUDIENCE_FILES in repo_audience_dir must advance screens.overview"
     );
 
-    let ov_res = client.get(format!("{base}/api/overview")).send().await.unwrap();
+    let ov_res = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(ov_res.status(), StatusCode::OK);
     let ov: Value = ov_res.json().await.unwrap();
     assert!(
@@ -5934,7 +5965,10 @@ exit 0
             .iter()
             .find(|j| j["id"] == *jid)
             .unwrap_or_else(|| panic!("missing job {jid} in snapshot"));
-        assert_eq!(job["status"], "failed", "job {jid} must be marked failed: {job}");
+        assert_eq!(
+            job["status"], "failed",
+            "job {jid} must be marked failed: {job}"
+        );
         assert_eq!(
             job["error"], "interrupted by daemon shutdown",
             "job {jid} must record daemon shutdown reason: {job}"

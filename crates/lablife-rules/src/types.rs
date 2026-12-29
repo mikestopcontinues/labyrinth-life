@@ -332,11 +332,23 @@ impl PendingPowerContext {
 pub enum ExhaustionResume {
     EndTurn,
     AfterPlayMove,
-    GreedFirstDraw { greed_depth: u8 },
-    GreedBonus { greed_depth: u8 },
-    VoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
-    LuckDraw { remaining: u8, is_greed_bonus: bool },
-    PhilosophyDraw { is_greed_bonus: bool },
+    GreedFirstDraw {
+        greed_depth: u8,
+    },
+    GreedBonus {
+        greed_depth: u8,
+    },
+    VoidGoal {
+        player_id: PlayerId,
+        mv: ActiveMoveContext,
+    },
+    LuckDraw {
+        remaining: u8,
+        is_greed_bonus: bool,
+    },
+    PhilosophyDraw {
+        is_greed_bonus: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -353,14 +365,30 @@ pub enum GoalSwapSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GamePhase {
-    SetupGoal { player_index: PlayerId },
-    SetupPlace { player_index: PlayerId },
-    SetupExplorer { player_index: PlayerId },
+    SetupGoal {
+        player_index: PlayerId,
+    },
+    SetupPlace {
+        player_index: PlayerId,
+    },
+    SetupExplorer {
+        player_index: PlayerId,
+    },
     ChooseTurnOrder,
     Move(ActiveMoveContext),
-    ChooseVoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
-    SelectSwappedGoal { player_id: PlayerId, source: GoalSwapSource, mv: ActiveMoveContext },
-    PlayCard { is_greed_bonus: bool, greed_depth: u8 },
+    ChooseVoidGoal {
+        player_id: PlayerId,
+        mv: ActiveMoveContext,
+    },
+    SelectSwappedGoal {
+        player_id: PlayerId,
+        source: GoalSwapSource,
+        mv: ActiveMoveContext,
+    },
+    PlayCard {
+        is_greed_bonus: bool,
+        greed_depth: u8,
+    },
     ChoosePower {
         played_card_id: CardId,
         is_greed_bonus: bool,
@@ -368,11 +396,25 @@ pub enum GamePhase {
         #[serde(default)]
         luck_chain: Option<Box<LuckChainState>>,
     },
-    ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
-    DraftMarket { resume: ExhaustionResume },
-    TrimHand { max_hand: u8, resume: ExhaustionResume },
-    DrawExhausted { decider_player_id: PlayerId, resume: ExhaustionResume },
-    GameOver { winner_ids: Vec<PlayerId>, reason: GameOverReason },
+    ResolvePower {
+        pending: PendingPowerContext,
+        is_greed_bonus: bool,
+    },
+    DraftMarket {
+        resume: ExhaustionResume,
+    },
+    TrimHand {
+        max_hand: u8,
+        resume: ExhaustionResume,
+    },
+    DrawExhausted {
+        decider_player_id: PlayerId,
+        resume: ExhaustionResume,
+    },
+    GameOver {
+        winner_ids: Vec<PlayerId>,
+        reason: GameOverReason,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -385,41 +427,114 @@ pub enum GameOverReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GameAction {
-    SetupGoal { card_id: CardId },
-    SetupPlace { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
-    SetupExplorer { pos: TilePos, facing: Facing },
-    ChooseTurnOrder { order: TurnOrderChoice },
+    SetupGoal {
+        card_id: CardId,
+    },
+    SetupPlace {
+        card_id: CardId,
+        coord: HexCoord,
+        rotation: EdgeIdx,
+    },
+    SetupExplorer {
+        pos: TilePos,
+        facing: Facing,
+    },
+    ChooseTurnOrder {
+        order: TurnOrderChoice,
+    },
     UseAvatarAbility,
-    StepMove { branch: Option<Portal> },
+    StepMove {
+        branch: Option<Portal>,
+    },
     PauseMoveToPlay,
-    ChooseVoidGoal { swap_goal: bool },
-    SelectSwappedGoal { card_id: CardId },
-    PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
-    GreedReinventGoal { card_id: CardId },
-    ChoosePower { power: Power },
+    ChooseVoidGoal {
+        swap_goal: bool,
+    },
+    SelectSwappedGoal {
+        card_id: CardId,
+    },
+    PlayCard {
+        card_id: CardId,
+        coord: HexCoord,
+        rotation: EdgeIdx,
+    },
+    GreedReinventGoal {
+        card_id: CardId,
+    },
+    ChoosePower {
+        power: Power,
+    },
     DeclinePower,
     PowerFizzle,
-    PowerCuriosity { facing: Facing },
-    PowerCharm { target_player_id: PlayerId, facing: Facing },
+    PowerCuriosity {
+        facing: Facing,
+    },
+    PowerCharm {
+        target_player_id: PlayerId,
+        facing: Facing,
+    },
     PowerGusto,
-    PowerCommand { target_player_id: PlayerId },
-    PowerStealth { dest: TilePos, facing: Facing },
-    PowerLogic { coord: HexCoord, rotation: EdgeIdx },
-    PowerBrawn { from: HexCoord, to: HexCoord, rotation: EdgeIdx },
-    PowerDeviance { coord_a: HexCoord, coord_b: HexCoord, rotation_a: EdgeIdx, rotation_b: EdgeIdx },
-    PowerCreativity { hand_card_id: CardId, target: HexCoord, rotation: EdgeIdx },
-    PowerCreativityMarket { hand_card_id: CardId, market_card_id: CardId },
-    PowerKnowHow { coord: HexCoord },
-    PowerSanctuary { protect_perimeter: bool },
+    PowerCommand {
+        target_player_id: PlayerId,
+    },
+    PowerStealth {
+        dest: TilePos,
+        facing: Facing,
+    },
+    PowerLogic {
+        coord: HexCoord,
+        rotation: EdgeIdx,
+    },
+    PowerBrawn {
+        from: HexCoord,
+        to: HexCoord,
+        rotation: EdgeIdx,
+    },
+    PowerDeviance {
+        coord_a: HexCoord,
+        coord_b: HexCoord,
+        rotation_a: EdgeIdx,
+        rotation_b: EdgeIdx,
+    },
+    PowerCreativity {
+        hand_card_id: CardId,
+        target: HexCoord,
+        rotation: EdgeIdx,
+    },
+    PowerCreativityMarket {
+        hand_card_id: CardId,
+        market_card_id: CardId,
+    },
+    PowerKnowHow {
+        coord: HexCoord,
+    },
+    PowerSanctuary {
+        protect_perimeter: bool,
+    },
     PowerLuck,
-    PowerPhilosophy { new_goal_card_id: CardId },
-    PowerFaith { power: Power },
-    PowerWit { power: Power },
+    PowerPhilosophy {
+        new_goal_card_id: CardId,
+    },
+    PowerFaith {
+        power: Power,
+    },
+    PowerWit {
+        power: Power,
+    },
     PowerGreed,
-    PowerLust { hand_card_id: CardId, power: Power },
-    DiscardHandCard { card_id: CardId },
-    DraftMarketCard { card_id: Option<CardId> },
-    ChooseExhaustion { mode: ExhaustionChoice },
+    PowerLust {
+        hand_card_id: CardId,
+        power: Power,
+    },
+    DiscardHandCard {
+        card_id: CardId,
+    },
+    DraftMarketCard {
+        card_id: Option<CardId>,
+    },
+    ChooseExhaustion {
+        mode: ExhaustionChoice,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -545,7 +660,8 @@ impl GameState {
 
     #[inline]
     pub fn effective_match_points(&self) -> i16 {
-        if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::BonusMatchPoint
+        if self.is_overdrive_active()
+            && self.ruleset.overdrive_mode == OverdriveMode::BonusMatchPoint
         {
             self.ruleset.match_points.saturating_add(1)
         } else {
@@ -555,7 +671,8 @@ impl GameState {
 
     #[inline]
     pub fn effective_target_points(&self) -> i16 {
-        if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::LowerTargetByTwo
+        if self.is_overdrive_active()
+            && self.ruleset.overdrive_mode == OverdriveMode::LowerTargetByTwo
         {
             self.target_points.saturating_sub(2).max(1)
         } else {

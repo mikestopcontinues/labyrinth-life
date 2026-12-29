@@ -1,8 +1,6 @@
 use super::actions::get_legal_actions;
 use crate::graph::is_valid_tile_pos;
-use crate::types::{
-    AvatarAbility, CardId, ExhaustionResume, GamePhase, GameState, GoalSwapSource,
-};
+use crate::types::{AvatarAbility, CardId, ExhaustionResume, GamePhase, GameState, GoalSwapSource};
 
 pub fn validate_invariants(state: &GameState) -> Vec<String> {
     let mut violations = Vec::new();

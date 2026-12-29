@@ -1,14 +1,14 @@
+use crate::encoder::STATE_DIM;
 use crate::encoder::geom::{
     board_bfs_portal_dist, patron_commission_pts_at_dist, patron_ray_best_pts_and_bfs,
 };
 use crate::encoder::masks::{card_can_invoke_live_charm, causal_persona_target_mask};
 use crate::encoder::outlook::{
-    patron_best_charm_reachable_pts, write_outlook_slice, LookaheadOutlook,
+    LookaheadOutlook, patron_best_charm_reachable_pts, write_outlook_slice,
 };
 use crate::encoder::outlook_sim::compute_5step_outlook_tracked;
-use crate::encoder::STATE_DIM;
 use lablife_rules::graph::BoardOverlay2;
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{HexCoord, Power};
 use lablife_solo::board::{
     explorer_sightline_edge, is_on_sightline, predict_next_sightline_ray_with_overlay,
@@ -45,7 +45,11 @@ pub(super) fn write_state_mode_scalars(state: &SoloState, out: &mut [f32; STATE_
             out[161] = f32::from(sh.torches) / 4.0;
             out[162] = f32::from(sh.goal_hits.iter().copied().max().unwrap_or(0)) / 4.0;
             out[163] = f32::from(sh.wall_phase_parity);
-            out[164] = f32::from(sh.hunters.first().is_some_and(|h| h.command_moved_this_turn));
+            out[164] = f32::from(
+                sh.hunters
+                    .first()
+                    .is_some_and(|h| h.command_moved_this_turn),
+            );
             out[165] = f32::from(sh.hunters.get(1).is_some_and(|h| h.command_moved_this_turn));
             for (i, h) in sh.hunters.iter().take(2).enumerate() {
                 let b = 166 + i * 5;
@@ -88,7 +92,8 @@ pub(super) fn write_state_mode_scalars(state: &SoloState, out: &mut [f32; STATE_
         }
         ArchetypeState::PatronTour(pt) => {
             let playmat = state.config.common.board.playmat_spec();
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
+            let (ray, _) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             let in_sight = is_on_sightline(
                 &state.board,
                 pt.patron.pos.coord,
@@ -105,8 +110,7 @@ pub(super) fn write_state_mode_scalars(state: &SoloState, out: &mut [f32; STATE_
             out[165] = f32::from(pt.banked_this_turn);
             out[166] = f32::from(pt.patron_locked_this_turn);
             out[167] = f32::from(pt.patron_command_moved_this_turn);
-            out[168] =
-                f32::from(hex_distance(pt.patron.pos.coord, state.explorer.pos.coord)) / 6.0;
+            out[168] = f32::from(hex_distance(pt.patron.pos.coord, state.explorer.pos.coord)) / 6.0;
             out[169] = f32::from(in_sight);
             out[170] = ray.len() as f32 / 6.0;
             out[171] = f32::from(pt.taste_persona.is_some());
@@ -250,7 +254,10 @@ pub(super) fn write_state_patron_sightline_extras(
         }
         SoloPhase::ResolvePower { power, .. } => {
             is_power_live(state, Power::Charm)
-                && matches!(power, Power::Charm | Power::Faith | Power::Wit | Power::Lust)
+                && matches!(
+                    power,
+                    Power::Charm | Power::Faith | Power::Wit | Power::Lust
+                )
         }
         SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
@@ -414,7 +421,8 @@ pub(super) fn write_state_mode_tail(
                 }
             }
             let playmat = state.config.common.board.playmat_spec();
-            let bonus_triggered = oy.mentor_triggered_this_turn || oy.eye_contact_triggered_this_turn;
+            let bonus_triggered =
+                oy.mentor_triggered_this_turn || oy.eye_contact_triggered_this_turn;
             if oy.spent_a || oy.spent_b || bonus_triggered {
                 out[363] = f32::from(oy.spent_a) * 0.5
                     + f32::from(oy.spent_b) * 0.25
@@ -453,8 +461,7 @@ pub(super) fn write_state_mode_tail(
                     let w = if uw.rival_pawn.is_some() {
                         if uw.protected_this_turn[i] {
                             0.15
-                        } else if pers_mask != 0
-                            && (state.card(*cid).power_mask() & pers_mask) != 0
+                        } else if pers_mask != 0 && (state.card(*cid).power_mask() & pers_mask) != 0
                         {
                             1.0
                         } else {
@@ -488,9 +495,8 @@ pub(super) fn write_state_mode_tail(
                 );
                 write_outlook_slice(&mut out[364..372], h_out);
                 out[372] = 1.0 / (1.0 + f32::from(h_out.min_nav_dist));
-                out[373] =
-                    board_bfs_portal_dist(state, h0.pos.pos.coord, state.explorer.pos.coord)
-                        .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+                out[373] = board_bfs_portal_dist(state, h0.pos.pos.coord, state.explorer.pos.coord)
+                    .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
                 // Wave-2 `TheGaze` & `StayPutStun1` observable Hunter state!
                 out[374] = f32::from(h0.gaze_edge) / 5.0;
                 out[375] = f32::from(h0.stunned);

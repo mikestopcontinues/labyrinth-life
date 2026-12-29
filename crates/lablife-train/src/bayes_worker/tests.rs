@@ -81,8 +81,14 @@ fn rolling_rate_tracker_handles_overlap_idle_pause_and_empty_batches() {
     // Pipelined Batch 1 & Batch 2 overlap: Batch 1 finishes at +20s, Batch 2 finishes at +20.5s.
     rt.on_submit(t0, true);
     rt.on_submit(t0 + Duration::from_secs(1), true);
-    let (w1, _, gps1, eps1, ab1) =
-        rt.on_finish(t0 + Duration::from_secs(20), t0, true, 3000, 10_000_000, 10_000);
+    let (w1, _, gps1, eps1, ab1) = rt.on_finish(
+        t0 + Duration::from_secs(20),
+        t0,
+        true,
+        3000,
+        10_000_000,
+        10_000,
+    );
     assert!((w1 - 20.0).abs() < 1e-6);
     assert!((gps1 - 150.0).abs() < 1e-3);
     assert!((eps1 - 500_000.0).abs() < 1.0);
@@ -211,10 +217,7 @@ fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
         std::fs::read_to_string(&sidecar).expect("read sidecar"),
         sidecar_before
     );
-    assert_eq!(
-        std::fs::read_to_string(&wal).expect("read wal"),
-        wal_before
-    );
+    assert_eq!(std::fs::read_to_string(&wal).expect("read wal"), wal_before);
 }
 
 #[test]
@@ -304,17 +307,7 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
     let mut r_sym = acc.sym.finalize();
     r_sym.games = 72;
     let row = build_v7_lab_row(
-        9,
-        "test-ney",
-        "test-ney",
-        &axes,
-        4,
-        18,
-        120,
-        r_sym,
-        None,
-        None,
-        None,
+        9, "test-ney", "test-ney", &axes, 4, 18, 120, r_sym, None, None, None,
     );
     let m_72 = cell_to_metrics(&row, 72, None);
     let m_120 = cell_to_metrics(&row, 120, None);
@@ -394,7 +387,10 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
     );
     // Simulate mid-write power loss: append a truncated trailing JSON line to the WAL!
     {
-        let mut f = OpenOptions::new().append(true).open(&wal).expect("open wal");
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&wal)
+            .expect("open wal");
         f.write_all(b"{\"batch_id\":3,\"games_run\":10,\"leaves_run\":")
             .expect("write torn tail");
     }

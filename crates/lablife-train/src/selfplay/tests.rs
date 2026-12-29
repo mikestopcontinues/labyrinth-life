@@ -417,12 +417,8 @@ fn replay_buffer_validates_corrupt_headers_before_allocating_and_uses_unique_tem
     assert!(save_replay_slice(&[], &dir_target).is_err());
 
     let json_target = tmp.join("nested").join("atomic.json");
-    lablife_lab::atomic_io::atomic_write_json(
-        &json_target,
-        &serde_json::json!({"ok": true}),
-        true,
-    )
-    .expect("atomic json write");
+    lablife_lab::atomic_io::atomic_write_json(&json_target, &serde_json::json!({"ok": true}), true)
+        .expect("atomic json write");
     let parsed_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&json_target).expect("read json"))
             .expect("parse json");

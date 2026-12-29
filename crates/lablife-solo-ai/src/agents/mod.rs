@@ -2,11 +2,9 @@ mod greedy;
 mod ismcts;
 mod value;
 
-use crate::encoder::{
-    quick_play_card_score_with_ctx, SoloActionEncodeCtx, MAX_CANDIDATE_ACTIONS,
-};
 use crate::agents::greedy::greedy_action_score;
 use crate::agents::ismcts::run_so_ismcts_inner;
+use crate::encoder::{MAX_CANDIDATE_ACTIONS, SoloActionEncodeCtx, quick_play_card_score_with_ctx};
 use lablife_nn::softmax_in_place;
 use lablife_solo::engine::{get_all_legal_actions, get_legal_actions};
 use lablife_solo::types::{SoloAction, SoloPhase, SoloState, SplitMix64};
@@ -255,7 +253,9 @@ fn choose_action_with_policy_inner(
         | SoloAgentTier::AlphaZeroOracle => {
             let (sims, rollout_cap, oracle) = match cfg.tier {
                 SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
-                SoloAgentTier::Oracle128 | SoloAgentTier::AlphaZeroOracle => (128usize, 22usize, true),
+                SoloAgentTier::Oracle128 | SoloAgentTier::AlphaZeroOracle => {
+                    (128usize, 22usize, true)
+                }
                 SoloAgentTier::Ismcts32
                 | SoloAgentTier::Random
                 | SoloAgentTier::Greedy

@@ -1,6 +1,8 @@
 use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix};
 use lablife_rules::types::{ExplorerState, HexCoord};
-use lablife_solo::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState};
+use lablife_solo::types::{
+    AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState,
+};
 
 #[inline]
 fn mix_coord(h: u64, c: HexCoord) -> u64 {
@@ -22,9 +24,7 @@ fn mix_explorer(mut h: u64, e: ExplorerState) -> u64 {
     h = mix_coord(h, e.pos.coord);
     fnv1a_64_mix(
         h,
-        u64::from(e.pos.world_edge)
-            | ((e.pos.portal as u64) << 4)
-            | ((e.facing as u64) << 8),
+        u64::from(e.pos.world_edge) | ((e.pos.portal as u64) << 4) | ((e.facing as u64) << 8),
     )
 }
 
@@ -60,11 +60,7 @@ const fn after_tag(after: AfterSoloMove) -> u64 {
             actor,
             steps,
             then_play_card,
-        } => {
-            4 | (actor_tag(actor) << 8)
-                | ((steps as u64) << 12)
-                | ((then_play_card as u64) << 16)
-        }
+        } => 4 | (actor_tag(actor) << 8) | ((steps as u64) << 12) | ((then_play_card as u64) << 16),
         AfterSoloMove::EndTurn => 5,
     }
 }

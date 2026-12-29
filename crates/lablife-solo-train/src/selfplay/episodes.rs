@@ -278,7 +278,13 @@ fn play_off_policy_negative_game(
         arch_idx,
         MAX_OFFPOLICY_PER_GAME,
     );
-    (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
+    (
+        arch_idx,
+        completed,
+        won,
+        state.telemetry.turns.max(1),
+        samples,
+    )
 }
 
 fn play_warmstart_game(
@@ -315,8 +321,14 @@ fn play_warmstart_game(
             }
             break;
         }
-        let dec =
-            choose_action_with_q_policy_sims_with_legal(&state, &legal, 256, 22, agent.c_puct, &mut rng);
+        let dec = choose_action_with_q_policy_sims_with_legal(
+            &state,
+            &legal,
+            256,
+            22,
+            agent.c_puct,
+            &mut rng,
+        );
         let (input_feat, k) =
             encode_solo_state_and_actions_into(&state, &legal, &rule_feat, &mut action_buf);
         let action_feats = action_buf[..k].to_vec();
@@ -362,7 +374,13 @@ fn play_warmstart_game(
         arch_idx,
         MAX_FAST_PER_GAME,
     );
-    (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
+    (
+        arch_idx,
+        completed,
+        won,
+        state.telemetry.turns.max(1),
+        samples,
+    )
 }
 
 /// Runs a parallel Rayon + Apple AMX cooperative-batched `SoloFastNet` Observation-Keyed

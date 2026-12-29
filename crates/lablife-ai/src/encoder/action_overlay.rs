@@ -1,8 +1,8 @@
 use super::action_ext::{has_imminent_turn_end_hook, preview_playcard_powers};
-use super::{EncodedContext, ACTION_DIM};
+use super::{ACTION_DIM, EncodedContext};
 use crate::heuristic::{
-    evaluate_move_outlook_and_runway_with_overlay2,
-    evaluate_move_outlook_and_runway_with_overlay2_memo, OutlookMemo,
+    OutlookMemo, evaluate_move_outlook_and_runway_with_overlay2,
+    evaluate_move_outlook_and_runway_with_overlay2_memo,
 };
 use lablife_core::CardId;
 use lablife_rules::engine::{
@@ -10,10 +10,10 @@ use lablife_rules::engine::{
     is_coord_perimeter_shielded, is_player_warded, shares_power_with_goal,
 };
 use lablife_rules::graph::{
-    card_outer_portal_mask, get_stealth_shortcuts, BoardOverlay2, BoardOverlayEntry, HexFootprint,
-    StealthDestination,
+    BoardOverlay2, BoardOverlayEntry, HexFootprint, StealthDestination, card_outer_portal_mask,
+    get_stealth_shortcuts,
 };
-use lablife_rules::hex::{world_to_local_edge, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, world_to_local_edge};
 use lablife_rules::types::{
     BoardModifyScope, DeadlockMode, DevianceMode, ExplorerState, Facing, FreshHexMode, GameAction,
     GamePhase, GameState, HexCoord, KnowHowMode, PlayerId, PlayerState, Power, StealthScoring,
@@ -28,7 +28,11 @@ pub(super) struct EncodeScratch {
 
 impl EncodeScratch {
     const fn new() -> Self {
-        Self { outlook_memo: OutlookMemo::new(), play_geo_epoch: 1, play_geo_cache: [(0, 0, 0.0, 0); 64] }
+        Self {
+            outlook_memo: OutlookMemo::new(),
+            play_geo_epoch: 1,
+            play_geo_cache: [(0, 0, 0.0, 0); 64],
+        }
     }
 }
 
@@ -54,7 +58,9 @@ fn next_player_has_open_frontier_pairs(state: &GameState, k: usize) -> bool {
     let next_idx = (state.active_player_index as usize + 1) % state.players.len();
     let next_hand = &state.players[next_idx].hand;
     next_hand.is_empty()
-        || (next_hand.iter().any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
+        || (next_hand
+            .iter()
+            .any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
             && board_has_k_disjoint_open_frontier_pairs(state, k))
 }
 
@@ -75,7 +81,10 @@ pub(super) struct LeafOverlayState {
 impl LeafOverlayState {
     pub(super) fn new(state: &GameState) -> Self {
         let rs = &state.ruleset;
-        let any_ward_expiring = state.players.iter().any(|p| p.ward_until_turn == state.turn + 1);
+        let any_ward_expiring = state
+            .players
+            .iter()
+            .any(|p| p.ward_until_turn == state.turn + 1);
         let end_turn_overlay_blocked = has_imminent_turn_end_hook(state)
             || state.sudden_death
             || state.draw_pile.len() < 2
@@ -113,17 +122,23 @@ impl LeafOverlayState {
     }
 
     pub(super) fn can_overlay_board_power(&mut self, state: &GameState) -> bool {
-        let (blocked, impossible) = (self.end_turn_overlay_blocked, self.turn_end_deadlock_impossible);
+        let (blocked, impossible) = (
+            self.end_turn_overlay_blocked,
+            self.turn_end_deadlock_impossible,
+        );
         *self.board_power_safe_cache.get_or_insert_with(|| {
             !blocked && (impossible || next_player_has_open_frontier_pairs(state, 3))
         })
     }
 
     pub(super) fn can_overlay_non_board_end_turn(&mut self, state: &GameState) -> bool {
-        let (blocked, impossible) = (self.end_turn_overlay_blocked, self.turn_end_deadlock_impossible);
-        *self.non_board_end_turn_safe_cache.get_or_insert_with(|| {
-            !blocked && (impossible || next_player_has_any_placement(state))
-        })
+        let (blocked, impossible) = (
+            self.end_turn_overlay_blocked,
+            self.turn_end_deadlock_impossible,
+        );
+        *self
+            .non_board_end_turn_safe_cache
+            .get_or_insert_with(|| !blocked && (impossible || next_player_has_any_placement(state)))
     }
 
     pub(super) fn can_overlay_stealth_end_turn(
@@ -174,7 +189,13 @@ struct BoardOverlaySpec {
 
 impl BoardOverlaySpec {
     const fn no_card_change(overlay: BoardOverlay2, touched: TouchedCoords) -> Self {
-        Self { overlay, touched, added_card: None, removed_card: None, play_geo: None }
+        Self {
+            overlay,
+            touched,
+            added_card: None,
+            removed_card: None,
+            play_geo: None,
+        }
     }
 }
 
@@ -203,33 +224,58 @@ fn apply_board_overlay_deltas(
 
     let mut eval_player_delta = |p: &PlayerState| -> (f32, f32, i32) {
         let pi = p.id as usize;
-        let m_new = spec.added_card.is_some_and(|cid| shares_power_with_goal(state, p, cid));
-        let m_old = spec.removed_card.is_some_and(|cid| shares_power_with_goal(state, p, cid));
+        let m_new = spec
+            .added_card
+            .is_some_and(|cid| shares_power_with_goal(state, p, cid));
+        let m_old = spec
+            .removed_card
+            .is_some_and(|cid| shares_power_with_goal(state, p, cid));
         let md = i32::from(m_new) - i32::from(m_old);
         let Some(ex) = p.explorer else {
             return (0.0, 0.0, md);
         };
-        if !(spec.touched.hits(&ctx.footprints[pi]) || (ctx.matches_before_u32[pi] <= 2 && md != 0)) {
+        if !(spec.touched.hits(&ctx.footprints[pi]) || (ctx.matches_before_u32[pi] <= 2 && md != 0))
+        {
             return (0.0, 0.0, md);
         }
         let m_after = (ctx.matches_before_u32[pi] as i32 + md).max(0) as u32;
         let (out_after, rw_after) = if let Some((world_tiles_18, Some(cslot))) = spec.play_geo {
-            let gkey = (1u64 << 63) | u64::from(p.id) | ((cslot as u64) << 3)
-                | (world_tiles_18 << 13) | (u64::from(m_new) << 31) | (u64::from(m_after.min(7)) << 32);
+            let gkey = (1u64 << 63)
+                | u64::from(p.id)
+                | ((cslot as u64) << 3)
+                | (world_tiles_18 << 13)
+                | (u64::from(m_new) << 31)
+                | (u64::from(m_after.min(7)) << 32);
             let idx = (gkey.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize;
             let entry = scratch.play_geo_cache[idx];
             if entry.0 == geo_ep && entry.1 == gkey {
                 (entry.2, entry.3)
             } else {
                 let res = evaluate_move_outlook_and_runway_with_overlay2_memo(
-                    state, p.id, ex, steps, true, 2, spec.overlay, Some(m_after), &mut scratch.outlook_memo,
+                    state,
+                    p.id,
+                    ex,
+                    steps,
+                    true,
+                    2,
+                    spec.overlay,
+                    Some(m_after),
+                    &mut scratch.outlook_memo,
                 );
                 scratch.play_geo_cache[idx] = (geo_ep, gkey, res.0, res.1);
                 res
             }
         } else {
             evaluate_move_outlook_and_runway_with_overlay2_memo(
-                state, p.id, ex, steps, true, 2, spec.overlay, Some(m_after), &mut scratch.outlook_memo,
+                state,
+                p.id,
+                ex,
+                steps,
+                true,
+                2,
+                spec.overlay,
+                Some(m_after),
+                &mut scratch.outlook_memo,
             )
         };
         (
@@ -276,7 +322,12 @@ fn resolve_board_overlay_spec(
     leaf: &mut LeafOverlayState,
 ) -> Option<(BoardOverlaySpec, Option<(CardId, usize)>)> {
     let rs = &state.ruleset;
-    if let GameAction::PlayCard { card_id, coord, rotation } = action {
+    if let GameAction::PlayCard {
+        card_id,
+        coord,
+        rotation,
+    } = action
+    {
         if rotation >= 6
             || !matches!(state.phase, GamePhase::PlayCard { .. })
             || (state.board.contains_key(&coord) && !can_overlay_playcard_stack)
@@ -289,7 +340,11 @@ fn resolve_board_overlay_spec(
         for e in ALL_EDGES {
             world_tiles_18 |= (tiles[world_to_local_edge(e, rotation) as usize] as u64) << (e * 3);
         }
-        let board_len_after = if old_card_id.is_some() { state.board.len() } else { state.board.len() + 1 };
+        let board_len_after = if old_card_id.is_some() {
+            state.board.len()
+        } else {
+            state.board.len() + 1
+        };
         return Some((
             BoardOverlaySpec {
                 overlay: BoardOverlay2::single_placed(coord, card_id, rotation),
@@ -308,8 +363,14 @@ fn resolve_board_overlay_spec(
     if rs.is_power_disabled(pending.power) {
         return None;
     }
-    let is_modifiable = |c: HexCoord| !leaf.is_inhabited(c) && !is_coord_perimeter_shielded(state, c);
-    let unstacked = |c: HexCoord| state.board.get(&c).filter(|p| p.under_stack_slice().is_empty());
+    let is_modifiable =
+        |c: HexCoord| !leaf.is_inhabited(c) && !is_coord_perimeter_shielded(state, c);
+    let unstacked = |c: HexCoord| {
+        state
+            .board
+            .get(&c)
+            .filter(|p| p.under_stack_slice().is_empty())
+    };
 
     let spec = if let GameAction::PowerLogic { coord, rotation } = action
         && rotation < 6
@@ -332,11 +393,20 @@ fn resolve_board_overlay_spec(
         BoardOverlaySpec::no_card_change(
             BoardOverlay2::Two(
                 BoardOverlayEntry::Removed { coord: from },
-                BoardOverlayEntry::Placed { coord: to, card_id: placed_from.card_id, rotation },
+                BoardOverlayEntry::Placed {
+                    coord: to,
+                    card_id: placed_from.card_id,
+                    rotation,
+                },
             ),
             TouchedCoords::Two(from, to),
         )
-    } else if let GameAction::PowerDeviance { coord_a, coord_b, rotation_a, rotation_b } = action
+    } else if let GameAction::PowerDeviance {
+        coord_a,
+        coord_b,
+        rotation_a,
+        rotation_b,
+    } = action
         && rotation_a < 6
         && rotation_b < 6
         && coord_a != coord_b
@@ -348,8 +418,16 @@ fn resolve_board_overlay_spec(
     {
         BoardOverlaySpec::no_card_change(
             BoardOverlay2::Two(
-                BoardOverlayEntry::Placed { coord: coord_a, card_id: pb.card_id, rotation: rotation_a },
-                BoardOverlayEntry::Placed { coord: coord_b, card_id: pa.card_id, rotation: rotation_b },
+                BoardOverlayEntry::Placed {
+                    coord: coord_a,
+                    card_id: pb.card_id,
+                    rotation: rotation_a,
+                },
+                BoardOverlayEntry::Placed {
+                    coord: coord_b,
+                    card_id: pa.card_id,
+                    rotation: rotation_b,
+                },
             ),
             TouchedCoords::Two(coord_a, coord_b),
         )
@@ -368,11 +446,17 @@ fn resolve_board_overlay_spec(
             removed_card: Some(removed_p.card_id),
             play_geo: None,
         }
-    } else if let GameAction::PowerCreativity { hand_card_id, target: target_coord, rotation } = action
+    } else if let GameAction::PowerCreativity {
+        hand_card_id,
+        target: target_coord,
+        rotation,
+    } = action
         && rotation < 6
         && pending.power == Power::Creativity
         && is_modifiable(target_coord)
-        && state.players[actor_id as usize].hand.contains(&hand_card_id)
+        && state.players[actor_id as usize]
+            .hand
+            .contains(&hand_card_id)
         && let Some(old_p) = state.board.get(&target_coord)
     {
         BoardOverlaySpec {
@@ -405,16 +489,25 @@ pub(super) fn try_encode_board_overlay_action(
     if !actions_known_legal {
         return false;
     }
-    let Some((spec, play_preview)) =
-        resolve_board_overlay_spec(state, action, ctx.actor_id, can_overlay_playcard_stack, leaf)
-    else {
+    let Some((spec, play_preview)) = resolve_board_overlay_spec(
+        state,
+        action,
+        ctx.actor_id,
+        can_overlay_playcard_stack,
+        leaf,
+    ) else {
         return false;
     };
     apply_board_overlay_deltas(state, ctx, spec, leaf, scratch, a);
     if let Some((card_id, board_len_after)) = play_preview {
         let me = &state.players[ctx.actor_id as usize];
         let pv = preview_playcard_powers(
-            state, ctx.actor_id, card_id, ctx.t1_opt, me.hand.len().saturating_sub(1), board_len_after,
+            state,
+            ctx.actor_id,
+            card_id,
+            ctx.t1_opt,
+            me.hand.len().saturating_sub(1),
+            board_len_after,
         );
         a[64..68].copy_from_slice(&pv);
     }
@@ -475,14 +568,22 @@ pub(super) fn try_encode_stealth_fast_path(
         return false;
     }
     let shortcuts = leaf.stealth_shortcuts_cache.get_or_insert_with(|| {
-        get_stealth_shortcuts(&state.board, &state.cards, ex.pos, rs.stealth_allow_revisit_card)
+        get_stealth_shortcuts(
+            &state.board,
+            &state.cards,
+            ex.pos,
+            rs.stealth_allow_revisit_card,
+        )
     });
     let Some(sc) = shortcuts.iter().find(|s| s.dest == dest) else {
         return false;
     };
 
-    let (match_pts, mismatch_pts, allow_neg) =
-        (state.effective_match_points(), rs.mismatch_points, rs.allow_negative_scores);
+    let (match_pts, mismatch_pts, allow_neg) = (
+        state.effective_match_points(),
+        rs.mismatch_points,
+        rs.allow_negative_scores,
+    );
     let warded = is_player_warded(state, actor_id);
     let mut cur_score = ctx.scores_before[ai];
     let mut local_scored = [HexCoord { q: 0, r: 0 }; 8];
@@ -491,7 +592,11 @@ pub(super) fn try_encode_stealth_fast_path(
     let coords_slice: &[HexCoord] = match rs.stealth_scoring {
         StealthScoring::AllEntered => sc.entered_coords.as_slice(),
         StealthScoring::DestinationOnly => {
-            if sc.dest.coord == ex.pos.coord { &[] } else { std::slice::from_ref(&sc.dest.coord) }
+            if sc.dest.coord == ex.pos.coord {
+                &[]
+            } else {
+                std::slice::from_ref(&sc.dest.coord)
+            }
         }
     };
 
@@ -517,7 +622,11 @@ pub(super) fn try_encode_stealth_fast_path(
         } else {
             mismatch_pts
         };
-        let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
+        let delta = if warded && raw_delta < 0 {
+            0
+        } else {
+            raw_delta
+        };
         let next_raw = cur_score.saturating_add(delta);
         cur_score = if allow_neg { next_raw } else { next_raw.max(0) };
     }
@@ -538,8 +647,15 @@ pub(super) fn try_encode_stealth_fast_path(
 
     a[49] = ((cur_score - ctx.scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
     let (my_out_after, my_rw_after_u8) = evaluate_move_outlook_and_runway_with_overlay2(
-        state, actor_id, ExplorerState { pos: dest, facing }, lablife_rules::STEPS_PER_MOVE, true, 2,
-        BoardOverlay2::None, Some(ctx.matches_before_u32[ai]), None,
+        state,
+        actor_id,
+        ExplorerState { pos: dest, facing },
+        lablife_rules::STEPS_PER_MOVE,
+        true,
+        2,
+        BoardOverlay2::None,
+        Some(ctx.matches_before_u32[ai]),
+        None,
     );
     a[50] = ((my_out_after - ctx.outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
     a[51] = ((my_rw_after_u8 as f32 - ctx.runway_before[ai]) / 5.0).clamp(-1.0, 1.0);

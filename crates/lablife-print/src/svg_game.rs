@@ -54,11 +54,8 @@ pub(crate) fn render_card_shell_open(out: &mut String, metrics: &CardNLayoutMetr
 }
 
 pub(crate) fn render_card_shell_close(out: &mut String, metrics: &CardNLayoutMetrics) {
-    let bleed_path = build_rounded_hex_svg_path(
-        metrics.outer_radius,
-        metrics.bleed_corner_radius,
-        false,
-    );
+    let bleed_path =
+        build_rounded_hex_svg_path(metrics.outer_radius, metrics.bleed_corner_radius, false);
     let _ = writeln!(
         out,
         r#"  <g id="card_front"><path d="{}" fill="none" stroke="{CANONICAL_INK_HEX}" stroke-width="{:.2}" stroke-linejoin="round"/></g>"#,

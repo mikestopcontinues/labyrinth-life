@@ -119,9 +119,7 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
                 flush_pending_wake_collapses(state);
                 Some(dest)
             } else {
-                if !edge_locked
-                    && let ArchetypeState::UsurpersWake(uw) = &mut state.mode
-                {
+                if !edge_locked && let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
                     uw.rival_edge = pick_vista_cw(&state.board, r_coord, r_edge, playmat);
                 }
                 None
@@ -139,9 +137,7 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
                 let (fwd, _) = resolve_outer_neighbor(r_coord, r_edge, playmat);
                 if state.board.contains_key(&fwd) {
                     rival_moved_to = do_clockwork_advance(state);
-                } else if !edge_locked
-                    && let ArchetypeState::UsurpersWake(uw) = &mut state.mode
-                {
+                } else if !edge_locked && let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
                     uw.rival_edge = pick_vista_cw(&state.board, r_coord, r_edge, playmat);
                 }
             }

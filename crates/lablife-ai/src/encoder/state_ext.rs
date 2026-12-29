@@ -1,8 +1,6 @@
 use super::{EncodedContext, STATE_DIM};
 use lablife_rules::engine::{active_goal_power_mask, is_teammate, partner_seat};
-use lablife_rules::types::{
-    ChaptersMode, GamePhase, GameState, PlayerId, Power, TwoPlayerMode,
-};
+use lablife_rules::types::{ChaptersMode, GamePhase, GameState, PlayerId, Power, TwoPlayerMode};
 
 /// Fills `v12` state slots `232..288` (`56` dims):
 /// - `232..248`: Threat-weighted opponent Goal power demand (permutation-invariant)
@@ -67,24 +65,35 @@ pub(super) fn fill_v12_state_block(
     }
 
     // 280..288: Wave-A/B live dynamic state
-    f[280] = if state.final_round_triggered { 1.0 } else { 0.0 };
+    f[280] = if state.final_round_triggered {
+        1.0
+    } else {
+        0.0
+    };
     f[281] = (f32::from(me.chapters_completed) / 2.0).clamp(0.0, 1.0);
     if rs.chapters_mode != ChaptersMode::Off {
-        let ctarget = if state.is_twin_explorers
-            && rs.two_player_mode == TwoPlayerMode::TwinExplorersSum
-        {
-            (eff_target + 1) / 2
-        } else {
-            eff_target
-        };
+        let ctarget =
+            if state.is_twin_explorers && rs.two_player_mode == TwoPlayerMode::TwinExplorersSum {
+                (eff_target + 1) / 2
+            } else {
+                eff_target
+            };
         let (thresholds, n_thresh) = rs.chapters_mode.thresholds(ctarget);
         if me.chapters_completed < n_thresh {
             let next_t = thresholds[me.chapters_completed as usize];
             f[282] = ((next_t - me.score) as f32 / target).clamp(0.0, 1.0);
         }
     }
-    f[283] = if state.paused_move.is_some() { 1.0 } else { 0.0 };
-    f[284] = if state.side_hustle_followup.is_some() { 1.0 } else { 0.0 };
+    f[283] = if state.paused_move.is_some() {
+        1.0
+    } else {
+        0.0
+    };
+    f[284] = if state.side_hustle_followup.is_some() {
+        1.0
+    } else {
+        0.0
+    };
     f[285] = if matches!(state.phase, GamePhase::DraftMarket { .. }) {
         1.0
     } else {

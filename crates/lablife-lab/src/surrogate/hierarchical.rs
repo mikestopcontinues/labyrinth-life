@@ -116,7 +116,13 @@ impl PooledLayout {
         }
     }
 
-    fn expand_row_into(self, base: &SparseRow, p_raw: usize, idx: &mut Vec<u16>, val: &mut Vec<f64>) {
+    fn expand_row_into(
+        self,
+        base: &SparseRow,
+        p_raw: usize,
+        idx: &mut Vec<u16>,
+        val: &mut Vec<f64>,
+    ) {
         let p = p_raw.clamp(2, 6);
         let p_tilde = ((p as f64) - 4.0) * 0.5;
         idx.extend_from_slice(&base.idx);
@@ -152,7 +158,10 @@ impl PooledLayout {
         }
     }
 
-    fn pack_csr<'a>(self, rows: impl ExactSizeIterator<Item = (&'a SparseRow, usize)>) -> CsrMatrix {
+    fn pack_csr<'a>(
+        self,
+        rows: impl ExactSizeIterator<Item = (&'a SparseRow, usize)>,
+    ) -> CsrMatrix {
         let n = rows.len();
         let mut offsets = Vec::with_capacity(n + 1);
         let mut idx_buf = Vec::with_capacity(n * 24);
@@ -162,7 +171,13 @@ impl PooledLayout {
             self.expand_row_into(base_row, p_raw, &mut idx_buf, &mut val_buf);
             offsets.push(idx_buf.len());
         }
-        CsrMatrix { offsets, idx_buf, val_buf, n_rows: n, dim: self.d_pool }
+        CsrMatrix {
+            offsets,
+            idx_buf,
+            val_buf,
+            n_rows: n,
+            dim: self.d_pool,
+        }
     }
 
     fn penalty_for_col(self, col: usize, base_tau2: f64) -> f64 {
@@ -176,13 +191,22 @@ impl PooledLayout {
             0.4 / base_tau2
         } else if col < self.col_p_slope_base {
             let rel_k = (col - self.col_p_target_base) % self.target_basis_len.max(1);
-            if self.use_cont_target && rel_k == 0 { 1.5 / base_tau2 } else { 0.8 / base_tau2 }
+            if self.use_cont_target && rel_k == 0 {
+                1.5 / base_tau2
+            } else {
+                0.8 / base_tau2
+            }
         } else {
             3.5 / base_tau2
         }
     }
 
-    fn prior_fallback(self, grand_by_p: [f64; 5], grand_cnt: [usize; 5], base_tau2: f64) -> HierarchicalRidgeResult {
+    fn prior_fallback(
+        self,
+        grand_by_p: [f64; 5],
+        grand_cnt: [usize; 5],
+        base_tau2: f64,
+    ) -> HierarchicalRidgeResult {
         let mut sigma_tau = [[0.0f64; 5]; 5];
         let per_p_fits = std::array::from_fn(|pi| {
             let mut beta = vec![0.0f64; self.base_dim];
@@ -192,9 +216,19 @@ impl PooledLayout {
                 cov_beta[j * self.base_dim + j] = if j == 0 { base_tau2 } else { base_tau2 * 0.25 };
             }
             sigma_tau[pi][pi] = base_tau2;
-            RidgeFit { beta, cov_beta, tau2: base_tau2, dim: self.base_dim, n_obs: grand_cnt[pi] }
+            RidgeFit {
+                beta,
+                cov_beta,
+                tau2: base_tau2,
+                dim: self.base_dim,
+                n_obs: grand_cnt[pi],
+            }
         });
-        HierarchicalRidgeResult { per_p_fits, sigma_tau, grand_by_p }
+        HierarchicalRidgeResult {
+            per_p_fits,
+            sigma_tau,
+            grand_by_p,
+        }
     }
 
     /// Projects `(beta, cov_beta)` algebraically onto each player count's `dim = base_dim` schema
@@ -228,7 +262,12 @@ impl PooledLayout {
                             k += 1;
                         }
                     } else if j < self.main_end {
-                        terms[k] = (self.col_p_target_base + pi * self.target_basis_len + (j - self.target_start), 1.0);
+                        terms[k] = (
+                            self.col_p_target_base
+                                + pi * self.target_basis_len
+                                + (j - self.target_start),
+                            1.0,
+                        );
                         k += 1;
                     }
                     (terms, k)
@@ -256,7 +295,13 @@ impl PooledLayout {
                     cov_p[k * self.base_dim + j] = s;
                 }
             }
-            RidgeFit { beta: beta_p, cov_beta: cov_p, tau2: sigma_tau[pi][pi].max(1e-8), dim: self.base_dim, n_obs }
+            RidgeFit {
+                beta: beta_p,
+                cov_beta: cov_p,
+                tau2: sigma_tau[pi][pi].max(1e-8),
+                dim: self.base_dim,
+                n_obs,
+            }
         })
     }
 }
@@ -408,7 +453,8 @@ fn estimate_cross_p_residual_cov<'a>(
             if c >= 4 {
                 let denom = (diag_var[a] * diag_var[b]).sqrt().max(1e-9);
                 let r_raw = ((pair_prod[a][b] / (c as f64)) / denom).clamp(-0.92, 0.92);
-                let cov_ab = (((c as f64) / ((c as f64) + 15.0)) * r_raw).clamp(-0.88, 0.88) * denom;
+                let cov_ab =
+                    (((c as f64) / ((c as f64) + 15.0)) * r_raw).clamp(-0.88, 0.88) * denom;
                 sigma[a][b] = cov_ab;
                 sigma[b][a] = cov_ab;
             }
@@ -440,7 +486,13 @@ fn summarize_grand_by_p(sum: [f64; 5], cnt: [usize; 5], valid_y: &[f64], default
     } else {
         valid_y.iter().sum::<f64>() / (valid_y.len() as f64)
     };
-    std::array::from_fn(|pi| if cnt[pi] > 0 { sum[pi] / (cnt[pi] as f64) } else { all_mean })
+    std::array::from_fn(|pi| {
+        if cnt[pi] > 0 {
+            sum[pi] / (cnt[pi] as f64)
+        } else {
+            all_mean
+        }
+    })
 }
 
 fn solve_and_project_csr<'a>(
@@ -460,7 +512,11 @@ fn solve_and_project_csr<'a>(
         base_tau2,
     );
     let per_p_fits = layout.project_per_p(&beta, &cov_beta, &sigma_tau, samples.y.len());
-    HierarchicalRidgeResult { per_p_fits, sigma_tau, grand_by_p }
+    HierarchicalRidgeResult {
+        per_p_fits,
+        sigma_tau,
+        grand_by_p,
+    }
 }
 
 /// Builds a shared `PooledDesignMatrix` once from `(config_key, base_row, players)` tuples.
@@ -524,8 +580,14 @@ pub fn fit_hierarchical_ridge_from_design(
     solve_and_project_csr(
         layout,
         &design.csr,
-        &ValidSamples { row_indices: Some(&valid_idx), y: &valid_y, se: &valid_se },
-        valid_idx.iter().map(|&ri| (design.players[ri], design.config_keys[ri].as_str())),
+        &ValidSamples {
+            row_indices: Some(&valid_idx),
+            y: &valid_y,
+            se: &valid_se,
+        },
+        valid_idx
+            .iter()
+            .map(|&ri| (design.players[ri], design.config_keys[ri].as_str())),
         base_tau2,
         grand_by_p,
     )
@@ -565,7 +627,11 @@ pub fn fit_hierarchical_ridge_and_project(
     solve_and_project_csr(
         layout,
         &csr,
-        &ValidSamples { row_indices: None, y: &valid_y, se: &valid_se },
+        &ValidSamples {
+            row_indices: None,
+            y: &valid_y,
+            se: &valid_se,
+        },
         valid_obs.iter().map(|o| (o.players, o.config_key)),
         base_tau2,
         grand_by_p,

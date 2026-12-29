@@ -112,9 +112,12 @@ impl AsyncLeafEvaluator for CachedFastNet<'_> {
             }
         }
         let cache_ref = self.cache.borrow();
-        let out = self
-            .net
-            .evaluate_batch_with_rule_cache(states, actions, player_count, cache_ref.as_ref());
+        let out = self.net.evaluate_batch_with_rule_cache(
+            states,
+            actions,
+            player_count,
+            cache_ref.as_ref(),
+        );
         core::future::ready(out)
     }
 }

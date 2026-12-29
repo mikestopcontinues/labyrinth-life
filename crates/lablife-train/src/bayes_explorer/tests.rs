@@ -503,8 +503,10 @@ fn lazy_target_opt_matches_materialized_curves_bit_for_bit() {
     let t_min = space.target_range.min;
     let t_max = space.target_range.max;
     let target_basis = TargetCurveBasis::new(fp, t_min, t_max);
-    let bgg_grad_by_p: HashMap<usize, BggGradVec> =
-        PLAYERS.into_iter().map(|p| (p, BggGradVec::default())).collect();
+    let bgg_grad_by_p: HashMap<usize, BggGradVec> = PLAYERS
+        .into_iter()
+        .map(|p| (p, BggGradVec::default()))
+        .collect();
     let measured_targets_by_rule: HashMap<String, Vec<(usize, i16)>> = HashMap::new();
     let ctx = Stage25Context {
         fp,

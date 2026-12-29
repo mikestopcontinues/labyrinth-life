@@ -171,7 +171,11 @@ pub fn resolve_custom_role_formatting(raw_input: &str) -> JuryResult<FormattedCu
         ));
     }
 
-    let flat_name = explicit_lines.join(" ").replace("- ", "-").trim().to_owned();
+    let flat_name = explicit_lines
+        .join(" ")
+        .replace("- ", "-")
+        .trim()
+        .to_owned();
     if explicit_lines.len() > 1 {
         let print_name = explicit_lines.join("\n");
         let min_clearance_mm = measure_multiline_role_clearance_mm(&print_name);

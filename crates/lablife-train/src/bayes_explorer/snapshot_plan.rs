@@ -203,8 +203,7 @@ pub(super) fn build_snapshot_plan(
             } else {
                 1.0
             };
-            let w_equal =
-                depth_decay * se_cost * (0.25 + 0.75 * s.p_gate_pass) * completion_boost;
+            let w_equal = depth_decay * se_cost * (0.25 + 0.75 * s.p_gate_pass) * completion_boost;
 
             *raw_front_by_board.entry(bd).or_insert(0.0) += w_front;
             *raw_equal_by_board.entry(bd).or_insert(0.0) += w_equal;

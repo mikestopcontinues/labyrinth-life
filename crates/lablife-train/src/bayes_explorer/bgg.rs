@@ -98,9 +98,13 @@ fn eval_bgg_from_anchor_metrics(
             teach_min: Some(aud.teach_min),
             play_time_min: Some(aud.play_time_min_exact),
         };
-        let res = evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None).with_context(
-            || format!("fail-loud CQR v3 anchor evaluation for config '{}'", cfg.key),
-        )?;
+        let res =
+            evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None).with_context(|| {
+                format!(
+                    "fail-loud CQR v3 anchor evaluation for config '{}'",
+                    cfg.key
+                )
+            })?;
         return Ok(res.raw_mean_bgg);
     }
     Ok(aud.coalition)

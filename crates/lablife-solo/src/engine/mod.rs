@@ -200,7 +200,10 @@ pub fn get_actor_explorer(state: &SoloState, actor: SoloActor) -> ExplorerState 
     }
 }
 
-pub(super) fn get_actor_explorer_mut(state: &mut SoloState, actor: SoloActor) -> &mut ExplorerState {
+pub(super) fn get_actor_explorer_mut(
+    state: &mut SoloState,
+    actor: SoloActor,
+) -> &mut ExplorerState {
     match actor {
         SoloActor::Primary => &mut state.explorer,
         SoloActor::Partner => {

@@ -1,8 +1,8 @@
+use crate::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_core::hash_seed;
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_acting_player_index, validate_invariants,
 };
-use crate::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_rules::types::{CardDef, GameAction, GamePhase, GameState, Power, RulesetConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -49,7 +49,13 @@ pub fn run_single_game_with_policy<F>(
 where
     F: FnMut(&GameState, usize, &mut u32) -> GameAction,
 {
-    let mut state = create_game(seed, player_count, target_points, ruleset.clone(), prebuilt_deck)?;
+    let mut state = create_game(
+        seed,
+        player_count,
+        target_points,
+        ruleset.clone(),
+        prebuilt_deck,
+    )?;
     let mut rng_state = hash_seed(&format!("ai:{seed}"));
     let mut violations = 0usize;
 
@@ -173,7 +179,8 @@ where
         if turns_list.is_empty() {
             return 0;
         }
-        let idx = ((p * ((turns_list.len() - 1) as f64)).floor() as usize).min(turns_list.len() - 1);
+        let idx =
+            ((p * ((turns_list.len() - 1) as f64)).floor() as usize).min(turns_list.len() - 1);
         turns_list[idx]
     };
 

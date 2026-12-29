@@ -1,7 +1,7 @@
 use super::sync_runner::run_arena_match;
 use super::types::{
-    ANCHOR_EASY_ELO, ANCHOR_HARD_ELO, ANCHOR_MED_ELO, SeatAgent,
-    multiplayer_win_rate_to_elo_delta, win_rate_to_elo_delta,
+    ANCHOR_EASY_ELO, ANCHOR_HARD_ELO, ANCHOR_MED_ELO, SeatAgent, multiplayer_win_rate_to_elo_delta,
+    win_rate_to_elo_delta,
 };
 use crate::model::FastNet;
 use lablife_ai::heuristic::AiDifficulty;

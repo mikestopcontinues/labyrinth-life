@@ -1,6 +1,5 @@
 use crate::row::{CellUncertaintySummary, LabRow, dup_deal_len_for_players};
 
-
 pub const NUM_METRICS: usize = 22;
 
 /// Compiler-checked domain enum for all 22 per-cell telemetry metrics, eliminating
@@ -308,8 +307,7 @@ pub fn cell_to_metrics(
     } else {
         r.games_per_match
     };
-    let seat_ev_mult = PlayerCount::from_usize(r.players)
-        .map_or(1.60, PlayerCount::seat_ev_mult);
+    let seat_ev_mult = PlayerCount::from_usize(r.players).map_or(1.60, PlayerCount::seat_ev_mult);
     let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt() * seat_ev_mult;
     let sd_plus_draw = match sd_or_draw_count {
         Some(cnt) => (f64::from(cnt) / (sym_n.max(1) as f64)).clamp(0.0, 1.0),
@@ -484,11 +482,7 @@ pub fn sampling_se_for_metric_id(
 }
 
 #[must_use]
-pub fn sampling_se_for_metric(
-    idx: usize,
-    u: &CellUncertaintySummary,
-    players: usize,
-) -> f64 {
+pub fn sampling_se_for_metric(idx: usize, u: &CellUncertaintySummary, players: usize) -> f64 {
     MetricId::from_index(idx).map_or(f64::INFINITY, |m| sampling_se_for_metric_id(m, u, players))
 }
 

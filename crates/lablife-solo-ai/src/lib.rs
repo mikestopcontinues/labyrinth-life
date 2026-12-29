@@ -16,28 +16,28 @@ pub use agents::{
     evaluate_state_lexicographic, is_progress_value,
 };
 pub use encoder::{
-    encode_solo_action_features, encode_solo_input, encode_solo_input_with_rule_feat,
-    encode_solo_rule_features, encode_solo_state_and_actions, encode_solo_state_and_actions_into,
-    encode_solo_state_features, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
+    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM, encode_solo_action_features,
+    encode_solo_input, encode_solo_input_with_rule_feat, encode_solo_rule_features,
+    encode_solo_state_and_actions, encode_solo_state_and_actions_into, encode_solo_state_features,
 };
 pub use eval::{
-    compute_policy_jsd, compute_solo_score, measure_identity_policy_jsd,
-    measure_identity_policy_jsd_seed, measure_identity_policy_jsd_seed_with_net,
-    measure_identity_policy_jsd_with_net, measure_paired_crn_policy_jsd,
-    measure_paired_crn_policy_jsd_seed, measure_paired_crn_policy_jsd_seed_with_net,
-    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
-    play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results, SoloAblationSignal,
-    SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
+    SoloAblationSignal, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown, compute_policy_jsd,
+    compute_solo_score, measure_identity_policy_jsd, measure_identity_policy_jsd_seed,
+    measure_identity_policy_jsd_seed_with_net, measure_identity_policy_jsd_with_net,
+    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_seed,
+    measure_paired_crn_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_with_net,
+    play_solo_game, play_solo_game_with_net, play_solo_games_with_net_batched, reduce_jsd_samples,
+    summarize_results,
 };
 pub use fast_net::{
-    f16_to_f32, f32_to_f16, SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock,
-    SoloFastWorkspace, SoloNetEval, SoloRuleCache, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS,
-    SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
+    SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEAD_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM,
+    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastLayerNorm, SoloFastLinear, SoloFastNet,
+    SoloFastResBlock, SoloFastWorkspace, SoloNetEval, SoloRuleCache, f16_to_f32, f32_to_f16,
 };
 pub use fast_net_batch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
 pub use gumbel::{
-    SearchStepStatus, SoloFeatureRecording, SoloGumbelConfig, SoloSearchOutcome,
-    SoloSearchStepper, active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut,
-    gumbel_sigma, mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
+    SearchStepStatus, SoloFeatureRecording, SoloGumbelConfig, SoloSearchOutcome, SoloSearchStepper,
+    active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut, gumbel_sigma,
+    mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
     terminal_mcts_value,
 };

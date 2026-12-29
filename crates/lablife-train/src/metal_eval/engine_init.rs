@@ -29,16 +29,17 @@ pub struct MetalFastNetEngine {
 
 fn validate_fast_net_dims(net: &FastNet) {
     assert_eq!(net.res_blocks.len(), NUM_RES_BLOCKS);
-    let check_lin = |name: &str, lin: &lablife_ai::fast_net::FastLinear, exp_in: usize, exp_out: usize| {
-        lin.check_dims(name, exp_in, exp_out)
-            .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
-        assert_eq!(
-            lin.w_t.len(),
-            exp_in * exp_out,
-            "MetalFastNetEngine: {name}.w_t len"
-        );
-        assert_eq!(lin.b.len(), exp_out, "MetalFastNetEngine: {name}.b len");
-    };
+    let check_lin =
+        |name: &str, lin: &lablife_ai::fast_net::FastLinear, exp_in: usize, exp_out: usize| {
+            lin.check_dims(name, exp_in, exp_out)
+                .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
+            assert_eq!(
+                lin.w_t.len(),
+                exp_in * exp_out,
+                "MetalFastNetEngine: {name}.w_t len"
+            );
+            assert_eq!(lin.b.len(), exp_out, "MetalFastNetEngine: {name}.b len");
+        };
     let check_ln = |name: &str, ln: &lablife_ai::fast_net::FastLayerNorm, exp_dim: usize| {
         ln.check_dim(name, exp_dim)
             .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));

@@ -61,8 +61,8 @@ impl Serialize for WireBoardView<'_> {
         entries.sort_unstable_by(|a, b| a.0[..a.1 as usize].cmp(&b.0[..b.1 as usize]));
         let mut map = serializer.serialize_map(Some(entries.len()))?;
         for (buf, len, placed) in entries {
-            let key = core::str::from_utf8(&buf[..len as usize])
-                .map_err(serde::ser::Error::custom)?;
+            let key =
+                core::str::from_utf8(&buf[..len as usize]).map_err(serde::ser::Error::custom)?;
             map.serialize_entry(key, &WirePlacedCardView::from_core(placed))?;
         }
         map.end()

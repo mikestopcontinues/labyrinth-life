@@ -182,7 +182,10 @@ pub(super) fn evaluate_four_archetypes(
     net: &SoloFastNet,
     eval_sims: usize,
     games_per_arch: u32,
-) -> Result<([f32; SOLO_V7_ARCHETYPE_COUNT], [f32; SOLO_V7_ARCHETYPE_COUNT])> {
+) -> Result<(
+    [f32; SOLO_V7_ARCHETYPE_COUNT],
+    [f32; SOLO_V7_ARCHETYPE_COUNT],
+)> {
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let eval_cfgs = solo_v7_eval_configs();
@@ -273,13 +276,7 @@ pub(super) fn compute_oos_brier_by_arch(
                 for s in chunk {
                     in_buf.push(s.input_feat);
                 }
-                net.evaluate_batch_with_ws(
-                    in_buf,
-                    &empty_acts[..chunk.len()],
-                    bws,
-                    ws,
-                    ev_buf,
-                );
+                net.evaluate_batch_with_ws(in_buf, &empty_acts[..chunk.len()], bws, ws, ev_buf);
                 chunk
                     .iter()
                     .zip(ev_buf.iter())
@@ -401,11 +398,11 @@ mod tests {
     }
 
     fn softmax_f64(logits: &[f32]) -> Vec<f64> {
-        let max_l = logits
+        let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+        let exps: Vec<f64> = logits
             .iter()
-            .copied()
-            .fold(f32::NEG_INFINITY, f32::max) as f64;
-        let exps: Vec<f64> = logits.iter().map(|&l| (f64::from(l) - max_l).exp()).collect();
+            .map(|&l| (f64::from(l) - max_l).exp())
+            .collect();
         let sum: f64 = exps.iter().sum();
         exps.into_iter().map(|e| e / sum).collect()
     }
@@ -447,27 +444,62 @@ mod tests {
         // 1. Small-K (k=4 <= 8): Top-1 HIT (target arg=1, pred arg=1), soft target!
         let sm1_logits = [0.0f32, 2.0, -1.0, 0.5];
         let sm1_tgt = vec![0.1, 0.7, 0.1, 0.1];
-        replay.push_back(make_gate_sample(&sm1_logits, sm1_tgt.clone(), 1.0, 0.2, 1.0, 0));
+        replay.push_back(make_gate_sample(
+            &sm1_logits,
+            sm1_tgt.clone(),
+            1.0,
+            0.2,
+            1.0,
+            0,
+        ));
 
         // 2. Small-K (k=3 <= 8): Top-1 MISS (target arg=2, pred arg=0)
         let sm2_logits = [1.5f32, 0.5, -0.5];
         let sm2_tgt = vec![0.1, 0.2, 0.7];
-        replay.push_back(make_gate_sample(&sm2_logits, sm2_tgt.clone(), 1.0, -0.4, 0.0, 1));
+        replay.push_back(make_gate_sample(
+            &sm2_logits,
+            sm2_tgt.clone(),
+            1.0,
+            -0.4,
+            0.0,
+            1,
+        ));
 
         // 3. Large-K (k=10 > 8): Top-1 HIT (and Top-3 HIT), target arg=0, soft target
         let lg1_logits = [3.0f32, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0, -2.5, -3.0];
         let lg1_tgt = vec![0.6, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        replay.push_back(make_gate_sample(&lg1_logits, lg1_tgt.clone(), 1.0, 0.8, 1.0, 2));
+        replay.push_back(make_gate_sample(
+            &lg1_logits,
+            lg1_tgt.clone(),
+            1.0,
+            0.8,
+            1.0,
+            2,
+        ));
 
         // 4. Large-K (k=10 > 8): Top-1 MISS, Top-3 HIT (target arg=2 is 3rd highest logit)
         let lg2_logits = [2.5f32, 2.0, 1.5, 0.0, -0.2, -0.4, -0.6, -0.8, -1.0, -1.2];
         let lg2_tgt = vec![0.1, 0.1, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        replay.push_back(make_gate_sample(&lg2_logits, lg2_tgt.clone(), 1.0, 0.0, 0.0, 2));
+        replay.push_back(make_gate_sample(
+            &lg2_logits,
+            lg2_tgt.clone(),
+            1.0,
+            0.0,
+            0.0,
+            2,
+        ));
 
         // 5. Large-K (k=10 > 8): Top-1 MISS & Top-3 MISS (target arg=9 is lowest logit)
         let lg3_logits = [2.0f32, 1.8, 1.6, 1.4, 1.2, 1.0, 0.8, 0.6, 0.4, -2.0];
         let lg3_tgt = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.9];
-        replay.push_back(make_gate_sample(&lg3_logits, lg3_tgt.clone(), 1.0, -0.6, 1.0, 3));
+        replay.push_back(make_gate_sample(
+            &lg3_logits,
+            lg3_tgt.clone(),
+            1.0,
+            -0.6,
+            1.0,
+            3,
+        ));
 
         // 6. Value-only sample (`policy_weight = 0.0`, `k = 0`): excluded from policy, included in val/arch!
         replay.push_back(make_gate_sample(&[], vec![], 0.0, 0.4, 0.0, 3));
@@ -534,7 +566,11 @@ mod tests {
                 let mut af = [0.0f32; ACTION_DIM];
                 af[(a + i) % ACTION_DIM] = 1.0;
                 action_feats.push(af);
-                policy_target.push(if a == i % k { 0.7 } else { 0.3 / (k - 1).max(1) as f32 });
+                policy_target.push(if a == i % k {
+                    0.7
+                } else {
+                    0.3 / (k - 1).max(1) as f32
+                });
             }
             replay.push_back(SoloTrainingSample {
                 input_feat,

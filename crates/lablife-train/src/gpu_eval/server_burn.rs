@@ -131,12 +131,12 @@ fn dispatch_single_bucket(
     metrics.total_pack_us.fetch_add(pack_us, Ordering::Relaxed);
 
     let t_enq = Instant::now();
-    let mut s_t = Tensor::<1>::from_floats(&staging.states[..s_len], device)
-        .reshape([b_pad, STATE_DIM]);
+    let mut s_t =
+        Tensor::<1>::from_floats(&staging.states[..s_len], device).reshape([b_pad, STATE_DIM]);
     let mut a_t = Tensor::<1>::from_floats(&staging.actions[..a_len], device)
         .reshape([b_pad, k_pad, ACTION_DIM]);
-    let mut am_t = Tensor::<1>::from_floats(&staging.action_mask[..am_len], device)
-        .reshape([b_pad, k_pad]);
+    let mut am_t =
+        Tensor::<1>::from_floats(&staging.action_mask[..am_len], device).reshape([b_pad, k_pad]);
     let mut pm_t = Tensor::<1>::from_floats(&staging.player_mask[..pm_len], device)
         .reshape([b_pad, MAX_PLAYERS]);
     if dtype != FloatDType::F32 {
@@ -153,7 +153,9 @@ fn dispatch_single_bucket(
         Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32)
     };
     let stage_us = t_enq.elapsed().as_micros() as u64;
-    metrics.total_stage_us.fetch_add(stage_us, Ordering::Relaxed);
+    metrics
+        .total_stage_us
+        .fetch_add(stage_us, Ordering::Relaxed);
 
     finish_in_flight(
         PendingGpuBatch {
@@ -237,10 +239,8 @@ pub(super) fn sticky_server_loop(
     metrics: &SharedMetrics,
 ) {
     let _alive_guard = ServerAliveGuard(metrics);
-    let mut queues: [VecDeque<QueuedLeaf>; NUM_K_BUCKETS] = [
-        VecDeque::with_capacity(4096),
-        VecDeque::with_capacity(2048),
-    ];
+    let mut queues: [VecDeque<QueuedLeaf>; NUM_K_BUCKETS] =
+        [VecDeque::with_capacity(4096), VecDeque::with_capacity(2048)];
     let mut subs: Vec<Option<ActiveSubmission>> = Vec::with_capacity(512);
     let mut free_ids: Vec<usize> = Vec::with_capacity(512);
     let mut shutting_down = false;

@@ -382,12 +382,23 @@ impl FastResBlock {
         }
     }
 
-    pub fn check_dims(&self, prefix: &str, hidden_dim: usize, rule_hidden_dim: usize) -> Result<(), NnError> {
+    pub fn check_dims(
+        &self,
+        prefix: &str,
+        hidden_dim: usize,
+        rule_hidden_dim: usize,
+    ) -> Result<(), NnError> {
         self.ln1.check_dim(&format!("{prefix}.ln1"), hidden_dim)?;
-        self.fc1.check_dims(&format!("{prefix}.fc1"), hidden_dim, hidden_dim)?;
+        self.fc1
+            .check_dims(&format!("{prefix}.fc1"), hidden_dim, hidden_dim)?;
         self.ln2.check_dim(&format!("{prefix}.ln2"), hidden_dim)?;
-        self.film_fc.check_dims(&format!("{prefix}.film_fc"), rule_hidden_dim, hidden_dim * 2)?;
-        self.fc2.check_dims(&format!("{prefix}.fc2"), hidden_dim, hidden_dim)?;
+        self.film_fc.check_dims(
+            &format!("{prefix}.film_fc"),
+            rule_hidden_dim,
+            hidden_dim * 2,
+        )?;
+        self.fc2
+            .check_dims(&format!("{prefix}.fc2"), hidden_dim, hidden_dim)?;
         Ok(())
     }
 

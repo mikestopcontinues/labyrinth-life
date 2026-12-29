@@ -58,7 +58,10 @@ fn default_solo_db(filename: &str) -> PathBuf {
 }
 
 #[derive(Parser)]
-#[command(name = "lablife-solo-az", about = "1P Solo Labyrinth Life sweep & telemetry CLI")]
+#[command(
+    name = "lablife-solo-az",
+    about = "1P Solo Labyrinth Life sweep & telemetry CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
@@ -274,8 +277,8 @@ async fn main() -> Result<()> {
         Command::Swa { out, inputs } => {
             let mut nets = Vec::with_capacity(inputs.len());
             for p in &inputs {
-                let bytes = std::fs::read(p)
-                    .with_context(|| format!("read LLNN {}", p.display()))?;
+                let bytes =
+                    std::fs::read(p).with_context(|| format!("read LLNN {}", p.display()))?;
                 nets.push(
                     SoloFastNet::from_bytes(&bytes)
                         .map_err(|e| anyhow::anyhow!("decode LLNN {}: {e}", p.display()))?,
@@ -523,7 +526,10 @@ mod tests {
         let rows = load_summary_rows(&pool).await.expect("summary query");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].1, cfg_missing.label);
-        assert!(rows[0].7.is_none(), "missing clb32 must decode cleanly as None");
+        assert!(
+            rows[0].7.is_none(),
+            "missing clb32 must decode cleanly as None"
+        );
         assert_eq!(rows[1].1, cfg_present.label);
         assert!((rows[1].7.expect("present clb32") - 0.45).abs() < 1e-6);
 

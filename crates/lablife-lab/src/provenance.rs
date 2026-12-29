@@ -43,7 +43,10 @@ impl RunMetadata {
         let (git_sha, git_dirty) = probe_git_state();
         let host = probe_hostname();
         let config_hash = hash_str_hex(config_payload);
-        let run_seed = format!("{started_at}:{command}:{git_sha}:{config_hash}:{}", std::process::id());
+        let run_seed = format!(
+            "{started_at}:{command}:{git_sha}:{config_hash}:{}",
+            std::process::id()
+        );
         let run_id = format!("run-{}", hash_str_hex(&run_seed));
         Self {
             run_id,
@@ -106,8 +109,8 @@ fn probe_hostname() -> String {
 /// Initializes structured `tracing` with `RUST_LOG` filtering (defaults to `info`).
 /// Idempotent: subsequent calls in the same process are no-ops.
 pub fn init_tracing(default_filter: &str) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(default_filter));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
@@ -257,10 +260,7 @@ mod tests {
         assert!(meta_a.config_hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(meta_a.config_hash, meta_b.config_hash);
         assert_ne!(meta_a.config_hash, meta_c.config_hash);
-        assert_eq!(
-            meta_a.parent_model_sha256.as_deref(),
-            Some("abc123def456")
-        );
+        assert_eq!(meta_a.parent_model_sha256.as_deref(), Some("abc123def456"));
         assert_eq!(meta_a.rng_seed.as_deref(), Some("seed-42"));
 
         let json_a = serde_json::to_value(&meta_a).expect("serialize meta_a");

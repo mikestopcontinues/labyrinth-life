@@ -150,19 +150,27 @@ impl Power {
     #[inline]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Deviance => "Swap the position of two uninhabited maze cards (and optionally rotate one or both of them).",
+            Self::Deviance => {
+                "Swap the position of two uninhabited maze cards (and optionally rotate one or both of them)."
+            }
             Self::Charm => "Reorient target player's explorer.",
-            Self::Philosophy => "Discard your current goal, select a new goal from your hand, then draw a card.",
+            Self::Philosophy => {
+                "Discard your current goal, select a new goal from your hand, then draw a card."
+            }
             Self::Brawn => "Move (and optionally rotate) one uninhabited maze card.",
             Self::Logic => "Rotate one uninhabited maze card.",
             Self::Creativity => "Exchange one card in your hand with one uninhabited maze card.",
             Self::Wit => "Use either of the powers of the maze card your explorer inhabits.",
-            Self::Greed => "Finish your turn by drawing a card, then draw another card and play a card.",
+            Self::Greed => {
+                "Finish your turn by drawing a card, then draw another card and play a card."
+            }
             Self::Luck => "Discard your hand and draw three new cards.",
             Self::Gusto => "Move your explorer forward 5 tiles.",
             Self::KnowHow => "Discard one uninhabited maze card.",
             Self::Command => "Move target player's explorer forward 5 tiles.",
-            Self::Stealth => "Take a shortcut through any length unmarked space adjacent to your tile. Score as normal, stop at first path tile.",
+            Self::Stealth => {
+                "Take a shortcut through any length unmarked space adjacent to your tile. Score as normal, stop at first path tile."
+            }
             Self::Faith => "Use either of your goal card's powers.",
             Self::Curiosity => "Reorient your explorer.",
             Self::Lust => "Use any power from a card in your hand.",

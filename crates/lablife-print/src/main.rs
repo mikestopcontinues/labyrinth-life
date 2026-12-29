@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Parser)]
-#[command(name = "lablife-print", about = "Labyrinth Life print deck, maze, SVG, and TGC pipeline")]
+#[command(
+    name = "lablife-print",
+    about = "Labyrinth Life print deck, maze, SVG, and TGC pipeline"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,

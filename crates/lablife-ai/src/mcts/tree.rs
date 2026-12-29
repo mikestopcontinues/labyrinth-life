@@ -1,7 +1,7 @@
-use super::config::{uniform_eval_output, AsyncLeafEvaluator, EvalOutput, MctsConfig};
-use super::session::{actor_val_sum, ego_to_abs, MctsNode};
+use super::config::{AsyncLeafEvaluator, EvalOutput, MctsConfig, uniform_eval_output};
+use super::session::{MctsNode, actor_val_sum, ego_to_abs};
 use crate::encoder::{
-    encode_state_and_actions_legal, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
+    ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
 };
 use core::hash::{BuildHasherDefault, Hasher};
 use lablife_rules::engine::{apply_action, apply_action_mut, get_legal_actions};
@@ -84,7 +84,10 @@ pub(super) type DecisionTransTable =
     HashMap<(u64, u64), EvalOutput, BuildHasherDefault<PrehashedU64Hasher>>;
 
 #[inline]
-pub(super) fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameState, u8) {
+pub(super) fn advance_forced_child(
+    parent_state: &GameState,
+    action: GameAction,
+) -> (GameState, u8) {
     let Ok(mut next_state) = apply_action(parent_state, action) else {
         return (parent_state.clone(), 0);
     };
@@ -95,13 +98,12 @@ pub(super) fn advance_forced_child(parent_state: &GameState, action: GameAction)
         if let GamePhase::ChooseVoidGoal { player_id, .. } = next_state.phase {
             let want_swap = crate::heuristic::should_swap_void_goal(&next_state, player_id);
             let forced = get_legal_actions(&next_state, 4);
-            let chosen = if want_swap
-                && forced.contains(&GameAction::ChooseVoidGoal { swap_goal: true })
-            {
-                GameAction::ChooseVoidGoal { swap_goal: true }
-            } else {
-                GameAction::ChooseVoidGoal { swap_goal: false }
-            };
+            let chosen =
+                if want_swap && forced.contains(&GameAction::ChooseVoidGoal { swap_goal: true }) {
+                    GameAction::ChooseVoidGoal { swap_goal: true }
+                } else {
+                    GameAction::ChooseVoidGoal { swap_goal: false }
+                };
             if apply_action_mut(&mut next_state, chosen).is_err() {
                 break;
             }
@@ -172,11 +174,8 @@ pub(super) fn advance_forced_child(parent_state: &GameState, action: GameAction)
                         }
                         let outlook = if let (Some(ex), Some(sc)) = (ex_opt, scratch.as_mut()) {
                             sc.copy_from(&next_state);
-                            if apply_action_mut(
-                                sc,
-                                GameAction::SelectSwappedGoal { card_id: cid },
-                            )
-                            .is_ok()
+                            if apply_action_mut(sc, GameAction::SelectSwappedGoal { card_id: cid })
+                                .is_ok()
                             {
                                 crate::heuristic::evaluate_move_outlook(
                                     sc, player_id, ex, steps, true, 1,

@@ -7,9 +7,7 @@ use crate::router::{
     canonical_spec_hash_for_seed, deck_etag, list_canonical_models_json, replay_etag,
     resolve_canonical_model_json,
 };
-use lablife_core::{
-    DeckGenerationConfig, RULESET_SCHEMA_VERSION, Seed, canonicalize_replay_json,
-};
+use lablife_core::{DeckGenerationConfig, RULESET_SCHEMA_VERSION, Seed, canonicalize_replay_json};
 use serde_json::json;
 use std::fmt::Write as _;
 use wasm_bindgen::prelude::*;

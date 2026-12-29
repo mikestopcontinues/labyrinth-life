@@ -8,6 +8,6 @@ pub use pair::{
     normalize_role_display_name,
 };
 pub use types::{
-    DeckCard, DeckGenerationConfig, DeckSpec, Portal, RoleCandidate, TileLoop, TileType,
-    canonical_pair, GeneratedDeck,
+    DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, Portal, RoleCandidate, TileLoop,
+    TileType, canonical_pair,
 };

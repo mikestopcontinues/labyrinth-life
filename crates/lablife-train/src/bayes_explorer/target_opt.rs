@@ -335,16 +335,11 @@ pub(super) fn evaluate_config_target_opt<'a>(
             let bgg_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
             let joint_p = 0.55 * pm_mean + 0.45 * bgg_norm;
 
-            let gate_pen = if p_ok < 0.5 {
-                25.0 * (0.5 - p_ok)
-            } else {
-                0.0
-            };
+            let gate_pen = if p_ok < 0.5 { 25.0 * (0.5 - p_ok) } else { 0.0 };
             let utility = joint_p - gate_pen;
             dp_curves[pi].push((t, utility));
             let better = utility > best_u + 1e-9
-                || ((utility - best_u).abs() <= 1e-9
-                    && (t - ref_t).abs() < (best_t - ref_t).abs());
+                || ((utility - best_u).abs() <= 1e-9 && (t - ref_t).abs() < (best_t - ref_t).abs());
             if better {
                 best_u = utility;
                 best_t = t;

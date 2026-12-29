@@ -29,7 +29,9 @@ pub enum AudienceError {
         expected: usize,
     },
 
-    #[error("CQR v3 feature name mismatch at column {index}: got `{actual}`, expected `{expected}`")]
+    #[error(
+        "CQR v3 feature name mismatch at column {index}: got `{actual}`, expected `{expected}`"
+    )]
     FeatureNameMismatch {
         index: usize,
         actual: String,

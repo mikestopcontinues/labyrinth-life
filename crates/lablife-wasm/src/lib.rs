@@ -20,9 +20,9 @@ use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, CachedFastNet, run_mcts_with_cached_net};
 use lablife_ai::simulate::run_simulation_with_policy;
 use lablife_core::{
-    DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, Seed, canonicalize_replay_json,
-    compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
-    hash_seed,
+    DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, Seed,
+    canonicalize_replay_json, compute_power_value_delta, compute_power_value_totals,
+    compute_spec_hash, generate_deck, hash_seed,
 };
 use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use lablife_rules::synthesize_turn_events;
@@ -108,9 +108,8 @@ fn choose_action_for_parsed(
                         &loaded.net,
                         loaded.rule_cache.take(),
                     );
-                    let chosen =
-                        run_mcts_with_cached_net(state, &eval, &mcts_cfg, rng_state, None)
-                            .chosen_action;
+                    let chosen = run_mcts_with_cached_net(state, &eval, &mcts_cfg, rng_state, None)
+                        .chosen_action;
                     loaded.rule_cache = eval.into_rule_cache();
                     chosen
                 } else {
@@ -319,8 +318,7 @@ pub fn wasm_compute_power_value_totals(
 }
 
 pub fn create_game_json_inner(options_json: &str) -> Result<String, String> {
-    let req: CreateGameRequest =
-        serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+    let req: CreateGameRequest = serde_json::from_str(options_json).map_err(|e| e.to_string())?;
     let seed = Seed::new(req.seed).map_err(str::to_owned)?;
     if !(2..=6).contains(&req.players.len()) {
         return Err(format!(

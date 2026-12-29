@@ -1,6 +1,6 @@
 use super::best_connected_explorer_on;
 use crate::types::SoloState;
-use lablife_rules::graph::{resolve_outer_neighbor, StepOption};
+use lablife_rules::graph::{StepOption, resolve_outer_neighbor};
 use lablife_rules::hex::{ccw_edge, cw_edge, hex_distance};
 use lablife_rules::types::{BoardMap, ExplorerState, HexCoord, PlaymatSpec, Portal};
 
@@ -132,8 +132,6 @@ pub fn find_hunter_relocation_min_dist(
             best_far = Some((fk, placed.coord));
         }
     }
-    let target_coord = best_ge
-        .or(best_far)
-        .map_or(explorer_coord, |(_, c)| c);
+    let target_coord = best_ge.or(best_far).map_or(explorer_coord, |(_, c)| c);
     best_connected_explorer_on(&state.board, &state.cards, target_coord, playmat)
 }

@@ -1,11 +1,13 @@
 use burn::config::Config;
 use burn::module::Module;
-use burn::nn::{Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::nn::{
+    Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig,
+};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, RULE_DIM, STATE_DIM};
 pub use lablife_ai::fast_net::{
-    FastLayerNorm, FastLinear, FastNet, FastResBlock, ACTION_HIDDEN_DIM, ATTN_HEADS, ATTN_HEAD_DIM,
+    ACTION_HIDDEN_DIM, ATTN_HEAD_DIM, ATTN_HEADS, FastLayerNorm, FastLinear, FastNet, FastResBlock,
     HIDDEN_DIM, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
 };
 
@@ -147,16 +149,15 @@ impl LabyrinthNet {
         self.trunk_ln.forward(h)
     }
 
-    fn action_logits(
-        &self,
-        h: Tensor<2>,
-        actions: Tensor<3>,
-        action_mask: Tensor<2>,
-    ) -> Tensor<2> {
+    fn action_logits(&self, h: Tensor<2>, actions: Tensor<3>, action_mask: Tensor<2>) -> Tensor<2> {
         let [batch, k, _] = actions.dims();
         let [_, ad] = self.act_fc1.weight.dims();
         let hd = ad / ATTN_HEADS;
-        debug_assert_eq!(hd * ATTN_HEADS, ad, "action_hidden_dim must be divisible by ATTN_HEADS");
+        debug_assert_eq!(
+            hd * ATTN_HEADS,
+            ad,
+            "action_hidden_dim must be divisible by ATTN_HEADS"
+        );
 
         let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
         let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
@@ -186,10 +187,7 @@ impl LabyrinthNet {
         // Use -1e4 (not -1e9!) so IEEE-754 f16 (max 65504) never overflows to -inf -> 0*(-inf)=NaN!
         let neg_large = (key_mask.neg() + 1.0) * (-1e4);
         let attn_w = softmax(scores + neg_large, 3);
-        let ctx = attn_w
-            .matmul(v)
-            .swap_dims(1, 2)
-            .reshape([batch, k, ad]);
+        let ctx = attn_w.matmul(v).swap_dims(1, 2).reshape([batch, k, ad]);
         tokens = tokens + self.attn_out.forward(ctx);
 
         // Action FFN + Final Logits
@@ -210,7 +208,9 @@ impl LabyrinthNet {
     ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
         let h = self.trunk(states);
 
-        let v_h = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let v_h = self
+            .val_dropout
+            .forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(v_h);
         let neg_large_p = (player_mask.neg() + 1.0) * (-1e4);
         let v_log_probs = log_softmax(v_raw + neg_large_p, 1);
@@ -420,9 +420,10 @@ fn linear_to_fast(lin: &Linear) -> FastLinear {
             w_t[o * in_dim + i] = raw[i * out_dim + o];
         }
     }
-    let b = lin
-        .bias
-        .as_ref().map_or_else(|| vec![0.0f32; out_dim], |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"));
+    let b = lin.bias.as_ref().map_or_else(
+        || vec![0.0f32; out_dim],
+        |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"),
+    );
     FastLinear {
         in_dim,
         out_dim,
@@ -438,9 +439,10 @@ fn ln_to_fast(ln: &LayerNorm) -> FastLayerNorm {
         .into_data()
         .try_to_vec::<f32>()
         .expect("gamma");
-    let beta = ln
-        .beta
-        .as_ref().map_or_else(|| vec![0.0f32; gamma.len()], |b| b.val().into_data().try_to_vec::<f32>().expect("beta"));
+    let beta = ln.beta.as_ref().map_or_else(
+        || vec![0.0f32; gamma.len()],
+        |b| b.val().into_data().try_to_vec::<f32>().expect("beta"),
+    );
     FastLayerNorm {
         gamma,
         beta,

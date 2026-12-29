@@ -13,15 +13,15 @@ pub use frontier::{
     get_candidate_placement_coords, get_candidate_placement_coords_unsorted,
     get_candidate_placement_coords_unsorted_excluding,
 };
-pub use stealth::{get_stealth_shortcuts, StealthDestination};
+pub use stealth::{StealthDestination, get_stealth_shortcuts};
 
 use crate::hex::{
-    ccw_edge, cw_edge, get_playmat_rim_exit_with_spec, neighbor_coord, opposite_edge,
-    world_to_local_edge, ALL_EDGES,
+    ALL_EDGES, ccw_edge, cw_edge, get_playmat_rim_exit_with_spec, neighbor_coord, opposite_edge,
+    world_to_local_edge,
 };
 use crate::types::{
-    board_grid_slot, BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord,
-    PlacedCard, PlaymatSpec, Portal, TilePos, TileType,
+    BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, PlaymatSpec,
+    Portal, TilePos, TileType, board_grid_slot,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

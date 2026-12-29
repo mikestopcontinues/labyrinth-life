@@ -20,8 +20,9 @@ pub fn predict_bgg_player_count_poll(
             let skill_wr = found.and_then(|s| s.skill_win_rate);
 
             let sec_per_turn = base_sec_per_turn + ((p_count.saturating_sub(3)) as f64) * 1.8;
-            let estimated_minutes =
-                ((avg_turns * sec_per_turn * 1.25) / 60.0).clamp(10.0, 120.0).round() as i32;
+            let estimated_minutes = ((avg_turns * sec_per_turn * 1.25) / 60.0)
+                .clamp(10.0, 120.0)
+                .round() as i32;
             let mean_wait_sec = (((p_count - 1) as f64) * sec_per_turn).round() as i32;
 
             let baseline_chance = 1.0 / (p_count as f64);
@@ -31,8 +32,7 @@ pub fn predict_bgg_player_count_poll(
             );
 
             let downtime_penalty = ((f64::from(mean_wait_sec) - 125.0) / 110.0).clamp(0.0, 1.0);
-            let duration_penalty =
-                ((f64::from(estimated_minutes) - 35.0) / 45.0).clamp(0.0, 1.0);
+            let duration_penalty = ((f64::from(estimated_minutes) - 35.0) / 45.0).clamp(0.0, 1.0);
             let sd_deadlock_penalty = (1.8 * sd_rate + 3.0 * dl_rate).clamp(0.0, 1.0);
             let two_player_solitaire_tax = if p_count == 2 {
                 match ruleset.two_player_mode {

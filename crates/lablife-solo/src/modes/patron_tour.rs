@@ -10,7 +10,7 @@ use crate::types::{
     SoloPhase, SoloState,
 };
 use lablife_rules::graph::resolve_outer_neighbor;
-use lablife_rules::hex::{neighbor_coord, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, neighbor_coord};
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, HexCoord, PlaymatSpec,
 };
@@ -31,8 +31,8 @@ pub fn setup_patron_tour(
     let patron = best_connected_explorer_on(board, cards, HexCoord::ORIGIN, playmat)
         .unwrap_or(default_explorer);
     let exp_coord = neighbor_coord(HexCoord::ORIGIN, 0);
-    let explorer = best_connected_explorer_on(board, cards, exp_coord, playmat)
-        .unwrap_or(default_explorer);
+    let explorer =
+        best_connected_explorer_on(board, cards, exp_coord, playmat).unwrap_or(default_explorer);
 
     let mut commissions = Vec::with_capacity(open_commissions as usize);
     for _ in 0..open_commissions {
@@ -111,7 +111,8 @@ pub fn on_hex_entered_patron_tour(
         return false;
     }
     let playmat = state.config.common.board.playmat_spec();
-    let Some(dist) = is_on_sightline(&state.board, patron_coord, patron_edge, coord, playmat) else {
+    let Some(dist) = is_on_sightline(&state.board, patron_coord, patron_edge, coord, playmat)
+    else {
         return false;
     };
     let patron_card_mask = state
@@ -135,7 +136,11 @@ pub fn on_hex_entered_patron_tour(
                 && ((card_mask | patron_card_mask) & c_mask) == c_mask;
             let base_pts: i16 = match scoring {
                 PatronScoring::StrictSightline => {
-                    if dist >= 2 { 2 } else { 1 }
+                    if dist >= 2 {
+                        2
+                    } else {
+                        1
+                    }
                 }
                 PatronScoring::DualLens => {
                     if is_dual {
@@ -148,10 +153,19 @@ pub fn on_hex_entered_patron_tour(
                 }
                 PatronScoring::DistanceScaled { cap } => i16::from(dist.min(cap).max(1)),
             };
-            let is_taste =
-                taste_persona.is_some_and(|tp| shares_any_power(&state.cards, cid, tp));
-            let total_pts = base_pts + if is_taste { i16::from(taste_bonus_pts) } else { 0 };
-            let key = (total_pts, u8::from(is_dual), u8::from(is_taste), -(i as i32));
+            let is_taste = taste_persona.is_some_and(|tp| shares_any_power(&state.cards, cid, tp));
+            let total_pts = base_pts
+                + if is_taste {
+                    i16::from(taste_bonus_pts)
+                } else {
+                    0
+                };
+            let key = (
+                total_pts,
+                u8::from(is_dual),
+                u8::from(is_taste),
+                -(i as i32),
+            );
             if best.as_ref().is_none_or(|b| key > b.key) {
                 best = Some(CommissionPick {
                     key,
@@ -267,7 +281,14 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
             pt.patron_locked_this_turn = false;
             pt.patron_command_moved_this_turn = false;
             pt.banked_this_turn = false;
-            (won, empty, locked, cmd_moved, pt.patron.pos.coord, pt.patron_edge)
+            (
+                won,
+                empty,
+                locked,
+                cmd_moved,
+                pt.patron.pos.coord,
+                pt.patron_edge,
+            )
         } else {
             return false;
         };

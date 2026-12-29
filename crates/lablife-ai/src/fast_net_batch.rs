@@ -34,10 +34,11 @@ impl FastNet {
         for r in 0..b {
             gelu_in_place(&mut batch.vh[r]);
         }
-        self.val_fc2.forward_batch::<ACTION_HIDDEN_DIM, MAX_PLAYERS>(
-            &batch.vh[..b],
-            &mut batch.v_logits[..b],
-        );
+        self.val_fc2
+            .forward_batch::<ACTION_HIDDEN_DIM, MAX_PLAYERS>(
+                &batch.vh[..b],
+                &mut batch.v_logits[..b],
+            );
         self.state_to_act
             .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut batch.s_projs[..b]);
 

@@ -1,13 +1,13 @@
 use crate::encoder::ctx::HexFootprint;
 use crate::encoder::masks::{observable_target_masks, primary_nav_target};
 use crate::encoder::outlook::{
-    coord_is_end_of_move_safe, evaluate_pawn_sightline_at, LookaheadOutlook,
+    LookaheadOutlook, coord_is_end_of_move_safe, evaluate_pawn_sightline_at,
 };
 use crate::encoder::outlook_entry::score_entered_coord;
 use lablife_rules::graph::{
-    resolve_outer_neighbor, step_explorer_with_overlay2, BoardOverlay2, StepOutcome,
+    BoardOverlay2, StepOutcome, resolve_outer_neighbor, step_explorer_with_overlay2,
 };
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{ExplorerState, Facing, HexCoord, Portal};
 use lablife_solo::board::{
     explorer_sightline_edge, is_on_sightline, is_on_sightline_with_overlay, sightline_ray,
@@ -109,8 +109,7 @@ pub(super) fn compute_nstep_outlook_tracked(
     let record_terminal = |term_exp: ExplorerState, out: &mut LookaheadOutlook| {
         let coord = term_exp.pos.coord;
         if is_commanded_npc {
-            out.max_dist_from_explorer =
-                out.max_dist_from_explorer.max(hex_distance(coord, exp_c));
+            out.max_dist_from_explorer = out.max_dist_from_explorer.max(hex_distance(coord, exp_c));
             if coord == exp_c {
                 out.hits_explorer = true;
             }
@@ -360,7 +359,9 @@ pub(crate) fn quick_step_branch_score(state: &SoloState, branch: Option<Portal>)
         match actor {
             SoloActor::Primary => Some(oy.partner.pos.coord),
             SoloActor::Partner => Some(state.explorer.pos.coord),
-            SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => primary_nav_target(state),
+            SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => {
+                primary_nav_target(state)
+            }
         }
     } else {
         primary_nav_target(state)
@@ -416,9 +417,8 @@ pub(crate) fn quick_step_branch_score(state: &SoloState, branch: Option<Portal>)
         }
         SoloActor::Primary | SoloActor::Partner => {
             let mut s = f32::from(o.score_hits) * 0.28 - f32::from(o.poison_hits) * 0.35;
-            let exited = entered_other_hex_this_move
-                || o.leaves_start
-                || next_exp.pos.coord != start_coord;
+            let exited =
+                entered_other_hex_this_move || o.leaves_start || next_exp.pos.coord != start_coord;
             if exited {
                 let idle = if matches!(actor, SoloActor::Partner) {
                     state.partner_idle_turns

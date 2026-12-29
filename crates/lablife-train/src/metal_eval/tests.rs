@@ -83,7 +83,10 @@ fn pack_f32_to_f16_sat_padded_matches_reference_and_clamps_nonfinite() {
         odd_dst[4], odd_dst[8],
         "bulk vs tail ties-to-even rounding must match bit-for-bit"
     );
-    assert_eq!(odd_dst[2], odd_dst[10], "bulk vs tail +Inf clamp must match");
+    assert_eq!(
+        odd_dst[2], odd_dst[10],
+        "bulk vs tail +Inf clamp must match"
+    );
     assert!(odd_dst[13..].iter().all(|&h| h == 0));
 }
 
@@ -333,11 +336,9 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
 #[test]
 fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
     let device = burn::prelude::Device::default();
-    let mut net = crate::model::LabyrinthNet::new(
-        &crate::model::LabyrinthNetConfig::new(),
-        &device,
-    )
-    .to_fast_net();
+    let mut net =
+        crate::model::LabyrinthNet::new(&crate::model::LabyrinthNetConfig::new(), &device)
+            .to_fast_net();
     for blk in &mut net.res_blocks {
         for (i, w) in blk.film_fc.w_t.iter_mut().enumerate() {
             *w = ((i % 19) as f32 - 9.0) * 0.012;

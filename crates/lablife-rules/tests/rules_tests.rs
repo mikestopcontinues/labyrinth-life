@@ -1,14 +1,12 @@
-use lablife_core::{generate_deck, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use lablife_core::{DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck, next_rng};
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_legal_actions, validate_invariants,
 };
 use lablife_rules::hex::{
-    get_coords_within_radius, get_playmat_rim_exit, hex_distance, neighbor_coord, ALL_EDGES,
+    ALL_EDGES, get_coords_within_radius, get_playmat_rim_exit, hex_distance, neighbor_coord,
 };
 use lablife_rules::types::{BoardModifyScope, GamePhase, TurnOrderMode};
-use lablife_rules::{
-    default_canonical_deck, resolve_deck_cards, HexCoord, Power, RulesetConfig,
-};
+use lablife_rules::{HexCoord, Power, RulesetConfig, default_canonical_deck, resolve_deck_cards};
 use std::collections::HashSet;
 
 #[test]
@@ -52,8 +50,14 @@ fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
 
     let cards = resolve_deck_cards(&deck).expect("12-power subset resolves cleanly");
     assert_eq!(cards.len(), 66);
-    let state = create_game("rules-subset-12", 3, 7, RulesetConfig::canonical(), Some(cards))
-        .expect("create_game succeeds");
+    let state = create_game(
+        "rules-subset-12",
+        3,
+        7,
+        RulesetConfig::canonical(),
+        Some(cards),
+    )
+    .expect("create_game succeeds");
     assert_eq!(state.cards.len(), 66);
     assert_eq!(validate_invariants(&state), Vec::<String>::new());
 
@@ -71,7 +75,10 @@ fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
     })
     .expect("bad deck generates");
     let err = resolve_deck_cards(&bad_deck).expect_err("unknown power should fail");
-    assert!(err.contains("telepathy"), "expected unknown power error, got: {err}");
+    assert!(
+        err.contains("telepathy"),
+        "expected unknown power error, got: {err}"
+    );
 }
 
 #[test]
@@ -192,8 +199,9 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
                 if let Some(ex) = get_playmat_rim_exit_with_spec(c, e, spec) {
                     unique_outs.insert((ex.out_coord.q, ex.out_coord.r));
                     // Bidirectional symmetry check!
-                    let back = get_playmat_rim_exit_with_spec(ex.target_coord, ex.target_edge, spec)
-                        .expect("rim loop must be bidirectional");
+                    let back =
+                        get_playmat_rim_exit_with_spec(ex.target_coord, ex.target_edge, spec)
+                            .expect("rim loop must be bidirectional");
                     assert_eq!(back.target_coord, c);
                     assert_eq!(back.target_edge, e);
                 }
@@ -318,7 +326,10 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 700 {
             let legal = get_legal_actions(&state, 200);
-            assert!(!legal.is_empty(), "{name} hit 0 legal actions at step {steps}");
+            assert!(
+                !legal.is_empty(),
+                "{name} hit 0 legal actions at step {steps}"
+            );
             let (ns, r) = next_rng(rng);
             rng = ns;
             let idx = (r * (legal.len() as f64)).floor() as usize;
@@ -326,14 +337,20 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
             apply_action_mut(&mut state, act)
                 .unwrap_or_else(|e| panic!("{name} rejected legal action {act:?}: {e:?}"));
             let inv = validate_invariants(&state);
-            assert!(inv.is_empty(), "{name} invariant violation at step {steps}: {inv:?}");
+            assert!(
+                inv.is_empty(),
+                "{name} invariant violation at step {steps}: {inv:?}"
+            );
             // Verify EVERY ruleset strictly respects the universal 3-card hand cap once setup completes!
             if state.turn > 0
                 && !matches!(
                     state.phase,
                     GamePhase::TrimHand { .. }
                         | GamePhase::ResolvePower { .. }
-                        | GamePhase::PlayCard { is_greed_bonus: true, .. }
+                        | GamePhase::PlayCard {
+                            is_greed_bonus: true,
+                            ..
+                        }
                 )
             {
                 for p in &state.players {
@@ -448,8 +465,7 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         .copied()
         .find(|&cid| {
             let c = state.card(cid);
-            c.tiles[0] == lablife_core::TileType::Wall
-                && c.tiles[3] != lablife_core::TileType::Wall
+            c.tiles[0] == lablife_core::TileType::Wall && c.tiles[3] != lablife_core::TileType::Wall
         })
         .expect("draw pile contains card with Wall on edge 0 and open tile on edge 3");
     state.draw_pile.retain(|&c| c != card_a);
@@ -472,7 +488,10 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     // so card_b's edge 3 faces card_a's edge 0 (Wall) -> legal DeadEnd step!
     let north = lablife_rules::hex::neighbor_coord(HexCoord::ORIGIN, 0);
     state.board.clear();
-    state.board.insert(HexCoord::ORIGIN, PlacedCard::new(card_a, HexCoord::ORIGIN, 0));
+    state.board.insert(
+        HexCoord::ORIGIN,
+        PlacedCard::new(card_a, HexCoord::ORIGIN, 0),
+    );
     state.board.insert(north, PlacedCard::new(card_b, north, 0));
 
     // 1) DeadEnd step: standing on card_b edge 3 facing Out toward card_a's Wall on edge 0 must ricochet!
@@ -500,10 +519,19 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     });
     apply_action_mut(&mut state, GameAction::StepMove { branch: None }).expect("deadend step");
     let GamePhase::Move(mv) = &state.phase else {
-        panic!("expected Move phase after DeadEnd ricochet, got {:?}", state.phase);
+        panic!(
+            "expected Move phase after DeadEnd ricochet, got {:?}",
+            state.phase
+        );
     };
-    assert_eq!(mv.steps_remaining, 3, "DeadEnd must ricochet and continue remaining steps");
-    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::In);
+    assert_eq!(
+        mv.steps_remaining, 3,
+        "DeadEnd must ricochet and continue remaining steps"
+    );
+    assert_eq!(
+        state.players[0].explorer.expect("explorer").facing,
+        Facing::In
+    );
 
     // 2) Void step: facing Out on card_a edge 3 into empty neighbor must STOP immediately (end Move phase -> EndTurn)
     state.players[0].explorer = Some(ExplorerState {
@@ -526,7 +554,10 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         "Void must stop movement and advance turn under RicochetWallsStopVoid, got phase={:?}",
         state.phase
     );
-    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::In);
+    assert_eq!(
+        state.players[0].explorer.expect("explorer").facing,
+        Facing::In
+    );
 }
 
 #[test]
@@ -580,7 +611,10 @@ fn board_map_matches_btreemap_oracle_and_compact_placed_card() {
         if step % 25 == 0 {
             let bm_keys: Vec<HexCoord> = bm.keys().copied().collect();
             let or_keys: Vec<HexCoord> = oracle.keys().copied().collect();
-            assert_eq!(bm_keys, or_keys, "iteration order must match BTreeMap exactly");
+            assert_eq!(
+                bm_keys, or_keys,
+                "iteration order must match BTreeMap exactly"
+            );
             let bm_vals: Vec<&PlacedCard> = bm.values().collect();
             let or_vals: Vec<&PlacedCard> = oracle.values().collect();
             assert_eq!(bm_vals, or_vals);
@@ -689,7 +723,11 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
                 break;
             }
             let legal = get_legal_actions(&state, 64);
-            assert!(!legal.is_empty(), "case {case} deadlocked in {:?}", state.phase);
+            assert!(
+                !legal.is_empty(),
+                "case {case} deadlocked in {:?}",
+                state.phase
+            );
             let (ns, r) = lablife_core::next_rng(rng);
             rng = ns;
             let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
@@ -792,7 +830,10 @@ fn v10_new_rules_invariants_and_semantics() {
     }
     assert!(saw_decline, "optional_power must offer DeclinePower");
     assert!(saw_scoring_turns, "scoring_turns telemetry must increment");
-    assert!(saw_luck_flip, "TopDeckPower must transition into ChoosePower with luck_chain");
+    assert!(
+        saw_luck_flip,
+        "TopDeckPower must transition into ChoosePower with luck_chain"
+    );
 
     // 2. Verify TopDeckPower cannot infinitely loop when flipping another Luck card!
     let mut st = create_game("v10-luck-loop", 2, 18, rs.clone(), None).expect("valid config");
@@ -898,7 +939,8 @@ fn v10_new_rules_invariants_and_semantics() {
         },
         is_greed_bonus: false,
     };
-    apply_action_mut(&mut st_nrs, GameAction::PowerLuck).expect("top-deck luck fires under NoRepeatSource");
+    apply_action_mut(&mut st_nrs, GameAction::PowerLuck)
+        .expect("top-deck luck fires under NoRepeatSource");
     assert!(
         matches!(st_nrs.phase, GamePhase::ChoosePower { played_card_id, .. } if played_card_id == top_g),
         "TopDeckPower under NoRepeatSource must enter ChoosePower for live flipped card"
@@ -919,7 +961,9 @@ fn v10_new_rules_invariants_and_semantics() {
         target_player_id: 0,
         controller_player_id: 0,
         steps_remaining: 1,
-        after_move: lablife_rules::types::AfterMove::FinishPower { is_greed_bonus: false },
+        after_move: lablife_rules::types::AfterMove::FinishPower {
+            is_greed_bonus: false,
+        },
     });
     let mv_act = get_legal_actions(&st_fh, 8)[0];
     apply_action_mut(&mut st_fh, mv_act).expect("finish sub-walk");
@@ -1023,7 +1067,10 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     assert_eq!(st_ch.telemetry.chapter_pivots, 1);
     let pick_goal = get_legal_actions(&st_ch, 8)[0];
     apply_action_mut(&mut st_ch, pick_goal).expect("pick new chapter goal");
-    assert_eq!(st_ch.active_player_index, 1, "turn advances after chapter pivot");
+    assert_eq!(
+        st_ch.active_player_index, 1,
+        "turn advances after chapter pivot"
+    );
     // Dipping below 6 and returning to 7 must NOT re-trigger chapter 1 (one-way ratchet; next threshold is 12)!
     st_ch.active_player_index = 0;
     st_ch.players[0].score = 7;
@@ -1035,8 +1082,12 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
         greed_depth: 0,
         luck_chain: None,
     };
-    apply_action_mut(&mut st_ch, GameAction::DeclinePower).expect("second turn at 7 skips chapter 1");
-    assert_eq!(st_ch.telemetry.chapter_pivots, 1, "chapter 1 must never re-trigger");
+    apply_action_mut(&mut st_ch, GameAction::DeclinePower)
+        .expect("second turn at 7 skips chapter 1");
+    assert_eq!(
+        st_ch.telemetry.chapter_pivots, 1,
+        "chapter 1 must never re-trigger"
+    );
     assert_eq!(validate_invariants(&st_ch), Vec::<String>::new());
 
     // 4. Side Hustles: single-power LuckOnly offers ONLY the other power without double-drawing!
@@ -1214,7 +1265,8 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
         greed_depth: 0,
         luck_chain: None,
     };
-    apply_action_mut(&mut st_c1, GameAction::ChoosePower { power: Power::Luck }).expect("choose luck");
+    apply_action_mut(&mut st_c1, GameAction::ChoosePower { power: Power::Luck })
+        .expect("choose luck");
     apply_action_mut(&mut st_c1, GameAction::PowerLuck).expect("resolve luck");
     while let GamePhase::TrimHand { .. } = st_c1.phase {
         let d = get_legal_actions(&st_c1, 8)[0];
@@ -1223,7 +1275,9 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     let c1_legal = get_legal_actions(&st_c1, 8);
     assert_eq!(
         c1_legal,
-        vec![GameAction::ChoosePower { power: Power::Gusto }],
+        vec![GameAction::ChoosePower {
+            power: Power::Gusto
+        }],
         "C1 regression: Side Hustle must remain legal even with max_chain_depth=Some(1) and optional_power=false"
     );
     apply_action_mut(&mut st_c1, c1_legal[0]).expect("apply side hustle gusto");
@@ -1255,7 +1309,8 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
         greed_depth: 0,
         luck_chain: None,
     };
-    apply_action_mut(&mut st_ls, GameAction::ChoosePower { power: Power::Luck }).expect("choose luck sanctuary");
+    apply_action_mut(&mut st_ls, GameAction::ChoosePower { power: Power::Luck })
+        .expect("choose luck sanctuary");
     let sanc_legal = get_legal_actions(&st_ls, 8);
     assert_eq!(
         sanc_legal,
@@ -1275,7 +1330,9 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     }
     let ls_followup = get_legal_actions(&st_ls, 8);
     assert!(
-        ls_followup.contains(&GameAction::ChoosePower { power: Power::Gusto }),
+        ls_followup.contains(&GameAction::ChoosePower {
+            power: Power::Gusto
+        }),
         "Luck Sanctuary with SideHustle(Always) must offer the card's other power"
     );
     assert_eq!(validate_invariants(&st_ls), Vec::<String>::new());
@@ -1306,8 +1363,17 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
         greed_depth: 0,
         luck_chain: None,
     };
-    apply_action_mut(&mut st_go, GameAction::ChoosePower { power: Power::Greed }).expect("choose greed");
-    assert!(st_go.side_hustle_followup.is_some(), "GreedOnly must stash card's other power");
+    apply_action_mut(
+        &mut st_go,
+        GameAction::ChoosePower {
+            power: Power::Greed,
+        },
+    )
+    .expect("choose greed");
+    assert!(
+        st_go.side_hustle_followup.is_some(),
+        "GreedOnly must stash card's other power"
+    );
     apply_action_mut(&mut st_go, GameAction::PowerGreed).expect("resolve greed");
     assert!(matches!(
         st_go.phase,
@@ -1324,10 +1390,16 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     apply_action_mut(&mut st_go, GameAction::DeclinePower).expect("decline bonus power");
     let go_followup = get_legal_actions(&st_go, 8);
     assert!(
-        go_followup.contains(&GameAction::ChoosePower { power: Power::Gusto }),
+        go_followup.contains(&GameAction::ChoosePower {
+            power: Power::Gusto
+        }),
         "GreedOnly must offer the original card's other power (Gusto) after bonus play, got {go_followup:?}"
     );
-    assert_eq!(st_go.players[0].hand.len(), 3, "hand must remain capped at 3");
+    assert_eq!(
+        st_go.players[0].hand.len(),
+        3,
+        "hand must remain capped at 3"
+    );
     assert_eq!(validate_invariants(&st_go), Vec::<String>::new());
 }
 
@@ -1335,9 +1407,9 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
 fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
     use lablife_rules::engine::get_inhabited_coords;
     use lablife_rules::graph::{
-        get_candidate_placement_coords_unsorted, get_candidate_placement_coords_unsorted_excluding,
-        is_board_connectivity_valid, is_board_connectivity_valid_with_overlay2, BoardOverlay2,
-        BoardOverlayEntry,
+        BoardOverlay2, BoardOverlayEntry, get_candidate_placement_coords_unsorted,
+        get_candidate_placement_coords_unsorted_excluding, is_board_connectivity_valid,
+        is_board_connectivity_valid_with_overlay2,
     };
     use lablife_rules::types::{
         ConnectivityMode, GamePhase, PlacementOverflowMode, PlaymatRimMode, RulesetConfig,
@@ -1382,7 +1454,10 @@ fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
             let act = legal[((u * (legal.len() as f64)).floor() as usize).min(legal.len() - 1)];
             apply_action_mut(&mut state, act).expect("apply legal");
         }
-        assert!(state.board.len() >= 4, "board must be populated for oracle checks");
+        assert!(
+            state.board.len() >= 4,
+            "board must be populated for oracle checks"
+        );
 
         let pm = state.ruleset.effective_playmat_spec();
         let eff_rad = state.ruleset.effective_board_radius();
@@ -1410,7 +1485,10 @@ fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
                         pm,
                         ov,
                     );
-                    assert_eq!(got, expected, "single_placed mismatch mode={mode:?} coord={coord:?}");
+                    assert_eq!(
+                        got, expected,
+                        "single_placed mismatch mode={mode:?} coord={coord:?}"
+                    );
                     checked += 1;
                 }
             }
@@ -1531,7 +1609,10 @@ fn overlay2_connectivity_and_excluded_frontier_match_cloned_board_oracle() {
             }
         }
     }
-    assert!(checked >= 150, "expected >= 150 overlay2 oracle checks, got {checked}");
+    assert!(
+        checked >= 150,
+        "expected >= 150 overlay2 oracle checks, got {checked}"
+    );
 }
 
 #[test]
@@ -1559,10 +1640,9 @@ fn power_brawn_all_cards_excludes_and_rejects_neighbor_isolation() {
             for (idx, &cid) in pile.iter().enumerate() {
                 let card = &cards[(cid as usize) - 1];
                 for rot in 0..6u8 {
-                    if edges
-                        .iter()
-                        .all(|&e| card.tiles[world_to_local_edge(e, rot) as usize].has_outer_portal())
-                    {
+                    if edges.iter().all(|&e| {
+                        card.tiles[world_to_local_edge(e, rot) as usize].has_outer_portal()
+                    }) {
                         return (idx, cid, rot);
                     }
                 }
@@ -1600,7 +1680,13 @@ fn power_brawn_all_cards_excludes_and_rejects_neighbor_isolation() {
     state
         .board
         .insert(coord_c, PlacedCard::new(cid_c, coord_c, rot_c));
-    assert!(!state.board.get(&coord_from).expect("from").has_under_stack());
+    assert!(
+        !state
+            .board
+            .get(&coord_from)
+            .expect("from")
+            .has_under_stack()
+    );
 
     // Place P0 on A and P1 on C so `coord_from` is uninhabited and C has ONLY `coord_from` as neighbor.
     let tile_a = get_card_tiles(state.board.get(&coord_a).expect("a"), &state.cards)[0];

@@ -42,7 +42,9 @@ mod tests {
 
     #[test]
     fn f16_roundtrip_normal_subnormal_and_special_values() {
-        for &v in &[0.0f32, -0.0, 1.0, -1.0, 0.5, 3.140_625, -42.5, 65504.0, -65504.0] {
+        for &v in &[
+            0.0f32, -0.0, 1.0, -1.0, 0.5, 3.140_625, -42.5, 65504.0, -65504.0,
+        ] {
             let h = f32_to_f16(v);
             let back = f16_to_f32(h);
             assert!(
@@ -80,13 +82,28 @@ mod tests {
             assert_eq!(h, max_bits, "overflow positive {hi} must clamp to +65504");
             assert_eq!(f16_to_f32(h), F16_MAX_FINITE);
         }
-        for &lo in &[-65_504.0f32, -65_520.0, -100_000.0, f32::MIN, f32::NEG_INFINITY] {
+        for &lo in &[
+            -65_504.0f32,
+            -65_520.0,
+            -100_000.0,
+            f32::MIN,
+            f32::NEG_INFINITY,
+        ] {
             let h = f32_to_f16_sat(lo);
             assert_eq!(h, min_bits, "overflow negative {lo} must clamp to -65504");
             assert_eq!(f16_to_f32(h), -F16_MAX_FINITE);
         }
         // In-range finite values match f32_to_f16 bit-for-bit.
-        for &v in &[0.0f32, -0.0, 1.0, -1.0, 1e-5, -0.176_776_7, 123.456, -4096.5] {
+        for &v in &[
+            0.0f32,
+            -0.0,
+            1.0,
+            -1.0,
+            1e-5,
+            -0.176_776_7,
+            123.456,
+            -4096.5,
+        ] {
             assert_eq!(f32_to_f16_sat(v), f32_to_f16(v));
             assert!(f16_to_f32(f32_to_f16_sat(v)).is_finite());
         }
@@ -147,7 +164,11 @@ mod tests {
         let parsed = LlnnHeader::read(&mut cur).expect("read LLNN header");
         assert!(cur.is_empty());
         assert_eq!(parsed, hdr);
-        assert!(parsed.validate_exact(ModelFamily::MpAz, dims, 0x1234_5678_9abc_def0).is_ok());
+        assert!(
+            parsed
+                .validate_exact(ModelFamily::MpAz, dims, 0x1234_5678_9abc_def0)
+                .is_ok()
+        );
 
         // Reject wrong family
         assert!(matches!(
@@ -176,15 +197,27 @@ mod tests {
         const SCHEMA_A: FeatureSchema = FeatureSchema::new(
             1,
             &[
-                FeatureGroup { name: "rule", len: 4 },
-                FeatureGroup { name: "board", len: 3 },
+                FeatureGroup {
+                    name: "rule",
+                    len: 4,
+                },
+                FeatureGroup {
+                    name: "board",
+                    len: 3,
+                },
             ],
         );
         const SCHEMA_B: FeatureSchema = FeatureSchema::new(
             1,
             &[
-                FeatureGroup { name: "rule", len: 4 },
-                FeatureGroup { name: "board_v2", len: 3 },
+                FeatureGroup {
+                    name: "rule",
+                    len: 4,
+                },
+                FeatureGroup {
+                    name: "board_v2",
+                    len: 3,
+                },
             ],
         );
         assert_eq!(SCHEMA_A.total_dim(), 7);
@@ -226,8 +259,15 @@ mod tests {
         let scale = (2.0 / 128.0_f32).sqrt();
         let pos = lin.w_t.iter().filter(|&&w| w > 0.0).count();
         let neg = lin.w_t.iter().filter(|&&w| w < 0.0).count();
-        assert!(pos > 1500 && neg > 1500, "expected symmetric weights, got pos={pos}, neg={neg}");
-        assert!(lin.w_t.iter().all(|&w| w.is_finite() && w.abs() <= scale + 1e-6));
+        assert!(
+            pos > 1500 && neg > 1500,
+            "expected symmetric weights, got pos={pos}, neg={neg}"
+        );
+        assert!(
+            lin.w_t
+                .iter()
+                .all(|&w| w.is_finite() && w.abs() <= scale + 1e-6)
+        );
 
         // FastLinear::read_bytes_f16 rejects NaN/Inf in w_t and b
         let mut bad_w = FastLinear::zeros(2, 2);
@@ -277,7 +317,10 @@ mod tests {
             softmax_in_place(&mut logits);
             assert!(logits.iter().all(|v| v.is_finite() && *v >= 0.0));
             let sum: f32 = logits.iter().sum();
-            assert!((sum - 1.0).abs() < 1e-5, "softmax sum drifted: {sum} for {logits:?}");
+            assert!(
+                (sum - 1.0).abs() < 1e-5,
+                "softmax sum drifted: {sum} for {logits:?}"
+            );
         }
     }
 
@@ -289,7 +332,13 @@ mod tests {
         lin.w_t[1] = -F16_MAX_FINITE;
         assert!(lin.validate_f16_finite("fc").is_ok());
 
-        for &bad_w in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, F16_MAX_FINITE + 1.0, -70_000.0] {
+        for &bad_w in &[
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            F16_MAX_FINITE + 1.0,
+            -70_000.0,
+        ] {
             let mut l = FastLinear::zeros(2, 2);
             l.w_t[3] = bad_w;
             let err = l
@@ -346,15 +395,27 @@ mod tests {
 
         let mut b1 = make_block();
         b1.ln1.eps = 0.0;
-        assert!(b1.validate_f16_finite("res[0]").expect_err("ln1").contains("res[0].ln1"));
+        assert!(
+            b1.validate_f16_finite("res[0]")
+                .expect_err("ln1")
+                .contains("res[0].ln1")
+        );
 
         let mut b2 = make_block();
         b2.fc1.w_t[0] = 65_520.0;
-        assert!(b2.validate_f16_finite("res[1]").expect_err("fc1").contains("res[1].fc1.w_t[0]"));
+        assert!(
+            b2.validate_f16_finite("res[1]")
+                .expect_err("fc1")
+                .contains("res[1].fc1.w_t[0]")
+        );
 
         let mut b3 = make_block();
         b3.ln2.eps = f32::NAN;
-        assert!(b3.validate_f16_finite("res[2]").expect_err("ln2").contains("res[2].ln2"));
+        assert!(
+            b3.validate_f16_finite("res[2]")
+                .expect_err("ln2")
+                .contains("res[2].ln2")
+        );
 
         let mut b4 = make_block();
         b4.film_fc.w_t[5] = f32::NAN;
@@ -366,6 +427,10 @@ mod tests {
 
         let mut b5 = make_block();
         b5.fc2.b[2] = f32::NEG_INFINITY;
-        assert!(b5.validate_f16_finite("res[4]").expect_err("fc2").contains("res[4].fc2.b[2]"));
+        assert!(
+            b5.validate_f16_finite("res[4]")
+                .expect_err("fc2")
+                .contains("res[4].fc2.b[2]")
+        );
     }
 }

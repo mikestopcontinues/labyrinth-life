@@ -229,12 +229,54 @@ pub fn canonical_theme_catalog() -> ThemeCatalog {
 /// Deterministic plausible corridor preview pattern for a role/study key.
 pub fn corridors_for_key(key: &str) -> [TileType; 6] {
     const PATTERNS: [[TileType; 6]; 6] = [
-        [TileType::Fork, TileType::Loop, TileType::West, TileType::East, TileType::Wall, TileType::Fork],
-        [TileType::West, TileType::Fork, TileType::East, TileType::Loop, TileType::Fork, TileType::Wall],
-        [TileType::East, TileType::Wall, TileType::Fork, TileType::West, TileType::Fork, TileType::Loop],
-        [TileType::Loop, TileType::East, TileType::Wall, TileType::Fork, TileType::West, TileType::Fork],
-        [TileType::Fork, TileType::West, TileType::Fork, TileType::Wall, TileType::East, TileType::Loop],
-        [TileType::Wall, TileType::Loop, TileType::Fork, TileType::East, TileType::Fork, TileType::West],
+        [
+            TileType::Fork,
+            TileType::Loop,
+            TileType::West,
+            TileType::East,
+            TileType::Wall,
+            TileType::Fork,
+        ],
+        [
+            TileType::West,
+            TileType::Fork,
+            TileType::East,
+            TileType::Loop,
+            TileType::Fork,
+            TileType::Wall,
+        ],
+        [
+            TileType::East,
+            TileType::Wall,
+            TileType::Fork,
+            TileType::West,
+            TileType::Fork,
+            TileType::Loop,
+        ],
+        [
+            TileType::Loop,
+            TileType::East,
+            TileType::Wall,
+            TileType::Fork,
+            TileType::West,
+            TileType::Fork,
+        ],
+        [
+            TileType::Fork,
+            TileType::West,
+            TileType::Fork,
+            TileType::Wall,
+            TileType::East,
+            TileType::Loop,
+        ],
+        [
+            TileType::Wall,
+            TileType::Loop,
+            TileType::Fork,
+            TileType::East,
+            TileType::Fork,
+            TileType::West,
+        ],
     ];
     let mut h: i32 = 0;
     for ch in key.encode_utf16() {

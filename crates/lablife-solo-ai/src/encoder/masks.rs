@@ -54,10 +54,7 @@ pub(super) fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
             };
             (gm, 0, sec)
         }
-        (
-            SoloArchetypeConfig::UsurpersWake { obsession, .. },
-            ArchetypeState::UsurpersWake(uw),
-        ) => {
+        (SoloArchetypeConfig::UsurpersWake { obsession, .. }, ArchetypeState::UsurpersWake(uw)) => {
             let mut open_mask = 0u16;
             for (i, slot) in uw.slots.iter().enumerate() {
                 if !uw.protected_this_turn[i]

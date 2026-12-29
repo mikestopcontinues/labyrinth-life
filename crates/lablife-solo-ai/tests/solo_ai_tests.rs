@@ -527,8 +527,7 @@ fn active_obs_hash_and_usurpers_rival_and_clutch_not_tautological() {
 
     // 2. UsurpersWake losing state must NOT saturate is_progress_value at 1.0, and Greedy must record non-zero avg_q_gap!
     let uw_cfg = SoloConfig::usurpers_wake_baseline();
-    let mut uw =
-        lablife_solo::create_solo_game("uw-p", uw_cfg.clone(), cards.clone()).expect("uw");
+    let mut uw = lablife_solo::create_solo_game("uw-p", uw_cfg.clone(), cards.clone()).expect("uw");
     if let ArchetypeState::UsurpersWake(u) = &mut uw.mode {
         u.player_claimed = vec![1; 12];
         u.rival_claimed = vec![2; 15];
@@ -576,8 +575,7 @@ fn solo_v7_stratified_candidates_gumbel_sigma_framing_encoder_and_ws_parity() {
         *taste_persona = true;
         *taste_bonus_pts = 2;
     }
-    let mut st =
-        lablife_solo::create_solo_game("v7-strat-0", pt_cfg, cards.clone()).expect("pt");
+    let mut st = lablife_solo::create_solo_game("v7-strat-0", pt_cfg, cards.clone()).expect("pt");
     // Expand maze West (`edge 5 = (-1, 0)`) so Patron's `ext` lies West (`(-3, 0)`) while
     // Explorer stands East (`(1, 0)` — or `neighbor_coord((0,0), 2)`)!
     let west_c = HexCoord::new(-2, 0);
@@ -605,9 +603,13 @@ fn solo_v7_stratified_candidates_gumbel_sigma_framing_encoder_and_ws_parity() {
     if let ArchetypeState::PatronTour(pt) = &mut st.mode {
         pt.patron_edge = 5; // Westward ray along (-1, 0) -> (-2, 0) -> `ext` (-3, 0)!
     }
-    st.explorer =
-        lablife_solo::board::best_connected_explorer_on(&st.board, &st.cards, HexCoord::new(1, 0), None)
-            .expect("east explorer");
+    st.explorer = lablife_solo::board::best_connected_explorer_on(
+        &st.board,
+        &st.cards,
+        HexCoord::new(1, 0),
+        None,
+    )
+    .expect("east explorer");
     st.phase = SoloPhase::PlayCard {
         is_greed_bonus: false,
         greed_depth: 0,
@@ -734,7 +736,10 @@ fn solo_v7_full_k_shrinkage_and_mid_move_collision_guardrails() {
     )
     .expect("shadow");
     let mut st_play = st.clone();
-    if matches!(st_play.phase, lablife_solo::types::SoloPhase::ChooseTurnOrder) {
+    if matches!(
+        st_play.phase,
+        lablife_solo::types::SoloPhase::ChooseTurnOrder
+    ) {
         lablife_solo::apply_action_mut(
             &mut st_play,
             lablife_solo::types::SoloAction::ChooseTurnOrder { play_first: true },
@@ -771,11 +776,7 @@ fn solo_v7_full_k_shrinkage_and_mid_move_collision_guardrails() {
         .iter()
         .find(|x| x.0 == dec.action)
         .map_or(0.0, |x| x.1);
-    let max_p = dec
-        .policy
-        .iter()
-        .map(|&(_, p)| p)
-        .fold(0.0_f32, f32::max);
+    let max_p = dec.policy.iter().map(|&(_, p)| p).fold(0.0_f32, f32::max);
     assert!(
         best_p + 1e-6 >= max_p && best_p >= 3.0 / (legal.len() as f32),
         "MCTS best_act must be teacher argmax with >=3x uniform mass (best={best_p:.3}, max={max_p:.3}, K={})",
@@ -837,12 +838,24 @@ fn feature_recording_modes_and_precomputed_legal_preserve_exact_parity() {
         let mut cfg_full = cfg_none;
         cfg_full.record_features = SoloFeatureRecording::Full;
 
-        let out_none =
-            run_solo_gumbel_mcts(&st, &net, cfg_none, &mut lablife_solo::types::SplitMix64::new(99));
-        let out_in =
-            run_solo_gumbel_mcts(&st, &net, cfg_in, &mut lablife_solo::types::SplitMix64::new(99));
-        let out_full =
-            run_solo_gumbel_mcts(&st, &net, cfg_full, &mut lablife_solo::types::SplitMix64::new(99));
+        let out_none = run_solo_gumbel_mcts(
+            &st,
+            &net,
+            cfg_none,
+            &mut lablife_solo::types::SplitMix64::new(99),
+        );
+        let out_in = run_solo_gumbel_mcts(
+            &st,
+            &net,
+            cfg_in,
+            &mut lablife_solo::types::SplitMix64::new(99),
+        );
+        let out_full = run_solo_gumbel_mcts(
+            &st,
+            &net,
+            cfg_full,
+            &mut lablife_solo::types::SplitMix64::new(99),
+        );
 
         assert_eq!(out_none.action, out_full.action);
         assert_eq!(out_in.action, out_full.action);

@@ -1,3 +1,4 @@
+use crate::encoder::ACTION_DIM;
 use crate::encoder::action::write_placement_action_geometry;
 use crate::encoder::ctx::{HexFootprint, SoloActionEncodeCtx};
 use crate::encoder::geom::{board_bfs_portal_dist_with_overlay, patron_commission_pts_at_dist};
@@ -5,12 +6,11 @@ use crate::encoder::masks::{card_can_invoke_live_charm_with_ctx, causal_persona_
 use crate::encoder::outlook::{patron_best_charm_reachable_pts, write_outlook_slice};
 use crate::encoder::outlook_entry::exact_entry_points_at;
 use crate::encoder::outlook_sim::{compute_5step_outlook_tracked, compute_nstep_outlook_tracked};
-use crate::encoder::ACTION_DIM;
 use lablife_rules::graph::{
-    card_outer_portal_mask, get_world_tile_type, resolve_outer_neighbor, rotate_portal_mask,
-    BoardOverlay2,
+    BoardOverlay2, card_outer_portal_mask, get_world_tile_type, resolve_outer_neighbor,
+    rotate_portal_mask,
 };
-use lablife_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance, neighbor_coord};
 use lablife_rules::types::{CardId, Facing, HexCoord, Portal, Power};
 use lablife_solo::board::{
     is_on_sightline, is_on_sightline_with_overlay, predict_next_sightline_ray_with_overlay,
@@ -151,10 +151,13 @@ pub(super) fn encode_play_card(
                         playmat,
                     )
                     .is_some();
-                let feeds_rival_fwd =
-                    lablife_rules::graph::resolve_outer_neighbor(rp.pos.coord, uw.rival_edge, playmat).0
-                        == coord
-                        && (cm & pos_mask) != 0;
+                let feeds_rival_fwd = lablife_rules::graph::resolve_outer_neighbor(
+                    rp.pos.coord,
+                    uw.rival_edge,
+                    playmat,
+                )
+                .0 == coord
+                    && (cm & pos_mask) != 0;
                 if bridges_spot_catch || feeds_rival_fwd {
                     exposure_haz = -1.0;
                 }
@@ -169,8 +172,12 @@ pub(super) fn encode_play_card(
             && !pt.patron_command_moved_this_turn
             && !state.is_sanctuary_active() =>
         {
-            let fwd =
-                lablife_rules::graph::resolve_outer_neighbor(pt.patron.pos.coord, pt.patron_edge, playmat).0;
+            let fwd = lablife_rules::graph::resolve_outer_neighbor(
+                pt.patron.pos.coord,
+                pt.patron_edge,
+                playmat,
+            )
+            .0;
             if coord == fwd && (cm & pos_mask) != 0 {
                 exposure_haz = -1.0;
             }
@@ -201,7 +208,8 @@ pub(super) fn encode_play_card(
             out[93] = if matches!(
                 state.config.archetype,
                 SoloArchetypeConfig::TheOtherYou {
-                    muse_on_bank: true, ..
+                    muse_on_bank: true,
+                    ..
                 }
             ) {
                 f32::from((cm & causal_pm) != 0)
@@ -261,8 +269,7 @@ pub(super) fn encode_play_card(
                     && (cm & pos_mask) != 0;
                 if !eaten_by_diva
                     && (cm & pos_mask) != 0
-                    && let Some((nray, _)) =
-                        predict_next_sightline_ray_with_overlay(state, cand_ov)
+                    && let Some((nray, _)) = predict_next_sightline_ray_with_overlay(state, cand_ov)
                     && let Some(pos_idx) = nray.as_slice().iter().position(|&c| c == coord)
                 {
                     let patron_mask = cand_ov
@@ -291,8 +298,7 @@ pub(super) fn encode_play_card(
         ArchetypeState::UsurpersWake(uw) => {
             if let Some(rp) = uw.rival_pawn {
                 out[92] = f32::from(hex_distance(coord, rp.pos.coord)) / 6.0;
-                let (ray, ext) =
-                    sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
+                let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                 out[94] = f32::from(ray.contains(&coord) || ext == Some(coord));
                 if let Some((nray, next_ext)) =
                     predict_next_sightline_ray_with_overlay(state, cand_ov)
@@ -368,8 +374,12 @@ pub(super) fn write_overlay_outlook_tail(
         && let SoloAction::PlayCard { card_id, .. } = action
         && card_can_invoke_live_charm_with_ctx(state, ctx, card_id)
     {
-        out[87] =
-            f32::from(patron_best_charm_reachable_pts(state, ov, ctx.pos_mask, &next_o)) / 5.0;
+        out[87] = f32::from(patron_best_charm_reachable_pts(
+            state,
+            ov,
+            ctx.pos_mask,
+            &next_o,
+        )) / 5.0;
     }
 
     // Flipped-facing 5-step synergy deltas (Curiosity / Charm self-flip lookahead!).

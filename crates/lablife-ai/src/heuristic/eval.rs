@@ -1,7 +1,5 @@
-use super::outlook::{
-    evaluate_hijack_command_outlook, evaluate_move_outlook, measure_safe_runway,
-};
 use super::AiDifficulty;
+use super::outlook::{evaluate_hijack_command_outlook, evaluate_move_outlook, measure_safe_runway};
 use lablife_core::next_rng;
 use lablife_rules::engine::shares_power_with_goal;
 use lablife_rules::hex::hex_distance;
@@ -180,7 +178,8 @@ pub fn evaluate_state_for_player(
 
         let opp_eff = lablife_rules::engine::effective_team_score(state, p.id);
         let opp_imminent = if state.is_twin_explorers
-            && state.ruleset.two_player_mode == lablife_rules::types::TwoPlayerMode::TwinExplorersMin
+            && state.ruleset.two_player_mode
+                == lablife_rules::types::TwoPlayerMode::TwinExplorersMin
         {
             let partner_done = lablife_rules::engine::partner_seat(state, p.id)
                 .is_some_and(|pid| state.players[pid as usize].score >= eff_target);

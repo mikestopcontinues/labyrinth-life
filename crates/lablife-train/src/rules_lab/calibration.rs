@@ -109,7 +109,9 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
         ),
     ];
 
-    println!("=== AlphaZero v7 Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ===");
+    println!(
+        "=== AlphaZero v7 Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ==="
+    );
     let mut pass_cnt = 0usize;
     for (name, tgt, rs) in &slices {
         let r_vs_h = run_arena_match("cal-h", &[az32, hard], *tgt, rs, None, games);

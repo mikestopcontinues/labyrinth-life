@@ -94,7 +94,10 @@ pub fn allowed_tile_loops() -> &'static [TileLoop] {
             }
             let freq = loop_freq(full);
             let bucket = by_freq.entry(freq).or_default();
-            if !bucket.iter().any(|&existing| loop_rotation_equal(existing, full)) {
+            if !bucket
+                .iter()
+                .any(|&existing| loop_rotation_equal(existing, full))
+            {
                 bucket.push(full);
             }
         }

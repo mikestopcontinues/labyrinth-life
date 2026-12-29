@@ -42,8 +42,7 @@ impl HexFootprint {
 
     #[inline]
     fn contains(&self, c: HexCoord) -> bool {
-        board_grid_slot(c)
-            .is_none_or(|slot| (self.bits[slot >> 6] & (1u64 << (slot & 63))) != 0)
+        board_grid_slot(c).is_none_or(|slot| (self.bits[slot >> 6] & (1u64 << (slot & 63))) != 0)
     }
 
     #[inline]

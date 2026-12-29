@@ -244,7 +244,12 @@ pub fn ood_power_subset_a() -> Vec<Power> {
     Power::ALL
         .iter()
         .copied()
-        .filter(|p| !matches!(p, Power::Gusto | Power::Command | Power::Deviance | Power::Brawn))
+        .filter(|p| {
+            !matches!(
+                p,
+                Power::Gusto | Power::Command | Power::Deviance | Power::Brawn
+            )
+        })
         .collect()
 }
 

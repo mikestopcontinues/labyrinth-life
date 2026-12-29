@@ -4,9 +4,7 @@ use super::{
 };
 use crate::provenance::{RunMetadata, wal_checkpoint_truncate};
 use anyhow::{Context, Result};
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
-};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -168,7 +166,9 @@ impl SweepSqliteWriter {
             && (!existing_tc_cols.iter().any(|c| c == "p95")
                 || !existing_tc_cols.iter().any(|c| c == "bgg_delta"))
         {
-            sqlx::query("DROP TABLE target_curves").execute(&pool).await?;
+            sqlx::query("DROP TABLE target_curves")
+                .execute(&pool)
+                .await?;
         }
 
         sqlx::query(
@@ -309,8 +309,8 @@ impl SweepSqliteWriter {
         }
         let mut dirty_curve_keys: HashSet<String> = HashSet::new();
         for (k, &h) in &next_curve_hashes {
-            let unchanged = self.first_publish_done
-                && self.published_curve_hashes.get(k).copied() == Some(h);
+            let unchanged =
+                self.first_publish_done && self.published_curve_hashes.get(k).copied() == Some(h);
             if !unchanged {
                 dirty_curve_keys.insert(k.clone());
             }

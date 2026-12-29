@@ -1,7 +1,6 @@
 use super::types::{CsrMatrix, RidgeFit, SparseRow};
 use anyhow::{Result, bail};
 
-
 #[must_use]
 pub fn pack_csr_matrix(rows: &[&SparseRow], dim: usize) -> CsrMatrix {
     let total_nnz: usize = rows.iter().map(|r| r.idx.len()).sum();
@@ -261,9 +260,6 @@ pub fn predict_ridge_sparse(fit: &RidgeFit, row: &SparseRow) -> (f64, f64) {
     let qf = quad_form_sparse(&fit.cov_beta, row, fit.dim);
     (mean, (fit.tau2 + qf).max(1e-8))
 }
-
-
-
 
 #[must_use]
 pub fn pack_beta_f32(beta: &[f64]) -> Vec<u8> {

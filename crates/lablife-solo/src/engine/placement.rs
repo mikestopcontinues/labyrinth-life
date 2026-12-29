@@ -38,11 +38,7 @@ struct PlayCardCoordInfo {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn collect_play_card_actions(
-    state: &SoloState,
-    cap: usize,
-    out: &mut Vec<SoloAction>,
-) {
+pub(super) fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut Vec<SoloAction>) {
     let hand_len = state.hand.len();
     if hand_len == 0 || cap == 0 {
         return;
@@ -54,8 +50,11 @@ pub(super) fn collect_play_card_actions(
     // Forced-move probe (`cap <= 2`): unsorted early-exit fast path (skips `objective_anchors`
     // and full frontier sort; callers only distinguish `len == 0`, `len == 1` [unique!], `len >= 2`).
     if cap <= 2 {
-        let (raw_coords, is_sky) =
-            get_candidate_placement_coords_unsorted(&state.board, occupied.as_slice(), radius_limit);
+        let (raw_coords, is_sky) = get_candidate_placement_coords_unsorted(
+            &state.board,
+            occupied.as_slice(),
+            radius_limit,
+        );
         if is_sky {
             let before = BeforeConnectivity::new(&state.board, &state.cards, playmat);
             for &coord in &raw_coords {
@@ -232,7 +231,9 @@ pub(super) fn collect_play_card_actions(
     let mut tier1_list = CoordSet8::new();
     match (&state.config.archetype, &state.mode) {
         (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
-            if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat).1 {
+            if let Some(ec) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat).1
+            {
                 tier1_list.push(ec);
             }
             if let Some((_, Some(nec))) =
@@ -276,7 +277,9 @@ pub(super) fn collect_play_card_actions(
             ArchetypeState::UsurpersWake(uw),
         ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
             if let Some(rp) = uw.rival_pawn {
-                if let Some(ec) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat).1 {
+                if let Some(ec) =
+                    sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat).1
+                {
                     tier1_list.push(ec);
                 }
                 if let Some((_, Some(nec))) =
@@ -294,7 +297,9 @@ pub(super) fn collect_play_card_actions(
             ArchetypeState::ShadowHunt(sh),
         ) => {
             for h in &sh.hunters {
-                if let Some(ec) = sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge, playmat).1 {
+                if let Some(ec) =
+                    sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge, playmat).1
+                {
                     tier1_list.push(ec);
                 }
             }

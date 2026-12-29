@@ -1,5 +1,5 @@
-use super::{on_maze_rival, patron_tour};
 use super::queries::{record_scored_coord, record_scored_telemetry};
+use super::{on_maze_rival, patron_tour};
 use crate::board::{explorer_sightline_edge, is_on_sightline};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{
@@ -96,9 +96,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                         }
                     }
                     TwinCollisionRule::SwapGoals => {
-                        if !oy.swapped_goals_this_turn
-                            && oy.goal_a.is_some()
-                            && oy.goal_b.is_some()
+                        if !oy.swapped_goals_this_turn && oy.goal_a.is_some() && oy.goal_b.is_some()
                         {
                             std::mem::swap(&mut oy.goal_a, &mut oy.goal_b);
                             oy.swapped_goals_this_turn = true;
@@ -180,7 +178,9 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 && !oy.pending_bank_a
                 && let Some(gid) = oy.goal_a
                 && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
-                && !state.turn_scored_coords.contains(&(SoloActor::Primary, coord))
+                && !state
+                    .turn_scored_coords
+                    .contains(&(SoloActor::Primary, coord))
             {
                 state.turn_scored_coords.push((SoloActor::Primary, coord));
                 let step = if used_eye_contact { 1 } else { hit_step };
@@ -202,7 +202,9 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 && !oy.pending_bank_b
                 && let Some(gid) = oy.goal_b
                 && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
-                && !state.turn_scored_coords.contains(&(SoloActor::Partner, coord))
+                && !state
+                    .turn_scored_coords
+                    .contains(&(SoloActor::Partner, coord))
             {
                 state.turn_scored_coords.push((SoloActor::Partner, coord));
                 let step = if used_eye_contact { 1 } else { hit_step };
@@ -247,7 +249,13 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
         ) => {
             if let SoloActor::Hunter(hi) = actor {
                 if coord == state.explorer.pos.coord {
-                    apply_hunter_strike(state, hi as usize, *strike_severity, *strike_relocation, None);
+                    apply_hunter_strike(
+                        state,
+                        hi as usize,
+                        *strike_severity,
+                        *strike_relocation,
+                        None,
+                    );
                 }
                 return false;
             }
@@ -322,7 +330,8 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     } else {
                         0
                     };
-                    let stun_prio = i16::from(*stalker_stun_on_match && will_bank && is_bounty_goal);
+                    let stun_prio =
+                        i16::from(*stalker_stun_on_match && will_bank && is_bounty_goal);
                     let key = (
                         bounty_bonus + stun_prio,
                         u8::from(will_bank),
@@ -533,4 +542,3 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
         _ => false,
     }
 }
-

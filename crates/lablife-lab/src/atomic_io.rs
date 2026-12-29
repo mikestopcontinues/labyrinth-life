@@ -156,11 +156,13 @@ mod tests {
         let dir = TestTempDir::new("lablife-lab-atomic-io-test");
         let bin_path = dir.join("nested/payload.bin");
         atomic_write_bytes(&bin_path, b"hello-atomic").expect("atomic bytes");
-        assert_eq!(std::fs::read(&bin_path).expect("read bytes"), b"hello-atomic");
+        assert_eq!(
+            std::fs::read(&bin_path).expect("read bytes"),
+            b"hello-atomic"
+        );
 
         let json_path = dir.join("nested/state.json");
-        atomic_write_json(&json_path, &serde_json::json!({"round": 7}), true)
-            .expect("atomic json");
+        atomic_write_json(&json_path, &serde_json::json!({"round": 7}), true).expect("atomic json");
         let parsed: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&json_path).expect("read json"))
                 .expect("parse json");

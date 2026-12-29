@@ -3,9 +3,7 @@ use crate::encoder::{
 };
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
 use crate::gumbel::obs_hash::{active_obs_hash, fast_leaf_cache_key_128};
-use crate::gumbel::{
-    advance_forced_solo_child_mut, mcts_value_from_heads, terminal_mcts_value,
-};
+use crate::gumbel::{advance_forced_solo_child_mut, mcts_value_from_heads, terminal_mcts_value};
 use lablife_nn::LeafCache;
 use lablife_solo::cards::determinize_hidden_cards;
 use lablife_solo::engine::get_legal_actions;
@@ -224,7 +222,11 @@ pub(super) fn descend_from_root_edge(
                 .sum();
             let is_wide_int = arena[node_idx].edges.len() > 12;
             let fpu_scale = if is_wide_int { 0.28 } else { 0.14 };
-            let int_c_puct = if is_wide_int { c_puct.min(0.85) } else { c_puct };
+            let int_c_puct = if is_wide_int {
+                c_puct.min(0.85)
+            } else {
+                c_puct
+            };
             let fpu = (v_mean - fpu_scale * visited_prior_sum.sqrt()).clamp(-1.0, 1.0);
             let mut best_ei = 0usize;
             let mut best_ucb = f32::NEG_INFINITY;

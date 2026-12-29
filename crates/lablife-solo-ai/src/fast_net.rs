@@ -8,12 +8,12 @@ use crate::encoder::{
     ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, SOLO_ENCODER_HASH, STATE_DIM,
 };
 pub use crate::fast_net_scratch::{SoloFastWorkspace, SoloRuleCache};
+use lablife_nn::{BinaryCursor, axpy_32, dot_f32, softmax_in_place};
 pub use lablife_nn::{
     FastLayerNorm as SoloFastLayerNorm, FastLinear as SoloFastLinear,
     FastResBlock as SoloFastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily, f16_to_f32,
     f32_to_f16, fast_gelu, fast_sigmoid, gelu_in_place,
 };
-use lablife_nn::{BinaryCursor, axpy_32, dot_f32, softmax_in_place};
 
 pub const SOLO_HIDDEN_DIM: usize = 256;
 pub const SOLO_RULE_HIDDEN_DIM: usize = 64;
@@ -146,11 +146,7 @@ impl SoloFastNet {
                 SOLO_ACTION_HIDDEN_DIM,
                 seed + 21,
             ),
-            act_score: SoloFastLinear::xavier_deterministic(
-                SOLO_ACTION_HIDDEN_DIM,
-                64,
-                seed + 22,
-            ),
+            act_score: SoloFastLinear::xavier_deterministic(SOLO_ACTION_HIDDEN_DIM, 64, seed + 22),
             act_out: SoloFastLinear::xavier_deterministic(64, 1, seed + 23),
             act_skip: SoloFastLinear::xavier_deterministic(ACTION_DIM, 1, seed + 24),
         }
@@ -286,8 +282,8 @@ impl SoloFastNet {
         for i in 0..k {
             self.act_ln1.forward_in_place(&mut ws.tokens[i]);
             for j in 0..SOLO_ACTION_HIDDEN_DIM {
-                let a_mod = ws.tokens[i][j] * (1.0 + act_film[j])
-                    + act_film[SOLO_ACTION_HIDDEN_DIM + j];
+                let a_mod =
+                    ws.tokens[i][j] * (1.0 + act_film[j]) + act_film[SOLO_ACTION_HIDDEN_DIM + j];
                 ws.tokens[i][j] = fast_gelu(ws.s_proj[j] + a_mod);
             }
         }

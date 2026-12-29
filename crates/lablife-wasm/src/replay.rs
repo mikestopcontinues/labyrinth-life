@@ -29,8 +29,7 @@ pub fn wire_replay_to_canonical_json(raw_json: &str) -> Result<String, String> {
     let wire: WireGameReplay =
         serde_json::from_str(raw_json).map_err(|e| format!("invalid wire replay JSON: {e}"))?;
     let seed = Seed::new(wire.seed.into_inner()).map_err(str::to_owned)?;
-    let spec =
-        RulesetSpec::try_from_config(&wire.ruleset.to_core()).map_err(|e| e.to_string())?;
+    let spec = RulesetSpec::try_from_config(&wire.ruleset.to_core()).map_err(|e| e.to_string())?;
     let mut actions = Vec::with_capacity(wire.actions.len());
     for (idx, wa) in wire.actions.iter().enumerate() {
         let act = wa

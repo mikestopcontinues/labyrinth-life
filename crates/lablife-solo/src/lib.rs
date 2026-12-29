@@ -12,8 +12,8 @@ mod proptest_invariants;
 pub mod types;
 
 pub use board::{
-    card_exit_mask, compute_card_reachability, is_on_sightline, is_on_sightline_with_overlay,
-    sightline_ray, sightline_ray_with_overlay, CoordSet8,
+    CoordSet8, card_exit_mask, compute_card_reachability, is_on_sightline,
+    is_on_sightline_with_overlay, sightline_ray, sightline_ray_with_overlay,
 };
 pub use cards::determinize_hidden_cards;
 pub use config::{
@@ -28,6 +28,6 @@ pub use engine::{
 };
 pub use invariants::assert_solo_invariants;
 pub use types::{
-    AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason,
-    SoloOutcome, SoloPhase, SoloState, SoloTelemetry, SplitMix64,
+    AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,
+    SoloPhase, SoloState, SoloTelemetry, SplitMix64,
 };

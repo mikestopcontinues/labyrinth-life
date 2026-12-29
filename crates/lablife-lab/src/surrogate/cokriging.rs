@@ -3,7 +3,6 @@ use super::ridge::cholesky_invert;
 use super::types::SparseRow;
 use crate::row::{CellOutput, CellUncertaintySummary};
 
-
 /// Exact `5x5` lower-triangular Cholesky decomposition returning `None` if not strictly SPD.
 #[must_use]
 pub fn try_cholesky_5x5(a: &[[f64; 5]; 5]) -> Option<[[f64; 5]; 5]> {
@@ -172,9 +171,7 @@ impl Default for CrnControlVariateStats {
 }
 
 #[must_use]
-pub fn fit_crn_control_variates(
-    cells: &[&CellOutput],
-) -> CrnControlVariateStats {
+pub fn fit_crn_control_variates(cells: &[&CellOutput]) -> CrnControlVariateStats {
     let mut out = CrnControlVariateStats::default();
 
     // 1. Cross-config CRN deal random effects estimated SOLELY from unconditional `pol0_by_deal[0..24]`
@@ -329,10 +326,7 @@ pub fn adjust_cell_with_crn_cv(
     let pi = p_to_idx(u.players);
     // Structurally zero channels (e.g. zero-void rulesets where both Sym and Pol0 are identically 0)
     // should never receive nonzero CV noise!
-    if ch != 0
-        && raw_val == 0.0
-        && u.pol0_means.is_some_and(|pm| pm[ch] == 0.0)
-    {
+    if ch != 0 && raw_val == 0.0 && u.pol0_means.is_some_and(|pm| pm[ch] == 0.0) {
         return (0.0, 1.0);
     }
 

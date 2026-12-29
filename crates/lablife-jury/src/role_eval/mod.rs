@@ -212,8 +212,11 @@ pub fn upsert_evaluated_option_in_place(
         .find(|r| r.id == card_id)
         .ok_or_else(|| JuryError::InvalidInput(format!("unknown cardId `{card_id}`")))?;
 
-    let wr_by_id: HashMap<&str, &WritersRoomCardEntry> =
-        wr_payload.cards.iter().map(|c| (c.id.as_str(), c)).collect();
+    let wr_by_id: HashMap<&str, &WritersRoomCardEntry> = wr_payload
+        .cards
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
     let peer_flat_names: Vec<String> = all120_audit
         .ranked120
         .iter()
@@ -364,7 +367,11 @@ pub fn upsert_evaluated_option(
     panel: &FiveModelPanelResult,
     pooled_stats: Option<PooledModelStats>,
     meta: UpsertOptionMetadata<'_>,
-) -> JuryResult<(WritersRoomPayload, EvaluatedWritersRoomOption, WritersRoomCardEntry)> {
+) -> JuryResult<(
+    WritersRoomPayload,
+    EvaluatedWritersRoomOption,
+    WritersRoomCardEntry,
+)> {
     let mut updated = wr_payload.clone();
     let (saved, card) = upsert_evaluated_option_in_place(
         &mut updated,
@@ -439,11 +446,9 @@ pub async fn evaluate_single_role_with_providers(
     let ev_a: SingleCriticEvaluation = serde_json::from_value(v_a)?;
     let ev_c: SingleCriticEvaluation = serde_json::from_value(v_c)?;
 
-    let mean_wit = (ev_g.labyrinth_wit10
-        + ev_f.labyrinth_wit10
-        + ev_a.labyrinth_wit10
-        + ev_c.labyrinth_wit10)
-        / 4.0;
+    let mean_wit =
+        (ev_g.labyrinth_wit10 + ev_f.labyrinth_wit10 + ev_a.labyrinth_wit10 + ev_c.labyrinth_wit10)
+            / 4.0;
     let mean_ag = (ev_g.inhabitable_agency10
         + ev_f.inhabitable_agency10
         + ev_a.inhabitable_agency10
@@ -481,10 +486,7 @@ pub fn write_json_atomically<T: Serialize>(target: &Path, value: &T) -> JuryResu
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("payload.json");
-    let tmp = parent.join(format!(
-        ".{file_name}.{}.{seq}.tmp",
-        std::process::id()
-    ));
+    let tmp = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     let mut payload = serde_json::to_string_pretty(value)?;
     payload.push('\n');
     if let Err(source) = std::fs::write(&tmp, payload) {

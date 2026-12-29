@@ -26,8 +26,7 @@ pub use cqr::{
     MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR, SerializedResidualQuantileHead,
     SerializedRidgeWeights, WithinGameReviewModel, compute_feature_spec_hash,
     evaluate_cqr_mean_bgg, evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug,
-    exceedance_from_calibrated_quantiles,
-    load_cqr_model_v3, parse_and_validate_cqr_model_v3,
+    exceedance_from_calibrated_quantiles, load_cqr_model_v3, parse_and_validate_cqr_model_v3,
 };
 pub use error::{AudienceError, AudienceResult};
 pub use solo::{

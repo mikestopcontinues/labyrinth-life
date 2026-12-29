@@ -1,5 +1,5 @@
-pub use lablife_core::SplitMix64;
 use crate::config::SoloConfig;
+pub use lablife_core::SplitMix64;
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, Portal, Power, TilePos,
 };
@@ -489,9 +489,10 @@ impl SoloState {
     #[inline]
     pub fn active_persona_and_avoid_mask(&self) -> Option<(CardId, u16)> {
         match (&self.config.archetype, &self.mode) {
-            (crate::config::SoloArchetypeConfig::UsurpersWake { .. }, ArchetypeState::UsurpersWake(uw)) => {
-                uw.usurper_persona.map(|p| (p, 0u16))
-            }
+            (
+                crate::config::SoloArchetypeConfig::UsurpersWake { .. },
+                ArchetypeState::UsurpersWake(uw),
+            ) => uw.usurper_persona.map(|p| (p, 0u16)),
             (
                 crate::config::SoloArchetypeConfig::ShadowHunt {
                     open_goal_count, ..
@@ -508,12 +509,14 @@ impl SoloState {
                 };
                 (p, avoid)
             }),
-            (crate::config::SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
-                pt.taste_persona.map(|p| (p, 0u16))
-            }
-            (crate::config::SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(oy)) => {
-                oy.mentor_persona.map(|p| (p, 0u16))
-            }
+            (
+                crate::config::SoloArchetypeConfig::PatronTour { .. },
+                ArchetypeState::PatronTour(pt),
+            ) => pt.taste_persona.map(|p| (p, 0u16)),
+            (
+                crate::config::SoloArchetypeConfig::TheOtherYou { .. },
+                ArchetypeState::OtherYou(oy),
+            ) => oy.mentor_persona.map(|p| (p, 0u16)),
             _ => None,
         }
     }

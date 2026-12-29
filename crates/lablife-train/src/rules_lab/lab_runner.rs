@@ -40,7 +40,9 @@ pub fn run_v7_lab(
         .map(|sp| {
             p_counts
                 .iter()
-                .filter(|&&p| !existing_from_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p])))
+                .filter(|&&p| {
+                    !existing_from_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p]))
+                })
                 .count()
         })
         .sum();

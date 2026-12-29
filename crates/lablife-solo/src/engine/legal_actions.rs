@@ -8,7 +8,7 @@ use crate::modes::{
     push_command_actions, push_philosophy_actions,
 };
 use crate::types::{MoveKind, SoloAction, SoloPhase, SoloState};
-use lablife_rules::graph::{get_stealth_shortcuts, StepOutcome};
+use lablife_rules::graph::{StepOutcome, get_stealth_shortcuts};
 use lablife_rules::types::Power;
 
 /// Returns all exact uncapped legal actions (used by `proptest` and `RandomAgent`).

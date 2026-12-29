@@ -262,14 +262,46 @@ pub struct MazeChipDef {
 
 /// Precomputed OKLCH `L = 0.75` sRGB hex values for the 8 canonical hues.
 pub const MAZE_CHIPS: [MazeChipDef; 8] = [
-    MazeChipDef { id: 0, name: "crimson", maze_hex: "#ee71b0" },
-    MazeChipDef { id: 1, name: "coral", maze_hex: "#f1827d" },
-    MazeChipDef { id: 2, name: "orange", maze_hex: "#ec923e" },
-    MazeChipDef { id: 3, name: "gold", maze_hex: "#c4ab1c" },
-    MazeChipDef { id: 4, name: "green", maze_hex: "#58c574" },
-    MazeChipDef { id: 5, name: "teal", maze_hex: "#1cc3bd" },
-    MazeChipDef { id: 6, name: "blue", maze_hex: "#59b5f2" },
-    MazeChipDef { id: 7, name: "violet", maze_hex: "#a491f2" },
+    MazeChipDef {
+        id: 0,
+        name: "crimson",
+        maze_hex: "#ee71b0",
+    },
+    MazeChipDef {
+        id: 1,
+        name: "coral",
+        maze_hex: "#f1827d",
+    },
+    MazeChipDef {
+        id: 2,
+        name: "orange",
+        maze_hex: "#ec923e",
+    },
+    MazeChipDef {
+        id: 3,
+        name: "gold",
+        maze_hex: "#c4ab1c",
+    },
+    MazeChipDef {
+        id: 4,
+        name: "green",
+        maze_hex: "#58c574",
+    },
+    MazeChipDef {
+        id: 5,
+        name: "teal",
+        maze_hex: "#1cc3bd",
+    },
+    MazeChipDef {
+        id: 6,
+        name: "blue",
+        maze_hex: "#59b5f2",
+    },
+    MazeChipDef {
+        id: 7,
+        name: "violet",
+        maze_hex: "#a491f2",
+    },
 ];
 
 pub type ChipLoop = [u8; 6];

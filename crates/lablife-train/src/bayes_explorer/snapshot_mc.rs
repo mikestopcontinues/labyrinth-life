@@ -60,7 +60,10 @@ pub(super) fn run_stage3_mc(
     }
 
     // Keep `s_draws >= 64` (background publisher!) to prevent 32-draw extreme-value `lcb_star` inflation.
-    let s_draws = ctx.cfg.mc_draws.min(if pool.len() <= 4500 { 120 } else { 64 });
+    let s_draws = ctx
+        .cfg
+        .mc_draws
+        .min(if pool.len() <= 4500 { 120 } else { 64 });
 
     let post_and_slices: Vec<([PosteriorCell; 5], Vec<PlayerCountTelemetrySlice>)> = pool
         .par_iter()

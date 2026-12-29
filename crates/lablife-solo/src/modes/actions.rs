@@ -1,14 +1,11 @@
 #![allow(unused_imports)]
-use super::{on_maze_rival, patron_tour};
 use super::queries::{active_goal_actor, lead_actor, non_lead_actor};
-use crate::config::{
-    HunterMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig,
-};
+use super::{on_maze_rival, patron_tour};
+use crate::config::{HunterMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig};
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
 use lablife_rules::graph::resolve_outer_neighbor;
 use lablife_rules::hex::ALL_EDGES;
 use lablife_rules::types::Facing;
-
 
 /// Mode-specific `Charm` legal actions (`ModeVerb` or `VerbatimPawn`).
 pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {

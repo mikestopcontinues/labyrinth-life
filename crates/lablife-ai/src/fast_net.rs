@@ -1,10 +1,10 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, RULE_DIM, STATE_DIM};
-pub use crate::fast_net_scratch::{MpFastWorkspace, MpRuleCache};
 use crate::fast_net_scratch::{
     ActionScratch, FastNetScratch, SingleScratch, with_fast_net_scratch,
 };
+pub use crate::fast_net_scratch::{MpFastWorkspace, MpRuleCache};
 pub use lablife_nn::{
     BinaryCursor, F16_MAX_FINITE, FastLayerNorm, FastLinear, FastResBlock, LLNN_MAGIC, LlnnHeader,
     ModelDims, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16, f32_to_f16_sat, fast_gelu,
@@ -129,7 +129,10 @@ impl FastNet {
     }
 
     #[inline]
-    pub(crate) fn softmax_value(v_logits: &[f32; MAX_PLAYERS], player_count: usize) -> [f32; MAX_PLAYERS] {
+    pub(crate) fn softmax_value(
+        v_logits: &[f32; MAX_PLAYERS],
+        player_count: usize,
+    ) -> [f32; MAX_PLAYERS] {
         let mut v_probs = [0.0f32; MAX_PLAYERS];
         let count = player_count.min(MAX_PLAYERS);
         v_probs[..count].copy_from_slice(&v_logits[..count]);

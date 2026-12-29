@@ -362,7 +362,10 @@ pub fn classify_role_syntactic_frame(raw_flat_name: &str) -> RoleSyntacticFrame 
     }
     let words: Vec<&str> = norm.split_whitespace().collect();
     if words.iter().any(|w| matches!(*w, "who" | "whose" | "that"))
-        || words.iter().skip(1).any(|w| w.ends_with("ing") && w.len() > 5)
+        || words
+            .iter()
+            .skip(1)
+            .any(|w| w.ends_with("ing") && w.len() > 5)
     {
         return RoleSyntacticFrame::ParticipialOrRelativeClause;
     }
@@ -372,10 +375,12 @@ pub fn classify_role_syntactic_frame(raw_flat_name: &str) -> RoleSyntacticFrame 
     if words.contains(&"of") {
         return RoleSyntacticFrame::GenitiveOfTitle;
     }
-    if words
-        .iter()
-        .any(|w| matches!(*w, "with" | "without" | "in" | "on" | "at" | "from" | "by" | "for"))
-    {
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "with" | "without" | "in" | "on" | "at" | "from" | "by" | "for"
+        )
+    }) {
         return RoleSyntacticFrame::PrepositionalTraitPortrait;
     }
     RoleSyntacticFrame::CompactArchetypeNp
@@ -472,12 +477,12 @@ pub fn compute_ontology_agency_gate_z(
         RoleOntology::MythicCreatureOrOddity => 7.2,
     };
     let deficit = (floor - inhabitable_agency10).max(0.0);
-    let non_human_tax = if ontology == RoleOntology::MythicCreatureOrOddity && inhabitable_agency10 < 5.5
-    {
-        0.55
-    } else {
-        0.0
-    };
+    let non_human_tax =
+        if ontology == RoleOntology::MythicCreatureOrOddity && inhabitable_agency10 < 5.5 {
+            0.55
+        } else {
+            0.0
+        };
     -(0.45 * deficit + non_human_tax)
 }
 

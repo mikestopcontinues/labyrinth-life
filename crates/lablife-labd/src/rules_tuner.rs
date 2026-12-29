@@ -107,7 +107,8 @@ pub async fn load_config_details_bytes_arc_cached(
 
     tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
         if let Some(engine) = engine_opt {
-            for (k, det) in synthesize_missing_details_batch(&missing, &engine, cqr_model.as_deref())
+            for (k, det) in
+                synthesize_missing_details_batch(&missing, &engine, cqr_model.as_deref())
             {
                 out.insert(k, det);
             }

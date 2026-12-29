@@ -1,18 +1,18 @@
-use crate::eval::{play_single_arena_game_async_ex, ArenaMatchAccumulator, AsyncSeatAgent};
+use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async_ex};
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 use crate::rules_lab::az_mcts_cfg;
 use lablife_ai::heuristic::AiDifficulty;
-use lablife_ai::mcts::{run_mcts_with_session_async, MctsSession};
-use lablife_core::{hash_seed, DeckGenerationConfig};
+use lablife_ai::mcts::{MctsSession, run_mcts_with_session_async};
+use lablife_core::{DeckGenerationConfig, hash_seed};
 use lablife_rules::engine::{
     apply_action_mut, create_game, effective_team_score, get_acting_player_index, is_teammate,
 };
 use lablife_rules::types::{
-    default_canonical_deck, CardDef, ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode,
-    FaithMode, FreshHexMode, GameAction, GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode,
-    LuckMode, MarketMode, Power, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode,
-    TwoPlayerMode, VoidBehavior,
+    CardDef, ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, FaithMode,
+    FreshHexMode, GameAction, GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode,
+    MarketMode, Power, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode,
+    VoidBehavior, default_canonical_deck,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -176,8 +176,19 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             let t = sl.target_points;
             let lbl = format!("crn-gate1-{}", sl.id);
             async move {
-                play_single_arena_game_async_ex(&lbl, &agents, &eval, t, &rs, None, Some(deck), g, Some(g), false)
-                    .await
+                play_single_arena_game_async_ex(
+                    &lbl,
+                    &agents,
+                    &eval,
+                    t,
+                    &rs,
+                    None,
+                    Some(deck),
+                    g,
+                    Some(g),
+                    false,
+                )
+                .await
             }
         });
         let mut hard_acc = ArenaMatchAccumulator::new(p);
@@ -202,8 +213,19 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             let t = sl.target_points;
             let lbl = format!("crn-gate2-{}", sl.id);
             async move {
-                play_single_arena_game_async_ex(&lbl, &agents, &eval, t, &rs, None, Some(deck), g, Some(g), true)
-                    .await
+                play_single_arena_game_async_ex(
+                    &lbl,
+                    &agents,
+                    &eval,
+                    t,
+                    &rs,
+                    None,
+                    Some(deck),
+                    g,
+                    Some(g),
+                    true,
+                )
+                .await
             }
         });
         let mut scale_acc = ArenaMatchAccumulator::new(p);
@@ -235,8 +257,19 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
                 let deck = Arc::clone(&decks[g]);
                 let t = sl.target_points;
                 async move {
-                    play_single_arena_game_async_ex("crn-gate2-2p0", &agents, &eval, t, &rs, None, Some(deck), g, Some(g), false)
-                        .await
+                    play_single_arena_game_async_ex(
+                        "crn-gate2-2p0",
+                        &agents,
+                        &eval,
+                        t,
+                        &rs,
+                        None,
+                        Some(deck),
+                        g,
+                        Some(g),
+                        false,
+                    )
+                    .await
                 }
             });
             let mut acc0 = ArenaMatchAccumulator::new(2);
@@ -406,7 +439,8 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                 let mut state = create_game(&seed, p_c, t_c, rs_c, Some(deck)).expect("game");
                 let seat_n = state.players.len();
                 let mut rng = hash_seed(&format!("diag:{seed}:g{g}"));
-                let mut sessions: Vec<MctsSession> = (0..seat_n).map(|_| MctsSession::new()).collect();
+                let mut sessions: Vec<MctsSession> =
+                    (0..seat_n).map(|_| MctsSession::new()).collect();
                 let mcfg = az_mcts_cfg(32, 1, 0.05);
 
                 let mut decisions = 0u32;
@@ -461,7 +495,8 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                         && actor_v < 0.05
                         && is_sab_action
                     {
-                        let leader_opt = (0..p_c).max_by_key(|&i| effective_team_score(&state, i as u8));
+                        let leader_opt =
+                            (0..p_c).max_by_key(|&i| effective_team_score(&state, i as u8));
                         if let Some(ld) = leader_opt
                             && !is_teammate(&state, actor as u8, ld as u8)
                         {
@@ -489,7 +524,13 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                     false
                 };
 
-                (state.turn, decisions, cum_entropy, km_flipped, state.telemetry)
+                (
+                    state.turn,
+                    decisions,
+                    cum_entropy,
+                    km_flipped,
+                    state.telemetry,
+                )
             }
         });
 
@@ -558,9 +599,17 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
             }
         }
         let mkt_tot = drafts + blinds;
-        let mkt_rate = if mkt_tot > 0 { (drafts as f32) / (mkt_tot as f32) } else { 0.0 };
+        let mkt_rate = if mkt_tot > 0 {
+            (drafts as f32) / (mkt_tot as f32)
+        } else {
+            0.0
+        };
         let sab_tot = l_sab + nl_sab;
-        let l_sab_share = if sab_tot > 0 { (l_sab as f32) / (sab_tot as f32) } else { 0.0 };
+        let l_sab_share = if sab_tot > 0 {
+            (l_sab as f32) / (sab_tot as f32)
+        } else {
+            0.0
+        };
         let post_piv_std = if ch_piv > 0 {
             let mean = (ch_msum as f64) / (ch_piv as f64);
             let var = ((ch_msq as f64) / (ch_piv as f64) - mean * mean).max(0.0);
@@ -613,5 +662,8 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
 
     lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
         .expect("write wave-b diag json");
-    println!("Wrote Wave-B 6-metric diagnostics -> {}", out_path.display());
+    println!(
+        "Wrote Wave-B 6-metric diagnostics -> {}",
+        out_path.display()
+    );
 }

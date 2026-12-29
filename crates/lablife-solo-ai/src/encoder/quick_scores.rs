@@ -154,12 +154,9 @@ pub(crate) fn quick_play_card_score_with_ctx(
             }
             if let Some(rp) = uw.rival_pawn {
                 // Audit Loop 5 [HIGH-1]: surface live CHARM/COMMAND cards into Top-12 widening!
-                if state
-                    .card(card_id)
-                    .powers
-                    .iter()
-                    .any(|&p| matches!(p, Power::Charm | Power::Command) && ctx.is_power_live(state, p))
-                {
+                if state.card(card_id).powers.iter().any(|&p| {
+                    matches!(p, Power::Charm | Power::Command) && ctx.is_power_live(state, p)
+                }) {
                     s += 0.03;
                 }
                 if *auditor_spotlight {
@@ -245,9 +242,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
             }
             let _ = motion;
             // Audit Loop 5 [MEDIUM-3] + Wave-3.5: scale Taste widening bonus with taste_bonus_pts!
-            if *taste_persona
-                && let Some(tp) = pt.taste_persona
-            {
+            if *taste_persona && let Some(tp) = pt.taste_persona {
                 let tp_mask = state.card(tp).power_mask();
                 let taste_comm_mask = pt
                     .commissions
@@ -383,7 +378,10 @@ pub(crate) fn quick_overlay_action_score_with_ctx(
     let (ov, bonus_pts): (BoardOverlay2, f32) = match action {
         SoloAction::PowerLogic { coord, rotation } => {
             let p = state.board.get(&coord)?;
-            (BoardOverlay2::single_placed(coord, p.card_id, rotation), 0.0)
+            (
+                BoardOverlay2::single_placed(coord, p.card_id, rotation),
+                0.0,
+            )
         }
         SoloAction::PowerBrawn { from, to, rotation } => {
             let p = state.board.get(&from)?;
@@ -548,8 +546,7 @@ pub(crate) fn quick_overlay_action_score_with_ctx(
     } else {
         0.14
     };
-    let mut s = bonus_pts
-        + 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits))
+    let mut s = bonus_pts + 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits))
         - 0.30 * (f32::from(next_o.poison_hits) - f32::from(base_o.poison_hits))
         + leaves_w * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start))
         + 0.08 * (f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end))

@@ -29,40 +29,50 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
     }] = 1.0;
 
     // [13..17]: Erosion rule
-    out[13 + match cfg.common.erosion {
-        ErosionRule::None => 0,
-        ErosionRule::WakeCollapse => 1,
-        ErosionRule::RemoveGoalMatching => 2,
-        ErosionRule::RemoveAnyUninhabited => 3,
-    }] = 1.0;
+    out[13
+        + match cfg.common.erosion {
+            ErosionRule::None => 0,
+            ErosionRule::WakeCollapse => 1,
+            ErosionRule::RemoveGoalMatching => 2,
+            ErosionRule::RemoveAnyUninhabited => 3,
+        }] = 1.0;
 
     // [17..19]: Defense slot
-    out[17 + match cfg.common.defense_slot {
-        DefenseSlot::Sanctuary => 0,
-        DefenseSlot::KnowHow => 1,
-    }] = 1.0;
+    out[17
+        + match cfg.common.defense_slot {
+            DefenseSlot::Sanctuary => 0,
+            DefenseSlot::KnowHow => 1,
+        }] = 1.0;
 
     // [19..23]: Board geometry
-    out[19 + match cfg.common.board {
-        BoardGeometry::OpenTable => 0,
-        BoardGeometry::ArenaR2 => 1,
-        BoardGeometry::PlaymatR3Pm9 => 2,
-        BoardGeometry::PlaymatR3Pm18 => 3,
-    }] = 1.0;
+    out[19
+        + match cfg.common.board {
+            BoardGeometry::OpenTable => 0,
+            BoardGeometry::ArenaR2 => 1,
+            BoardGeometry::PlaymatR3Pm9 => 2,
+            BoardGeometry::PlaymatR3Pm18 => 3,
+        }] = 1.0;
 
     // [23..32]: Clock, turn order, luck mode & core flags (no Wave-1 config collisions!)
     out[23] = match cfg.common.clock {
         ClockCoupling::DeckAsClock { deck_size } => f32::from(deck_size) / 60.0,
         ClockCoupling::SeparateClock { clock_turns } => f32::from(clock_turns) / 30.0,
     };
-    out[24] = f32::from(matches!(cfg.common.clock, ClockCoupling::DeckAsClock { .. }));
+    out[24] = f32::from(matches!(
+        cfg.common.clock,
+        ClockCoupling::DeckAsClock { .. }
+    ));
     out[25] = f32::from(cfg.common.restless_labyrinth);
-    out[26] = cfg.common.greed_chain_limit.map_or(1.0, |g| f32::from(g) / 4.0);
-    out[27 + match cfg.common.turn_order {
-        lablife_rules::types::TurnOrderMode::PlayThenMove => 0,
-        lablife_rules::types::TurnOrderMode::MoveThenPlay => 1,
-        lablife_rules::types::TurnOrderMode::ChoicePerTurn => 2,
-    }] = 1.0;
+    out[26] = cfg
+        .common
+        .greed_chain_limit
+        .map_or(1.0, |g| f32::from(g) / 4.0);
+    out[27
+        + match cfg.common.turn_order {
+            lablife_rules::types::TurnOrderMode::PlayThenMove => 0,
+            lablife_rules::types::TurnOrderMode::MoveThenPlay => 1,
+            lablife_rules::types::TurnOrderMode::ChoicePerTurn => 2,
+        }] = 1.0;
     out[30] = match cfg.common.luck_mode {
         SoloLuckMode::Draw2Keep3ReturnBottom => 0.0,
         SoloLuckMode::TopDeckPower => 0.5,
@@ -93,11 +103,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[34] = f32::from(*goal_entries_to_bank) / 5.0;
             out[35] = f32::from(*goal_quota_each) / 6.0;
             out[36] = f32::from(*lives) / 5.0;
-            out[37 + match cadence {
-                DualCadence::Both5 => 0,
-                DualCadence::Both4 => 1,
-                DualCadence::Alternate => 2,
-            }] = 1.0;
+            out[37
+                + match cadence {
+                    DualCadence::Both5 => 0,
+                    DualCadence::Both4 => 1,
+                    DualCadence::Alternate => 2,
+                }] = 1.0;
             // Disambiguate `None` vs `Some(0)` cleanly (Audit Loop 3 M3).
             out[40] = f32::from(tether_radius.is_none());
             out[41] = f32::from(max_sync_gap.is_none());
@@ -200,11 +211,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[32] = f32::from(*market_width) / 4.0;
             out[33] = claim_cap_per_turn.map_or(0.0, |c| f32::from(c) / 4.0);
             out[34] = f32::from(*net_target) / 15.0;
-            out[35 + match rival_motion {
-                RivalMotion::Bounce => 0,
-                RivalMotion::Cycle => 1,
-                RivalMotion::DoubleOnSteal => 2,
-            }] = 1.0;
+            out[35
+                + match rival_motion {
+                    RivalMotion::Bounce => 0,
+                    RivalMotion::Cycle => 1,
+                    RivalMotion::DoubleOnSteal => 2,
+                }] = 1.0;
             out[38] = f32::from(*rival_sanctuary == RivalSanctuaryMode::Freeze);
             out[39] = f32::from(claim_cap_per_turn.is_none());
             // Wave-2 orthogonal rule bits [43..51]
@@ -258,11 +270,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
         } => {
             out[32] = f32::from(*open_commissions) / 3.0;
             out[33] = f32::from(*target_points) / 16.0;
-            out[34 + match motion {
-                PatronMotion::Rotate60Cw => 0,
-                PatronMotion::TurnAwayOnScore => 1,
-                PatronMotion::WanderingCelebrity => 2,
-            }] = 1.0;
+            out[34
+                + match motion {
+                    PatronMotion::Rotate60Cw => 0,
+                    PatronMotion::TurnAwayOnScore => 1,
+                    PatronMotion::WanderingCelebrity => 2,
+                }] = 1.0;
             match scoring {
                 PatronScoring::StrictSightline => out[37] = 1.0,
                 PatronScoring::DualLens => out[38] = 1.0,

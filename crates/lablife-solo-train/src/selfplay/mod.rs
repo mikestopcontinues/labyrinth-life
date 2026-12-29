@@ -15,12 +15,8 @@ pub use shards::{load_solo_replay_shards, save_solo_replay_shard};
 use lablife_solo_ai::{ACTION_DIM, INPUT_DIM};
 
 pub const SOLO_V7_ARCHETYPE_COUNT: usize = 4;
-pub const SOLO_V7_ARCHETYPE_NAMES: [&str; SOLO_V7_ARCHETYPE_COUNT] = [
-    "shadow-hunt",
-    "usurpers-wake",
-    "patron-tour",
-    "other-you",
-];
+pub const SOLO_V7_ARCHETYPE_NAMES: [&str; SOLO_V7_ARCHETYPE_COUNT] =
+    ["shadow-hunt", "usurpers-wake", "patron-tour", "other-you"];
 
 #[derive(Clone)]
 pub struct SoloTrainingSample {

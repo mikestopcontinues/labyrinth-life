@@ -27,11 +27,7 @@ fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
         .map(V7LabRow::effective_sd_or_draw_rate)
         .sum::<f32>()
         / n;
-    let mean_vl = arr
-        .iter()
-        .map(|r| r.void_rate_when_goal_live)
-        .sum::<f32>()
-        / n;
+    let mean_vl = arr.iter().map(|r| r.void_rate_when_goal_live).sum::<f32>() / n;
     let mean_ded = arr.iter().map(|r| r.dead_end_dodge_rate).sum::<f32>() / n;
     let mean_skill = arr.iter().map(|r| r.exp_vs_clb_wr).sum::<f32>() / n;
     let mean_turns = arr.iter().map(|r| r.avg_turns).sum::<f32>() / n;

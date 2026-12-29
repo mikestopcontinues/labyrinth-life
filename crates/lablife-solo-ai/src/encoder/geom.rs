@@ -1,7 +1,7 @@
 use lablife_rules::graph::{
-    card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask, BoardOverlay2,
+    BoardOverlay2, card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask,
 };
-use lablife_rules::hex::{hex_distance, ALL_EDGES};
+use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{CardId, HexCoord, board_grid_slot};
 use lablife_solo::config::PatronScoring;
 use lablife_solo::types::{PatronTourState, SoloState};
@@ -190,7 +190,11 @@ pub(super) fn patron_commission_pts_at_dist(
             && ((card_mask | patron_mask) & c_m) == c_m;
         let base = match scoring {
             PatronScoring::StrictSightline => {
-                if dist >= 2 { 2u8 } else { 1u8 }
+                if dist >= 2 {
+                    2u8
+                } else {
+                    1u8
+                }
             }
             PatronScoring::DualLens => {
                 if is_dual {
@@ -290,8 +294,10 @@ pub(crate) fn compute_placement_geom(
     let radius = state.config.common.board.board_radius_limit();
     let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rotation);
     let existing_old_open = state.board.get(&coord).map(|old| {
-        let old_wmask =
-            rotate_portal_mask(card_outer_portal_mask(&state.cards, old.card_id), old.rotation);
+        let old_wmask = rotate_portal_mask(
+            card_outer_portal_mask(&state.cards, old.card_id),
+            old.rotation,
+        );
         open_frontier_portals_on(state, coord, old_wmask)
     });
 

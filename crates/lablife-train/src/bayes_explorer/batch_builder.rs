@@ -2,9 +2,7 @@ use super::types::{
     INIT_SKILL_STEP_N, POL0_PROXY_TARGET_N, SYM_SCOUT_GATE_THRESHOLD, SYM_SCOUT_N, SnapshotPlan,
     WeightedCellCandidate, cap_for_players,
 };
-use crate::bayes_worker::{
-    BayesTaskInput, CellOutput, PendingBayesBatch, block_size_for_players,
-};
+use crate::bayes_worker::{BayesTaskInput, CellOutput, PendingBayesBatch, block_size_for_players};
 use crate::explorer_publish::{
     PriorityRequest, cell_match_counts, is_priority_request_fulfilled, is_valid_priority_request,
     priority_target_games,
@@ -44,9 +42,8 @@ pub(super) fn build_batch_from_plan(
     newly_measured_rule_keys: &HashSet<String>,
     priority_requests: &[PriorityRequest],
 ) -> BuiltBatch {
-    let mut rng = Mulberry32::new(
-        0x51a7_beefu32 ^ ((batch_num as u32).wrapping_mul(1_597_334_677)),
-    );
+    let mut rng =
+        Mulberry32::new(0x51a7_beefu32 ^ ((batch_num as u32).wrapping_mul(1_597_334_677)));
     let max_cell_n = sweep_cfg.sampler.max_cell_n;
     let target_batch_games = sweep_cfg.sampler.batch_games;
     let alpha = sweep_cfg.sampler.frontier_alpha.clamp(0.0, 1.0);
@@ -92,7 +89,13 @@ pub(super) fn build_batch_from_plan(
         let bd = BoardId::from_str_opt(&req.axes.board).unwrap_or(BoardId::Open);
         tasks.push(BayesTaskInput {
             id: existing.map_or_else(
-                || format!("mp-prio-{}-{p}p-t{target}-{}", req.axes.board, fnv1a_32(&sk)),
+                || {
+                    format!(
+                        "mp-prio-{}-{p}p-t{target}-{}",
+                        req.axes.board,
+                        fnv1a_32(&sk)
+                    )
+                },
                 |e| e.row.id.clone(),
             ),
             label: existing.map_or_else(
@@ -244,8 +247,14 @@ pub(super) fn build_batch_from_plan(
                 break;
             }
             let is_front = cand.w_front > 0.0;
-            planned_eff_games +=
-                try_add(&cand.cfg, cand.p, cand.target, cand.p_ok, is_front, &mut cov_eff);
+            planned_eff_games += try_add(
+                &cand.cfg,
+                cand.p,
+                cand.target,
+                cand.p_ok,
+                is_front,
+                &mut cov_eff,
+            );
         }
     } else {
         // Phase-1 unmeasured scouts run ONLY 3 Sym games (1 match, not 3!), so 2P is actually the
@@ -349,7 +358,7 @@ pub(super) fn build_batch_from_plan(
                                 &cand_cfg.axes.hazards,
                                 4,
                             )[cand_p]
-                            .clamp(space.target_range.min, space.target_range.max)
+                                .clamp(space.target_range.min, space.target_range.max)
                         };
                         let lev = if d_opt_dim > 0 && cov_eff.len() == d_opt_dim * d_opt_dim {
                             let r = eval_feature_sparse_for_cell(

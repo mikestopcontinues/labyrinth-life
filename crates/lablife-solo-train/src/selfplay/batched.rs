@@ -54,8 +54,13 @@ impl SelfPlaySlot {
         })
     }
 
-    fn next_search_cfg(&mut self, round: usize, sp_cfg: &SoloSelfPlayConfig) -> (bool, SoloGumbelConfig) {
-        let is_full = ((self.rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
+    fn next_search_cfg(
+        &mut self,
+        round: usize,
+        sp_cfg: &SoloSelfPlayConfig,
+    ) -> (bool, SoloGumbelConfig) {
+        let is_full =
+            ((self.rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
         let is_large_k = matches!(
             self.state.phase,
             SoloPhase::PlayCard { .. }
@@ -149,8 +154,12 @@ impl SelfPlaySlot {
                 return None;
             }
             let (is_full, search_cfg) = self.next_search_cfg(round, sp_cfg);
-            let (stepper, status) =
-                SoloSearchStepper::start(&self.state, &self.rule_feat, search_cfg, leaf_actions_dst);
+            let (stepper, status) = SoloSearchStepper::start(
+                &self.state,
+                &self.rule_feat,
+                search_cfg,
+                leaf_actions_dst,
+            );
             match status {
                 SearchStepStatus::NeedsEval { input, k } => {
                     self.stepper = stepper;
@@ -249,7 +258,9 @@ pub(super) fn play_selfplay_games_batched(
         for &g in chunk {
             match SelfPlaySlot::new(round, g, cards) {
                 Ok(slot) => slots.push(slot),
-                Err((bad_g, arch_idx)) => results.push((bad_g, arch_idx, false, false, 0, Vec::new())),
+                Err((bad_g, arch_idx)) => {
+                    results.push((bad_g, arch_idx, false, false, 0, Vec::new()))
+                }
             }
         }
 
@@ -270,7 +281,13 @@ pub(super) fn play_selfplay_games_batched(
                 .zip(batch_ks.iter())
                 .map(|(&si, &k)| &slot_actions[si][..k])
                 .collect();
-            net.evaluate_batch_with_ws(&batch_inputs, &act_slices, &mut bws, &mut ws, &mut batch_evals);
+            net.evaluate_batch_with_ws(
+                &batch_inputs,
+                &act_slices,
+                &mut bws,
+                &mut ws,
+                &mut batch_evals,
+            );
 
             let prev_slots = std::mem::take(&mut pending_slots);
             batch_inputs.clear();
@@ -317,7 +334,10 @@ mod tests {
         assert!(batch.full_policy_samples > 0);
         for s in &batch.samples {
             assert!(s.z_target.is_finite());
-            assert!(s.win_target.to_bits() == 0.0f32.to_bits() || s.win_target.to_bits() == 1.0f32.to_bits());
+            assert!(
+                s.win_target.to_bits() == 0.0f32.to_bits()
+                    || s.win_target.to_bits() == 1.0f32.to_bits()
+            );
             assert!((0.02..=0.98).contains(&s.root_pwin));
             assert!(s.input_feat.iter().all(|v| v.is_finite()));
             if s.policy_weight > 0.5 {

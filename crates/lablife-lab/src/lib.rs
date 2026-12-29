@@ -17,9 +17,7 @@ pub use atomic_io::{
     atomic_write_bytes, atomic_write_json, atomic_write_with_tmp, unique_sibling_tmp_path,
 };
 
-pub use on_demand::{
-    OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine,
-};
+pub use on_demand::{OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine};
 pub use provenance::{
     RunMetadata, init_tracing, spawn_shutdown_signal_listener, wal_checkpoint_truncate,
 };
@@ -27,6 +25,6 @@ pub use row::{
     CellOutput, CellUncertaintySummary, LabRow, block_size_for_players, dup_deal_len_for_players,
 };
 pub use store::{
-    PublishSummary, SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow,
-    SweepSqliteReader, SweepSqliteWriter, open_sqlite_read_only,
+    PublishSummary, SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow, SweepSqliteReader,
+    SweepSqliteWriter, open_sqlite_read_only,
 };

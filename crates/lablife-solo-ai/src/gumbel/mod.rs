@@ -11,7 +11,7 @@ use crate::encoder::{
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
 use crate::gumbel::cache::{eval_root_cached, new_leaf_cache};
 use crate::gumbel::tree::{
-    compute_pwin_mix, compute_v_mix, edge_completed_q, simulate_from_root_edge, ObsEdge, ObsNode,
+    ObsEdge, ObsNode, compute_pwin_mix, compute_v_mix, edge_completed_q, simulate_from_root_edge,
 };
 use lablife_nn::{gumbel_sigma_scaled, sample_gumbel_from_unit, softmax_in_place};
 use lablife_solo::engine::{apply_action_mut, get_legal_actions};
@@ -151,7 +151,10 @@ pub struct SoloSearchOutcome {
 }
 
 /// In-place zero-clone forced-child advancement (`K == 1` hallway / single-target steps).
-pub fn advance_forced_solo_child_mut(state: &mut SoloState, action: SoloAction) -> Result<(), String> {
+pub fn advance_forced_solo_child_mut(
+    state: &mut SoloState,
+    action: SoloAction,
+) -> Result<(), String> {
     apply_action_mut(state, action)?;
     for _ in 0..16 {
         if matches!(state.phase, SoloPhase::GameOver { .. }) {
@@ -167,7 +170,10 @@ pub fn advance_forced_solo_child_mut(state: &mut SoloState, action: SoloAction) 
 }
 
 /// Pure cloning wrapper around `advance_forced_solo_child_mut`.
-pub fn advance_forced_solo_child(state: &SoloState, action: SoloAction) -> Result<SoloState, String> {
+pub fn advance_forced_solo_child(
+    state: &SoloState,
+    action: SoloAction,
+) -> Result<SoloState, String> {
     let mut cur = state.clone();
     advance_forced_solo_child_mut(&mut cur, action)?;
     Ok(cur)
@@ -257,9 +263,8 @@ fn init_gumbel_schedule(
     // candidate across `sims = 64` (`m_init=8`), `96` (`m_init=12`), and `128` (`m_init=16`)!
     let m_init = k.min(cfg.gumbel_top_k.max(2)).min((cfg.sims / 8).max(2));
     let mut active: Vec<usize> = (0..k).collect();
-    active.sort_by(|&a, &b| {
-        (gumbels[b] + root_logits[b]).total_cmp(&(gumbels[a] + root_logits[a]))
-    });
+    active
+        .sort_by(|&a, &b| (gumbels[b] + root_logits[b]).total_cmp(&(gumbels[a] + root_logits[a])));
     active.truncate(m_init);
 
     let mut phases = 0usize;
@@ -561,8 +566,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
         sim_counter += 1;
         let mut local_crn_rng;
         let sim_rng: &mut SplitMix64 = if let Some(base) = cfg.crn_base_seed {
-            local_crn_rng =
-                SplitMix64::new(base ^ sim_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            local_crn_rng = SplitMix64::new(base ^ sim_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             &mut local_crn_rng
         } else {
             &mut *rng

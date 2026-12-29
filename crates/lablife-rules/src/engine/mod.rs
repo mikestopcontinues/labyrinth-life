@@ -17,15 +17,13 @@ pub use actions::{get_legal_actions, power_is_live};
 pub use faith::legal_faith_choices;
 pub use invariants::validate_invariants;
 pub use placement::{board_has_k_disjoint_open_frontier_pairs, has_any_placement_for_hand};
-pub use twin::{
-    effective_team_score, is_teammate, partner_seat, team_id, winning_seats_for_seat,
-};
+pub use twin::{effective_team_score, is_teammate, partner_seat, team_id, winning_seats_for_seat};
 
 use crate::types::{
-    default_canonical_deck, ActiveMoveContext, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
-    CommandMode, EngineError, GameAction, GamePhase, GameState, GameTelemetry, GoalSwapMode,
-    HexCoord, MarketMode, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, RulesetConfig,
-    TwoPlayerMode, VoidBehavior,
+    ActiveMoveContext, AvatarAbility, BoardMap, BoardModifyScope, CardDef, CommandMode,
+    EngineError, GameAction, GamePhase, GameState, GameTelemetry, GoalSwapMode, HexCoord,
+    MarketMode, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, RulesetConfig,
+    TwoPlayerMode, VoidBehavior, default_canonical_deck,
 };
 use lablife_core::{CardId, DeckGenerationConfig, EdgeIdx, Seed, hash_seed, shuffle_with_rng};
 use powers::apply_power_action;
@@ -52,13 +50,14 @@ pub fn create_game(
 
     let cards = match prebuilt_deck {
         Some(c) => c,
-        None => default_canonical_deck(seed, DeckGenerationConfig::default())
-            .map_err(EngineError::InvalidConfig)?
-            .0,
+        None => {
+            default_canonical_deck(seed, DeckGenerationConfig::default())
+                .map_err(EngineError::InvalidConfig)?
+                .0
+        }
     };
 
-    let is_twin_explorers =
-        player_count == 2 && ruleset.two_player_mode != TwoPlayerMode::Standard;
+    let is_twin_explorers = player_count == 2 && ruleset.two_player_mode != TwoPlayerMode::Standard;
     let seat_count = if is_twin_explorers { 4 } else { player_count };
     let hand_size = ruleset.initial_hand_size as usize;
     let required_cards = seat_count.saturating_mul(hand_size);
@@ -395,9 +394,7 @@ pub(super) fn place_card_in_board(
     is_skyscraper: bool,
     overflow_mode: PlacementOverflowMode,
 ) -> Option<CardId> {
-    if is_skyscraper
-        && let Some(existing) = board.get_mut(&coord)
-    {
+    if is_skyscraper && let Some(existing) = board.get_mut(&coord) {
         match overflow_mode {
             PlacementOverflowMode::ReplaceToDiscard => {
                 let old_id = existing.card_id;

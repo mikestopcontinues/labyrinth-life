@@ -34,10 +34,9 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
                 f32::from(oy.hits_a.min(cap) + oy.hits_b.min(cap)) / f32::from(cap.max(1));
             ((done + partial * 0.8) / denom.max(1.0)).clamp(0.0, 0.96)
         }
-        (
-            SoloArchetypeConfig::ShadowHunt { target_points, .. },
-            ArchetypeState::ShadowHunt(sh),
-        ) => (f32::from(sh.points) / f32::from((*target_points).max(1))).clamp(0.0, 1.0),
+        (SoloArchetypeConfig::ShadowHunt { target_points, .. }, ArchetypeState::ShadowHunt(sh)) => {
+            (f32::from(sh.points) / f32::from((*target_points).max(1))).clamp(0.0, 1.0)
+        }
         (
             SoloArchetypeConfig::UsurpersWake {
                 net_target,
@@ -48,27 +47,23 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
             ArchetypeState::UsurpersWake(uw),
         ) => {
             if let Some(wt) = win_race_target {
-                let p_prog =
-                    (f32::from(uw.score_points) / f32::from((*wt).max(1))).clamp(0.0, 1.0);
+                let p_prog = (f32::from(uw.score_points) / f32::from((*wt).max(1))).clamp(0.0, 1.0);
                 let rt = rival_race_target.unwrap_or(*wt).max(1);
-                let r_safe =
-                    (1.0 - uw.rival_claimed.len() as f32 / f32::from(rt)).clamp(0.0, 1.0);
+                let r_safe = (1.0 - uw.rival_claimed.len() as f32 / f32::from(rt)).clamp(0.0, 1.0);
                 (0.72 * p_prog + 0.28 * r_safe).clamp(0.0, 0.96)
             } else {
                 // Dual-condition progress: BOTH `net >= net_target` AND `net > rival_claimed`!
                 // Prevents losing games (e.g., player=12, rival=15) from falsely saturating at 1.0!
                 let net = uw.player_claimed.len() as f32 - f32::from(uw.hazard_debt);
                 let rival = uw.rival_claimed.len() as f32;
-                let target_prog =
-                    (net.max(0.0) / f32::from((*net_target).max(1))).clamp(0.0, 1.0);
+                let target_prog = (net.max(0.0) / f32::from((*net_target).max(1))).clamp(0.0, 1.0);
                 let lead_prog = ((net - rival + 6.0) / 7.0).clamp(0.0, 1.0);
                 (0.55 * target_prog + 0.45 * lead_prog).clamp(0.0, 0.92)
             }
         }
-        (
-            SoloArchetypeConfig::PatronTour { target_points, .. },
-            ArchetypeState::PatronTour(pt),
-        ) => (f32::from(pt.points) / f32::from((*target_points).max(1))).clamp(0.0, 1.0),
+        (SoloArchetypeConfig::PatronTour { target_points, .. }, ArchetypeState::PatronTour(pt)) => {
+            (f32::from(pt.points) / f32::from((*target_points).max(1))).clamp(0.0, 1.0)
+        }
         _ => 0.0,
     }
 }
@@ -248,8 +243,8 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             }
             if let Some(wt) = win_race_target {
                 let pts_needed = (i16::from(*wt) - uw.score_points).max(0) as f32;
-                score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
-                    .clamp(-0.15, 0.08);
+                score +=
+                    ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0).clamp(-0.15, 0.08);
             }
             if *rival_board_mode != RivalBoardMode::OffBoardMarket
                 && let Some(rp) = uw.rival_pawn
@@ -265,7 +260,8 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     // Audit Loop 5 [HIGH-1]: reward Auditor's Sightline illuminating open Contracts
                     // near Explorer (gives CHARM/COMMAND clear pre-move signal!), while strictly
                     // penalizing ending turn inside the beam!
-                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
+                    let (ray, _) =
+                        sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat);
                     let mut spot_matches = 0u8;
                     let mut min_d = 6i16;
                     for &c in ray.as_slice() {
@@ -283,8 +279,14 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                         && !state.is_sanctuary_active()
                         && !uw.rival_frozen_this_turn
                         && !uw.rival_embargoed_this_turn
-                        && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c, playmat)
-                            .is_some()
+                        && is_on_sightline(
+                            &state.board,
+                            rp.pos.coord,
+                            uw.rival_edge,
+                            exp_c,
+                            playmat,
+                        )
+                        .is_some()
                     {
                         score -= 0.16;
                     }
@@ -348,8 +350,8 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             // Smooth clock-pace term + direct unmasked Restless burn & idle-1 penalties
             // (Carbon High Wave-3.5 [CRITICAL-2]: prevents Turn 1..10 clock-clamp saturation!).
             let pts_needed = (*target_points - pt.points).max(0) as f32;
-            score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
-                .clamp(-0.18, 0.10);
+            score +=
+                ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0).clamp(-0.18, 0.10);
             score -= (pt.restless_burns as f32) * 0.055;
             score -= (pt.diva_selfies as f32) * 0.045;
             if state.config.common.restless_labyrinth && state.primary_idle_turns >= 1 {
@@ -395,7 +397,8 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     }
                 }
             }
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
+            let (ray, _) =
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat);
             let mut ray_matches = 0u8;
             let mut ray_taste_match = false;
             let mut min_d = 6i16;

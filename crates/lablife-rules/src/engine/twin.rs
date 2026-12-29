@@ -85,7 +85,9 @@ pub fn get_leader_ids_for_state(state: &GameState) -> Vec<PlayerId> {
         let b = state.players[team + 2].score;
         match state.ruleset.two_player_mode {
             TwoPlayerMode::TwinExplorersMin => (a.min(b), a.max(b)),
-            TwoPlayerMode::TwinExplorersSum | TwoPlayerMode::Standard => (a.saturating_add(b), a.min(b)),
+            TwoPlayerMode::TwinExplorersSum | TwoPlayerMode::Standard => {
+                (a.saturating_add(b), a.min(b))
+            }
         }
     };
     let s0 = score_pair(0);

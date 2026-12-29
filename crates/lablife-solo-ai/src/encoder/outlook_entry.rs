@@ -59,7 +59,11 @@ pub(crate) fn exact_entry_points_at(
                     && ((card_mask | patron_mask) & cm) == cm;
                 let base = match scoring {
                     PatronScoring::StrictSightline => {
-                        if dist >= 2 { 2u8 } else { 1u8 }
+                        if dist >= 2 {
+                            2u8
+                        } else {
+                            1u8
+                        }
                     }
                     PatronScoring::DualLens => {
                         if is_dual {
@@ -292,7 +296,11 @@ pub(super) fn score_entered_coord(
                         && ((cm | patron_mask) & c_mask) == c_mask;
                     let base = match scoring {
                         PatronScoring::StrictSightline => {
-                            if dist >= 2 { 2u8 } else { 1u8 }
+                            if dist >= 2 {
+                                2u8
+                            } else {
+                                1u8
+                            }
                         }
                         PatronScoring::DualLens => {
                             if is_dual {

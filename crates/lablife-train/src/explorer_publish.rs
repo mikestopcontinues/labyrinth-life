@@ -211,7 +211,11 @@ pub(crate) fn is_valid_priority_request(req: &PriorityRequest) -> bool {
 /// Computes the block-aligned target game count for a priority request.
 #[inline]
 #[must_use]
-pub(crate) const fn priority_target_games(players: usize, min_games: usize, max_cap: usize) -> usize {
+pub(crate) const fn priority_target_games(
+    players: usize,
+    min_games: usize,
+    max_cap: usize,
+) -> usize {
     let prio_cap = if max_cap < 120 {
         120
     } else if max_cap > 360 {
@@ -255,9 +259,9 @@ pub(crate) fn has_pending_priority_requests(
     measured: &BTreeMap<String, CellOutput>,
     max_cap: usize,
 ) -> bool {
-    load_priority_requests(path)
-        .into_iter()
-        .any(|req| is_valid_priority_request(&req) && !is_priority_request_fulfilled(&req, measured, max_cap))
+    load_priority_requests(path).into_iter().any(|req| {
+        is_valid_priority_request(&req) && !is_priority_request_fulfilled(&req, measured, max_cap)
+    })
 }
 
 /// Evaluates the current `priority-requests.json` snapshot and returns the IDs of requests that
@@ -270,7 +274,9 @@ pub(crate) fn collect_fulfilled_priority_ids(
 ) -> HashSet<String> {
     load_priority_requests(path)
         .into_iter()
-        .filter(|req| !is_valid_priority_request(req) || is_priority_request_fulfilled(req, measured, max_cap))
+        .filter(|req| {
+            !is_valid_priority_request(req) || is_priority_request_fulfilled(req, measured, max_cap)
+        })
         .map(|req| req.id)
         .collect()
 }
@@ -331,7 +337,14 @@ mod tests {
     use crate::bayes_worker::CellUncertaintySummary;
     use crate::rules_lab::{RawCellAccumulator, build_v7_lab_row};
 
-    fn dummy_cell(axes: &V7Axes, players: usize, target: i16, sym: usize, ec: usize, cp: usize) -> CellOutput {
+    fn dummy_cell(
+        axes: &V7Axes,
+        players: usize,
+        target: i16,
+        sym: usize,
+        ec: usize,
+        cp: usize,
+    ) -> CellOutput {
         let sk = semantic_cell_key(axes, players, target);
         let id = format!("cell-{players}p-t{target}");
         let acc = RawCellAccumulator::new(id.clone(), players, target);
@@ -452,7 +465,10 @@ mod tests {
 
         let retry_payload = tracker.begin_publish();
         assert_eq!(retry_payload.len(), 2);
-        assert_eq!(retry_payload[0].row.players, 3, "failed delta must precede newer delta");
+        assert_eq!(
+            retry_payload[0].row.players, 3,
+            "failed delta must precede newer delta"
+        );
         assert_eq!(retry_payload[1].row.players, 4);
     }
 

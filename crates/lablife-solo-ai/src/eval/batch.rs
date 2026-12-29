@@ -192,7 +192,12 @@ pub fn play_solo_games_with_net_batched(
     for chunk in jobs.chunks(MAX_SOLO_TRUNK_BATCH) {
         let mut slots = Vec::with_capacity(chunk.len());
         for (seed, act_seed) in chunk {
-            slots.push(GameSlot::new(seed, config.clone(), cards.clone(), *act_seed)?);
+            slots.push(GameSlot::new(
+                seed,
+                config.clone(),
+                cards.clone(),
+                *act_seed,
+            )?);
         }
 
         pending_slots.clear();
@@ -268,7 +273,10 @@ mod tests {
             SoloConfig::patron_tour_baseline(),
         ];
 
-        for search_cfg in [SoloGumbelConfig::policy_only(), SoloGumbelConfig::eval_az(8)] {
+        for search_cfg in [
+            SoloGumbelConfig::policy_only(),
+            SoloGumbelConfig::eval_az(8),
+        ] {
             for cfg in &configs {
                 let jobs: Vec<(String, u64)> = (0..4u32)
                     .map(|i| (format!("coop:{}:{i}", cfg.label), 1001 + u64::from(i) * 37))

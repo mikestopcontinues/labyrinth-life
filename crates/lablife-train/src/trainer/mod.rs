@@ -81,7 +81,9 @@ pub fn run_training(cfg: &TrainConfig) {
                 replay = buf;
             }
             Ok(_) => {}
-            Err(e) => println!("Warning: could not load replay shards ({e}); starting fresh buffer"),
+            Err(e) => {
+                println!("Warning: could not load replay shards ({e}); starting fresh buffer")
+            }
         }
         println!(
             "=== Resuming Round {} (best: round-{:02} @ {:.0} Elo, total games: {}) ===",
@@ -350,12 +352,8 @@ pub fn run_training(cfg: &TrainConfig) {
         } else {
             (cfg.train_steps_per_round / 2).max(16)
         };
-        let warmup_steps = compute_round_warmup_steps(
-            round,
-            start_round,
-            resumed,
-            cfg.init_checkpoint.is_some(),
-        );
+        let warmup_steps =
+            compute_round_warmup_steps(round, start_round, resumed, cfg.init_checkpoint.is_some());
 
         let (avg_vl, avg_pl, avg_al) = run_gpu_train_epoch(
             &mut model,
@@ -388,7 +386,10 @@ pub fn run_training(cfg: &TrainConfig) {
         if round == 2 {
             let gen1_laz = cfg.checkpoint_dir.join("gen1.laz");
             atomic_write_bytes(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
-            println!("  >>> Exported Staged Gen-1 model -> {}", gen1_laz.display());
+            println!(
+                "  >>> Exported Staged Gen-1 model -> {}",
+                gen1_laz.display()
+            );
         }
         let (norm_ent, _max_p, v_spread) = measure_network_health(&new_fast);
         let prev_best_net = if best_bpk.exists() {
@@ -396,8 +397,12 @@ pub fn run_training(cfg: &TrainConfig) {
         } else {
             None
         };
-        let eval =
-            evaluate_round_suite(&new_fast, prev_best_net.as_ref(), cfg.eval_sims, cfg.eval_games);
+        let eval = evaluate_round_suite(
+            &new_fast,
+            prev_best_net.as_ref(),
+            cfg.eval_sims,
+            cfg.eval_games,
+        );
         let eval_sec = eval_t0.elapsed().as_secs_f32();
 
         let elo_gain = eval.combined_elo - tr_state.best_combined_elo;

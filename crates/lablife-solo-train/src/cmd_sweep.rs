@@ -405,14 +405,8 @@ async fn run_sweep(
     let mut ranked = Vec::new();
     for (lbl, b) in &base_evals {
         let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
-        let score = compute_solo_score(
-            &b.rnd,
-            &b.grd,
-            &b.clb,
-            b.exp.as_ref(),
-            b.orc.as_ref(),
-            sigs,
-        );
+        let score =
+            compute_solo_score(&b.rnd, &b.grd, &b.clb, b.exp.as_ref(), b.orc.as_ref(), sigs);
         if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
         }

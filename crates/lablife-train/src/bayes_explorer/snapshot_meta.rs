@@ -6,8 +6,8 @@ use super::snapshot_rows::{build_config_rows, build_target_curve_rows};
 use super::surrogate_fit::{SurrogateStageOutput, fit_surrogate_stage};
 use super::target_opt::{Stage25Context, Stage25Scratch, evaluate_config_target_opt};
 use super::types::{
-    CfgStat, ConvergencePoint, RulesetTargetOpt, SnapshotCtx, SnapshotPlan, format_loop5_model_name,
-    lookup_manifest_model_info, round_n,
+    CfgStat, ConvergencePoint, RulesetTargetOpt, SnapshotCtx, SnapshotPlan,
+    format_loop5_model_name, lookup_manifest_model_info, round_n,
 };
 use anyhow::{Result, anyhow};
 use lablife_lab::store::SweepSqliteWriter;
@@ -489,7 +489,11 @@ pub(super) async fn compute_and_publish(
 
     if !ctx.cfg.dry_run {
         lablife_lab::atomic_io::atomic_write_json(&ctx.cfg.loops_path, &loops_payload, false)?;
-        lablife_lab::atomic_io::atomic_write_json(&ctx.cfg.sweep_status_path, &sweep_status, false)?;
+        lablife_lab::atomic_io::atomic_write_json(
+            &ctx.cfg.sweep_status_path,
+            &sweep_status,
+            false,
+        )?;
     }
 
     let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;

@@ -74,7 +74,10 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                 record(id, "other_you.banked_b", &mut violations);
             }
             if !is_valid_tile_pos(&state.board, &state.cards, oy.partner.pos) {
-                violations.push(format!("other_you partner on invalid pos {:?}", oy.partner.pos));
+                violations.push(format!(
+                    "other_you partner on invalid pos {:?}",
+                    oy.partner.pos
+                ));
             }
         }
         ArchetypeState::ShadowHunt(sh) => {
@@ -130,14 +133,23 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                 record(id, "usurpers_wake.rival_claimed", &mut violations);
             }
             if (uw.rival_slot as usize) >= uw.slots.len() {
-                violations.push(format!("usurpers_wake rival_slot {} out of bounds", uw.rival_slot));
+                violations.push(format!(
+                    "usurpers_wake rival_slot {} out of bounds",
+                    uw.rival_slot
+                ));
             }
             if let Some(rp) = uw.rival_pawn {
                 if !is_valid_tile_pos(&state.board, &state.cards, rp.pos) {
-                    violations.push(format!("usurpers_wake rival_pawn on invalid pos {:?}", rp.pos));
+                    violations.push(format!(
+                        "usurpers_wake rival_pawn on invalid pos {:?}",
+                        rp.pos
+                    ));
                 }
                 if uw.rival_edge >= 6 {
-                    violations.push(format!("usurpers_wake invalid rival_edge {}", uw.rival_edge));
+                    violations.push(format!(
+                        "usurpers_wake invalid rival_edge {}",
+                        uw.rival_edge
+                    ));
                 }
             }
         }
@@ -152,10 +164,16 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                 record(tp, "patron_tour.taste_persona", &mut violations);
             }
             if !is_valid_tile_pos(&state.board, &state.cards, pt.patron.pos) {
-                violations.push(format!("patron_tour patron on invalid pos {:?}", pt.patron.pos));
+                violations.push(format!(
+                    "patron_tour patron on invalid pos {:?}",
+                    pt.patron.pos
+                ));
             }
             if pt.patron_edge >= 6 {
-                violations.push(format!("patron_tour invalid patron_edge {}", pt.patron_edge));
+                violations.push(format!(
+                    "patron_tour invalid patron_edge {}",
+                    pt.patron_edge
+                ));
             }
             if pt.points < 0 {
                 violations.push(format!("patron_tour negative points {}", pt.points));
@@ -166,7 +184,10 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
     // Exact 120-card partition conservation!
     for (idx, &cnt) in counts.iter().enumerate() {
         if cnt != 1 {
-            violations.push(format!("card_id {} appeared {cnt} times (expected 1)", idx + 1));
+            violations.push(format!(
+                "card_id {} appeared {cnt} times (expected 1)",
+                idx + 1
+            ));
         }
     }
 

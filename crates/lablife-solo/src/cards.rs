@@ -106,7 +106,9 @@ pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     let mut cursor = 0usize;
     state.draw_pile[kt..mid_end].copy_from_slice(&pool[cursor..cursor + mid_len]);
     cursor += mid_len;
-    state.clock_pile.copy_from_slice(&pool[cursor..cursor + clock_len]);
+    state
+        .clock_pile
+        .copy_from_slice(&pool[cursor..cursor + clock_len]);
     cursor += clock_len;
     if reserve_len > 0 {
         state.unseen_reserve = Arc::from(&pool[cursor..cursor + reserve_len]);
