@@ -5,6 +5,8 @@ let initialized = false;
 let initPromise: Promise<void> | null = null;
 let weightLoadError: string | null = null;
 
+export const isEngineReady = (): boolean => initialized;
+
 export const ensureWasmReady = (): typeof wasm => {
   if (!initialized) {
     throw new Error(

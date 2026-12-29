@@ -3,9 +3,9 @@ import { chooseAiAction, createAiRng } from './ai';
 import { createCanonicalDeck, PLAYER_COLORS } from './deck';
 import {
   applyAction,
-  canonicalizeReplayJson,
   createGame,
   getLegalActions,
+  tryCanonicalizeReplayJson,
   validateStateInvariants,
 } from './engine';
 import {
@@ -93,12 +93,14 @@ describe('GameSessionClient', () => {
       expect(steps).toBeGreaterThan(10);
       expect(session.validateInvariants()).toEqual(validateStateInvariants(stateless));
 
-      // Replay JSON passes canonicalizeReplayJson with identical actionCount and seed
+      // Replay JSON passes tryCanonicalizeReplayJson with identical actionCount and seed
       const replayJson = session.toReplayJson();
-      const canonical = canonicalizeReplayJson(replayJson);
-      expect(canonical.seed).toBe(opts.seed);
-      expect(canonical.actionCount).toBe(steps);
-      expect(canonical.playerCount).toBe(2);
+      const canonical = tryCanonicalizeReplayJson(replayJson);
+      expect(canonical.ok).toBe(true);
+      if (!canonical.ok) return;
+      expect(canonical.value.seed).toBe(opts.seed);
+      expect(canonical.value.actionCount).toBe(steps);
+      expect(canonical.value.playerCount).toBe(2);
     } finally {
       session.dispose();
     }

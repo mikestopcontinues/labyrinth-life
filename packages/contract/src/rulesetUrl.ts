@@ -265,7 +265,8 @@ export function applyCompactAxisOverrides(
     const canonical = normalizeAxisOption(axis.id, rawVal);
     if (canonical === undefined) continue;
     if (axis.id === 'luck' && ss === 'luck') continue;
-    if (axis.id === 'know-how-override' && ss === 'know-how') continue;
+    const effectiveKnowHow = patch.knowHowMode ?? getEffectiveValue(base, 'knowHowMode');
+    if (axis.id === 'know-how-override' && effectiveKnowHow === 'sanctuary') continue;
     if (axis.id === 'sanctuary-mode' && ss === 'none') continue;
     if (axis.id === 'know-how-override' && canonical === 'default') {
       const effectiveDeviance =

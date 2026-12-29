@@ -1,5 +1,8 @@
+@import '@lablife/contract/tokens.css';
+
 @layer base, layout, components, utilities;
 
+/* Playtest semantic tabletop tokens layered on @lablife/contract/tokens.css. */
 @layer base {
   :root {
     --bg-app: oklch(0.945 0.004 180);

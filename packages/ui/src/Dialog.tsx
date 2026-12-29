@@ -7,6 +7,7 @@ export type DialogProps = {
   readonly onOpenChange: (open: boolean) => void;
   readonly ariaLabel?: string;
   readonly overlayClass?: string;
+  readonly positionerClass?: string;
   readonly contentClass?: string;
   readonly children: JSX.Element;
 };
@@ -25,7 +26,9 @@ export function Dialog(props: DialogProps) {
         <KobalteDialog.Overlay
           class={`${styles.overlay}${props.overlayClass ? ` ${props.overlayClass}` : ''}`}
         />
-        <div class={styles.positioner}>
+        <div
+          class={`${styles.positioner}${props.positionerClass ? ` ${props.positionerClass}` : ''}`}
+        >
           <KobalteDialog.Content
             class={`${styles.content}${props.contentClass ? ` ${props.contentClass}` : ''}`}
             aria-label={props.ariaLabel}

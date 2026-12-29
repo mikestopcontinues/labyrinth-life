@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import solid from '@solidjs/vite-plugin';
 import { defineConfig } from 'vitest/config';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
@@ -36,17 +37,15 @@ export default defineConfig({
         },
       },
       {
+        plugins: [solid()],
         resolve: {
-          alias: {
-            ...sharedAlias,
-            'solid-js': path.resolve(appDir, 'node_modules/solid-js/dist/solid.dev.js'),
-          },
+          alias: sharedAlias,
           conditions: ['browser', 'development'],
         },
         test: {
-          name: 'client-hooks',
-          environment: 'node',
-          include: ['src/lib/client/**/*.test.ts'],
+          name: 'client',
+          environment: 'jsdom',
+          include: ['src/lib/client/**/*.test.ts', 'src/**/*.test.tsx'],
         },
       },
     ],

@@ -106,14 +106,3 @@ export const tryCanonicalizeReplayJson = (rawJson: string): CanonicalizeReplayRe
     ? { ok: true, value: parsed.value }
     : { ok: false, status: parsed.status, error: parsed.error };
 };
-
-/**
- * Throwing convenience wrapper around `tryCanonicalizeReplayJson` for tests and direct callers.
- */
-export const canonicalizeReplayJson = (rawJson: string): CanonicalizedReplay => {
-  const outcome = tryCanonicalizeReplayJson(rawJson);
-  if (!outcome.ok) {
-    throw new Error(outcome.error);
-  }
-  return outcome.value;
-};

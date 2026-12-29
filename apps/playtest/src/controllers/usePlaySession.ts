@@ -20,7 +20,7 @@ import {
   type HistoryEntry,
 } from '../playHelpers';
 import { clearResumeSummary, writeResumeSummary } from '../prefs';
-import { paths } from '../routes';
+import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import { serializePlaySearch, snapshotPlaySearch, type AiSpeed } from '../search';
 import { getAiWorkerClient } from '../worker/aiWorkerClient';

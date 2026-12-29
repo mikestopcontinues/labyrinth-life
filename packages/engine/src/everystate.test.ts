@@ -9,6 +9,7 @@ import { applyAction, createGame, getActingPlayerIndex } from './engine';
 import { RULESET_PRESETS } from './ruleset';
 import {
   formatTraceJsonl,
+  mapActionToSpec,
   recordGameTrace,
   toSpecObservation,
   type SpecObservation,
@@ -258,13 +259,16 @@ describe('everystate formal TLA+ verification', () => {
     ];
 
     for (const c of cases) {
-      const { observations, finalState } = recordGameTrace({
+      const traceRes = recordGameTrace({
         seed: c.seed,
         playerCount: c.playerCount,
         difficulty: 'medium',
         targetPoints: c.targetPoints,
         ruleset: c.ruleset,
       });
+      expect(traceRes.ok).toBe(true);
+      if (!traceRes.ok) continue;
+      const { observations, finalState } = traceRes.value;
       const jsonl = formatTraceJsonl(observations);
       const seatCount = finalState.players.length;
       const caseSpec =
@@ -281,6 +285,73 @@ describe('everystate formal TLA+ verification', () => {
       expect(conf.status).toBe('conforms');
       expect(conf.matched).toBe(observations.length);
     }
+  });
+
+  test('LabyrinthLife: small-deck exhaustive check passes and conform negative controls reject illegal phase jumps and card conservation leaks', async () => {
+    const smallSpec = await loadSpec('LabyrinthLife', 'LabyrinthLifeSmall');
+    const exhaustiveRes = check(smallSpec);
+    expect(exhaustiveRes.result.status).toBe('ok');
+    expect(exhaustiveRes.result.distinct).toBeGreaterThan(1000);
+
+    const spec = await loadSpec('LabyrinthLife');
+    const traceRes = recordGameTrace({
+      seed: 'conform-negative-controls',
+      playerCount: 2,
+      difficulty: 'medium',
+      targetPoints: 8,
+    });
+    expect(traceRes.ok).toBe(true);
+    if (!traceRes.ok) return;
+    const baseline = traceRes.value.observations;
+    expect(baseline.length).toBeGreaterThan(10);
+
+    // Baseline conforms cleanly with action labels on every step after Init
+    expect(baseline.slice(1).every((obs) => typeof obs.action === 'string')).toBe(true);
+    const baselineConf = conform({ ...spec, trace: formatTraceJsonl(baseline) });
+    expect(baselineConf.status).toBe('conforms');
+
+    // Negative control 1: illegal phase jump (setup-goal -> move, skipping setup-place & setup-explorer)
+    const illegalJumpTrace: SpecObservation[] = [
+      baseline[0]!,
+      {
+        action: 'SetupGoal',
+        state: {
+          ...baseline[1]!.state,
+          phase: 'move',
+        },
+      },
+    ];
+    const jumpConf = conform({ ...spec, trace: formatTraceJsonl(illegalJumpTrace) });
+    expect(jumpConf.status).toBe('mismatch');
+
+    // Negative control 2: illegal action label for a valid state (e.g. PlayCard during setup-goal)
+    const illegalActionTrace: SpecObservation[] = [
+      baseline[0]!,
+      {
+        action: 'PlayCard',
+        state: baseline[1]!.state,
+      },
+    ];
+    const actionConf = conform({ ...spec, trace: formatTraceJsonl(illegalActionTrace) });
+    expect(actionConf.status).toBe('mismatch');
+
+    // Negative control 3: card conservation leak (drop 1 card from deckCount)
+    const leakIdx = baseline.findIndex((obs, idx) => idx > 0 && obs.state.deckCount > 0);
+    expect(leakIdx).toBeGreaterThan(0);
+    const leakedTrace = baseline.slice(0, leakIdx + 1).map((obs, idx) =>
+      idx === leakIdx
+        ? {
+            ...obs,
+            state: {
+              ...obs.state,
+              deckCount: obs.state.deckCount - 1,
+            },
+          }
+        : obs,
+    );
+    const leakConf = conform({ ...spec, trace: formatTraceJsonl(leakedTrace) });
+    expect(leakConf.status).not.toBe('conforms');
+    expect(['mismatch', 'invariant']).toContain(leakConf.status);
   });
 
   test('LabyrinthLife: step-level invariants hold and conform across 5P/6P, Overdrive, LastLapFinale, OpenMarket, and TwinExplorers', async () => {
@@ -321,7 +392,7 @@ describe('everystate formal TLA+ verification', () => {
         if (!next.ok) break;
         actions.push(action);
         state = next.value;
-        const obs = toSpecObservation(state);
+        const obs = toSpecObservation(state, mapActionToSpec(action));
         observations.push(obs);
         options.onStep?.(state, obs, action);
       }

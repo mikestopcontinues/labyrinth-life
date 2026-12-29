@@ -4,11 +4,11 @@ import { ensureWasmReady } from '#wasm-runtime';
 import { chooseAiAction, createAiRng } from './ai';
 import {
   applyAction,
-  canonicalizeReplayJson,
   createGame,
   getActingPlayerIndex,
   getLegalActions,
   serializeCanonicalReplay,
+  tryCanonicalizeReplayJson,
   validateStateInvariants,
 } from './engine';
 import { createRuleset, getDefaultTargetPoints } from './ruleset';
@@ -474,9 +474,9 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       }),
     ).toThrow(/OpenMarket/i);
 
-    // Unified canonicalizeReplayJson produces identical ID & canonicalJson for wire and nested specs
-    const fromNested = canonicalizeReplayJson(canonicalRaw);
-    const fromWire = canonicalizeReplayJson(
+    // Unified tryCanonicalizeReplayJson produces identical ID & canonicalJson for wire and nested specs
+    const fromNestedRes = tryCanonicalizeReplayJson(canonicalRaw);
+    const fromWireRes = tryCanonicalizeReplayJson(
       JSON.stringify({
         rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
         seed: `  ${s.seed}  `,
@@ -486,23 +486,28 @@ describe('power resolution, loop guards, and ruleset variants', () => {
         actions: parsed.actions,
       }),
     );
-    expect(fromWire).toEqual(fromNested);
-    expect(fromWire.id).toMatch(/^rpl-[0-9a-f]{16}$/);
-    expect(fromWire.seed).toBe('canonical-replay-1');
-    expect(fromWire.actionCount).toBe(actions.length);
+    expect(fromNestedRes.ok).toBe(true);
+    expect(fromWireRes.ok).toBe(true);
+    if (!fromNestedRes.ok || !fromWireRes.ok) return;
+    expect(fromWireRes.value).toEqual(fromNestedRes.value);
+    expect(fromWireRes.value.id).toMatch(/^rpl-[0-9a-f]{16}$/);
+    expect(fromWireRes.value.seed).toBe('canonical-replay-1');
+    expect(fromWireRes.value.actionCount).toBe(actions.length);
 
-    expect(() =>
-      canonicalizeReplayJson(
-        JSON.stringify({
-          rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-          seed: 'stub-seed',
-          playerCount: 2,
-          targetPoints: 10,
-          ruleset: { id: 'stub-only' },
-          actions: [],
-        }),
-      ),
-    ).toThrow();
+    const invalidReplay = tryCanonicalizeReplayJson(
+      JSON.stringify({
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
+        seed: 'stub-seed',
+        playerCount: 2,
+        targetPoints: 10,
+        ruleset: { id: 'stub-only' },
+        actions: [],
+      }),
+    );
+    expect(invalidReplay.ok).toBe(false);
+    if (!invalidReplay.ok) {
+      expect(invalidReplay.status).toBe(400);
+    }
   });
 });
 

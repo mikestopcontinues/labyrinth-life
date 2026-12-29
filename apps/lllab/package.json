@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --dir ../.. run lllab",
-    "dev:spa": "vite --port 4174",
-    "build": "vite build",
-    "preview": "vite preview --port 4174",
+    "dev:spa": "vp dev --port 4174",
+    "build": "vp build",
+    "preview": "vp preview --port 4174",
     "type": "tsc --noEmit",
     "check": "vp check .",
     "test": "vitest run"
@@ -26,8 +26,9 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/node": "^22.13.10",
+    "jsdom": "31.3.0",
     "typescript": "7.1.2",
-    "vite": "^8.4.1",
+    "vite-plus": "1.11.1",
     "vitest": "5.1.2"
   }
 }

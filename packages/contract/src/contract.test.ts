@@ -375,6 +375,14 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     expect(decodedDevianceDefault.patch.devianceMode).toBe('sanctuary');
     expect(decodedDevianceDefault.patch.knowHowMode).toBe('remove-and-draw');
 
+    // `?kh=default` (or explicit remove-* overrides) without `ss` must NOT clobber `knowHowMode: 'sanctuary'`
+    for (const khVal of ['default', 'remove-only', 'remove-and-draw'] as const) {
+      const preserved = decodeRulesetUrlDiff({ axisParams: { kh: khVal } }, fromKhSanctuary);
+      expect(preserved.invalidTokens).toEqual([]);
+      expect(preserved.patch.knowHowMode).toBeUndefined();
+      expect({ ...fromKhSanctuary, ...preserved.patch }.knowHowMode).toBe('sanctuary');
+    }
+
     // Residual low-level overrides outside the 23 axes round-trip losslessly via `extraParam`
     const withResiduals: RulesetTunableDefaults = {
       ...kit1Base,
