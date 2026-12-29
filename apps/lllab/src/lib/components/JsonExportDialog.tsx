@@ -1,4 +1,4 @@
-import * as Dialog from '@kobalte/core/dialog';
+import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui';
 import { Check, Copy, X } from '@lucide/solid';
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { Button, buttonClassName } from '~/ui';
@@ -32,38 +32,38 @@ export function JsonExportDialog(props: JsonExportDialogProps) {
   }
 
   return (
-    <Dialog.Root open={props.open} onOpenChange={(next) => props.onOpenChange(next)}>
-      <Dialog.Portal>
-        <Dialog.Overlay class="ll-overlay" />
-        <Dialog.Content class="ll-dialog">
-          <header class={styles.dlgHead}>
-            <div>
-              <span class="eyebrow">{props.eyebrow}</span>
-              <Dialog.Title class={styles.dlgTitle}>{props.title}</Dialog.Title>
-            </div>
-            <Dialog.CloseButton class={buttonClassName('quiet')} aria-label="Close export dialog">
-              <X size={15} />
-            </Dialog.CloseButton>
-          </header>
-          <div class={styles.dlgActions}>
-            <Button variant="primary" onClick={() => void copyExport()}>
-              <Show
-                when={copied()}
-                fallback={
-                  <>
-                    <Copy size={13} />
-                    <span>Copy JSON</span>
-                  </>
-                }
-              >
-                <Check size={13} />
-                <span>Copied to clipboard</span>
-              </Show>
-            </Button>
-          </div>
-          <pre class={`${styles.exportPre} mono`}>{props.payload}</pre>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      overlayClass={styles.overlay}
+      contentClass={styles.dialog}
+    >
+      <header class={styles.dlgHead}>
+        <div>
+          <span class="eyebrow">{props.eyebrow}</span>
+          <DialogTitle class={styles.dlgTitle}>{props.title}</DialogTitle>
+        </div>
+        <DialogCloseButton class={buttonClassName('quiet')} aria-label="Close export dialog">
+          <X size={15} />
+        </DialogCloseButton>
+      </header>
+      <div class={styles.dlgActions}>
+        <Button variant="primary" onClick={() => void copyExport()}>
+          <Show
+            when={copied()}
+            fallback={
+              <>
+                <Copy size={13} />
+                <span>Copy JSON</span>
+              </>
+            }
+          >
+            <Check size={13} />
+            <span>Copied to clipboard</span>
+          </Show>
+        </Button>
+      </div>
+      <pre class={`${styles.exportPre} mono`}>{props.payload}</pre>
+    </Dialog>
   );
 }

@@ -1,11 +1,19 @@
 import { chooseAiAction, createAiRng } from './ai';
-import { applyAction, createGame, getActingPlayerIndex } from './engine';
-import type { AiDifficulty, GameAction, GameState, PlayerConfig, RulesetConfig } from './types';
 import { PLAYER_COLORS } from './deck';
+import { applyAction, createGame, getActingPlayerIndex } from './engine';
+import { err, ok, type Result } from './result';
+import type {
+  AiDifficulty,
+  EngineError,
+  GameAction,
+  GameState,
+  PlayerConfig,
+  RulesetConfig,
+} from './types';
 
 /**
- * Abstract state projection aligned with `spec/LabyrinthLife.tla` for formal
- * trace conformance verification via `everystate conform`.
+ * Abstract state projection aligned 1:1 with the 14 phases and named actions of
+ * `spec/LabyrinthLife.tla` for formal trace conformance via `everystate conform`.
  */
 export type SpecObservation = {
   readonly action?: string;
@@ -23,31 +31,98 @@ export type SpecObservation = {
   };
 };
 
-const mapPhaseToSpec = (state: GameState): string => {
+export type RecordedGameTrace = {
+  readonly observations: SpecObservation[];
+  readonly actions: GameAction[];
+  readonly finalState: GameState;
+};
+
+export const mapPhaseToSpec = (state: GameState): string => {
   switch (state.phase.kind) {
     case 'setup-goal':
     case 'setup-place':
     case 'setup-explorer':
-      return 'setup';
     case 'choose-turn-order':
     case 'move':
     case 'choose-void-goal':
     case 'select-swapped-goal':
-      return 'move';
     case 'play-card':
-      return 'play';
     case 'choose-power':
     case 'resolve-power':
     case 'draft-market':
     case 'trim-hand':
-      return 'power';
     case 'draw-exhausted':
-      return 'exhausted';
     case 'game-over':
-      return 'done';
+      return state.phase.kind;
     default: {
       const exhaustive: never = state.phase;
-      throw new Error(`Unhandled phase: ${String(exhaustive)}`);
+      return exhaustive;
+    }
+  }
+};
+
+export const mapActionToSpec = (action: GameAction): string => {
+  switch (action.type) {
+    case 'setup-goal':
+      return 'SetupGoal';
+    case 'setup-place':
+      return 'SetupPlace';
+    case 'setup-explorer':
+      return 'SetupExplorer';
+    case 'choose-turn-order':
+      return 'ChooseTurnOrder';
+    case 'use-avatar-ability':
+      return 'UseAvatarAbility';
+    case 'pause-move-to-play':
+      return 'PauseMoveToPlay';
+    case 'step-move':
+      return 'StepMove';
+    case 'choose-void-goal':
+      return 'ChooseVoidGoal';
+    case 'select-swapped-goal':
+      return 'SelectSwappedGoal';
+    case 'play-card':
+      return 'PlayCard';
+    case 'greed-reinvent-goal':
+      return 'GreedReinventGoal';
+    case 'choose-power':
+      return 'ChoosePower';
+    case 'decline-power':
+      return 'DeclinePower';
+    case 'power-fizzle':
+      return 'PowerFizzle';
+    case 'power-curiosity':
+    case 'power-charm':
+    case 'power-gusto':
+    case 'power-command':
+    case 'power-stealth':
+    case 'power-logic':
+    case 'power-brawn':
+    case 'power-deviance':
+    case 'power-creativity':
+    case 'power-creativity-market':
+    case 'power-sanctuary':
+    case 'power-faith':
+    case 'power-wit':
+    case 'power-lust':
+      return 'PowerNoCardDelta';
+    case 'power-know-how':
+      return 'PowerKnowHow';
+    case 'power-philosophy':
+      return 'PowerPhilosophy';
+    case 'power-luck':
+      return 'PowerLuck';
+    case 'power-greed':
+      return 'PowerGreed';
+    case 'draft-market-card':
+      return 'DraftMarketCard';
+    case 'discard-hand-card':
+      return 'DiscardHandCard';
+    case 'choose-exhaustion':
+      return 'ChooseExhaustion';
+    default: {
+      const exhaustive: never = action;
+      return exhaustive;
     }
   }
 };
@@ -97,11 +172,7 @@ export const recordGameTrace = (options: {
   readonly targetPoints?: number;
   readonly ruleset?: Partial<RulesetConfig>;
   readonly maxSteps?: number;
-}): {
-  readonly observations: SpecObservation[];
-  readonly actions: GameAction[];
-  readonly finalState: GameState;
-} => {
+}): Result<RecordedGameTrace, EngineError> => {
   const count = options.playerCount ?? 2;
   const diff = options.difficulty ?? 'medium';
   const players: PlayerConfig[] = Array.from({ length: count }, (_, i) => ({
@@ -127,14 +198,14 @@ export const recordGameTrace = (options: {
     const action = chooseAiAction(state, control === 'human' ? diff : control, rng);
     const next = applyAction(state, action);
     if (!next.ok) {
-      throw new Error(`Trace step ${i} failed: ${next.error.message}`);
+      return err(next.error);
     }
     actions.push(action);
     state = next.value;
-    observations.push(toSpecObservation(state));
+    observations.push(toSpecObservation(state, mapActionToSpec(action)));
   }
 
-  return { observations, actions, finalState: state };
+  return ok({ observations, actions, finalState: state });
 };
 
 export const formatTraceJsonl = (observations: readonly SpecObservation[]): string => {

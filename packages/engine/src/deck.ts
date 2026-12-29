@@ -130,18 +130,16 @@ const makeCanonicalPowerMetaEntry = (name: PowerName): PowerMeta => {
 };
 
 const makeThemedPowerMetaEntry = (name: PowerName, theme: ResolvedTheme): PowerMeta => {
+  const canonical = CANONICAL_POWER_META[name]!;
   const color = theme.style.colors[name];
-  if (!color) {
-    throw new Error(`Theme "${theme.id}" is missing style.colors entry for power "${name}".`);
-  }
   const spec = CANONICAL_POWER_SPECS[name];
   const override = theme.content.powerOverrides[name];
   return {
     name,
-    colorName: color.name,
-    oklch: color.oklch,
-    hex: oklchToHex(color.oklch),
-    tone: color.tone,
+    colorName: color?.name ?? canonical.colorName,
+    oklch: color?.oklch ?? canonical.oklch,
+    hex: color ? oklchToHex(color.oklch) : canonical.hex,
+    tone: color?.tone ?? canonical.tone,
     blurb: override?.blurb ?? spec.blurb,
     description: override?.description ?? spec.description,
   };

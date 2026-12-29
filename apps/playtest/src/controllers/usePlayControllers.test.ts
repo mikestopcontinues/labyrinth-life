@@ -1,5 +1,3 @@
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CANONICAL_ONLINE_RULESET,
   createGame,
@@ -9,17 +7,8 @@ import {
   type OnlinePolicyViolation,
 } from '@lablife/engine';
 import type * as SolidRouter from '@solidjs/router';
-import type * as SolidJs from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChooseAiActionParams, ChooseAiActionResult } from '../worker/aiWorkerClient';
-
-vi.mock('solid-js', async () => {
-  const testDir = path.dirname(fileURLToPath(import.meta.url));
-  const clientSolidUrl = pathToFileURL(
-    path.resolve(testDir, '../../node_modules/solid-js/dist/solid.dev.js'),
-  ).href;
-  return (await import(clientSolidUrl)) as typeof SolidJs;
-});
 
 type DeferredAiCall = {
   readonly params: ChooseAiActionParams;

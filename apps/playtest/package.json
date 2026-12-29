@@ -11,19 +11,20 @@
     "type": "tsc --noEmit"
   },
   "dependencies": {
+    "@kobalte/core": "^2.1.1",
     "@lablife/contract": "workspace:*",
     "@lablife/engine": "workspace:*",
+    "@lablife/ui": "workspace:*",
+    "@lucide/solid": "^1.94.0",
+    "@solidjs/router": "^2.0.1",
+    "@solidjs/web": "2.0.6",
+    "solid-js": "2.0.6",
     "valibot": "1.6.0"
   },
   "devDependencies": {
-    "@kobalte/core": "^2.1.1",
-    "@lablife/ui": "workspace:*",
-    "@lucide/solid": "^1.94.0",
-    "@solidjs/router": "2.0.1",
     "@solidjs/vite-plugin": "3.0.1",
-    "@solidjs/web": "2.0.6",
     "@types/node": "22.13.10",
-    "solid-js": "2.0.6",
+    "jsdom": "31.3.0",
     "typescript": "7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
     "vite-plus": "1.11.1",

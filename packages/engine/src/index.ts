@@ -2,6 +2,7 @@ export {
   hasAlphaZeroWeights,
   hasModelSlot,
   initEngine,
+  isEngineReady,
   lastWeightLoadError,
   loadAlphaZeroWeights,
   loadModelSlot,

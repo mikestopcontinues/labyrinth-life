@@ -39,10 +39,6 @@ export const buildCreateGameRequestJson = (options: CreateGameOptions = {}): str
   const ruleset = options.ruleset ? createRuleset(options.ruleset) : CANONICAL_RULESET;
   const players = options.players ?? defaultPlayers(options.playerCount ?? 3);
 
-  if (players.length < 2 || players.length > 6) {
-    throw new Error(`Player count must be between 2 and 6 (received ${players.length})`);
-  }
-
   const targetPoints = options.targetPoints ?? getDefaultTargetPoints(players.length, ruleset);
   const deckOptions =
     options.deckPowers || options.theme

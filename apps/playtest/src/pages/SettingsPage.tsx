@@ -19,7 +19,7 @@ import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Play } from '@lucide/solid';
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { resolveCoherentRulePatch } from '../playHelpers';
-import { paths } from '../routes';
+import { paths } from '../router';
 import {
   buildPlayersFromSearch,
   defaultNameForSeat,

@@ -117,7 +117,7 @@
   }
 }
 
-/* Kobalte Popover & Dialog portal surfaces */
+/* Kobalte Popover portal surface */
 .ll-popover {
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -126,26 +126,4 @@
   min-width: 240px;
   max-width: 340px;
   z-index: 80;
-}
-
-.ll-overlay {
-  position: fixed;
-  inset: 0;
-  background: oklch(11% 0.005 180 / 0.34);
-  z-index: 90;
-}
-
-.ll-dialog {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(820px, calc(100vw - 32px));
-  max-height: min(82dvh, 760px);
-  overflow: auto;
-  background: var(--surface);
-  border: 1px solid var(--ink-primary);
-  border-radius: var(--radius);
-  padding: var(--space-5) var(--space-6);
-  z-index: 100;
 }

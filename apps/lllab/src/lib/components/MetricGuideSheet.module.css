@@ -1,3 +1,18 @@
+.overlay {
+  background: oklch(11% 0.005 180 / 0.34);
+  backdrop-filter: none;
+}
+
+.dialog {
+  width: min(820px, calc(100vw - 32px));
+  max-height: min(82dvh, 760px);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--ink-primary);
+  border-radius: var(--radius);
+  padding: var(--space-5) var(--space-6);
+}
+
 .guideHead {
   display: flex;
   align-items: flex-start;

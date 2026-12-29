@@ -6,6 +6,8 @@ import * as wasm from '../dist-wasm/lablife_wasm.js';
 let initialized = false;
 let weightLoadError: string | null = null;
 
+export const isEngineReady = (): boolean => initialized;
+
 export const ensureWasmReady = (): typeof wasm => {
   if (!initialized) {
     const here = path.dirname(fileURLToPath(import.meta.url));

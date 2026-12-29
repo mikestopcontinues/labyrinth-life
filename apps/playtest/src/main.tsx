@@ -1,7 +1,7 @@
-import '@lablife/ui/tokens.css';
 import './tokens.css';
 import { render } from '@solidjs/web';
 import { Errored, Loading } from 'solid-js';
+import styles from './main.module.css';
 import { Router } from './router';
 
 const formatRouteError = (value: unknown): string =>
@@ -13,14 +13,7 @@ render(
       {(props) => (
         <Errored
           fallback={(err, reset) => (
-            <div
-              role="alert"
-              style={{
-                padding: '2rem',
-                'font-family': 'var(--font-sans, sans-serif)',
-                'text-align': 'center',
-              }}
-            >
+            <div role="alert" class={styles.routeError}>
               <h2>Could not load this view</h2>
               <p>{formatRouteError(err())}</p>
               <button type="button" onClick={reset}>

@@ -1,6 +1,7 @@
 import { CANONICAL_SEAT_COLORS, isPower, THEME_CATALOG } from '@lablife/contract';
 import * as v from 'valibot';
 import baseRolesJson from '../../../data/roles/base.json';
+import { err, ok, type Result } from './result';
 import { POWER_NAMES, type ColorTone, type PowerName } from './types';
 
 // schemas
@@ -181,13 +182,18 @@ export const resolveTheme = (
     readonly baseRoles?: readonly RoleCandidate[];
     readonly parents?: Readonly<Record<string, ResolvedTheme>>;
   },
-): ResolvedTheme => {
-  const theme = parseThemeFile(rawTheme);
+): Result<ResolvedTheme, string> => {
+  const parsed = v.safeParse(themeFileSchema, rawTheme);
+  if (!parsed.success) {
+    const issue = parsed.issues[0];
+    return err(`Invalid theme definition: ${issue ? issue.message : 'schema validation failed'}`);
+  }
+  const theme = parsed.output;
   const baseRoles = options?.baseRoles ?? getBaseRoles();
   const parent = theme.extends ? options?.parents?.[theme.extends] : undefined;
 
   if (theme.extends && !parent) {
-    throw new Error(`Theme "${theme.id}" extends unknown parent theme "${theme.extends}".`);
+    return err(`Theme "${theme.id}" extends unknown parent theme "${theme.extends}".`);
   }
 
   const inheritedRoles = parent ? parent.content.rolePool : baseRoles;
@@ -219,7 +225,7 @@ export const resolveTheme = (
     },
   };
 
-  return {
+  return ok({
     id: theme.id,
     name: theme.name,
     content: {
@@ -227,7 +233,7 @@ export const resolveTheme = (
       powerOverrides: resolvedPowerOverrides,
     },
     style: resolvedStyle,
-  };
+  });
 };
 
 /**

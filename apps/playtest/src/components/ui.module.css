@@ -170,6 +170,38 @@
     padding-block: 6px;
   }
 
+  .modalFallbackBackdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    background: rgb(14 14 17 / 45%);
+    padding: 1rem;
+  }
+
+  .modalFallbackCard {
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-lg);
+    padding: 1.25rem 1.5rem;
+    max-inline-size: 24rem;
+    inline-size: 100%;
+    text-align: center;
+  }
+
+  .modalFallbackText {
+    margin: 0 0 1rem;
+  }
+
+  .modalFallbackActions {
+    display: flex;
+    justify-content: center;
+    gap: 0.5rem;
+  }
+
   .inputWithBtn {
     display: flex;
     gap: 6px;

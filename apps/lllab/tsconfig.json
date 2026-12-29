@@ -1,19 +1,10 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "es2023",
-    "module": "preserve",
-    "moduleResolution": "bundler",
     "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["node", "vite-plus/client"],
     "jsx": "preserve",
     "jsxImportSource": "@solidjs/web",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true,
-    "verbatimModuleSyntax": true,
-    "isolatedModules": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "noEmit": true,
     "paths": {
       "~/*": ["./src/*"]
     }

@@ -1,4 +1,4 @@
-import { initEngine, type CoordKey, type PowerName } from '@lablife/engine';
+import { initEngine, isEngineReady, type CoordKey, type PowerName } from '@lablife/engine';
 import {
   createEffect,
   createMemo,
@@ -21,14 +21,13 @@ import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
 import { useTabletopStaging } from '../controllers/useTabletopStaging';
 import { shouldIgnoreGlobalShortcut } from '../playHelpers';
-import { paths } from '../routes';
+import { paths } from '../router';
 import styles from './PlayPage.module.css';
 
 const HowToPlayModal = lazy(() => import('../components/HowToPlayModal'));
 
 const EMPTY_COORD_KEYS: ReadonlySet<CoordKey> = new Set();
 const noop = () => {};
-let wasmEngineInitialized = false;
 
 function PlayTabletop() {
   const [historyOpen, setHistoryOpen] = createSignal(false);
@@ -309,33 +308,10 @@ function PlayTabletop() {
       <Show when={showHowToPlay()}>
         <Errored
           fallback={(_err, reset) => (
-            <div
-              style={{
-                position: 'fixed',
-                inset: 0,
-                'z-index': 100,
-                display: 'grid',
-                'place-items': 'center',
-                background: 'rgba(14, 14, 17, 0.45)',
-                padding: '1rem',
-              }}
-            >
-              <div
-                role="alert"
-                style={{
-                  background: 'var(--bg-surface, #fff)',
-                  color: 'var(--ink-primary, #141418)',
-                  'border-radius': 'var(--radius-lg, 18px)',
-                  border: '1px solid var(--border-subtle, rgba(0, 0, 0, 0.12))',
-                  'box-shadow': 'var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, 0.18))',
-                  padding: '1.25rem 1.5rem',
-                  'max-width': '24rem',
-                  width: '100%',
-                  'text-align': 'center',
-                }}
-              >
-                <p style={{ margin: '0 0 1rem' }}>Could not load the How to Play guide.</p>
-                <div style={{ display: 'flex', 'justify-content': 'center', gap: '0.5rem' }}>
+            <div class={ui.modalFallbackBackdrop}>
+              <div role="alert" class={ui.modalFallbackCard}>
+                <p class={ui.modalFallbackText}>Could not load the How to Play guide.</p>
+                <div class={ui.modalFallbackActions}>
                   <button type="button" class={ui.btnPrimary} onClick={reset}>
                     Retry
                   </button>
@@ -365,14 +341,14 @@ function PlayTabletop() {
 }
 
 function PlayPage() {
-  const [engineReady, setEngineReady] = createSignal(wasmEngineInitialized);
+  const [engineReady, setEngineReady] = createSignal(isEngineReady());
   const [engineError, setEngineError] = createSignal<string | null>(null);
   const [retrySeq, setRetrySeq] = createSignal(0);
 
   createEffect(
     () => retrySeq(),
     () => {
-      if (wasmEngineInitialized) {
+      if (isEngineReady()) {
         setEngineReady(true);
         return undefined;
       }
@@ -380,7 +356,6 @@ function PlayPage() {
       setEngineError(null);
       void initEngine()
         .then(() => {
-          wasmEngineInitialized = true;
           if (active) setEngineReady(true);
         })
         .catch((err: unknown) => {

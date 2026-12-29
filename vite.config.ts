@@ -1,3 +1,4 @@
+import solid from '@solidjs/vite-plugin';
 import { defineConfig, loadEnv } from 'vite-plus';
 
 const coveredAt = 85;
@@ -144,15 +145,9 @@ export default defineConfig({
       },
       {
         files: [
-          'packages/engine/src/cli.ts',
           'packages/engine/src/wasmBrowser.ts',
           'packages/engine/src/wasmNode.ts',
-          'packages/engine/src/trace.ts',
           'packages/engine/src/session.ts',
-          'packages/engine/src/engine.ts',
-          'packages/engine/src/deck.ts',
-          'packages/engine/src/theme.ts',
-          'packages/engine/src/createGameRequest.ts',
           '**/*.test.ts',
           '**/*.test.tsx',
           '**/*.mock.ts',
@@ -239,7 +234,6 @@ export default defineConfig({
         'packages/engine/dist-wasm/**',
         'crates/lablife-worker/pkg/**',
         'packages/contract/src/generated/**',
-        'packages/ui/src/**/*.tsx',
         'apps/**',
         'lint/**',
       ],
@@ -252,14 +246,37 @@ export default defineConfig({
       },
     },
 
-    include: ['**/*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-
-    exclude: [
-      '**/.*/**',
-      '**/node_modules/**',
-      '**/*.{config,spec,mock}.*',
-      'apps/lllab/**',
-      'apps/playtest/**',
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'node',
+          include: ['**/*.test.{js,mjs,cjs,ts,mts,cts}'],
+          exclude: [
+            '**/.*/**',
+            '**/node_modules/**',
+            '**/*.{config,spec,mock}.*',
+            'apps/lllab/**',
+            'apps/playtest/**',
+          ],
+        },
+      },
+      {
+        plugins: [solid()],
+        root: 'packages/ui',
+        resolve: {
+          tsconfigPaths: true,
+          conditions: ['browser', 'development'],
+        },
+        test: {
+          name: 'ui',
+          environment: 'jsdom',
+          clearMocks: true,
+          mockReset: true,
+          include: ['src/**/*.test.tsx'],
+        },
+      },
     ],
   },
 

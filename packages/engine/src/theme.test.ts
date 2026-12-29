@@ -41,7 +41,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
 
   test('supports single-level theme inheritance, style overrides, copy overrides, and extend vs replace role pools', () => {
     const canonicalTheme = getCanonicalTheme();
-    const halloween = resolveTheme(
+    const halloweenRes = resolveTheme(
       {
         version: 1,
         id: 'halloween',
@@ -73,6 +73,9 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
       },
       { parents: { canonical: canonicalTheme } },
     );
+    expect(halloweenRes.ok).toBe(true);
+    if (!halloweenRes.ok) return;
+    const halloween = halloweenRes.value;
 
     expect(halloween.content.rolePool).toHaveLength(121);
     expect(halloween.style.colors.brawn?.name).toBe('pumpkin');
@@ -85,8 +88,15 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
     expect(meta.greed.blurb).toBe('trick or treat');
     expect(meta.gusto.blurb).toBe('move again');
 
+    // Partial theme without style colors falls back cleanly to canonical power colors
+    const minimalRes = resolveTheme({ version: 1, id: 'minimal', name: 'Minimal' });
+    expect(minimalRes.ok).toBe(true);
+    if (!minimalRes.ok) return;
+    const minimalMeta = getPowerMetaMap(minimalRes.value);
+    expect(minimalMeta.gusto.hex).toBe(getPowerMetaMap().gusto.hex);
+
     // Replace mode swaps out the entire role pool
-    const replaced = resolveTheme(
+    const replacedRes = resolveTheme(
       {
         version: 1,
         id: 'tiny-replace',
@@ -101,19 +111,29 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
       },
       { parents: { canonical: canonicalTheme } },
     );
-    expect(replaced.content.rolePool).toHaveLength(1);
-    expect(replaced.content.rolePool[0]?.id).toBe('only-1');
+    expect(replacedRes.ok).toBe(true);
+    if (!replacedRes.ok) return;
+    expect(replacedRes.value.content.rolePool).toHaveLength(1);
+    expect(replacedRes.value.content.rolePool[0]?.id).toBe('only-1');
 
-    // Extending an unknown parent fails fast
-    expect(() =>
-      resolveTheme({ version: 1, id: 'bad', name: 'Bad', extends: 'nonexistent' }),
-    ).toThrow('unknown parent theme');
+    // Extending an unknown parent or invalid schema returns typed Err without throwing
+    const badParent = resolveTheme({
+      version: 1,
+      id: 'bad',
+      name: 'Bad',
+      extends: 'nonexistent',
+    });
+    expect(badParent.ok).toBe(false);
+    if (!badParent.ok) expect(badParent.error).toContain('unknown parent theme');
+
+    const badSchema = resolveTheme({ version: 99 });
+    expect(badSchema.ok).toBe(false);
   });
 
   test('split RNG streams keep identical tile loops when roles change, and 12-power subset plays cleanly', () => {
     const canonicalTheme = getCanonicalTheme();
     const baseDeck = generateCanonicalDeck('split-rng-test');
-    const extraRolesTheme = resolveTheme(
+    const extraRolesThemeRes = resolveTheme(
       {
         version: 1,
         id: 'extra-roles',
@@ -132,7 +152,11 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
       },
       { parents: { canonical: canonicalTheme } },
     );
-    const altDeck = generateCanonicalDeck('split-rng-test', undefined, { theme: extraRolesTheme });
+    expect(extraRolesThemeRes.ok).toBe(true);
+    if (!extraRolesThemeRes.ok) return;
+    const altDeck = generateCanonicalDeck('split-rng-test', undefined, {
+      theme: extraRolesThemeRes.value,
+    });
 
     expect(altDeck.specHash).not.toBe(baseDeck.specHash);
     expect(altDeck.cards.map((c) => c.tiles)).toEqual(baseDeck.cards.map((c) => c.tiles));

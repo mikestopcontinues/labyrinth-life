@@ -1,0 +1,7 @@
+@layer components {
+  .routeError {
+    padding: 2rem;
+    font-family: var(--font-sans, sans-serif);
+    text-align: center;
+  }
+}
