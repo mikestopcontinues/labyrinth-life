@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SWEEP_CONFIG } from '../src/lib/domain/sweep';
+import { ensureSyntheticAudienceFixtures } from './audienceFixtures';
 
 const e2eDir = path.dirname(fileURLToPath(import.meta.url));
 export const E2E_APP_DIR = path.resolve(e2eDir, '..');
@@ -1004,6 +1005,8 @@ function linkAudienceReadOnlyFixtures(targetAudienceDir: string): void {
       }
     }
   }
+
+  ensureSyntheticAudienceFixtures(targetAudienceDir, path.resolve(E2E_APP_DIR, '../..'));
 
   // Always write an isolated empty human-role-ratings.json inside .e2e-data/audience/
   writeFileSync(

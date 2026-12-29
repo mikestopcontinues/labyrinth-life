@@ -48,7 +48,6 @@ pub(super) fn collect_power_targets(
                 let anchors = objective_anchors(state);
                 shortcuts.sort_by_key(|s| {
                     let d = anchors
-                        .as_slice()
                         .iter()
                         .map(|&a| hex_distance(s.dest.coord, a))
                         .min()
@@ -82,7 +81,6 @@ pub(super) fn collect_power_targets(
                 let anchors = objective_anchors(state);
                 cands.sort_by_key(|p| {
                     anchors
-                        .as_slice()
                         .iter()
                         .map(|&a| hex_distance(p.coord, a))
                         .min()
@@ -130,7 +128,6 @@ pub(super) fn collect_power_targets(
                 let anchors = objective_anchors(state);
                 froms.sort_by_key(|&c| {
                     let min_d = anchors
-                        .as_slice()
                         .iter()
                         .map(|&a| hex_distance(c, a))
                         .min()
@@ -221,7 +218,6 @@ pub(super) fn collect_power_targets(
                 let anchors = objective_anchors(state);
                 uninh.sort_by_key(|&c| {
                     let min_d = anchors
-                        .as_slice()
                         .iter()
                         .map(|&a| hex_distance(c, a))
                         .min()
@@ -300,7 +296,6 @@ pub(super) fn collect_power_targets(
             let anchors = objective_anchors(state);
             targets.sort_by_key(|&c| {
                 let min_d = anchors
-                    .as_slice()
                     .iter()
                     .map(|&a| hex_distance(c, a))
                     .min()
@@ -353,7 +348,6 @@ pub(super) fn collect_power_targets(
                 let anchors = objective_anchors(state);
                 targets.sort_by_key(|&c| {
                     anchors
-                        .as_slice()
                         .iter()
                         .map(|&a| hex_distance(c, a))
                         .min()
