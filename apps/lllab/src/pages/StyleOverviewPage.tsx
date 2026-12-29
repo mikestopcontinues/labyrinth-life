@@ -55,7 +55,7 @@ export default function StyleOverviewPage() {
       />
 
       <Plate>
-        <PlateHeader number="#01" title="Power Icons" />
+        <PlateHeader title="Power Icons" />
         <div class={styles.powerGrid}>
           <For each={HUE_PAIRED_ORDER}>
             {(power) => (
@@ -72,7 +72,7 @@ export default function StyleOverviewPage() {
       </Plate>
 
       <Plate>
-        <PlateHeader number="#02" title="Card Spread" />
+        <PlateHeader title="Card Spread" />
         <div class={styles.spreadGrid}>
           <For each={EIGHT_SHOWCASE_PAIRS}>
             {(pair, idx) => (
@@ -90,7 +90,6 @@ export default function StyleOverviewPage() {
       </Plate>
 
       <IconReadabilityStudies
-        plateNumber="#03"
         iconAudit={data().iconStudies.iconAudit}
         legibilityAudit={data().iconStudies.legibilityAudit}
       />

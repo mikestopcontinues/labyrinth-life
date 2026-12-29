@@ -14,13 +14,16 @@ import { readStorage } from '~/lib/client/persisted';
 import { getOverviewQuery } from '~/lib/client/queries';
 import { ROLE_EXPLORER_STORAGE_KEY } from '~/lib/client/roleStudioState';
 import { PlayerCountStrip } from '~/lib/components/PlayerCountStrip';
+import { PlaytestShortlistPlate } from '~/lib/components/PlaytestShortlistPlate';
 import {
   formatIconPresetLabel,
   normalizeIconPresetId,
   normalizeOverviewTierCounts,
 } from '~/lib/domain/iconPresets';
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
+import { buildPlaytestHref } from '~/lib/domain/playtestLink';
 import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
+import { curatePlaytestShortlist } from '~/lib/domain/shortlist';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
@@ -187,6 +190,9 @@ export default function OverviewPage() {
   });
 
   const totalReports = createMemo(() => data().reports.rulesCount + data().reports.audienceCount);
+  const shortlist = createMemo(() =>
+    curatePlaytestShortlist(data().ruleset.candidates, selectedRecord(), 4),
+  );
 
   return (
     <PageShell>
@@ -206,12 +212,33 @@ export default function OverviewPage() {
         <PlateHeader
           title="Selected Ruleset"
           controls={
-            <LinkButton
-              href={selectedRecord() ? paths.rules({ key: selectedRecord()!.key }) : paths.rules()}
-              variant="primary"
+            <Show
+              when={selectedRecord()}
+              fallback={
+                <LinkButton href={paths.rules()} variant="primary">
+                  Open Rules <ArrowRight size={12} strokeWidth={1.9} />
+                </LinkButton>
+              }
             >
-              Open Rules <ArrowRight size={12} strokeWidth={1.9} />
-            </LinkButton>
+              {(rec) => (
+                <>
+                  <LinkButton href={paths.rules({ key: rec().key })} variant="quiet">
+                    Inspect in Rules <ArrowRight size={12} strokeWidth={1.8} />
+                  </LinkButton>
+                  <LinkButton
+                    href={buildPlaytestHref(
+                      rec().axes,
+                      selectedDetail()?.targetOpt?.optimal ?? rec().bayes?.targetOpt?.optimal,
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    variant="primary"
+                  >
+                    Play in Playtest
+                  </LinkButton>
+                </>
+              )}
+            </Show>
           }
         />
 
@@ -233,10 +260,8 @@ export default function OverviewPage() {
                 }
                 return `${rec().audience.teachMin.toFixed(1)}m teach · ${rec().audience.playTimeMin}m play`;
               };
-              const ruleTokens = () => {
-                const lines = formatRulesetLines(rec().axes);
-                return [...lines.turn.slice(2), ...lines.hazardsVoid, ...lines.powersEndgame];
-              };
+              const ruleLines = () => formatRulesetLines(rec().axes);
+              const coreExtras = () => [...ruleLines().turn.slice(2), ...ruleLines().hazardsVoid];
 
               return (
                 <>
@@ -247,24 +272,57 @@ export default function OverviewPage() {
                         {formatAxisValue('turn_order', rec().axes.turn_order)}
                       </h3>
                       <Show when={rec().jointParetoStd}>
-                        <Badge tone="accent">Top Trade-Off</Badge>
+                        <Badge tone="accent">Frontier</Badge>
                       </Show>
                     </div>
-                    <Cluster gap="xs">
-                      <For each={ruleTokens()} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
-                        {(tok) => (
-                          <Badge>
-                            <Show when={tok().swatch}>{(sw) => <PowerSwatch color={sw()} />}</Show>
-                            {tok().text}
-                          </Badge>
-                        )}
-                      </For>
-                    </Cluster>
+                    <div class={styles.ruleSummary}>
+                      <div class={styles.ruleSummaryLine}>
+                        <For each={coreExtras()} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+                          {(tok, idx) => (
+                            <>
+                              <Show when={idx() > 0}>
+                                <span class={styles.ruleDot} aria-hidden="true">
+                                  ·
+                                </span>
+                              </Show>
+                              <span class={styles.ruleItem}>
+                                <Show when={tok().swatch}>
+                                  {(sw) => <PowerSwatch color={sw()} />}
+                                </Show>
+                                {tok().text}
+                              </span>
+                            </>
+                          )}
+                        </For>
+                      </div>
+                      <div class={styles.ruleSummaryLine}>
+                        <For
+                          each={ruleLines().powersEndgame}
+                          keyed={(t) => `${t.text}:${t.swatch ?? ''}`}
+                        >
+                          {(tok, idx) => (
+                            <>
+                              <Show when={idx() > 0}>
+                                <span class={styles.ruleDot} aria-hidden="true">
+                                  ·
+                                </span>
+                              </Show>
+                              <span class={styles.ruleItem}>
+                                <Show when={tok().swatch}>
+                                  {(sw) => <PowerSwatch color={sw()} />}
+                                </Show>
+                                {tok().text}
+                              </span>
+                            </>
+                          )}
+                        </For>
+                      </div>
+                    </div>
                   </Stack>
 
                   <MetricGrid columns={4}>
                     <MetricTile
-                      label="Joint (2P–5P)"
+                      label="Combined Score"
                       value={(bayes()?.joint5Mean ?? jointScoreValue(rec())).toFixed(2)}
                       note={
                         bayes()
@@ -273,23 +331,23 @@ export default function OverviewPage() {
                       }
                     />
                     <MetricTile
-                      label="AI (2P–5P)"
+                      label="AI Balance"
                       value={aiScore().toFixed(2)}
                       note={`${rec().ai.avgN} games avg · ${
                         bayes()
-                          ? `${(bayes()!.pGatePass * 100).toFixed(0)}% gate`
+                          ? `${(bayes()!.pGatePass * 100).toFixed(0)}% pass`
                           : rec().okAll
-                            ? 'passes gates'
-                            : 'gate warning'
+                            ? 'passes checks'
+                            : 'check warning'
                       }`}
                     />
                     <MetricTile
-                      label="BGG Rating (CQR)"
+                      label="BGG Rating"
                       value={(rec().audience.cqrBgg ?? rec().audience.coalition).toFixed(2)}
                       note={
                         rec().audience.cqr80
                           ? `80% CI [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
-                          : 'CQR forecast'
+                          : 'Forecast'
                       }
                     />
                     <MetricTile
@@ -310,6 +368,14 @@ export default function OverviewPage() {
           </Show>
         </PlateBody>
       </Plate>
+
+      {/* 2. Curated Playtest Shortlist */}
+      <PlaytestShortlistPlate
+        items={shortlist()}
+        selectedKey={selectedRecord()?.key ?? null}
+        subtitle="Distinct top rulesets across boards"
+        hrefForKey={(key) => paths.rules({ key })}
+      />
 
       {/* 2 & 3. Active Sweep + Roles (120) */}
       <Grid columns={2}>

@@ -33,32 +33,43 @@ impl SoloAudienceOverlay {
     }
 }
 
-fn infer_archetype_from_engine_label(label: &str) -> String {
-    let prefix = label.split('/').next().unwrap_or(label);
-    match prefix {
-        "usurpers-wake" | "wake-final" | "w3-wake" | "w35-wake" | "w3-rival" | "w35-rival"
-        | "v6-rival" | "v6-wake" | "w4-rival" | "w4-wake" | "w45-rival" | "w45-wake"
-        | "w5-rival" | "w5-wake" | "w55-rival" | "w55-wake" | "v7-rival" | "v7-wake" => {
-            "usurpers-wake"
-        }
-        "other-you" | "the-other-you" | "other-final" | "w3-orbit" | "w35-orbit" | "v6-orbit"
-        | "w4-orbit" | "w45-orbit" | "w5-orbit" | "w55-orbit" | "v7-orbit" => "the-other-you",
-        "devils-arith" | "devils-arithmetic" | "devil-final" | "w3-devil" | "w35-devil"
-        | "v6-devil" | "w4-devil" | "w45-devil" | "w5-devil" | "w55-devil" | "v7-devil" => {
-            "devils-arithmetic"
-        }
-        "shadow-hunt" | "shadow-final" | "w3-shadow" | "w35-shadow" | "v6-shadow" | "w4-shadow"
-        | "w45-shadow" | "w5-shadow" | "w55-shadow" | "v7-shadow" => "shadow-hunt",
-        "patron-tour" | "w3-patron" | "w35-patron" | "v6-patron" | "w4-patron" | "w45-patron"
-        | "w5-patron" | "w55-patron" | "v7-patron" | "w4-sleepwalk" => "patron-tour",
+/// Resolves a finalist's canonical archetype slug from explicit JSON metadata,
+/// known `(label -> archetype)` mappings, or canonical `mode_prefix` identifiers —
+/// avoiding fragile wave-versioned engine-label prefix tables.
+fn resolve_finalist_archetype(
+    mode_prefix: &str,
+    engine_label: &str,
+    explicit_archetype: Option<&str>,
+    archetype_by_label: &HashMap<String, String>,
+) -> String {
+    if let Some(arch) = explicit_archetype.filter(|s| !s.is_empty()) {
+        return arch.to_owned();
+    }
+    if let Some(arch) = archetype_by_label.get(engine_label) {
+        return arch.clone();
+    }
+    let prefix = match mode_prefix {
+        "LL_PATRON" => Some("patron-tour"),
+        "LL_SHADOW" => Some("shadow-hunt"),
+        "LL_BOTH5" => Some("the-other-you"),
+        "LL_WAKE" => Some("usurpers-wake"),
+        "LL_DEVIL" => Some("devils-arithmetic"),
+        "LL_THIEVES" => Some("no-honor-among-thieves"),
+        "LL_FERRY" => Some("the-ferryman"),
+        _ => None,
+    };
+    if let Some(arch) = prefix {
+        return arch.to_owned();
+    }
+    let head = engine_label.split('/').next().unwrap_or(engine_label);
+    match head {
+        "usurpers-wake" | "wake-final" => "usurpers-wake",
+        "other-you" | "the-other-you" | "other-final" => "the-other-you",
+        "devils-arith" | "devils-arithmetic" | "devil-final" => "devils-arithmetic",
+        "shadow-hunt" | "shadow-final" => "shadow-hunt",
+        "patron-tour" => "patron-tour",
         "ferryman" | "the-ferryman" => "the-ferryman",
-        "no-honor"
-        | "no-honor-among-thieves"
-        | "w4-heist"
-        | "w45-heist"
-        | "w5-heist"
-        | "w55-heist"
-        | "v7-heist" => "no-honor-among-thieves",
+        "no-honor" | "no-honor-among-thieves" => "no-honor-among-thieves",
         other => other,
     }
     .to_owned()
@@ -112,6 +123,7 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
         .chain(&doc.v7_neural_evaluation_summary);
 
     for eval_row in wave_summaries {
+        archetype_by_label.insert(eval_row.label.clone(), eval_row.archetype.clone());
         let upgraded = if let Some(prev) = by_variant.get(&eval_row.label) {
             SoloVariantOverlay {
                 unified_solo_bgg: eval_row.unified_solo_bgg_v3,
@@ -146,12 +158,20 @@ fn build_cqr_overlay(doc: SoloCqrCalibrationFile) -> SoloAudienceOverlay {
         by_variant.insert(eval_row.label.clone(), upgraded);
     }
 
+    if let Some(bt) = doc.pairwise_bradley_terry_tournament.as_ref() {
+        for row in &bt.leaderboard {
+            archetype_by_label.insert(row.engine_label.clone(), row.archetype.clone());
+        }
+    }
+
     let mut finalists: Vec<(f64, String, Value)> = Vec::new();
     for fin in &doc.finalist_unified_summary {
-        let archetype = archetype_by_label
-            .get(&fin.engine_label)
-            .cloned()
-            .unwrap_or_else(|| infer_archetype_from_engine_label(&fin.engine_label));
+        let archetype = resolve_finalist_archetype(
+            &fin.mode_prefix,
+            &fin.engine_label,
+            fin.archetype.as_deref(),
+            &archetype_by_label,
+        );
         let base = &fin.current_baseline;
         let w2 = &fin.wave2_zero_component_enhanced;
         let is_already_w2 = wave2_enhanced_by_label

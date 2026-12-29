@@ -44,7 +44,11 @@ export function Sidebar(props: SidebarProps) {
     if (liveSync.status === 'checking') return 'Checking…';
     if (liveSync.status === 'updated') return 'Updated';
     if (liveSync.status === 'offline') return 'Offline';
-    return liveSync.updatedAt ? `Synced ${liveSync.updatedAt.slice(11, 16)}Z` : 'Live';
+    if (!liveSync.updatedAt) return 'Live';
+    const dt = new Date(liveSync.updatedAt);
+    if (!Number.isFinite(dt.getTime())) return 'Live';
+    const time = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `Live · ${time}`;
   });
 
   function isActive(href: string, exact = false): boolean {

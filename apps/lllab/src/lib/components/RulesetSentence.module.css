@@ -1,17 +1,14 @@
 .sentenceBar {
-  position: sticky;
-  top: 0;
-  z-index: 25;
-  padding: 10px 14px 9px;
+  padding: 12px 16px;
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 
 .categoryWrap {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px 18px;
+  gap: 10px 20px;
 }
 
 .catGroup {
@@ -22,32 +19,35 @@
 }
 
 .catLabel {
-  line-height: 1;
+  line-height: 1.1;
+  color: var(--ink-subtle);
 }
 
 .catChips {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .clauseBtn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 7px 0 8px;
-  background: var(--surface-soft);
-  border: 1px solid var(--border-strong);
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  background: var(--surface-inset);
+  border: 1px solid transparent;
   border-radius: var(--radius);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--ink-primary);
   line-height: 1;
   cursor: pointer;
   transition:
     border-color 110ms ease,
-    background-color 110ms ease;
+    background-color 110ms ease,
+    color 110ms ease;
 }
 
 .clauseBtn:hover {

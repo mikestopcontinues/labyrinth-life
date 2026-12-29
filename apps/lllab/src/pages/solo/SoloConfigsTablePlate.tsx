@@ -20,7 +20,7 @@ import styles from '../SoloPage.module.css';
 
 export interface SoloConfigsTablePlateProps {
   readonly mode: 'champions' | 'all';
-  readonly number: string;
+  readonly number?: string;
   readonly title: string;
   readonly configs: readonly SoloConfigEntry[];
   readonly selectedConfigId: string;

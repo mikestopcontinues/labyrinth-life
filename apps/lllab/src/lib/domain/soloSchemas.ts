@@ -273,6 +273,38 @@ const SoloAblationEntrySchema = v.object({
 });
 export type SoloAblationEntry = v.InferOutput<typeof SoloAblationEntrySchema>;
 
+const LiveSoloAudienceEvalSchema = v.object({
+  profileTier: v.nullable(v.string()),
+  soloBgg: v.number(),
+  soloBestPct: v.number(),
+  soloRecPct: v.number(),
+  soloNotRecPct: v.number(),
+  puzzleTacticianBgg: v.number(),
+  briskLunchbreakBgg: v.number(),
+  automaSkepticBgg: v.number(),
+  bounceFlags: v.array(v.string()),
+  baseMpBgg: v.number(),
+  combinedBoxBgg: v.number(),
+  soloUpliftDelta: v.number(),
+  recommended1POnBox: v.boolean(),
+});
+export type LiveSoloAudienceEval = v.InferOutput<typeof LiveSoloAudienceEvalSchema>;
+
+const LiveSharedBoxSummarySchema = v.object({
+  baseMpBgg: v.number(),
+  baseMpBggSource: v.string(),
+  soloVoterShare: v.number(),
+  bestConfigId: v.string(),
+  bestArchetype: v.string(),
+  bestLabel: v.string(),
+  bestSoloBgg: v.number(),
+  combinedBoxBgg: v.number(),
+  soloUpliftDelta: v.number(),
+  recommended1POnBox: v.boolean(),
+  modeCountScored: v.number(),
+});
+export type LiveSharedBoxSummary = v.InferOutput<typeof LiveSharedBoxSummarySchema>;
+
 const SoloConfigEntrySchema = v.object({
   configId: v.string(),
   archetype: v.string(),
@@ -281,6 +313,7 @@ const SoloConfigEntrySchema = v.object({
   commonAxes: v.array(v.string()),
   score: SoloScoreBreakdownSchema,
   tiers: v.array(SoloTierEvalSchema),
+  liveAudience: v.optional(v.nullable(LiveSoloAudienceEvalSchema)),
 });
 export type SoloConfigEntry = v.InferOutput<typeof SoloConfigEntrySchema>;
 
@@ -359,6 +392,7 @@ export const SoloDatasetPayloadSchema = v.object({
   audienceByArchetype: v.record(v.string(), SoloAudienceModeOverlaySchema),
   audienceByVariant: v.record(v.string(), SoloAudienceModeOverlaySchema),
   audienceCalibration: v.nullable(SoloCqrV2CalibrationSummarySchema),
+  liveSharedBoxSummary: v.optional(v.nullable(LiveSharedBoxSummarySchema)),
   convergenceByArchetype: v.record(v.string(), v.array(SoloWavePointSchema)),
   rulesReport: v.nullable(SoloRulesReportSchema),
 });

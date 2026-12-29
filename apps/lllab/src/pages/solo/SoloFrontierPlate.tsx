@@ -46,7 +46,6 @@ export function SoloFrontierPlate(props: SoloFrontierPlateProps) {
   return (
     <Plate aria-label="Per-game Pareto frontier and wave convergence">
       <PlateHeader
-        number="#03"
         title={`${humanSoloArchetype(props.archetype)} · Trade-Off Frontier & Convergence`}
         controls={
           <Cluster gap="xs">

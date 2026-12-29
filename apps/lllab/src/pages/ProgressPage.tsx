@@ -321,7 +321,6 @@ export default function ProgressPage() {
       <Show when={activeConvergenceLoop() && convergenceOption()}>
         <Plate>
           <PlateHeader
-            number="#01"
             title="Search Convergence"
             controls={
               <div class={`${styles.convLegend} mono`}>

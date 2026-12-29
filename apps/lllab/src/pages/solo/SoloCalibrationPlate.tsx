@@ -30,7 +30,6 @@ export function SoloCalibrationPlate(props: SoloCalibrationPlateProps) {
   return (
     <Plate aria-label="SoloCQR Baseline versus Enhanced">
       <PlateHeader
-        number="#04"
         title={`${props.audienceStudyLabel ?? 'SoloCQR'} · Baseline vs. Enhanced`}
         controls={
           <Cluster gap="xs">
