@@ -368,7 +368,9 @@
 .scoreGrid div {
   display: grid;
   justify-items: center;
-  padding: 4px 2px;
+  padding: 5px 2px;
+  min-width: 0;
+  overflow: hidden;
   border-right: 1px solid var(--border-subtle);
   font-size: 12px;
 }

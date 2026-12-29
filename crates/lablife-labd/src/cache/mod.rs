@@ -282,6 +282,7 @@ pub struct SoloResponseCacheKey {
     pub dbs: Vec<(&'static str, PathBuf, SqliteWalStamp)>,
     pub overlay_stamps: Vec<(PathBuf, FileStamp)>,
     pub rules_report_stamp: Option<(PathBuf, FileStamp)>,
+    pub mp_base_bgg_bits: Option<u64>,
 }
 
 /// Complete invalidation key for pre-serialized `GET /api/overview` `Bytes`.
@@ -365,6 +366,29 @@ impl LabdCache {
             .as_ref()
             .filter(|(k, _)| k == key)
             .map(|(_, v)| Arc::clone(v))
+    }
+
+    /// Peeks the active MP default candidate's BGG score from the warm `RulesSnapshot` without
+    /// triggering a blocking DB load or cross-domain cache rebuild.
+    #[must_use]
+    pub fn cached_mp_default_bgg(&self) -> Option<f64> {
+        let guard = lock_unpoison(&self.rules_snapshot);
+        let (_, snap) = guard.as_ref()?;
+        let rs = &snap.overview_ruleset;
+        let candidates = rs.get("candidates").and_then(Value::as_array)?;
+        let default_key = rs.get("defaultKey").and_then(Value::as_str);
+        let rec = default_key
+            .and_then(|dk| {
+                candidates
+                    .iter()
+                    .find(|c| c.get("key").and_then(Value::as_str) == Some(dk))
+            })
+            .or_else(|| candidates.first())?;
+        let aud = rec.get("audience")?;
+        aud.get("cqrBgg")
+            .and_then(Value::as_f64)
+            .or_else(|| aud.get("coalition").and_then(Value::as_f64))
+            .filter(|v| v.is_finite())
     }
 
     pub async fn lock_rules_rebuild(&self) -> tokio::sync::MutexGuard<'_, ()> {

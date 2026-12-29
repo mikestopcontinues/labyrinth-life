@@ -1,13 +1,15 @@
-import { For, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import * as v from 'valibot';
 import { BoardFilterSchema } from '~/lib/client/rulesViewPrefs';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
+import { PlaytestShortlistPlate } from '~/lib/components/PlaytestShortlistPlate';
 import { RulesetSentence } from '~/lib/components/RulesetSentence';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import { buildPlaytestHref } from '~/lib/domain/playtestLink';
 import { formatAxisValue } from '~/lib/domain/ruleset';
+import { curatePlaytestShortlist } from '~/lib/domain/shortlist';
 import {
   Button,
   buttonClassName,
@@ -30,6 +32,9 @@ import styles from './RulesPage.module.css';
 
 export default function RulesPage() {
   const s = useRulesLandscapeState();
+  const shortlist = createMemo(() =>
+    curatePlaytestShortlist(s.eligibleRecords(), s.baselineRecord() ?? s.selectedRecord(), 4),
+  );
 
   return (
     <Show
@@ -52,18 +57,18 @@ export default function RulesPage() {
             actions={
               <>
                 <a
-                  class={buttonClassName()}
+                  class={buttonClassName('primary')}
                   href={buildPlaytestHref(rec().axes, s.effectiveSelected()?.activeTargets)}
                   target="_blank"
                   rel="noopener noreferrer"
                   title="Open this ruleset in the interactive Playtest browser app"
                 >
-                  Playtest
+                  Play in Playtest
                 </a>
                 <Show when={s.data().bayesianRun?.topConfigKey}>
                   {(topKey) => (
                     <Button
-                      active={rec().key === topKey()}
+                      variant="quiet"
                       aria-pressed={rec().key === topKey() ? 'true' : 'false'}
                       onClick={() => s.handleInspectGlobalBest(topKey())}
                     >
@@ -213,7 +218,7 @@ export default function RulesPage() {
           />
 
           <Plate>
-            <PlateHeader number="#01" title="AI Balance vs. Player Appeal" />
+            <PlateHeader title="AI Balance vs. Player Appeal" />
             <ParetoScatter
               records={s.data().records}
               frontier={s.frontier()}
@@ -224,6 +229,13 @@ export default function RulesPage() {
               onSelect={s.selectKey}
             />
           </Plate>
+
+          <PlaytestShortlistPlate
+            items={shortlist()}
+            selectedKey={rec().key}
+            subtitle="Auto-curated from active filters"
+            onSelectKey={s.selectKey}
+          />
 
           <TopTradeoffsPlate
             frontier={s.frontier()}
@@ -248,7 +260,6 @@ export default function RulesPage() {
 
           <Plate>
             <PlateHeader
-              number="#03"
               title="Single-Rule Swaps"
               controls={
                 <For each={DELTA_OPTIONS}>
@@ -289,7 +300,6 @@ export default function RulesPage() {
             gpuQueueError={s.gpuQueue.queueError()}
             onRequestGpuTest={(p, t, cellKey) => void s.handleRequestGpuTest(p, t, cellKey)}
             onRequestAllGpuTests={(cells) => void s.handleRequestAllGpuTests(cells)}
-            plateNumber="#04"
           />
         </PageShell>
       )}

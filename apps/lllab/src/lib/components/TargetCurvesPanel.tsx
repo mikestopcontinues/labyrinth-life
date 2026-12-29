@@ -169,7 +169,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   return (
     <Show when={curves().length > 0}>
       <Plate id="tuner-target-curves" aria-label="Per-player-count point target confidence curves">
-        <PlateHeader number={props.plateNumber ?? '#02'} title="Point Target Confidence" />
+        <PlateHeader number={props.plateNumber} title="Point Target Confidence" />
 
         <div
           class={cx(styles.body, isCurvesPending() && styles.isPendingBody)}

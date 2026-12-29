@@ -48,7 +48,7 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
   return (
     <Show when={props.iconAudit || props.legibilityAudit}>
       <Plate>
-        <PlateHeader number={props.plateNumber ?? '#03'} title="Card Legibility & Contrast" />
+        <PlateHeader number={props.plateNumber} title="Card Legibility & Contrast" />
 
         <PlateBody>
           <MetricGrid columns={4}>

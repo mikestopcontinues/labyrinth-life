@@ -3,6 +3,7 @@ import { createDeferred, createMemo, createSignal, For, Show } from 'solid-js';
 import * as v from 'valibot';
 import { getSoloQuery } from '~/lib/client/queries';
 import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
+import { SoloSharedBoxPlate } from '~/lib/components/SoloSharedBoxPlate';
 import {
   computeSoloParetoFrontier,
   getOracleEvalTier,
@@ -270,9 +271,20 @@ export default function SoloPage() {
               </Button>
             </FilterBar>
 
+            <Show when={data().liveSharedBoxSummary}>
+              {(sum) => (
+                <SoloSharedBoxPlate
+                  summary={sum()}
+                  selectedEval={sel().liveAudience ?? null}
+                  selectedConfigId={sel().configId}
+                  selectedLabel={sel().label}
+                  onSelectBest={() => selectConfig(sum().bestConfigId)}
+                />
+              )}
+            </Show>
+
             <SoloConfigsTablePlate
               mode="champions"
-              number="#01"
               title="Archetype Champions"
               configs={champions()}
               selectedConfigId={sel().configId}
@@ -331,7 +343,6 @@ export default function SoloPage() {
             <Show when={selectedRulesMode()}>
               {(mode) => (
                 <SoloRulesModeCard
-                  number={data().audienceCalibration ? '#05' : '#04'}
                   mode={mode()}
                   headerAction={
                     <a
@@ -348,15 +359,6 @@ export default function SoloPage() {
 
             <SoloConfigsTablePlate
               mode="all"
-              number={
-                data().audienceCalibration
-                  ? selectedRulesMode()
-                    ? '#06'
-                    : '#05'
-                  : selectedRulesMode()
-                    ? '#05'
-                    : '#04'
-              }
               title="All Tested Configs"
               configs={filteredConfigs()}
               selectedConfigId={sel().configId}

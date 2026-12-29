@@ -19,13 +19,12 @@ import { readAxisValues } from './progressCharts';
 
 const AXIS_GROUPS: readonly {
   readonly key: SweepAxisMeta['group'];
-  readonly num: string;
   readonly title: string;
 }[] = [
-  { key: 'turn', num: '#02', title: 'Board & Turn' },
-  { key: 'hazards', num: '#03', title: 'Hazards' },
-  { key: 'void', num: '#04', title: 'Void & Market' },
-  { key: 'powers', num: '#05', title: 'Powers' },
+  { key: 'turn', title: 'Board & Turn' },
+  { key: 'hazards', title: 'Hazards' },
+  { key: 'void', title: 'Void & Market' },
+  { key: 'powers', title: 'Powers' },
 ];
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
@@ -116,7 +115,6 @@ export function SweepGridEditorPlate(props: SweepGridEditorPlateProps) {
           return (
             <section class={styles.groupSection}>
               <div class={styles.groupHead}>
-                <span class={`mono ${styles.groupNum}`}>{group.num}</span>
                 <h2>{group.title}</h2>
               </div>
               <div class={styles.axisGrid}>
@@ -138,7 +136,6 @@ export function SweepGridEditorPlate(props: SweepGridEditorPlateProps) {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#06</span>
           <h2>Endgame</h2>
         </div>
 
@@ -236,7 +233,6 @@ export function SweepGridEditorPlate(props: SweepGridEditorPlateProps) {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#07</span>
           <h2>Sampler &amp; GPU Budget</h2>
         </div>
 

@@ -1,9 +1,14 @@
 //! Solo (1P) SQLite dataset discovery (`solo-*.sqlite`), cross-wave convergence orchestration,
 //! rules report loader, and liveSync fingerprinting.
 
+pub mod audience;
 pub mod overlay;
 mod overlay_types;
 mod queries;
+
+use audience::{
+    DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxSummary, attach_live_solo_audience,
+};
 
 use crate::cache::{
     FileStamp, LabdCache, SoloResponseCacheKey, SqliteWalStamp, read_json_value_blocking,
@@ -94,6 +99,7 @@ fn probe_solo_response_key(
     cfg: &LabdConfig,
     found: &[FoundSoloDb],
     ds_key: &str,
+    mp_base_bgg: Option<f64>,
 ) -> SoloResponseCacheKey {
     let dbs = found
         .iter()
@@ -115,6 +121,7 @@ fn probe_solo_response_key(
         dbs,
         overlay_stamps,
         rules_report_stamp,
+        mp_base_bgg_bits: mp_base_bgg.map(f64::to_bits),
     }
 }
 
@@ -310,6 +317,7 @@ struct SoloDatasetWire<'a> {
     audience_by_archetype: &'a Value,
     audience_by_variant: &'a Value,
     audience_calibration: &'a Value,
+    live_shared_box_summary: Option<&'a LiveSharedBoxSummary>,
     convergence_by_archetype: Value,
     rules_report: Option<&'a Value>,
 }
@@ -330,7 +338,8 @@ pub async fn load_solo_dataset_bytes_cached(
         None => (requested.unwrap_or("phase2"), "solo-phase2.sqlite", None),
     };
 
-    let pre_key = probe_solo_response_key(cfg, &found, ds_key);
+    let mp_base_opt = cache.cached_mp_default_bgg();
+    let pre_key = probe_solo_response_key(cfg, &found, ds_key, mp_base_opt);
     if let Some(hit) = cache.get_solo_response_bytes(&pre_key) {
         return Ok(hit);
     }
@@ -356,23 +365,36 @@ pub async fn load_solo_dataset_bytes_cached(
         load_convergence_by_archetype(&found, &overlay.wave_best_bgg, cache).await;
 
     let ds_key_owned = ds_key.to_owned();
+    let (base_mp_bgg, base_mp_source) = match mp_base_opt {
+        Some(v) => (v, "mp-snapshot"),
+        None => (DEFAULT_BASE_MP_BGG, "studio-baseline"),
+    };
     let bytes = tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
-        let configs = db_snap.as_ref().map_or(&[][..], |s| s.configs.as_slice());
+        let mut configs_owned = db_snap
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.configs.clone());
+        let live_shared_box_summary = attach_live_solo_audience(
+            &mut configs_owned,
+            base_mp_bgg,
+            base_mp_source,
+            DEFAULT_SOLO_VOTER_SHARE,
+        );
         let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
         let wire = SoloDatasetWire {
-            ready: !configs.is_empty(),
+            ready: !configs_owned.is_empty(),
             dataset: &ds_key_owned,
             available_datasets: &available,
             dataset_labels: labels,
             source_file: filename,
             updated_at: db_snap.as_ref().and_then(|s| s.updated_at.as_deref()),
             run: db_snap.as_ref().and_then(|s| s.run.as_ref()),
-            configs,
+            configs: &configs_owned,
             ablations,
             audience_study_label: overlay.study_label.as_deref(),
             audience_by_archetype: &overlay.by_archetype,
             audience_by_variant: &overlay.by_variant,
             audience_calibration: &overlay.calibration,
+            live_shared_box_summary: live_shared_box_summary.as_ref(),
             convergence_by_archetype: convergence,
             rules_report: rules_report.as_deref(),
         };
@@ -383,7 +405,7 @@ pub async fn load_solo_dataset_bytes_cached(
 
     if !had_wave_error {
         let post_found = resolve_solo_dbs_with_stamps(cfg);
-        let post_key = probe_solo_response_key(cfg, &post_found, ds_key);
+        let post_key = probe_solo_response_key(cfg, &post_found, ds_key, mp_base_opt);
         if post_key == pre_key {
             cache.set_solo_response_bytes(post_key, bytes.clone());
         }

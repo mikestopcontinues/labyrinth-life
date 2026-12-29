@@ -44,7 +44,7 @@ export interface TopTradeoffsPlateProps {
 export function TopTradeoffsPlate(props: TopTradeoffsPlateProps) {
   return (
     <Plate>
-      <PlateHeader number="#02" title="Top Trade-Off Rulesets" />
+      <PlateHeader title="Top Trade-Off Rulesets" />
       <TableScroll>
         <DataTable interactive>
           <thead>

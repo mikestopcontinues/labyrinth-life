@@ -28,13 +28,13 @@ export interface ParetoScatterProps {
 }
 
 const FRONTIER_LABEL_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, -14],
-  [-12, -12],
-  [0, 15],
-  [12, -12],
-  [-14, 2],
-  [14, 2],
-  [14, 12],
+  [-12, -16],
+  [14, -14],
+  [-16, 14],
+  [16, 14],
+  [0, -18],
+  [0, 18],
+  [-18, 0],
 ];
 
 export function ParetoScatter(props: ParetoScatterProps) {

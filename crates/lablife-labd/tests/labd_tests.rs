@@ -560,6 +560,23 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
     let payload = load_solo_dataset(&cfg, None).await.unwrap();
     assert_eq!(payload["ready"], true);
     assert_eq!(payload["audienceStudyLabel"], "SoloCQR v3");
+    assert_eq!(payload["liveSharedBoxSummary"]["bestConfigId"], "cfg-1");
+    assert_eq!(
+        payload["liveSharedBoxSummary"]["baseMpBggSource"],
+        "studio-baseline"
+    );
+    assert!(
+        payload["configs"][0]["liveAudience"]["soloBgg"]
+            .as_f64()
+            .is_some_and(|v| v > 3.0 && v < 9.5)
+    );
+    assert!(
+        payload["configs"][0]["liveAudience"]["combinedBoxBgg"]
+            .as_f64()
+            .is_some_and(|v| v > 3.0 && v < 9.5)
+    );
+    assert!(payload["configs"][0]["liveAudience"]["recommended1POnBox"].is_boolean());
+    assert!(payload["liveSharedBoxSummary"]["recommended1POnBox"].is_boolean());
     assert!(
         payload["audienceByArchetype"]["usurpers-wake"]["unifiedSoloBgg"]
             .as_f64()

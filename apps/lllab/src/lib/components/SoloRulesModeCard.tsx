@@ -15,7 +15,7 @@ import {
 import styles from './SoloRulesModeCard.module.css';
 
 export interface SoloRulesModeCardProps {
-  readonly number: string;
+  readonly number?: string;
   readonly mode: SoloRulesModeSpec;
   readonly headerAction?: JSX.Element;
 }

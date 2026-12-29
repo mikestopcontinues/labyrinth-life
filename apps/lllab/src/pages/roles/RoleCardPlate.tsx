@@ -254,7 +254,7 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
               <strong>{activeRaw().carbon.toFixed(1)}</strong>
             </div>
             <div title="Playtest / player-appeal decision model score">
-              <span class="eyebrow">Playtest</span>
+              <span class="eyebrow">Play</span>
               <strong>{activeRaw().decision2.toFixed(1)}</strong>
             </div>
             <div>

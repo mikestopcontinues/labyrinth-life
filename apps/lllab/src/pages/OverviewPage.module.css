@@ -14,6 +14,33 @@
   color: var(--ink-primary);
 }
 
+.ruleSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.ruleSummaryLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+
+.ruleItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.ruleDot {
+  color: var(--border-strong);
+}
+
 .stripSection {
   padding-top: var(--space-3);
   border-top: 1px solid var(--border-subtle);
@@ -65,10 +92,8 @@
 }
 
 .showcaseLabel {
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: var(--text-xs);
+  font-weight: 500;
   color: var(--ink-muted);
 }
 
@@ -80,7 +105,7 @@
 
 .previewCardCell {
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 0;
   border-radius: var(--radius);
   background: var(--surface-soft);
   display: flex;

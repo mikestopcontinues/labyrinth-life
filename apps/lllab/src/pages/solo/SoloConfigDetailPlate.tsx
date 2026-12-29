@@ -91,7 +91,6 @@ export function SoloConfigDetailPlate(props: SoloConfigDetailPlateProps) {
   return (
     <Plate aria-label="Selected solo config details">
       <PlateHeader
-        number="#02"
         title={`${humanSoloArchetype(props.config.archetype)} · ${formatSoloVariantLabel(props.config.label)}`}
         controls={
           <Cluster gap="xs">

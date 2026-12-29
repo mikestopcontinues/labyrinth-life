@@ -117,6 +117,8 @@ pub(crate) struct SoloCqrModeEvalRaw {
 pub(crate) struct SoloCqrFinalistRaw {
     pub mode_prefix: String,
     pub engine_label: String,
+    #[serde(default)]
+    pub archetype: Option<String>,
     pub current_baseline: SoloCqrModeEvalRaw,
     pub wave2_zero_component_enhanced: SoloCqrModeEvalRaw,
     pub wave2_structural_lift_bgg: f64,
