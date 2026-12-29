@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::graph::{
     StepOutcome, get_world_tile_type, resolve_outer_neighbor, step_explorer,

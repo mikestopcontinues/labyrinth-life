@@ -82,7 +82,7 @@ pub fn run_training(cfg: &TrainConfig) {
             }
             Ok(_) => {}
             Err(e) => {
-                println!("Warning: could not load replay shards ({e}); starting fresh buffer")
+                println!("Warning: could not load replay shards ({e}); starting fresh buffer");
             }
         }
         println!(

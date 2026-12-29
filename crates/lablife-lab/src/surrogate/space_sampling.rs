@@ -282,7 +282,7 @@ pub fn enumerate_active_one_edit_keys(
     let axes_single: &[AxisMutator] = &[
         ("board", &["open", "pm9"], |a, v| a.board = v),
         ("turn_order", &["move-first", "choice"], |a, v| {
-            a.turn_order = v
+            a.turn_order = v;
         }),
         (
             "hazards",
@@ -290,7 +290,7 @@ pub fn enumerate_active_one_edit_keys(
             |a, v| a.hazards = v,
         ),
         ("void_rule", &["auto-replace", "optional-swap"], |a, v| {
-            a.void_rule = v
+            a.void_rule = v;
         }),
         (
             "hazard_move",
@@ -298,10 +298,10 @@ pub fn enumerate_active_one_edit_keys(
             |a, v| a.hazard_move = v,
         ),
         ("command", &["canon3", "canon5", "hijack3"], |a, v| {
-            a.command = v
+            a.command = v;
         }),
         ("power_use", &["mandatory", "optional"], |a, v| {
-            a.power_use = v
+            a.power_use = v;
         }),
         (
             "fresh_hex",

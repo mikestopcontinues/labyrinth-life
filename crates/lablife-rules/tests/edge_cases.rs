@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_core::{Portal, TileType};
 use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use lablife_rules::graph::{get_card_tiles, get_world_tile_type};

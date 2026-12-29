@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_core::{DeckGenerationConfig, Portal, TileType};
 use lablife_rules::GameSession;
 use lablife_rules::engine::{apply_action, create_game, get_legal_actions, validate_invariants};

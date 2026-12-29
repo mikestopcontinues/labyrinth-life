@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
+mod board_map;
 pub mod engine;
 pub mod graph;
 pub mod hex;

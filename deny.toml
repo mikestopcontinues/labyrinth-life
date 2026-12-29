@@ -1,0 +1,63 @@
+# cargo-deny v2 supply-chain, CVE, license, and dependency policy for Labyrinth Life.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    "0BSD",
+    "Unlicense",
+    "MIT-0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+    "BSL-1.0",
+    "NCSA",
+]
+# Note: `cfg_block@0.1.1` (Apache-2.0 header LICENSE, SHA-256
+# 408bbc4d10bdf74d8c9b74b64ea4910603257e24133da18edc4d16198e3b4010) is absent from the active
+# compiled graph (`cargo tree --workspace --target all`) and from Linux CI (`--exclude lablife-train`);
+# it only appears in raw `cargo metadata` via Burn 0.22.1's uncompiled weak-dep branch
+# (`burn-core` -> `burn-cpu?/std` -> `cubecl-environment/persistence` -> `turso_core`, cargo#10801).
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+deny = [
+    { crate = "openssl-sys", reason = "Use pure-Rust rustls with aws-lc-rs (X25519MLKEM768) instead of OpenSSL." },
+    { crate = "ring", wrappers = ["rustls", "rustls-webpki"], reason = "Use hybrid post-quantum aws-lc-rs (X25519MLKEM768) only; active `cargo tree` has zero `ring`, and rustls/rustls-webpki wrappers strictly cover Burn 0.22.1 uncompiled weak-dep metadata leakage (cargo#10801)." },
+    { crate = "chrono", wrappers = ["turso_core", "turso_ext"], reason = "Use `jiff` for date/time; active `cargo tree` has zero `chrono`, and turso_* wrappers strictly cover Burn 0.22.1 uncompiled weak-dep metadata leakage (cargo#10801)." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

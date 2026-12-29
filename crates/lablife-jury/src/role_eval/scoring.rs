@@ -5,7 +5,7 @@ use super::types::{
 };
 use crate::linguistics::{
     RoleComedicDevice, RoleOntology, RoleRegister, RoleSlopSignal, RoleSyntacticFrame,
-    RoleWorldLayer, compute_ontology_agency_gate_z, extract_content_stems,
+    RoleWorldLayer, compile_static_regex, compute_ontology_agency_gate_z, extract_content_stems,
     extract_role_linguistic_features_with_canon, infer_default_ontology_from_agency,
     is_boundary_power_pair,
 };
@@ -24,19 +24,16 @@ pub(super) fn round4(x: f64) -> f64 {
 
 fn rx_reused_canonical_lore() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)\b(l\.?\s*l\.?\s*u\.?|labyrinth life university|hallball|mazonia|mazeton|mazeland|mazeman|brawntown|leftward province|exit[-\s]+seekers|junior maze explorers|gingerbread hallways|whose maze|critical maze theory|maze pope)\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_crisp_who_twist() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
-    RE.get_or_init(|| Regex::new(r"(?i)\bwho\s+[a-z]+\b").expect("static regex"))
+    RE.get_or_init(|| compile_static_regex(r"(?i)\bwho\s+[a-z]+\b"))
 }
 
 /// Syntactic compression & anti-AI-slop z-score adjustment calibrated via 2-human PPI++ + LOCO.

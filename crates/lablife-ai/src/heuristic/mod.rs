@@ -1,5 +1,6 @@
 mod eval;
 mod outlook;
+mod outlook_walk;
 
 pub use eval::{
     count_board_goal_matches, count_board_matches_for_card, evaluate_state_for_player,

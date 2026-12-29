@@ -259,7 +259,7 @@ pub(super) fn play_selfplay_games_batched(
             match SelfPlaySlot::new(round, g, cards) {
                 Ok(slot) => slots.push(slot),
                 Err((bad_g, arch_idx)) => {
-                    results.push((bad_g, arch_idx, false, false, 0, Vec::new()))
+                    results.push((bad_g, arch_idx, false, false, 0, Vec::new()));
                 }
             }
         }

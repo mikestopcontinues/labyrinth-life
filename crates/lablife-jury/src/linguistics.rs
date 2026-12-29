@@ -235,73 +235,67 @@ pub fn extract_content_stems(flat_name: &str) -> Vec<String> {
     out
 }
 
+#[expect(clippy::expect_used, reason = "compile-time constant regex literal")]
+pub(crate) fn compile_static_regex(pat: &str) -> Regex {
+    Regex::new(pat).expect("static regex literal must be valid")
+}
+
 fn rx_pun_place_suffix() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)\bof\s+(?:(?:the\s+)?[a-z0-9']+(?:[\s-]+[a-z0-9']+){0,2}[\s-]+(?:row|ward|parish|alley|bend|abbey|priory|wick|lane|street|court|arch|terrace|college|borough|close|nave|mews|quay|wharf|viaduct|commons|cul-de-sac|reach|hollow|crossing|junction|square|quad)|(?:the\s+)?[a-z0-9'-]{3,}(?:wick|minster|thorpe|dale|burgh|shire|ford|bridge|haven|hollow|brook))\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_pun_place_possessive() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)^(?:(?:the\s+)?[a-z0-9-]+(?:[-\s]+)(?:street|lane|ward|borough|alley|court|row|wick|cul-de-sac|gazette|lodge|bend|viaduct|close|quay|mews)'s|[a-z]{4,}(?:wick|ton|ville|burgh|ford)'s)\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_household_icon_leads() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)^(?:sisyphus|robin\s+hood|conan|drake|theseus|minotaur|icarus|midas|king\s+midas|pandora|prometheus|atlas|medusa|cerberus|ariadne|charon|orpheus|sherlock|frankenstein|dracula|godzilla|bigfoot|santa|tooth\s+fairy|grim\s+reaper|darth|yoda|gandalf|homer|bart|barbie|ken|elvis|einstein|darwin|freud|pavlov|schrodinger|schrödinger|machiavelli|nostradamus|casanova|rasputin|genghis|dalai|cleopatra|napoleon|caesar|joan\s+of\s+arc|blackbeard|pinocchio|cinderella|rapunzel|dad|mom)\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_academic_sat_jargon() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)\b(?:peripatetic|epistemolog\w*|ontolog\w*|hermeneut\w*|teleolog\w*|solipsis\w*|eschatolog\w*|hagiograph\w*|casuist\w*|sublapsarian|latitudinarian|antinomian|millenarian|plenipotentiary|amanuensis|flaneur|flâneur|usufruct\w*|prolegomen\w*|weltanschauung)\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_fake_first_name() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
-    RE.get_or_init(|| Regex::new(r"(?i)^[a-z\u{00e0}-\u{00ff}]{2,14},\s+").expect("static regex"))
+    RE.get_or_init(|| compile_static_regex(r"(?i)^[a-z\u{00e0}-\u{00ff}]{2,14},\s+"))
 }
 
 fn rx_common_determiner_lead() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(
+        compile_static_regex(
             r"(?i)^(?:a|an|the|your|our|one|just|some|someone|any|every|that|this|no|sole|first|last|old|new|patron|matron|saint|st\.|mother|father|sister|brother|heir|holder|keeper|master|minister|dean|abbot|abbess|prior|prioress|vicar|bishop|pope|chair|chief|head|senior|junior|deputy|vice|acting|founder|mayor|senator|captain|judge|clerk|bursar|assessor|auditor|notary|curator|archivist|librarian|professor|adjunct|fellow|doctor|coach|scout|guide|chef|baker|barber|tailor|carpenter|plumber|mechanic|engineer|architect|surveyor|cartographer|naturalist|oracle|prophet|poet|editor|critic|correspondent|host|emcee|star|king|queen|prince|princess|duke|duchess|lord|lady|knight|jester|spy|agent|stowaway|hermit|pilgrim|tourist|neighbor|stranger|widow|widower|bride|groom|fiance|fiancé|fiancée|ghost|vampire|robot|night|day|shop|court|guild|hall|club|house|maître|maitre)\b",
         )
-        .expect("static regex")
     })
 }
 
 fn rx_bare_verb_lead() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    #[allow(clippy::expect_used)]
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:kept|still|never|always|barely|quietly|secretly)\s+[a-z]+ing\b")
-            .expect("static regex")
+        compile_static_regex(
+            r"(?i)^(?:kept|still|never|always|barely|quietly|secretly)\s+[a-z]+ing\b",
+        )
     })
 }
 

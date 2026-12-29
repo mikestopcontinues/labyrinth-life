@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_audience::cqr::train::{
     GbdtTrainConfig, calibrate_conformal_pads, evaluate_gbdt_rmse, fit_monotone_gbdt,
     fit_sign_constrained_ridge,

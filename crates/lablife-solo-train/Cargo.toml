@@ -25,9 +25,7 @@ rayon = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }
-jiff = { workspace = true }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 burn = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }

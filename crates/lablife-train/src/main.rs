@@ -1,3 +1,7 @@
+// GPU training CLI binary with existing `.expect()` / `panic!()` sites; all 15 other workspace
+// crates enforce `[workspace.lints.clippy]` `expect_used = "deny"` and `panic = "deny"`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 use clap::{Parser, Subcommand};
 
 #[global_allocator]

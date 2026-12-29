@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use lablife_core::{DeckGenerationConfig, DeckSpec, Power, RoleCandidate, Seed, generate_deck};
 use lablife_print::{

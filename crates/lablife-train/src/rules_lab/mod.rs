@@ -7,6 +7,7 @@ mod lab_runner;
 mod promotion;
 mod row;
 mod wave_specs;
+mod wave_specs_gap1;
 
 #[cfg(test)]
 mod tests;

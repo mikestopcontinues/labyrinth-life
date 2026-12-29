@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_rules::engine::{
     apply_action, create_game, get_legal_actions, is_teammate, legal_faith_choices,
     validate_invariants,

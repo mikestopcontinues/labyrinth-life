@@ -1,5 +1,12 @@
 # Workspace-wide Clippy anti-rot guardrails.
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+
 disallowed-methods = [
   { path = "rand::rng", allow-invalid = true, reason = "Use an explicit seeded RNG (lablife_core::rng::SplitMix64/Mulberry32 or a seeded StdRng) so games and simulations stay deterministic." },
   { path = "rand::thread_rng", allow-invalid = true, reason = "Use an explicit seeded RNG (lablife_core::rng::SplitMix64/Mulberry32 or a seeded StdRng) so games and simulations stay deterministic." },
+  { path = "std::env::set_var", reason = "Mutating process environment variables is unsafe/UB across threads and breaks parallel test determinism; inject explicit config or env values instead." },
+  { path = "std::env::remove_var", reason = "Mutating process environment variables is unsafe/UB across threads and breaks parallel test determinism; inject explicit config or env values instead." },
 ]

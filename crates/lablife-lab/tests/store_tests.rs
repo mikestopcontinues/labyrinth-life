@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_audience::{RulesetAxes, count_rules_weight, load_cqr_model_v3};
 use lablife_lab::surrogate::{
     CartesianSpace, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, NUM_METRICS, PLAYERS, RidgeFit,

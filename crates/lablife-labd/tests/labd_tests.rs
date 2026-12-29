@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use lablife_labd::{LabdConfig, LabdState, build_router, ensure_pq_tls_provider};
 use serde_json::{Value, json};

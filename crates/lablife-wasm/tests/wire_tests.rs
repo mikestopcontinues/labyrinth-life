@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use lablife_core::{
     DeckGenerationConfig, GameReplay, MAX_REPLAY_BYTES, MAX_SEED_LEN, Portal,
     RULESET_SCHEMA_VERSION, default_canonical_deck,
