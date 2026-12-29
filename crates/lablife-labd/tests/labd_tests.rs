@@ -4415,16 +4415,13 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
         async move {
             let mut tx = pool.begin().await.unwrap();
             let rid = format!("run-{rev}");
-            for tbl in [
-                "solo_runs",
-                "solo_configs",
-                "solo_scores",
-                "solo_evaluations",
+            for sql in [
+                "DELETE FROM solo_runs",
+                "DELETE FROM solo_configs",
+                "DELETE FROM solo_scores",
+                "DELETE FROM solo_evaluations",
             ] {
-                sqlx::query(&format!("DELETE FROM {tbl}"))
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
+                sqlx::query(sql).execute(&mut *tx).await.unwrap();
             }
             sqlx::query(
                 "INSERT INTO solo_runs VALUES (?, '2026-12-28T00:00:00Z', 'sha', 'h', ?, 'n')",

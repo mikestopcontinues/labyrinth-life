@@ -29,8 +29,13 @@ use std::sync::Arc;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
-pub(crate) const SUMMARY_SELECT_COLS: &str = "key, id, label, coherent, ok_all, joint_pareto_std, \
-    joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json";
+macro_rules! summary_select_cols {
+    () => {
+        "key, id, label, coherent, ok_all, joint_pareto_std, \
+         joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json"
+    };
+}
+pub(crate) use summary_select_cols;
 
 /// Reads only the SQLite `meta` table (`model`, `generatedAt`) via `PoolCache`.
 pub async fn load_rules_meta_header_cached(
@@ -153,27 +158,34 @@ pub async fn load_rules_snapshot_arc_cached(
                 let tx_publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
                 let trust_cqr = should_trust_persisted_cqr(&meta, cqr_attempt.as_deref());
 
-                let pareto_sql =
-                    format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
-                let measured_sql = format!(
-                    "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
-                     ORDER BY joint_score_5p DESC LIMIT ?"
-                );
-                let pareto_rows = sqlx::query(&pareto_sql).fetch_all(&mut *tx).await?;
-                let measured_rows = sqlx::query(&measured_sql)
-                    .bind(MAX_UI_SUMMARY_RECORDS as i64)
-                    .fetch_all(&mut *tx)
-                    .await?;
+                let pareto_rows = sqlx::query(concat!(
+                    "SELECT ",
+                    summary_select_cols!(),
+                    " FROM configs WHERE joint_pareto_std = 1"
+                ))
+                .fetch_all(&mut *tx)
+                .await?;
+                let measured_rows = sqlx::query(concat!(
+                    "SELECT ",
+                    summary_select_cols!(),
+                    " FROM configs WHERE source = 'measured' ORDER BY joint_score_5p DESC LIMIT ?"
+                ))
+                .bind(MAX_UI_SUMMARY_RECORDS as i64)
+                .fetch_all(&mut *tx)
+                .await?;
 
                 let unique_count =
                     count_unique_keys_capped(&pareto_rows, &measured_rows, MAX_UI_SUMMARY_RECORDS);
                 let surr_rows = if unique_count < MAX_UI_SUMMARY_RECORDS {
                     let rem = (MAX_UI_SUMMARY_RECORDS - unique_count) as i64;
-                    let surr_sql = format!(
-                        "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source != 'measured' \
-                         ORDER BY joint_score_5p DESC LIMIT ?"
-                    );
-                    sqlx::query(&surr_sql).bind(rem).fetch_all(&mut *tx).await?
+                    sqlx::query(concat!(
+                        "SELECT ",
+                        summary_select_cols!(),
+                        " FROM configs WHERE source != 'measured' ORDER BY joint_score_5p DESC LIMIT ?"
+                    ))
+                    .bind(rem)
+                    .fetch_all(&mut *tx)
+                    .await?
                 } else {
                     Vec::new()
                 };

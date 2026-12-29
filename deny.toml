@@ -15,6 +15,7 @@ ignore = []
 [licenses]
 version = 2
 confidence-threshold = 0.8
+unused-allowed-license = "allow"
 allow = [
   "MIT",
   "Apache-2.0",
@@ -42,6 +43,7 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"

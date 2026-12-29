@@ -6,7 +6,7 @@ use crate::cache::{LabdCache, SqliteWalStamp, stat_sqlite_wal};
 use crate::config::{LabdConfig, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
-use crate::rules::{SUMMARY_SELECT_COLS, should_trust_persisted_cqr};
+use crate::rules::{should_trust_persisted_cqr, summary_select_cols};
 use crate::rules_db::{
     SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
     resolve_surrogate_source,
@@ -22,7 +22,7 @@ use lablife_audience::BggCqrModelV3;
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -215,14 +215,19 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
             );
             let focus_set: HashSet<&str> = focus_ref.iter().map(String::as_str).collect();
 
-            let placeholders = vec!["?"; wanted.len()].join(",");
-            let sql =
-                format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE key IN ({placeholders})");
-            let mut q = sqlx::query(&sql);
-            for k in &wanted {
-                q = q.bind(k);
+            let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(concat!(
+                "SELECT ",
+                summary_select_cols!(),
+                " FROM configs WHERE key IN ("
+            ));
+            {
+                let mut sep = qb.separated(", ");
+                for k in &wanted {
+                    sep.push_bind(k);
+                }
             }
-            let rows = q.fetch_all(&mut *tx).await?;
+            qb.push(")");
+            let rows = qb.build().fetch_all(&mut *tx).await?;
 
             let mut records = Vec::with_capacity(wanted.len());
             let mut found = HashSet::with_capacity(rows.len());

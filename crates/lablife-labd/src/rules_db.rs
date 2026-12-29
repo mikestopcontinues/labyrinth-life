@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use lablife_lab::OnDemandSurrogateEngine;
 use lablife_lab::store::LoadedSurrogateModel;
 use lablife_lab::surrogate::{FeaturePlanSpec, RidgeFit, unpack_beta_f32, unpack_cov_upper_f32};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -63,17 +63,21 @@ pub(crate) async fn query_target_curves_exec(
     } else {
         "NULL AS bgg_delta"
     };
-    let placeholders = vec!["?"; keys.len()].join(",");
-    let sql = format!(
-        "SELECT config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi, \
-         turns, {p95_col}, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, {bgg_col}, joint_p \
-         FROM target_curves WHERE config_key IN ({placeholders}) ORDER BY config_key, players, target"
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi, turns, ",
     );
-    let mut q = sqlx::query(&sql);
-    for k in keys {
-        q = q.bind(k);
+    qb.push(p95_col);
+    qb.push(", sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, ");
+    qb.push(bgg_col);
+    qb.push(", joint_p FROM target_curves WHERE config_key IN (");
+    {
+        let mut sep = qb.separated(", ");
+        for k in keys {
+            sep.push_bind(k);
+        }
     }
-    for r in q.fetch_all(conn).await? {
+    qb.push(") ORDER BY config_key, players, target");
+    for r in qb.build().fetch_all(conn).await? {
         let cfg_key: String = r.try_get("config_key")?;
         by_key.entry(cfg_key).or_default().push(TargetCurvePoint {
             players: r.try_get("players")?,
@@ -109,13 +113,16 @@ pub(crate) async fn load_materialized_details_tx(
     if unique.is_empty() {
         return Ok(out);
     }
-    let placeholders = vec!["?"; unique.len()].join(",");
-    let sql = format!("SELECT key, detail_json FROM configs WHERE key IN ({placeholders})");
-    let mut q = sqlx::query(&sql);
-    for k in unique {
-        q = q.bind(k);
+    let mut qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT key, detail_json FROM configs WHERE key IN (");
+    {
+        let mut sep = qb.separated(", ");
+        for k in unique {
+            sep.push_bind(k);
+        }
     }
-    let rows = q.fetch_all(&mut *conn).await?;
+    qb.push(")");
+    let rows = qb.build().fetch_all(&mut *conn).await?;
     let found_keys: Vec<String> = rows
         .iter()
         .filter_map(|r| r.try_get::<String, _>("key").ok())

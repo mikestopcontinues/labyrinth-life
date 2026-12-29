@@ -6,7 +6,7 @@ use crate::error::LabdResult;
 use crate::solo_overlay::extract_common_solo_chips;
 use crate::solo_overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row, Sqlite};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -82,22 +82,26 @@ pub(crate) async fn load_single_wave_convergence_raw(
                 None => (None, 0),
             };
 
-            let score_sql = format!(
-                "SELECT c.config_id, c.archetype, c.label, c.is_control, \
-                 s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn \
-                 FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
-                 {} ORDER BY s.total DESC, c.config_id ASC",
-                if run_id.is_some() {
-                    "WHERE s.run_id = ?"
-                } else {
-                    ""
-                }
-            );
-            let mut sq = sqlx::query(&score_sql);
-            if let Some(ref rid) = run_id {
-                sq = sq.bind(rid);
-            }
-            let score_rows = sq.fetch_all(&mut *tx).await?;
+            let score_rows = if let Some(ref rid) = run_id {
+                sqlx::query(
+                    "SELECT c.config_id, c.archetype, c.label, c.is_control, \
+                     s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn \
+                     FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
+                     WHERE s.run_id = ? ORDER BY s.total DESC, c.config_id ASC",
+                )
+                .bind(rid)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT c.config_id, c.archetype, c.label, c.is_control, \
+                     s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn \
+                     FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
+                     ORDER BY s.total DESC, c.config_id ASC",
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            };
 
             let mut counts: HashMap<String, usize> = HashMap::new();
             let mut best_by_arch: HashMap<String, BestArchRow> = HashMap::new();
@@ -140,26 +144,22 @@ pub(crate) async fn load_single_wave_convergence_raw(
                 .collect();
             let mut evals_by_cfg: HashMap<String, Vec<(String, f64, Value)>> = HashMap::new();
             if !best_ids.is_empty() {
-                let placeholders = vec!["?"; best_ids.len()].join(",");
-                let eval_sql = if run_id.is_some() {
-                    format!(
-                        "SELECT config_id, agent_tier, win_rate, mode_metrics_json \
-                         FROM solo_evaluations WHERE run_id = ? AND config_id IN ({placeholders})"
-                    )
-                } else {
-                    format!(
-                        "SELECT config_id, agent_tier, win_rate, mode_metrics_json \
-                         FROM solo_evaluations WHERE config_id IN ({placeholders})"
-                    )
-                };
-                let mut eq = sqlx::query(&eval_sql);
+                let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+                    "SELECT config_id, agent_tier, win_rate, mode_metrics_json \
+                     FROM solo_evaluations WHERE ",
+                );
                 if let Some(ref rid) = run_id {
-                    eq = eq.bind(rid);
+                    qb.push("run_id = ").push_bind(rid).push(" AND ");
                 }
-                for cid in &best_ids {
-                    eq = eq.bind(*cid);
+                qb.push("config_id IN (");
+                {
+                    let mut sep = qb.separated(", ");
+                    for cid in &best_ids {
+                        sep.push_bind(*cid);
+                    }
                 }
-                let eval_rows = eq.fetch_all(&mut *tx).await?;
+                qb.push(")");
+                let eval_rows = qb.build().fetch_all(&mut *tx).await?;
                 for er in &eval_rows {
                     let Ok(cid) = er.try_get::<String, _>("config_id") else {
                         continue;
@@ -284,24 +284,24 @@ pub(crate) async fn load_solo_dataset_db_snap(
                 "NULL AS stall_rotary_rate"
             };
 
-            let eval_sql = format!(
+            let mut eval_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
                 "SELECT config_id, agent_tier, num_games, win_rate, avg_turns, avg_progress_norm, \
-                 zero_exit_rate, {rotary_sel}, {stall_sel}, unique_coord_ratio, \
+                 zero_exit_rate, ",
+            );
+            eval_qb.push(rotary_sel);
+            eval_qb.push(", ");
+            eval_qb.push(stall_sel);
+            eval_qb.push(
+                ", unique_coord_ratio, \
                  charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate, \
                  clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress, \
                  min_power_pick_rate, defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json \
-                 FROM solo_evaluations{}",
-                if target_run_id.is_some() {
-                    " WHERE run_id = ?"
-                } else {
-                    ""
-                }
+                 FROM solo_evaluations",
             );
-            let mut eq = sqlx::query(&eval_sql);
             if let Some(ref rid) = target_run_id {
-                eq = eq.bind(rid);
+                eval_qb.push(" WHERE run_id = ").push_bind(rid);
             }
-            let eval_rows = eq.fetch_all(&mut *tx).await?;
+            let eval_rows = eval_qb.build().fetch_all(&mut *tx).await?;
             let mut evals_by_cfg: HashMap<String, Vec<Value>> = HashMap::new();
             for r in &eval_rows {
                 let cid: String = r.try_get("config_id")?;
@@ -330,22 +330,26 @@ pub(crate) async fn load_solo_dataset_db_snap(
                 }));
             }
 
-            let score_sql = format!(
-                "SELECT c.config_id, c.archetype, c.label, c.is_control, c.config_json, \
-                 s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn, s.pass_phase0, s.notes \
-                 FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
-                 {} ORDER BY s.total DESC, c.config_id ASC",
-                if target_run_id.is_some() {
-                    "WHERE s.run_id = ?"
-                } else {
-                    ""
-                }
-            );
-            let mut sq = sqlx::query(&score_sql);
-            if let Some(ref rid) = target_run_id {
-                sq = sq.bind(rid);
-            }
-            let score_rows = sq.fetch_all(&mut *tx).await?;
+            let score_rows = if let Some(ref rid) = target_run_id {
+                sqlx::query(
+                    "SELECT c.config_id, c.archetype, c.label, c.is_control, c.config_json, \
+                     s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn, s.pass_phase0, s.notes \
+                     FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
+                     WHERE s.run_id = ? ORDER BY s.total DESC, c.config_id ASC",
+                )
+                .bind(rid)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT c.config_id, c.archetype, c.label, c.is_control, c.config_json, \
+                     s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn, s.pass_phase0, s.notes \
+                     FROM solo_configs c JOIN solo_scores s ON s.config_id = c.config_id \
+                     ORDER BY s.total DESC, c.config_id ASC",
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            };
             let mut configs = Vec::with_capacity(score_rows.len());
             for r in &score_rows {
                 let cid: String = r.try_get("config_id")?;
@@ -381,20 +385,23 @@ pub(crate) async fn load_solo_dataset_db_snap(
             }
 
             let ablations = if cp.caps.has_solo_ablations() {
-                let ab_sql = format!(
-                    "SELECT base_config_id, ablation_config_id, ablation_kind, win_rate_delta, \
-                     progress_delta, policy_jsd, num_seeds FROM solo_ablations{} ORDER BY policy_jsd DESC",
-                    if target_run_id.is_some() {
-                        " WHERE run_id = ?"
-                    } else {
-                        ""
-                    }
-                );
-                let mut aq = sqlx::query(&ab_sql);
-                if let Some(ref rid) = target_run_id {
-                    aq = aq.bind(rid);
-                }
-                let ab_rows = aq.fetch_all(&mut *tx).await?;
+                let ab_rows = if let Some(ref rid) = target_run_id {
+                    sqlx::query(
+                        "SELECT base_config_id, ablation_config_id, ablation_kind, win_rate_delta, \
+                         progress_delta, policy_jsd, num_seeds FROM solo_ablations \
+                         WHERE run_id = ? ORDER BY policy_jsd DESC",
+                    )
+                    .bind(rid)
+                    .fetch_all(&mut *tx)
+                    .await?
+                } else {
+                    sqlx::query(
+                        "SELECT base_config_id, ablation_config_id, ablation_kind, win_rate_delta, \
+                         progress_delta, policy_jsd, num_seeds FROM solo_ablations ORDER BY policy_jsd DESC",
+                    )
+                    .fetch_all(&mut *tx)
+                    .await?
+                };
                 ab_rows
                     .iter()
                     .filter_map(|r| {
