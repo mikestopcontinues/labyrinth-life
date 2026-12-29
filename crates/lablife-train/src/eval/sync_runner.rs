@@ -1,6 +1,7 @@
 use super::accumulator::ArenaMatchAccumulator;
 use super::tracker::{ArenaGameInit, MAX_ARENA_STEPS, init_arena_game};
 use super::types::{ArenaMatchResult, SeatAgent, SingleGameStats};
+use anyhow::{Result, anyhow};
 use lablife_ai::heuristic::choose_ai_action;
 use lablife_ai::mcts::run_mcts_with_session;
 use lablife_rules::engine::get_acting_player_index;
@@ -17,11 +18,11 @@ pub fn run_arena_match(
     ruleset: &RulesetConfig,
     power_subset: Option<&[Power]>,
     games: usize,
-) -> ArenaMatchResult {
+) -> Result<ArenaMatchResult> {
     let n = agents.len();
     let results: Vec<SingleGameStats> = (0..games)
         .into_par_iter()
-        .map(|g| {
+        .map(|g| -> Result<SingleGameStats> {
             let ArenaGameInit {
                 mut state,
                 mut rng,
@@ -37,11 +38,13 @@ pub fn run_arena_match(
                 g,
                 None,
                 true,
-            );
+            )?;
 
             let mut steps = 0usize;
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < MAX_ARENA_STEPS {
-                let actor = get_acting_player_index(&state).expect("acting player") as usize;
+                let actor = get_acting_player_index(&state)
+                    .ok_or_else(|| anyhow!("missing acting player in active arena phase"))?
+                    as usize;
                 let (team, orig_agent_idx) = tracker.team_and_agent(&state, actor);
                 let action = match agents[orig_agent_idx] {
                     SeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
@@ -57,16 +60,16 @@ pub fn run_arena_match(
                         sr.chosen_action
                     }
                 };
-                tracker.apply_step(&mut state, &mut sessions, actor, action);
+                tracker.apply_step(&mut state, &mut sessions, actor, action)?;
                 steps += 1;
             }
-            tracker.finalize(&state)
+            Ok(tracker.finalize(&state))
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut acc = ArenaMatchAccumulator::new(n);
     for r in &results {
         acc.push(r);
     }
-    acc.finalize()
+    Ok(acc.finalize())
 }

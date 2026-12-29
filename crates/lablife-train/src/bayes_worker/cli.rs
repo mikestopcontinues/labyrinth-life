@@ -1,8 +1,24 @@
 use super::engine::BayesWorkerEngine;
 use super::protocol::{WorkerRequest, WorkerResponse};
-use crate::model::FastNet;
+use anyhow::{Context, Result};
+use lablife_ai::fast_net::FastNet;
 use std::io::{BufRead, Write};
 use std::path::Path;
+
+fn write_worker_response(
+    stdout: &mut impl Write,
+    resp: &WorkerResponse,
+    label: &str,
+) -> Result<()> {
+    let encoded = serde_json::to_string(resp)
+        .with_context(|| format!("serialize bayes-worker {label} response"))?;
+    writeln!(stdout, "{encoded}")
+        .with_context(|| format!("write bayes-worker {label} response"))?;
+    stdout
+        .flush()
+        .with_context(|| format!("flush bayes-worker {label} response"))?;
+    Ok(())
+}
 
 /// Persistent Metal GPU batch worker for the Streaming Rate-Shrunk Bayesian Explorer.
 /// Warms up `GpuEvalServer` ONCE (~26s), then serves continuous micro-batches over
@@ -13,19 +29,13 @@ pub fn run_bayes_worker(
     wave: u8,
     workers: usize,
     fibers_per_bank: usize,
-) {
-    let mut engine = BayesWorkerEngine::new(net, state_dir, wave, workers, fibers_per_bank);
+) -> Result<()> {
+    let mut engine = BayesWorkerEngine::new(net, state_dir, wave, workers, fibers_per_bank)?;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
     let ready_resp = engine.ready_response();
-    writeln!(
-        stdout,
-        "{}",
-        serde_json::to_string(&ready_resp).expect("serialize ready resp")
-    )
-    .expect("write ready resp");
-    stdout.flush().expect("flush ready resp");
+    write_worker_response(&mut stdout, &ready_resp, "ready")?;
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else {
@@ -53,13 +63,7 @@ pub fn run_bayes_worker(
                     cells: Vec::new(),
                     error: Some(format!("invalid request JSON: {e}")),
                 };
-                writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string(&err_resp).expect("serialize err resp")
-                )
-                .expect("write err resp");
-                stdout.flush().expect("flush err resp");
+                write_worker_response(&mut stdout, &err_resp, "error")?;
                 continue;
             }
         };
@@ -82,36 +86,19 @@ pub fn run_bayes_worker(
                     cells: Vec::new(),
                     error: None,
                 };
-                writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string(&resp).expect("serialize shutdown resp")
-                )
-                .expect("write shutdown resp");
-                stdout.flush().expect("flush shutdown resp");
+                write_worker_response(&mut stdout, &resp, "shutdown")?;
                 break;
             }
             WorkerRequest::Status => {
                 let resp = engine.status();
-                writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string(&resp).expect("serialize status resp")
-                )
-                .expect("write status resp");
-                stdout.flush().expect("flush status resp");
+                write_worker_response(&mut stdout, &resp, "status")?;
             }
             WorkerRequest::Batch { batch_id, tasks } => {
                 let resp = engine.run_batch(batch_id, &tasks);
-                writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string(&resp).expect("serialize batch resp")
-                )
-                .expect("write batch resp");
-                stdout.flush().expect("flush batch resp");
+                write_worker_response(&mut stdout, &resp, "batch")?;
             }
         }
     }
     engine.flush_and_compact();
+    Ok(())
 }

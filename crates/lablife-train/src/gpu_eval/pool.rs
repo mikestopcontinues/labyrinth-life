@@ -3,6 +3,7 @@ use super::fiber_eval::{
     flush_worker_pending, noop_waker,
 };
 use super::protocol::{ServerMsg, SharedMetrics, WorkerReply, recv_reply_or_server_dead};
+use anyhow::{Result, anyhow};
 use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
@@ -10,7 +11,7 @@ use core::task::{Context, Poll};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
 type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;
@@ -102,7 +103,7 @@ pub(super) fn run_worker_event_driven<'a, J, Out, F, Fut>(
                     Poll::Ready(out) => {
                         *out_slots[job_idx]
                             .lock()
-                            .expect("gpu job slot mutex not poisoned") = Some(out);
+                            .unwrap_or_else(PoisonError::into_inner) = Some(out);
                         fibers[slot] = None;
                         active_fibers.fetch_sub(1, Ordering::Relaxed);
                         if !spawn_into_slot(&mut fibers, &collector, slot) {
@@ -149,7 +150,7 @@ pub(super) fn run_worker_event_driven<'a, J, Out, F, Fut>(
 
         let mut col = collector.borrow_mut();
         for reply in replies {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             if let Some(mut slab) = reply.recycled_slab
                 && col.recycled_slabs.len() < 4
             {
@@ -157,9 +158,12 @@ pub(super) fn run_worker_event_driven<'a, J, Out, F, Fut>(
                 col.recycled_slabs.push(slab);
             }
             in_flight_count -= 1;
-            let refs = in_flight_refs[reply.tag].take().expect("leaf refs for tag");
-            free_tags.push(reply.tag);
-            deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
+            if let Some(refs) = in_flight_refs[reply.tag].take() {
+                free_tags.push(reply.tag);
+                deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
+            } else {
+                debug_assert!(false, "missing leaf refs for reply tag {}", reply.tag);
+            }
         }
     }
 }
@@ -190,14 +194,23 @@ pub struct BatchHandle<Out> {
 impl<Out> BatchHandle<Out> {
     /// Blocks until every job in this submitted batch completes, even while newer batches
     /// continue streaming on the same persistent fiber pool.
-    pub fn join(self) -> Vec<Out> {
+    pub fn join(self) -> Result<Vec<Out>> {
         if self.state.remaining.load(Ordering::Acquire) > 0 {
             let _ = self.done_rx.recv();
         }
-        let mut guard = self.state.slots.lock().expect("batch slots mutex");
+        let mut guard = self
+            .state
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *guard)
             .into_iter()
-            .map(|o| o.expect("completed batch slot"))
+            .enumerate()
+            .map(|(idx, slot)| {
+                slot.ok_or_else(|| {
+                    anyhow!("GPU streaming batch job {idx} aborted before completion")
+                })
+            })
             .collect()
     }
 }
@@ -224,13 +237,22 @@ impl<J: Send + 'static, Out: Send + 'static> GpuStreamingPool<J, Out> {
             done_tx: Mutex::new(Some(done_tx)),
         });
         if total == 0 {
-            if let Some(tx) = state.done_tx.lock().expect("done_tx").take() {
+            if let Some(tx) = state
+                .done_tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
                 let _ = tx.send(());
             }
             return BatchHandle { state, done_rx };
         }
         {
-            let mut q = self.shared.queue.lock().expect("streaming queue mutex");
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             for (local_idx, job) in jobs.into_iter().enumerate() {
                 q.push_back(QueuedBatchJob {
                     job,
@@ -249,10 +271,19 @@ impl<J: Send + 'static, Out: Send + 'static> Drop for GpuStreamingPool<J, Out> {
         self.shared.shutdown.store(true, Ordering::Release);
         {
             // Drain any unstarted queued jobs cleanly so no abandoned BatchState can hang
-            let mut q = self.shared.queue.lock().expect("streaming queue mutex");
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             while let Some(item) = q.pop_front() {
                 if item.batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
-                    && let Some(tx) = item.batch.done_tx.lock().expect("done_tx").take()
+                    && let Some(tx) = item
+                        .batch
+                        .done_tx
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
                 {
                     let _ = tx.send(());
                 }
@@ -280,7 +311,11 @@ fn cleanup_abandoned_stream_fibers<Out>(
         if let Some((batch, _, _)) = slot.take() {
             dropped += 1;
             if batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
-                && let Some(tx) = batch.done_tx.lock().expect("done_tx").take()
+                && let Some(tx) = batch
+                    .done_tx
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
             {
                 let _ = tx.send(());
             }
@@ -332,7 +367,7 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
             return;
         }
         let busy = num_fibers - empty_slots.len();
-        let mut q = shared.queue.lock().expect("streaming queue mutex");
+        let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if q.is_empty() {
             return;
         }
@@ -396,11 +431,16 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
                 Poll::Ready(out) => {
                     if let Some((batch, local_idx, _)) = fibers[slot].take() {
                         {
-                            let mut slots = batch.slots.lock().expect("batch slots mutex");
+                            let mut slots =
+                                batch.slots.lock().unwrap_or_else(PoisonError::into_inner);
                             slots[local_idx] = Some(out);
                         }
                         if batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
-                            && let Some(tx) = batch.done_tx.lock().expect("done_tx").take()
+                            && let Some(tx) = batch
+                                .done_tx
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .take()
                         {
                             let _ = tx.send(());
                         }
@@ -429,12 +469,12 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
 
         // 3. If nothing is in flight on this worker, wait cleanly on the queue Condvar
         if in_flight_count == 0 {
-            let mut q = shared.queue.lock().expect("streaming queue mutex");
+            let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
             while q.is_empty() {
                 if shared.shutdown.load(Ordering::Acquire) {
                     return;
                 }
-                q = shared.cv.wait(q).expect("streaming queue condvar");
+                q = shared.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
             }
             drop(q);
             continue;
@@ -452,7 +492,7 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
 
         let mut col = collector.borrow_mut();
         for reply in replies {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             if let Some(mut slab) = reply.recycled_slab
                 && col.recycled_slabs.len() < 4
             {
@@ -460,9 +500,12 @@ pub(super) fn run_streaming_worker_loop<J, Out, F, Fut>(
                 col.recycled_slabs.push(slab);
             }
             in_flight_count -= 1;
-            let refs = in_flight_refs[reply.tag].take().expect("leaf refs for tag");
-            free_tags.push(reply.tag);
-            deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
+            if let Some(refs) = in_flight_refs[reply.tag].take() {
+                free_tags.push(reply.tag);
+                deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
+            } else {
+                debug_assert!(false, "missing leaf refs for reply tag {}", reply.tag);
+            }
         }
     }
 }

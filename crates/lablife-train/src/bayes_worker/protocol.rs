@@ -1,7 +1,7 @@
 use super::CellOutput;
 use crate::eval::AsyncSeatAgent;
 use crate::gpu_eval::GpuEvalStats;
-use crate::rules_lab::V7Axes;
+use crate::rules_lab::RulesLabAxes;
 use lablife_rules::types::{CardDef, RulesetConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -12,7 +12,7 @@ use std::time::Instant;
 pub struct BayesTaskInput {
     pub id: String,
     pub label: String,
-    pub axes: V7Axes,
+    pub axes: RulesLabAxes,
     pub players: usize,
     pub target: i16,
     /// Target total `games_per_match` for this cell, OR incremental games to add if `target_n` is absent.

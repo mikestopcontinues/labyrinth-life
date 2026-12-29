@@ -1,13 +1,19 @@
 use super::protocol::ReplyPayload;
+#[cfg(feature = "metal-train")]
 use super::*;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use crate::model::FastNet;
+#[cfg(feature = "metal-train")]
 use crate::model::{LabyrinthNet, LabyrinthNetConfig};
+#[cfg(feature = "metal-train")]
 use burn::prelude::Device;
+#[cfg(feature = "metal-train")]
 use lablife_ai::encoder::{ACTION_DIM, encode_actions, encode_state, get_candidate_actions};
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
+use lablife_ai::fast_net::FastNet;
+#[cfg(feature = "metal-train")]
 use lablife_rules::engine::{apply_action_mut, create_game};
+#[cfg(feature = "metal-train")]
 use lablife_rules::types::RulesetConfig;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use std::time::Instant;
 
 #[test]
@@ -30,11 +36,14 @@ fn reply_payload_softmax_sanitizes_non_finite_logits() {
     }
 }
 
+#[cfg(feature = "metal-train")]
 #[test]
 fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
     let device = Device::default();
-    let net = LabyrinthNet::new(&LabyrinthNetConfig::new(), &device).to_fast_net();
-    let server = GpuEvalServer::spawn_f16(&net);
+    let net = LabyrinthNet::new(&LabyrinthNetConfig::new(), &device)
+        .to_fast_net()
+        .expect("to_fast_net");
+    let server = GpuEvalServer::spawn_f16(&net).expect("spawn f16 server");
 
     let mut states = Vec::new();
     let mut actions_owned = Vec::new();
@@ -69,7 +78,9 @@ fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
 
     let slices: Vec<&[[f32; ACTION_DIM]]> = actions_owned.iter().map(Vec::as_slice).collect();
     let cpu_out = net.evaluate_batch(&states, &slices, 4);
-    let gpu_out = server.eval_batch_blocking(&states, &slices, 4);
+    let gpu_out = server
+        .eval_batch_blocking(&states, &slices, 4)
+        .expect("eval_batch_blocking");
     assert_eq!(cpu_out.len(), gpu_out.len());
 
     let mut max_v_diff = 0.0f32;
@@ -118,7 +129,7 @@ fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
     );
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn native_metal_server_streaming_pool_smoke() {
     use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
@@ -128,39 +139,42 @@ fn native_metal_server_streaming_pool_smoke() {
     let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
         .expect("read alphazero-generalist-v11.laz");
     let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
-    let server = GpuEvalServer::spawn(&net);
-    let pool = server.spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
-        let mut rs = RulesetConfig::canonical();
-        rs.match_points = 3;
-        rs.mismatch_points = 0;
-        rs.void_points = -1;
-        rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-        rs.hazard_move_mode = HazardMoveMode::Ricochet;
-        let agents = vec![
-            AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
-            AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
-            AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
-            AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
-        ];
-        play_single_arena_game_async_ex(
-            "metal-smoke",
-            &agents,
-            &eval,
-            18,
-            &rs,
-            None,
-            None,
-            gi,
-            None,
-            true,
-        )
-        .await
-    });
+    let server = GpuEvalServer::spawn(&net).expect("spawn server");
+    let pool = server
+        .spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
+            let mut rs = RulesetConfig::canonical();
+            rs.match_points = 3;
+            rs.mismatch_points = 0;
+            rs.void_points = -1;
+            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let agents = vec![
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
+            ];
+            play_single_arena_game_async_ex(
+                "metal-smoke",
+                &agents,
+                &eval,
+                18,
+                &rs,
+                None,
+                None,
+                gi,
+                None,
+                true,
+            )
+            .await
+            .expect("arena game")
+        })
+        .expect("spawn streaming pool");
 
     let h1 = pool.submit_batch((0..8).collect());
     let h2 = pool.submit_batch((8..16).collect());
-    let r1 = h1.join();
-    let r2 = h2.join();
+    let r1 = h1.join().expect("join batch 1");
+    let r2 = h2.join().expect("join batch 2");
     assert_eq!(r1.len(), 8);
     assert_eq!(r2.len(), 8);
     for s in r1.iter().chain(r2.iter()) {
@@ -170,7 +184,7 @@ fn native_metal_server_streaming_pool_smoke() {
     drop(server);
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 #[test]
 #[ignore = "manual end-to-end Native Metal FP16 MCTS throughput benchmark"]
 fn bench_native_metal_mcts_end_to_end() {
@@ -182,49 +196,52 @@ fn bench_native_metal_mcts_end_to_end() {
         .expect("read alphazero-generalist-v11.laz");
     let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
     let t_init = Instant::now();
-    let server = GpuEvalServer::spawn(&net);
+    let server = GpuEvalServer::spawn(&net).expect("spawn server");
     eprintln!(
         "[bench-metal] server init in {:.2}s",
         t_init.elapsed().as_secs_f64()
     );
-    let pool = server.spawn_streaming_pool(8, 320, |gi: usize, eval| async move {
-        let mut rs = RulesetConfig::canonical();
-        rs.match_points = 3;
-        rs.mismatch_points = 0;
-        rs.void_points = -1;
-        rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-        rs.hazard_move_mode = HazardMoveMode::Ricochet;
-        let agents = if gi.is_multiple_of(2) {
-            // Sym 4P Club(32)
-            vec![AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)); 4]
-        } else {
-            // Mix 4P Expert(112)/Club(32)/Pol(0)
-            vec![
-                AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(112, 1, 0.0)),
-                AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
-                AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
-                AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
-            ]
-        };
-        play_single_arena_game_async_ex(
-            "metal-bench",
-            &agents,
-            &eval,
-            18,
-            &rs,
-            None,
-            None,
-            gi,
-            None,
-            gi.is_multiple_of(2),
-        )
-        .await
-    });
+    let pool = server
+        .spawn_streaming_pool(8, 320, |gi: usize, eval| async move {
+            let mut rs = RulesetConfig::canonical();
+            rs.match_points = 3;
+            rs.mismatch_points = 0;
+            rs.void_points = -1;
+            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let agents = if gi.is_multiple_of(2) {
+                // Sym 4P Club(32)
+                vec![AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)); 4]
+            } else {
+                // Mix 4P Expert(112)/Club(32)/Pol(0)
+                vec![
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(112, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
+                ]
+            };
+            play_single_arena_game_async_ex(
+                "metal-bench",
+                &agents,
+                &eval,
+                18,
+                &rs,
+                None,
+                None,
+                gi,
+                None,
+                gi.is_multiple_of(2),
+            )
+            .await
+            .expect("arena game")
+        })
+        .expect("spawn streaming pool");
 
     let n_games = 256usize;
     let t0 = Instant::now();
     let h = pool.submit_batch((0..n_games).collect());
-    let res = h.join();
+    let res = h.join().expect("join bench batch");
     let sec = t0.elapsed().as_secs_f64();
     let st = server.stats();
     let avg_b = st.total_leaves as f64 / st.total_dispatches.max(1) as f64;

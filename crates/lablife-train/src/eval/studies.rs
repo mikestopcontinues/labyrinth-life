@@ -3,14 +3,15 @@ use super::types::{
     ANCHOR_EASY_ELO, ANCHOR_HARD_ELO, ANCHOR_MED_ELO, SeatAgent, multiplayer_win_rate_to_elo_delta,
     win_rate_to_elo_delta,
 };
-use crate::model::FastNet;
+use anyhow::{Context, Result};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
 use lablife_lab::atomic_io::atomic_write_json;
 use lablife_rules::types::{DeckExhaustionMode, RulesetConfig};
 use serde::{Deserialize, Serialize};
 
-pub fn run_tier_calibration(net: &FastNet, games: usize) {
+pub fn run_tier_calibration(net: &FastNet, games: usize) -> Result<()> {
     let canon = RulesetConfig::canonical();
     let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
@@ -33,7 +34,7 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) {
             &canon,
             None,
             games,
-        );
+        )?;
         let rm = run_arena_match(
             &format!("cal-m-{}", tier.label()),
             &[agent, med],
@@ -41,7 +42,7 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) {
             &canon,
             None,
             games,
-        );
+        )?;
         let rh = run_arena_match(
             &format!("cal-h-{}", tier.label()),
             &[agent, hard],
@@ -49,7 +50,7 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) {
             &canon,
             None,
             games,
-        );
+        )?;
         let est_elo = 0.25 * (ANCHOR_EASY_ELO + win_rate_to_elo_delta(re.win_rates[0]))
             + 0.40 * (ANCHOR_MED_ELO + win_rate_to_elo_delta(rm.win_rates[0]))
             + 0.35 * (ANCHOR_HARD_ELO + win_rate_to_elo_delta(rh.win_rates[0]));
@@ -65,9 +66,10 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) {
             est_elo,
         );
     }
+    Ok(())
 }
 
-pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) {
+pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) -> Result<()> {
     let modes: Vec<(&str, RulesetConfig)> = vec![
         ("canonical", RulesetConfig::canonical()),
         ("infinite-playmat", RulesetConfig::infinite_playmat()),
@@ -101,7 +103,7 @@ pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) {
                     ruleset,
                     None,
                     games_per_cell,
-                );
+                )?;
                 let tp = res.avg_turns / (p as f32);
                 println!(
                     "    {p}P | total {:>5.1}t ({:>4.1}/p) | SD {:>3.0}% | spread {:>4.1} | deadEnd {:>4.1} | void {:>3.1} | sabPwr {:>4.1}",
@@ -116,6 +118,7 @@ pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) {
             }
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,7 +180,7 @@ pub struct CapabilityStudyReport {
 
 /// Runs a comprehensive empirical study disentangling game-intrinsic skill normalization
 /// (horizon luck, multiplayer bash-the-leader, player count) from search/network ceilings.
-pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::Path) {
+pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::Path) -> Result<()> {
     let canon = RulesetConfig::canonical();
     let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
@@ -218,9 +221,9 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
     let mut search_scaling = Vec::new();
     for (lbl, cfg) in budgets {
         let a = SeatAgent::AlphaZero { net, cfg };
-        let re = run_arena_match(&format!("sc-e-{lbl}"), &[a, easy], 7, &canon, None, games);
-        let rm = run_arena_match(&format!("sc-m-{lbl}"), &[a, med], 7, &canon, None, games);
-        let rh = run_arena_match(&format!("sc-h-{lbl}"), &[a, hard], 7, &canon, None, games);
+        let re = run_arena_match(&format!("sc-e-{lbl}"), &[a, easy], 7, &canon, None, games)?;
+        let rm = run_arena_match(&format!("sc-m-{lbl}"), &[a, med], 7, &canon, None, games)?;
+        let rh = run_arena_match(&format!("sc-h-{lbl}"), &[a, hard], 7, &canon, None, games)?;
         let elo = 0.25 * (ANCHOR_EASY_ELO + win_rate_to_elo_delta(re.win_rates[0]))
             + 0.40 * (ANCHOR_MED_ELO + win_rate_to_elo_delta(rm.win_rates[0]))
             + 0.35 * (ANCHOR_HARD_ELO + win_rate_to_elo_delta(rh.win_rates[0]));
@@ -262,7 +265,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
                 &canon,
                 None,
                 games,
-            );
+            )?;
             horizon_scaling.push(HorizonPoint {
                 target_points: target,
                 matchup: (*name).to_string(),
@@ -291,7 +294,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
             for _ in 1..p {
                 agents.push(*weak);
             }
-            let res = run_arena_match(&format!("pc-{name}-{p}p"), &agents, 7, &canon, None, games);
+            let res = run_arena_match(&format!("pc-{name}-{p}p"), &agents, 7, &canon, None, games)?;
             let fair = 1.0 / (p as f32);
             let wr = res.win_rates[0];
             player_count_compression.push(PlayerCountPoint {
@@ -364,7 +367,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
     for (label, seats) in mixed_specs {
         let names: Vec<String> = seats.iter().map(|(s, _)| (*s).to_string()).collect();
         let agents: Vec<SeatAgent<'_>> = seats.iter().map(|(_, a)| *a).collect();
-        let res = run_arena_match(&format!("mix-{label}"), &agents, 7, &canon, None, mix_games);
+        let res = run_arena_match(&format!("mix-{label}"), &agents, 7, &canon, None, mix_games)?;
         println!(
             "  {:<24} | {:?}",
             label,
@@ -405,7 +408,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
                 &canon,
                 None,
                 games,
-            );
+            )?;
             mat[i][j] = res.win_rates[0];
             mat[j][i] = res.win_rates[1];
         }
@@ -423,6 +426,8 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         },
     };
 
-    atomic_write_json(out_path, &report, true).expect("write capability study json");
+    atomic_write_json(out_path, &report, true)
+        .with_context(|| format!("write capability study json {}", out_path.display()))?;
     println!("Saved capability study JSON -> {}", out_path.display());
+    Ok(())
 }

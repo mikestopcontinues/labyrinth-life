@@ -1,7 +1,4 @@
-// GPU training CLI binary with existing `.expect()` / `panic!()` sites; all 15 other workspace
-// crates enforce `[workspace.lints.clippy]` `expect_used = "deny"` and `panic = "deny"`.
-#![allow(clippy::expect_used, clippy::panic)]
-
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
 #[global_allocator]
@@ -13,9 +10,10 @@ use lablife_train::eval::{
     evaluate_round_suite, run_balance_lab, run_balance_sweep, run_capability_study, run_perf_bench,
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
 };
-use lablife_train::model::{LabyrinthNet, LabyrinthNetConfig};
-use lablife_train::rules_lab::{run_v7_calibration, run_v7_lab, run_v8_asha};
-use lablife_train::trainer::{TrainConfig, load_fast_net_from_checkpoint, run_training};
+use lablife_train::rules_lab::{run_asha_sweep, run_rules_lab, run_rules_lab_calibration};
+#[cfg(feature = "metal-train")]
+use lablife_train::trainer::{TrainConfig, run_training};
+use lablife_train::trainer_guards::load_fast_net_from_checkpoint;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -157,15 +155,15 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Run v7 Per-Slice Evaluator Calibration Audit (AZ-32 T=0 vs debiased Hard + Brier across all 11 v7 slices)
-    CalibrateV7 {
+    /// Run per-slice evaluator calibration audit (AZ-32 T=0 vs debiased Hard + Brier across all slices)
+    CalibrateRules {
         #[arg(long)]
         checkpoint: PathBuf,
         #[arg(long, default_value_t = 24)]
         games: usize,
     },
-    /// Run v7 Base-Game-First High-Precision Lab (Wave 10=Power Factorial, Wave 1=Core Mechanics, Wave 2=Top 36, Wave 3=Top 8 Crucible)
-    V7Lab {
+    /// Run base-game-first high-precision rules lab (Wave 10=Power Factorial, Wave 1=Core Mechanics, Wave 2=Top 36, Wave 3=Top 8 Crucible)
+    RulesLab {
         #[arg(long)]
         checkpoint: PathBuf,
         /// `10` = Wave 1A Power Factorial (126 configs), `1` = Wave 1B Core Factorial (144 configs), `2` = Top 36, `3` = Top 8 Crucible (2P..6P x 4 Boards)
@@ -186,7 +184,7 @@ enum Commands {
         out: PathBuf,
     },
     /// Run GPU-batched prefix-preserving CRN ASHA over any custom JSON spec list
-    V8Asha {
+    AshaSweep {
         #[arg(long)]
         checkpoint: PathBuf,
         #[arg(long)]
@@ -279,9 +277,21 @@ enum Commands {
     },
 }
 
-fn main() {
+fn parse_csv_usize(raw: &str, label: &str) -> Result<Vec<usize>> {
+    raw.split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            s.trim()
+                .parse::<usize>()
+                .with_context(|| format!("parse {label} entry `{}`", s.trim()))
+        })
+        .collect()
+}
+
+fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        #[cfg(feature = "metal-train")]
         Commands::Train {
             rounds,
             max_rounds,
@@ -332,7 +342,13 @@ fn main() {
                 warmstart_steps,
                 ..TrainConfig::default()
             };
-            run_training(&cfg);
+            run_training(&cfg)?;
+        }
+        #[cfg(not(feature = "metal-train"))]
+        Commands::Train { .. } => {
+            bail!(
+                "`lablife-az train` requires `--features metal-train` (Burn Metal GPU backend is disabled in default CPU-only builds)"
+            );
         }
         Commands::Arena {
             checkpoints,
@@ -345,8 +361,8 @@ fn main() {
                     "\n=== Arena: {} ({sims} MCTS sims, {games}g/match) ===",
                     ckpt.display()
                 );
-                let net = load_fast_net_from_checkpoint(ckpt);
-                let r = evaluate_round_suite(&net, prev.as_ref(), sims, games);
+                let net = load_fast_net_from_checkpoint(ckpt)?;
+                let r = evaluate_round_suite(&net, prev.as_ref(), sims, games)?;
                 println!(
                     "  Canonical Elo: {:>5.0} | 2P vs Easy {:>5.1}% | Med {:>5.1}% | Hard {:>5.1}% | 4P vs 3xMed {:>5.1}% | 3xHard {:>5.1}%",
                     r.canon_elo,
@@ -375,27 +391,28 @@ fn main() {
             }
         }
         Commands::Calibrate { checkpoint, games } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_tier_calibration(&net, games);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_tier_calibration(&net, games)?;
         }
         Commands::Sweep {
             checkpoint,
             sims,
             games,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_balance_sweep(&net, sims, games);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_balance_sweep(&net, sims, games)?;
         }
         Commands::ExportWeights { checkpoint, out } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            lablife_train::trainer_guards::validate_fast_net_finite(&net).unwrap_or_else(|e| {
-                panic!(
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            lablife_train::trainer_guards::validate_fast_net_finite(&net).map_err(|e| {
+                anyhow!(
                     "refusing to export non-finite weights from {}: {e}",
                     checkpoint.display()
                 )
-            });
+            })?;
             let bytes = net.to_bytes();
-            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes).expect("write LAZ4 weights");
+            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
+                .with_context(|| format!("write LAZ4 weights to {}", out.display()))?;
             println!(
                 "Exported {} ({:.2} MB LAZ4 f16) -> {}",
                 checkpoint.display(),
@@ -408,52 +425,50 @@ fn main() {
             games,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_capability_study(&net, games, &out);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_capability_study(&net, games, &out)?;
         }
         Commands::Bench { checkpoint } => {
             let net = if let Some(ckpt) = checkpoint {
-                load_fast_net_from_checkpoint(&ckpt)
+                load_fast_net_from_checkpoint(&ckpt)?
             } else {
-                let device = burn::prelude::Device::default();
-                let cfg = LabyrinthNetConfig::new();
-                LabyrinthNet::new(&cfg, &device).to_fast_net()
+                lablife_ai::fast_net::FastNet::deterministic_random(42)
             };
-            run_perf_bench(&net);
+            run_perf_bench(&net)?;
         }
         Commands::Variants {
             checkpoint,
             games,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_variant_fun_harness(&net, games, &out);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_variant_fun_harness(&net, games, &out)?;
         }
         Commands::Diagnose { checkpoints, games } => {
-            let loaded: Vec<(String, lablife_ai::FastNet)> = checkpoints
-                .iter()
-                .map(|p| {
-                    let name = p.file_stem().map_or_else(
-                        || p.display().to_string(),
-                        |s| s.to_string_lossy().into_owned(),
-                    );
-                    (name, load_fast_net_from_checkpoint(p))
-                })
-                .collect();
-            run_search_diagnostics(&loaded, games);
+            let mut loaded: Vec<(String, lablife_ai::FastNet)> =
+                Vec::with_capacity(checkpoints.len());
+            for p in &checkpoints {
+                let name = p.file_stem().map_or_else(
+                    || p.display().to_string(),
+                    |s| s.to_string_lossy().into_owned(),
+                );
+                loaded.push((name, load_fast_net_from_checkpoint(p)?));
+            }
+            run_search_diagnostics(&loaded, games)?;
         }
         Commands::Swa { checkpoints, out } => {
-            let nets: Vec<lablife_ai::FastNet> = checkpoints
-                .iter()
-                .map(|p| load_fast_net_from_checkpoint(p))
-                .collect();
+            let mut nets: Vec<lablife_ai::FastNet> = Vec::with_capacity(checkpoints.len());
+            for p in &checkpoints {
+                nets.push(load_fast_net_from_checkpoint(p)?);
+            }
             let refs: Vec<&lablife_ai::FastNet> = nets.iter().collect();
-            let avg = lablife_ai::FastNet::average(&refs).expect("SWA average FastNet");
+            let avg = lablife_ai::FastNet::average(&refs)
+                .map_err(|e| anyhow!("SWA average FastNet: {e}"))?;
             lablife_train::trainer_guards::validate_fast_net_finite(&avg)
-                .unwrap_or_else(|e| panic!("refusing to export non-finite SWA weights: {e}"));
+                .map_err(|e| anyhow!("refusing to export non-finite SWA weights: {e}"))?;
             let bytes = avg.to_bytes();
             lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
-                .expect("write SWA LAZ4 weights");
+                .with_context(|| format!("write SWA LAZ4 weights to {}", out.display()))?;
             println!(
                 "SWA-averaged {} checkpoints ({:.2} MB LAZ4 f16) -> {}",
                 checkpoints.len(),
@@ -468,14 +483,14 @@ fn main() {
             sanctuary_mode,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_balance_lab(&net, stage, games, &sanctuary_mode, &out);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_balance_lab(&net, stage, games, &sanctuary_mode, &out)?;
         }
-        Commands::CalibrateV7 { checkpoint, games } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_v7_calibration(&net, games);
+        Commands::CalibrateRules { checkpoint, games } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_rules_lab_calibration(&net, games)?;
         }
-        Commands::V7Lab {
+        Commands::RulesLab {
             checkpoint,
             wave,
             games,
@@ -484,8 +499,8 @@ fn main() {
             power_pkgs,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_v7_lab(
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_rules_lab(
                 &net,
                 wave,
                 games,
@@ -493,9 +508,9 @@ fn main() {
                 from_wave.as_deref(),
                 power_pkgs.as_deref(),
                 &out,
-            );
+            )?;
         }
-        Commands::V8Asha {
+        Commands::AshaSweep {
             checkpoint,
             spec_file,
             wave,
@@ -506,23 +521,11 @@ fn main() {
             fibers_per_bank,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            let p_vec: Vec<usize> = players
-                .split(',')
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().parse::<usize>().expect("parse player count"))
-                .collect();
-            let r_vec: Vec<usize> = rungs
-                .split(',')
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().parse::<usize>().expect("parse rung"))
-                .collect();
-            let k_vec: Vec<usize> = keep
-                .split(',')
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().parse::<usize>().expect("parse keep count"))
-                .collect();
-            run_v8_asha(
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            let p_vec = parse_csv_usize(&players, "player count")?;
+            let r_vec = parse_csv_usize(&rungs, "rung")?;
+            let k_vec = parse_csv_usize(&keep, "keep count")?;
+            run_asha_sweep(
                 &net,
                 &spec_file,
                 wave,
@@ -532,7 +535,7 @@ fn main() {
                 workers,
                 fibers_per_bank,
                 &out,
-            );
+            )?;
         }
         Commands::BayesWorker {
             checkpoint,
@@ -541,8 +544,8 @@ fn main() {
             workers,
             fibers_per_bank,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_bayes_worker(&net, &state_dir, wave, workers, fibers_per_bank);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_bayes_worker(&net, &state_dir, wave, workers, fibers_per_bank)?;
         }
         Commands::BayesExplore {
             checkpoint,
@@ -582,20 +585,17 @@ fn main() {
                 dry_run,
                 load_wal_in_dry_run,
             };
-            if let Err(err) = run_bayes_explore(&cfg) {
-                eprintln!("[rust-bayes-explore] FATAL: {err:#}");
-                std::process::exit(1);
-            }
+            run_bayes_explore(&cfg)?;
         }
         Commands::DualGate {
             checkpoint,
             games,
             strict,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            let ok = run_dual_calibration_gate(&net, games, strict);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            let ok = run_dual_calibration_gate(&net, games, strict)?;
             if strict && !ok {
-                std::process::exit(1);
+                bail!("dual calibration gate failed under --strict");
             }
         }
         Commands::WaveBDiag {
@@ -603,8 +603,9 @@ fn main() {
             games,
             out,
         } => {
-            let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_wave_b_diagnostics(&net, games, &out);
+            let net = load_fast_net_from_checkpoint(&checkpoint)?;
+            run_wave_b_diagnostics(&net, games, &out)?;
         }
     }
+    Ok(())
 }

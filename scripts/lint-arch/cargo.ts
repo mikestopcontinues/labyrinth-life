@@ -69,6 +69,7 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-labd': new Set(['lablife-core', 'lablife-audience', 'lablife-lab', 'lablife-jury']),
   'lablife-worker': new Set(['lablife-core']),
   'lablife-train': new Set([
+    'lablife-nn',
     'lablife-core',
     'lablife-rules',
     'lablife-ai',

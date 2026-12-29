@@ -1,5 +1,6 @@
 use super::types::SingleGameStats;
 use crate::selfplay::build_subset_deck;
+use anyhow::{Result, anyhow};
 use lablife_ai::mcts::{MctsConfig, MctsSession, SearchResult, SessionPrevMeta};
 use lablife_core::hash_seed;
 use lablife_rules::engine::{
@@ -28,7 +29,7 @@ pub(super) fn init_arena_game(
     g: usize,
     deal_idx_override: Option<usize>,
     collect_full_telemetry: bool,
-) -> ArenaGameInit {
+) -> Result<ArenaGameInit> {
     let use_crn = label.starts_with("crn");
     let deal_idx = deal_idx_override.unwrap_or(g);
     let seed = if use_crn {
@@ -36,20 +37,25 @@ pub(super) fn init_arena_game(
     } else {
         format!("arena-{label}-{n}p-T{target_points}-{deal_idx}")
     };
-    let prebuilt = cached_deck.or_else(|| power_subset.map(|sub| build_subset_deck(&seed, sub)));
+    let prebuilt = match cached_deck {
+        Some(deck) => Some(deck),
+        None => power_subset
+            .map(|sub| build_subset_deck(&seed, sub))
+            .transpose()?,
+    };
     let state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
-        .expect("valid arena game config");
+        .map_err(|e| anyhow!("create arena game `{seed}`: {e}"))?;
     let seat_n = state.players.len();
     let rng = hash_seed(&format!("play:{seed}:g{g}"));
     let rot = g % n;
     let sessions: Vec<MctsSession> = (0..seat_n).map(|_| MctsSession::new()).collect();
     let tracker = ArenaGameTracker::new(n, seat_n, rot, target_points, collect_full_telemetry);
-    ArenaGameInit {
+    Ok(ArenaGameInit {
         state,
         rng,
         sessions,
         tracker,
-    }
+    })
 }
 
 /// Shared pure per-game telemetry, Brier, power-pair, and scoring tracker driving both
@@ -174,7 +180,7 @@ impl ArenaGameTracker {
         sessions: &mut [MctsSession],
         actor: usize,
         action: GameAction,
-    ) {
+    ) -> Result<()> {
         if self.collect_full_telemetry {
             if let GamePhase::ChoosePower {
                 played_card_id,
@@ -211,7 +217,7 @@ impl ArenaGameTracker {
         }
 
         let prev_meta = SessionPrevMeta::capture(state);
-        apply_action_mut(state, action).expect("arena action legal");
+        apply_action_mut(state, action).map_err(|e| anyhow!("arena action illegal: {e}"))?;
         sessions[actor].advance_after_action_meta(prev_meta, action, state);
         for (si, sess) in sessions.iter_mut().enumerate() {
             if si != actor {
@@ -251,6 +257,7 @@ impl ArenaGameTracker {
                 }
             }
         }
+        Ok(())
     }
 
     pub(super) fn finalize(self, state: &GameState) -> SingleGameStats {

@@ -3,11 +3,12 @@ use super::spec::{
     sample_generalist_game_spec,
 };
 use crate::gpu_eval::{GpuEvalServer, LocalBankEval};
-use crate::model::FastNet;
+use anyhow::{Result, anyhow};
 use lablife_ai::encoder::{
     ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal,
     get_candidate_actions,
 };
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{
     MctsConfig, MctsSession, abs_to_ego, run_mcts_with_session_async, terminal_outcome,
@@ -70,6 +71,8 @@ pub(super) fn compute_rank_targets(
     ranks
 }
 
+type SelfPlayGameOutput = (Vec<TrainingSample>, usize, bool, u32, bool);
+
 /// Runs a full parallel batch of generalist self-play games on the Multi-Model Native Metal FP16
 /// GPU eval server! BOTH pure self-play AND league-opponent games execute 100% asynchronously on
 /// Metal GPU in ONE unified 11-worker wave (zero CPU `FastNet` bottleneck!), then shuts down the
@@ -79,7 +82,7 @@ pub fn run_self_play_batch(
     league: &[FastNet],
     round: usize,
     cfg: &SelfPlayConfig,
-) -> SelfPlayStats {
+) -> Result<SelfPlayStats> {
     let mut specs: Vec<(usize, GameSpec)> = (0..cfg.games_per_round)
         .map(|g| {
             (
@@ -112,13 +115,13 @@ pub fn run_self_play_batch(
     for lnet in league {
         model_refs.push(lnet);
     }
-    let gpu = GpuEvalServer::spawn_multi(&model_refs);
+    let gpu = GpuEvalServer::spawn_multi(&model_refs)?;
     let t_run = std::time::Instant::now();
 
     // Saturate Apple Silicon Metal FP16 in ONE unified wave across 11 CPU workers!
     let workers = 11usize.min(total_games.max(1));
     let fibers_per_bank = total_games.div_ceil(workers).clamp(16, 128);
-    let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> =
+    let per_game_results: Vec<Result<SelfPlayGameOutput>> =
         gpu.run_jobs_batched(&specs, workers, fibers_per_bank, |(g_idx, spec), eval| {
             let g_idx = *g_idx;
             let spec = spec.clone();
@@ -134,7 +137,8 @@ pub fn run_self_play_batch(
                 }
                 res
             }
-        });
+        })?;
+    let per_game: Vec<SelfPlayGameOutput> = per_game_results.into_iter().collect::<Result<_>>()?;
 
     let st = gpu.stats();
     let wall_s = t_run.elapsed().as_secs_f64().max(1e-6);
@@ -179,14 +183,14 @@ pub fn run_self_play_batch(
     }
 
     let denom = completed.max(1) as f32;
-    SelfPlayStats {
+    Ok(SelfPlayStats {
         games: cfg.games_per_round,
         completed,
         samples: all_samples,
         full_policy_samples,
         avg_turns: (turn_sum as f32) / denom,
         sd_rate: (sd_count as f32) / denom,
-    }
+    })
 }
 
 async fn play_one_self_play_game_gpu(
@@ -196,7 +200,7 @@ async fn play_one_self_play_game_gpu(
     spec: &GameSpec,
     cfg: &SelfPlayConfig,
     gpu_eval: &LocalBankEval,
-) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
+) -> Result<(Vec<TrainingSample>, usize, bool, u32, bool)> {
     struct PendingRec {
         state_feat: [f32; STATE_DIM],
         action_feats: Vec<[f32; ACTION_DIM]>,
@@ -214,7 +218,8 @@ async fn play_one_self_play_game_gpu(
     let prebuilt = spec
         .power_subset
         .as_ref()
-        .map(|sub| build_subset_deck(&spec.seed, sub));
+        .map(|sub| build_subset_deck(&spec.seed, sub))
+        .transpose()?;
     let mut state = create_game(
         &spec.seed,
         spec.player_count,
@@ -222,7 +227,7 @@ async fn play_one_self_play_game_gpu(
         spec.ruleset.clone(),
         prebuilt,
     )
-    .expect("valid self-play game config");
+    .map_err(|e| anyhow!("create self-play game `{}`: {e}", spec.seed))?;
     let mut rng_state = hash_seed(&format!("mcts:r{round}:g{game_idx}:{}", spec.seed));
 
     // Decide whether this is a League game (model 0 vs historical checkpoint model 1..=num_league)
@@ -249,7 +254,8 @@ async fn play_one_self_play_game_gpu(
     let mut session = MctsSession::new();
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
-        let actor = get_acting_player_index(&state).expect("acting player in active phase");
+        let actor = get_acting_player_index(&state)
+            .ok_or_else(|| anyhow!("missing acting player in active self-play phase"))?;
         let is_current_actor =
             opp_eval.is_none() || lablife_rules::engine::is_teammate(&state, actor, current_seat);
 
@@ -326,7 +332,8 @@ async fn play_one_self_play_game_gpu(
         }
 
         let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
-        apply_action_mut(&mut state, sr.chosen_action).expect("MCTS action must be legal");
+        apply_action_mut(&mut state, sr.chosen_action)
+            .map_err(|e| anyhow!("self-play MCTS action illegal: {e}"))?;
         session.advance_after_action_meta(prev_meta, sr.chosen_action, &state);
         steps += 1;
     }
@@ -336,13 +343,13 @@ async fn play_one_self_play_game_gpu(
     let abs_margins = compute_margin_targets(&state);
     let Some(abs_outcome) = terminal_outcome(&state) else {
         // Drop unfinished/stalled trajectories rather than polluting replay.bin with fake tie labels!
-        return (
+        return Ok((
             Vec::new(),
             0,
             false,
             final_turn,
             state.telemetry.sudden_death_triggered,
-        );
+        ));
     };
     let finished = true;
     let abs_ranks = compute_rank_targets(&state, &abs_outcome);
@@ -439,13 +446,13 @@ async fn play_one_self_play_game_gpu(
         .collect();
 
     let _ = full_policy_count;
-    (
+    Ok((
         samples,
         kept_full_policy,
         finished,
         final_turn,
         state.telemetry.sudden_death_triggered,
-    )
+    ))
 }
 
 /// Optional supervised warm-start batch (off by default — `--warmstart-games 0` for pure emergent RL).
@@ -453,7 +460,7 @@ pub fn run_expert_warmstart_batch(
     games: usize,
     canonical_prob: f64,
     rule_variant_prob: f64,
-) -> SelfPlayStats {
+) -> Result<SelfPlayStats> {
     let specs: Vec<GameSpec> = (0..games)
         .map(|g| sample_generalist_game_spec(999_000, g, canonical_prob, rule_variant_prob))
         .collect();
@@ -461,7 +468,7 @@ pub fn run_expert_warmstart_batch(
     let per_game: Vec<(Vec<TrainingSample>, bool, u32, bool)> = specs
         .into_par_iter()
         .map(|spec| play_one_expert_game(&spec))
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut all_samples = Vec::new();
     let mut completed = 0usize;
@@ -481,17 +488,17 @@ pub fn run_expert_warmstart_batch(
 
     let full_policy_samples = all_samples.len();
     let denom = completed.max(1) as f32;
-    SelfPlayStats {
+    Ok(SelfPlayStats {
         games,
         completed,
         samples: all_samples,
         full_policy_samples,
         avg_turns: (turn_sum as f32) / denom,
         sd_rate: (sd_count as f32) / denom,
-    }
+    })
 }
 
-fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, bool) {
+fn play_one_expert_game(spec: &GameSpec) -> Result<(Vec<TrainingSample>, bool, u32, bool)> {
     struct PendingRec {
         state_feat: [f32; STATE_DIM],
         action_feats: Vec<[f32; ACTION_DIM]>,
@@ -503,7 +510,8 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
     let prebuilt = spec
         .power_subset
         .as_ref()
-        .map(|sub| build_subset_deck(&spec.seed, sub));
+        .map(|sub| build_subset_deck(&spec.seed, sub))
+        .transpose()?;
     let mut state = create_game(
         &spec.seed,
         spec.player_count,
@@ -511,14 +519,15 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
         spec.ruleset.clone(),
         prebuilt,
     )
-    .expect("valid self-play game config");
+    .map_err(|e| anyhow!("create warmstart game `{}`: {e}", spec.seed))?;
     let mut rng_state = hash_seed(&format!("sl:{}", spec.seed));
 
     let mut trajectory: Vec<PendingRec> = Vec::with_capacity(128);
     let mut steps = 0usize;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 2000 {
-        let actor = get_acting_player_index(&state).expect("acting player in active phase");
+        let actor = get_acting_player_index(&state)
+            .ok_or_else(|| anyhow!("missing acting player in active warmstart phase"))?;
         let mut cand = get_candidate_actions(&state, &mut rng_state);
         let chosen = if cand.len() == 1 {
             cand[0]
@@ -550,7 +559,8 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
             expert
         };
 
-        apply_action_mut(&mut state, chosen).expect("expert action legal");
+        apply_action_mut(&mut state, chosen)
+            .map_err(|e| anyhow!("warmstart expert action illegal: {e}"))?;
         steps += 1;
     }
 
@@ -593,10 +603,10 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
         })
         .collect();
 
-    (
+    Ok((
         samples,
         finished,
         final_turn,
         state.telemetry.sudden_death_triggered,
-    )
+    ))
 }

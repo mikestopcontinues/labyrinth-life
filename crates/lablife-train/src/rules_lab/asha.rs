@@ -1,11 +1,12 @@
 use super::accumulator::{AshaCheckpointSidecar, RawCellAccumulator, asha_cell_key};
 use super::asha_select::select_asha_survivors;
-use super::axes::{V7Spec, az_mcts_cfg, count_rules_weight, make_spec};
-use super::row::build_v7_lab_row;
-use super::{SpecInput, V7LabRow};
+use super::axes::{RulesLabSpec, az_mcts_cfg, count_rules_weight, make_spec};
+use super::row::build_rules_lab_row;
+use super::{RulesLabRow, SpecInput};
 use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, SingleGameStats};
 use crate::gpu_eval::GpuEvalServer;
-use crate::model::FastNet;
+use anyhow::{Context, Result, anyhow, bail};
+use lablife_ai::fast_net::FastNet;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -43,7 +44,7 @@ struct AshaGameJob {
 /// - Schedules all incremental games LPT (`6P -> 4P -> 2P`, longest matches first) across 10 CPU
 ///   workers × 2 banks × 96 fibers (`1,920` concurrent games) feeding the 4-shape Metal `f32` GPU server.
 #[allow(clippy::too_many_arguments)]
-pub fn run_v8_asha(
+pub fn run_asha_sweep(
     net: &FastNet,
     spec_file: &Path,
     wave: u8,
@@ -53,31 +54,34 @@ pub fn run_v8_asha(
     workers: usize,
     fibers_per_bank: usize,
     out_path: &Path,
-) {
-    assert!(!rungs.is_empty(), "at least one ASHA rung required");
-    assert!(!players.is_empty(), "at least one player count required");
+) -> Result<()> {
+    if rungs.is_empty() {
+        bail!("at least one ASHA rung required");
+    }
+    if players.is_empty() {
+        bail!("at least one player count required");
+    }
     for w in rungs.windows(2) {
-        assert!(
-            w[1] > w[0],
-            "ASHA rungs must be strictly increasing: {rungs:?}"
-        );
+        if w[1] <= w[0] {
+            bail!("ASHA rungs must be strictly increasing: {rungs:?}");
+        }
     }
     for &rung_n in rungs {
         for &p in players {
-            assert_eq!(
-                rung_n % p,
-                0,
-                "ASHA rung N={rung_n} must be divisible by player count {p} for exact seat rotation balance"
-            );
+            if !rung_n.is_multiple_of(p) {
+                bail!(
+                    "ASHA rung N={rung_n} must be divisible by player count {p} for exact seat rotation balance"
+                );
+            }
         }
     }
 
     let raw_specs = std::fs::read_to_string(spec_file)
-        .unwrap_or_else(|e| panic!("read spec file {}: {e}", spec_file.display()));
+        .with_context(|| format!("read spec file {}", spec_file.display()))?;
     let inputs: Vec<SpecInput> = serde_json::from_str(&raw_specs)
-        .unwrap_or_else(|e| panic!("parse spec file {}: {e}", spec_file.display()));
+        .with_context(|| format!("parse spec file {}", spec_file.display()))?;
 
-    let mut specs: Vec<V7Spec> = Vec::with_capacity(inputs.len());
+    let mut specs: Vec<RulesLabSpec> = Vec::with_capacity(inputs.len());
     let mut seen_ids = HashSet::new();
     for inp in inputs {
         let (mut ax, ov, wave_a, id_suffix, label_suffix) = match inp {
@@ -92,7 +96,7 @@ pub fn run_v8_asha(
         };
         // Normalize rules_weight to match rules_lab::count_rules_weight canonical schema!
         ax.rules_weight = count_rules_weight(&ax);
-        let mut sp = make_spec(ax);
+        let mut sp = make_spec(ax)?;
         if let Some(wa) = wave_a {
             wa.apply_to(&mut sp.ruleset);
         }
@@ -138,15 +142,17 @@ pub fn run_v8_asha(
     }
 
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create asha out dir");
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create asha output dir {}", parent.display()))?;
     }
     let acc_path = Path::new(&format!("{}.acc.json", out_path.display())).to_path_buf();
 
     let mut sidecar: AshaCheckpointSidecar =
         if acc_path.exists() && std::fs::metadata(&acc_path).is_ok_and(|m| m.len() > 0) {
-            let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
-            let loaded: AshaCheckpointSidecar =
-                serde_json::from_str(&raw).expect("parse asha acc sidecar");
+            let raw = std::fs::read_to_string(&acc_path)
+                .with_context(|| format!("read asha acc sidecar {}", acc_path.display()))?;
+            let loaded: AshaCheckpointSidecar = serde_json::from_str(&raw)
+                .with_context(|| format!("parse asha acc sidecar {}", acc_path.display()))?;
             println!(
                 "Resumed {} cell accumulators ({} recorded rung promotions) from {}",
                 loaded.accumulators.len(),
@@ -164,7 +170,7 @@ pub fn run_v8_asha(
         .collect();
 
     println!(
-        "=== Labyrinth-AZ v8 GPU CRN ASHA ===\n  Specs: {} | Players: {:?} | Rungs: {:?} | Keep: {:?} | Workers: {} × 2 × {} fibers",
+        "=== Labyrinth-AZ CRN ASHA Sweep ===\n  Specs: {} | Players: {:?} | Rungs: {:?} | Keep: {:?} | Workers: {} × 2 × {} fibers",
         specs.len(),
         players,
         rungs,
@@ -174,9 +180,10 @@ pub fn run_v8_asha(
     );
 
     let t_warm = std::time::Instant::now();
-    let server = GpuEvalServer::spawn(net);
+    let server = GpuEvalServer::spawn(net)?;
     println!(
-        "  Metal f32 GpuEvalServer warmed up in {:.2}s",
+        "  {} GpuEvalServer warmed up in {:.2}s",
+        server.backend_label(),
         t_warm.elapsed().as_secs_f64()
     );
 
@@ -195,7 +202,7 @@ pub fn run_v8_asha(
                 &seed,
                 lablife_core::DeckGenerationConfig::default(),
             )
-            .expect("canonical CRN deck");
+            .map_err(|e| anyhow!("generate canonical CRN deck `{seed}`: {e}"))?;
             crn_decks.insert((p, g), deck);
         }
     }
@@ -300,7 +307,7 @@ pub fn run_v8_asha(
         if !jobs.is_empty() {
             server.reset_stats();
             let t0 = std::time::Instant::now();
-            let results: Vec<SingleGameStats> =
+            let results_res: Vec<Result<SingleGameStats>> =
                 server.run_jobs_batched(&jobs, workers, fibers_per_bank, |job, eval| {
                     let sp = &specs[job.spec_idx];
                     let rs = sp.ruleset.clone();
@@ -336,7 +343,8 @@ pub fn run_v8_asha(
                         )
                         .await
                     }
-                });
+                })?;
+            let results: Vec<SingleGameStats> = results_res.into_iter().collect::<Result<_>>()?;
 
             let wall_s = t0.elapsed().as_secs_f64();
             let gs = server.stats();
@@ -361,7 +369,7 @@ pub fn run_v8_asha(
                 let acc = sidecar
                     .accumulators
                     .get_mut(&key)
-                    .expect("accumulator exists");
+                    .ok_or_else(|| anyhow!("missing ASHA accumulator for cell `{key}`"))?;
                 match job.kind {
                     AshaMatchKind::Sym => acc.sym.push(res),
                     AshaMatchKind::Ec => acc.ec_mut().push(res),
@@ -370,12 +378,12 @@ pub fn run_v8_asha(
                 }
             }
             lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
-                .unwrap_or_else(|e| panic!("atomic write {}: {e}", acc_path.display()));
+                .with_context(|| format!("atomic write {}", acc_path.display()))?;
         }
 
-        // Rebuild full V7LabRow list across all evaluated specs so out_path is always up-to-date
-        let mut all_rows: Vec<V7LabRow> = Vec::new();
-        let mut rows_by_spec: HashMap<usize, Vec<V7LabRow>> = HashMap::new();
+        // Rebuild full RulesLabRow list across all evaluated specs so out_path is always up-to-date
+        let mut all_rows: Vec<RulesLabRow> = Vec::new();
+        let mut rows_by_spec: HashMap<usize, Vec<RulesLabRow>> = HashMap::new();
         for (si, sp) in specs.iter().enumerate() {
             for &p in players {
                 let tgt = sp.targets_by_p[p];
@@ -391,7 +399,7 @@ pub fn run_v8_asha(
                 let r_ec = acc.ec.as_ref().map(ArenaMatchAccumulator::finalize);
                 let r_cp = acc.cp.as_ref().map(ArenaMatchAccumulator::finalize);
                 let r_mix = acc.mix.as_ref().map(ArenaMatchAccumulator::finalize);
-                let row = build_v7_lab_row(
+                let row = build_rules_lab_row(
                     wave,
                     &sp.id,
                     &sp.label,
@@ -409,7 +417,7 @@ pub fn run_v8_asha(
             }
         }
         lablife_lab::atomic_io::atomic_write_json(out_path, &all_rows, true)
-            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
+            .with_context(|| format!("atomic write {}", out_path.display()))?;
 
         // Print top-10 leaderboard for this rung
         let mut lb: Vec<(usize, f32, f32, usize, bool)> = active_indices
@@ -461,7 +469,7 @@ pub fn run_v8_asha(
                     .collect();
                 sidecar.rung_survivors.push(survivor_ids);
                 lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
-                    .unwrap_or_else(|e| panic!("atomic write {}: {e}", acc_path.display()));
+                    .with_context(|| format!("atomic write {}", acc_path.display()))?;
                 println!(
                     "  Promoted {} survivors to Rung N={}",
                     active_indices.len(),
@@ -472,8 +480,9 @@ pub fn run_v8_asha(
     }
 
     println!(
-        "Saved v8 ASHA results -> {} (accumulators -> {})",
+        "Saved ASHA sweep results -> {} (accumulators -> {})",
         out_path.display(),
         acc_path.display()
     );
+    Ok(())
 }

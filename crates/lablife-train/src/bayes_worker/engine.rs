@@ -11,11 +11,12 @@ use super::wal::{
 use super::{CellOutput, block_size_for_players, dup_deal_len_for_players};
 use crate::eval::{AsyncSeatAgent, SingleGameStats, play_single_arena_game_async_ex};
 use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
-use crate::model::FastNet;
 use crate::rules_lab::{
-    RawCellAccumulator, V7Axes, asha_cell_key, az_mcts_cfg, az_mcts_cfg_skill_clinch,
+    RawCellAccumulator, RulesLabAxes, asha_cell_key, az_mcts_cfg, az_mcts_cfg_skill_clinch,
     count_rules_weight, try_build_ruleset_from_axes,
 };
+use anyhow::{Context, Result, anyhow, bail};
+use lablife_ai::fast_net::FastNet;
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{CardDef, RulesetConfig, default_canonical_deck};
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ pub struct PendingBayesBatch {
     dispatches_before: u64,
     touched_keys: Vec<String>,
     sorted_jobs: Vec<BayesGameJob>,
-    handle: Option<BatchHandle<SingleGameStats>>,
+    handle: Option<BatchHandle<Result<SingleGameStats>>>,
 }
 
 /// Persistent in-process Metal GPU batch engine shared by both `bayes-worker` (JSON IPC)
@@ -45,7 +46,7 @@ pub struct BayesWorkerEngine {
     max_submitted_batch_id: u64,
     /// CRITICAL drop order: `pool` MUST be declared BEFORE `server` so Rust drops & joins
     /// all streaming worker threads while `GpuEvalServer` is still alive!
-    pool: GpuStreamingPool<OwnedStreamJob, SingleGameStats>,
+    pool: GpuStreamingPool<OwnedStreamJob, Result<SingleGameStats>>,
     server: GpuEvalServer,
     warm_sec: f64,
     tiers: TierAgents,
@@ -62,8 +63,9 @@ impl BayesWorkerEngine {
         wave: u8,
         workers: usize,
         fibers_per_bank: usize,
-    ) -> Self {
-        std::fs::create_dir_all(state_dir).expect("create bayes state dir");
+    ) -> Result<Self> {
+        std::fs::create_dir_all(state_dir)
+            .with_context(|| format!("create bayes state dir {}", state_dir.display()))?;
         let lock_path = state_dir.join(".explorer.lock");
         let lock_file = OpenOptions::new()
             .create(true)
@@ -71,22 +73,21 @@ impl BayesWorkerEngine {
             .write(true)
             .truncate(false)
             .open(&lock_path)
-            .expect("open bayes state lockfile");
-        lock_file.try_lock().unwrap_or_else(|e| {
-            panic!(
+            .with_context(|| format!("open bayes state lockfile {}", lock_path.display()))?;
+        lock_file.try_lock().map_err(|e| {
+            anyhow!(
                 "another explorer process holds exclusive lock on {} ({e})",
                 lock_path.display()
             )
-        });
+        })?;
         let sidecar_path = state_dir.join("bayes-cells.json");
         let wal_path = state_dir.join("bayes-wal.jsonl");
-        let mut state = load_worker_state(&sidecar_path, &wal_path, true);
+        let mut state = load_worker_state(&sidecar_path, &wal_path, true)?;
         let cur_hash = fast_net_fingerprint(net);
         if state.cells.is_empty() {
             state.checkpoint_hash = cur_hash;
-        } else {
-            assert!(
-                state.checkpoint_hash == cur_hash,
+        } else if state.checkpoint_hash != cur_hash {
+            bail!(
                 "Refusing to mix checkpoints in {}: persisted checkpoint_hash='{}' != loaded '{}'. Use a fresh --state-dir for a new AlphaZero model!",
                 state_dir.display(),
                 state.checkpoint_hash,
@@ -102,7 +103,7 @@ impl BayesWorkerEngine {
             state_dir.display()
         );
         let t_warm = Instant::now();
-        let server = GpuEvalServer::spawn(net);
+        let server = GpuEvalServer::spawn(net)?;
         let warm_sec = t_warm.elapsed().as_secs_f64();
         let pool = server.spawn_streaming_pool(
             workers,
@@ -128,19 +129,19 @@ impl BayesWorkerEngine {
                     deal_override,
                     collect_full,
                 )
-                .await;
+                .await?;
                 if job.kind == BayesMatchKind::Mix && job.players == 6 {
                     stats.permute_agents(&[0, 3, 1, 4, 2, 5]);
                 }
-                stats
+                Ok(stats)
             },
-        );
+        )?;
         eprintln!(
             "[bayes-worker] {} GpuEvalServer + persistent streaming pool ready in {warm_sec:.2}s (workers={workers}, fibers/worker={})",
             server.backend_label(),
             (2 * fibers_per_bank).max(16)
         );
-        Self {
+        Ok(Self {
             state,
             _lock_file: lock_file,
             sidecar_path,
@@ -160,7 +161,7 @@ impl BayesWorkerEngine {
             in_flight_cells: HashSet::new(),
             telemetry: TelemetrySnapshot::new(Instant::now()),
             rate_tracker: RollingRateTracker::default(),
-        }
+        })
     }
 
     #[must_use]
@@ -260,8 +261,15 @@ impl BayesWorkerEngine {
         // Phase 1: Pure validation BEFORE mutating `self.state.cells` — enforces in-flight cell
         // locking and block alignment so concurrent overlapping batches can NEVER corrupt a cell!
         let mut seen_cell_keys: HashSet<String> = HashSet::with_capacity(tasks.len());
-        let mut validated: Vec<(String, V7Axes, RulesetConfig, usize, usize, usize, usize)> =
-            Vec::with_capacity(tasks.len());
+        let mut validated: Vec<(
+            String,
+            RulesLabAxes,
+            RulesetConfig,
+            usize,
+            usize,
+            usize,
+            usize,
+        )> = Vec::with_capacity(tasks.len());
         let mut validation_err: Option<String> = None;
 
         for task in tasks {
@@ -383,14 +391,25 @@ impl BayesWorkerEngine {
         }
 
         for job in &jobs {
-            self.crn_decks
-                .entry((job.players, job.deal_idx))
-                .or_insert_with(|| {
-                    let seed = format!("crn-{}p-g{}", job.players, job.deal_idx);
-                    default_canonical_deck(&seed, DeckGenerationConfig::default())
-                        .expect("canonical CRN deck")
-                        .0
-                });
+            if let std::collections::hash_map::Entry::Vacant(e) =
+                self.crn_decks.entry((job.players, job.deal_idx))
+            {
+                let seed = format!("crn-{}p-g{}", job.players, job.deal_idx);
+                match default_canonical_deck(&seed, DeckGenerationConfig::default()) {
+                    Ok((deck, _)) => {
+                        e.insert(deck);
+                    }
+                    Err(err) => {
+                        for k in &touched_keys {
+                            self.in_flight_cells.remove(k);
+                        }
+                        return Err(Box::new(self.error_response(
+                            batch_id,
+                            format!("canonical CRN deck {seed}: {err}"),
+                        )));
+                    }
+                }
+            }
         }
 
         let sorted_jobs = sort_jobs_lpt(jobs);
@@ -431,10 +450,31 @@ impl BayesWorkerEngine {
         } = pending;
 
         let had_gpu_work = handle.is_some();
-        let results: Vec<SingleGameStats> = match handle {
-            Some(h) => h.join(),
+        let joined: Vec<Result<SingleGameStats>> = match handle {
+            Some(h) => match h.join() {
+                Ok(v) => v,
+                Err(err) => {
+                    for k in &touched_keys {
+                        self.in_flight_cells.remove(k);
+                    }
+                    return self
+                        .error_response(batch_id, format!("GPU batch join failed: {err:#}"));
+                }
+            },
             None => Vec::new(),
         };
+        let mut results: Vec<SingleGameStats> = Vec::with_capacity(joined.len());
+        for item in joined {
+            match item {
+                Ok(stats) => results.push(stats),
+                Err(err) => {
+                    for k in &touched_keys {
+                        self.in_flight_cells.remove(k);
+                    }
+                    return self.error_response(batch_id, format!("arena game failed: {err:#}"));
+                }
+            }
+        }
 
         let mut pairs: Vec<(BayesGameJob, SingleGameStats)> =
             sorted_jobs.into_iter().zip(results).collect();
@@ -447,11 +487,15 @@ impl BayesWorkerEngine {
 
         let games_run = pairs.len();
         for (job, res) in &pairs {
-            let cell = self
-                .state
-                .cells
-                .get_mut(&job.cell_key)
-                .expect("cell exists in state");
+            let Some(cell) = self.state.cells.get_mut(&job.cell_key) else {
+                for k in &touched_keys {
+                    self.in_flight_cells.remove(k);
+                }
+                return self.error_response(
+                    batch_id,
+                    format!("missing bayes cell state for key {}", job.cell_key),
+                );
+            };
             match job.kind {
                 BayesMatchKind::Sym => {
                     cell.acc.sym.push(res);
@@ -496,14 +540,16 @@ impl BayesWorkerEngine {
                 td.dispatches_delta,
             );
 
-        commit_batch_to_wal(
+        if let Err(err) = commit_batch_to_wal(
             &mut self.state,
             &self.wal_path,
             batch_id,
             games_run,
             leaves_run,
             &mut touched_keys,
-        );
+        ) {
+            return self.error_response(batch_id, format!("WAL commit failed: {err:#}"));
+        }
         if batch_id.is_multiple_of(50) || games_run == 0 {
             self.flush_and_compact();
         }

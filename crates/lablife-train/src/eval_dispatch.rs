@@ -1,8 +1,8 @@
 //! Model-indexed async leaf evaluator dispatch for multi-model GPU arena runs.
 
 use crate::gpu_eval::LocalBankEval;
-use crate::model::FastNet;
 use lablife_ai::encoder::{ACTION_DIM, STATE_DIM};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
 
 /// Borrowed single-model evaluator wrapper forwarding [`AsyncLeafEvaluator`] to `&FastNet`.

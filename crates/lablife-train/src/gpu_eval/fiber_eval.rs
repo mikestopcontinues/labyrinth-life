@@ -1,15 +1,15 @@
 use super::protocol::{
     LeafItem, NUM_K_BUCKETS, ReplyPayload, ServerMsg, WorkerReply, WorkerSubmission, k_bucket_index,
 };
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use super::protocol::{PackedF16Slab, WorkerPackedF16Submission};
 use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
-use lablife_ai::fast_net::softmax_from_logits;
 use lablife_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
+use lablife_nn::softmax_from_logits;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -31,16 +31,16 @@ struct FiberEvalSlot {
 
 pub(super) struct BankCollector {
     pub(super) current_slot: usize,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     unified_packed: bool,
     num_models: usize,
-    pending_items: [Vec<LeafItem>; NUM_K_BUCKETS],
-    pending_refs: [Vec<PendingLeafRef>; NUM_K_BUCKETS],
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pending_items: Vec<[Vec<LeafItem>; NUM_K_BUCKETS]>,
+    pending_refs: Vec<[Vec<PendingLeafRef>; NUM_K_BUCKETS]>,
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pending_slabs: Vec<PackedF16Slab>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pending_slab_refs: Vec<Vec<PendingLeafRef>>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pub(super) recycled_slabs: Vec<PackedF16Slab>,
     fiber_slots: Vec<Option<FiberEvalSlot>>,
     ready_outputs: Vec<Option<Vec<EvalOutput>>>,
@@ -51,20 +51,24 @@ impl BankCollector {
         let nm = num_models.max(1);
         Self {
             current_slot: 0,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             unified_packed,
             num_models: nm,
             pending_items: if unified_packed {
-                [Vec::new(), Vec::new()]
+                Vec::new()
             } else {
-                [Vec::with_capacity(256), Vec::with_capacity(256)]
+                (0..nm)
+                    .map(|_| [Vec::with_capacity(256), Vec::with_capacity(256)])
+                    .collect()
             },
             pending_refs: if unified_packed {
-                [Vec::new(), Vec::new()]
+                Vec::new()
             } else {
-                [Vec::with_capacity(256), Vec::with_capacity(256)]
+                (0..nm)
+                    .map(|_| [Vec::with_capacity(256), Vec::with_capacity(256)])
+                    .collect()
             },
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             pending_slabs: if unified_packed {
                 (0..nm)
                     .map(|m| {
@@ -75,7 +79,7 @@ impl BankCollector {
             } else {
                 Vec::new()
             },
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             pending_slab_refs: if unified_packed {
                 (0..nm)
                     .map(|m| Vec::with_capacity(if m == 0 { WORKER_FLUSH_CHUNK } else { 32 }))
@@ -83,7 +87,7 @@ impl BankCollector {
             } else {
                 Vec::new()
             },
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             recycled_slabs: Vec::with_capacity(4),
             fiber_slots: (0..num_slots).map(|_| None).collect(),
             ready_outputs: (0..num_slots).map(|_| None).collect(),
@@ -92,11 +96,14 @@ impl BankCollector {
 
     #[inline]
     pub(super) fn pending_len(&self) -> usize {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
         if self.unified_packed {
             return self.pending_slabs.iter().map(PackedF16Slab::len).sum();
         }
-        self.pending_items[0].len() + self.pending_items[1].len()
+        self.pending_items
+            .iter()
+            .map(|per_m| per_m[0].len() + per_m[1].len())
+            .sum()
     }
 }
 
@@ -174,7 +181,7 @@ impl Future for BankEvalFuture {
             remaining: count,
             results: (0..count).map(|_| None).collect(),
         });
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
         if col.unified_packed {
             let m_idx = usize::from(this.model_id);
             match input {
@@ -209,6 +216,7 @@ impl Future for BankEvalFuture {
             this.parked_slot = Some(slot);
             return Poll::Pending;
         }
+        let m_idx = usize::from(this.model_id).min(col.pending_items.len().saturating_sub(1));
         let items: Vec<LeafItem> = match input {
             PendingEvalInput::Empty => Vec::new(),
             PendingEvalInput::Items(items) => items,
@@ -228,8 +236,8 @@ impl Future for BankEvalFuture {
         };
         for (leaf_idx, item) in items.into_iter().enumerate() {
             let kb = k_bucket_index(item.actions.len());
-            col.pending_items[kb].push(item);
-            col.pending_refs[kb].push(PendingLeafRef {
+            col.pending_items[m_idx][kb].push(item);
+            col.pending_refs[m_idx][kb].push(PendingLeafRef {
                 fiber_slot: slot,
                 leaf_idx,
             });
@@ -305,7 +313,7 @@ pub(super) fn flush_worker_pending(
     free_tags: &mut Vec<usize>,
     in_flight_count: &mut usize,
 ) -> bool {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     if unified_packed {
         let mut to_send: Vec<(u8, PackedF16Slab, Vec<PendingLeafRef>)> = Vec::new();
         {
@@ -352,36 +360,39 @@ pub(super) fn flush_worker_pending(
         return true;
     }
     let _ = unified_packed;
-    for kb in 0..NUM_K_BUCKETS {
-        let (items, refs) = {
-            let mut col = collector.borrow_mut();
-            if col.pending_items[kb].is_empty() {
-                continue;
+    let nm = collector.borrow().pending_items.len();
+    for m in 0..nm {
+        for kb in 0..NUM_K_BUCKETS {
+            let (items, refs) = {
+                let mut col = collector.borrow_mut();
+                if col.pending_items[m][kb].is_empty() {
+                    continue;
+                }
+                (
+                    std::mem::take(&mut col.pending_items[m][kb]),
+                    std::mem::take(&mut col.pending_refs[m][kb]),
+                )
+            };
+            let tag = if let Some(t) = free_tags.pop() {
+                in_flight_refs[t] = Some(refs);
+                t
+            } else {
+                let t = in_flight_refs.len();
+                in_flight_refs.push(Some(refs));
+                t
+            };
+            *in_flight_count += 1;
+            if server_tx
+                .send(ServerMsg::Submit(WorkerSubmission {
+                    tag,
+                    model_id: m as u8,
+                    items,
+                    reply_tx: reply_tx.clone(),
+                }))
+                .is_err()
+            {
+                return false;
             }
-            (
-                std::mem::take(&mut col.pending_items[kb]),
-                std::mem::take(&mut col.pending_refs[kb]),
-            )
-        };
-        let tag = if let Some(t) = free_tags.pop() {
-            in_flight_refs[t] = Some(refs);
-            t
-        } else {
-            let t = in_flight_refs.len();
-            in_flight_refs.push(Some(refs));
-            t
-        };
-        *in_flight_count += 1;
-        if server_tx
-            .send(ServerMsg::Submit(WorkerSubmission {
-                tag,
-                model_id: 0,
-                items,
-                reply_tx: reply_tx.clone(),
-            }))
-            .is_err()
-        {
-            return false;
         }
     }
     true
@@ -395,20 +406,18 @@ pub(super) fn deliver_reply_to_collector(
 ) {
     let mut push_one = |lref: PendingLeafRef, ego_v: [f32; MAX_PLAYERS], logits: Vec<f32>| {
         let priors = softmax_from_logits(&logits);
-        let fslot = col.fiber_slots[lref.fiber_slot]
-            .as_mut()
-            .expect("active fiber eval slot");
+        let Some(fslot) = col.fiber_slots[lref.fiber_slot].as_mut() else {
+            debug_assert!(false, "missing active fiber eval slot {}", lref.fiber_slot);
+            return;
+        };
         fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
         fslot.remaining -= 1;
-        if fslot.remaining == 0 {
-            let done = col.fiber_slots[lref.fiber_slot]
-                .take()
-                .expect("completed fiber eval slot");
-            let out_vec: Vec<EvalOutput> = done
-                .results
-                .into_iter()
-                .map(|r| r.expect("filled fiber output"))
-                .collect();
+        if fslot.remaining == 0
+            && let Some(done) = col.fiber_slots[lref.fiber_slot].take()
+        {
+            let expected_len = done.results.len();
+            let out_vec: Vec<EvalOutput> = done.results.into_iter().flatten().collect();
+            debug_assert_eq!(out_vec.len(), expected_len);
             col.ready_outputs[lref.fiber_slot] = Some(out_vec);
             ready_slots.push(lref.fiber_slot);
         }
@@ -419,7 +428,7 @@ pub(super) fn deliver_reply_to_collector(
                 push_one(lref, ego_v, logits);
             }
         }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
         ReplyPayload::Flat(flat) => {
             let mut offset = 0usize;
             for ((lref, ego_v), k_u16) in refs.into_iter().zip(flat.v_probs).zip(flat.tok_lens) {

@@ -3,7 +3,8 @@ use super::types::{
     multiplayer_win_rate_to_elo_delta, win_rate_to_elo_delta,
 };
 use crate::gpu_eval::{GpuEvalServer, LocalBankEval};
-use crate::model::FastNet;
+use anyhow::{Result, anyhow};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{MctsConfig, MctsSession, run_mcts_with_session_async};
 use lablife_core::hash_seed;
@@ -65,7 +66,7 @@ pub fn evaluate_round_suite(
     prev_best: Option<&FastNet>,
     sims: usize,
     games_per_match: usize,
-) -> RoundEvalReport {
+) -> Result<RoundEvalReport> {
     let az_cfg = MctsConfig {
         simulations: sims,
         determinizations: 1,
@@ -328,11 +329,11 @@ pub fn evaluate_round_suite(
     if let Some(pb) = prev_best {
         model_refs.push(pb);
     }
-    let gpu = GpuEvalServer::spawn_multi(&model_refs);
+    let gpu = GpuEvalServer::spawn_multi(&model_refs)?;
     let workers = 11usize.min(jobs.len().max(1));
     let fibers_per_bank = jobs.len().div_ceil(workers * 2).clamp(8, 64);
 
-    let results: Vec<(usize, f32)> =
+    let results_res: Vec<Result<(usize, f32)>> =
         gpu.run_jobs_batched(&jobs, workers, fibers_per_bank, |job, eval| {
             let match_id = job.match_id;
             let label = job.label;
@@ -342,11 +343,12 @@ pub fn evaluate_round_suite(
             let g = job.game_idx;
             async move {
                 let win0 =
-                    play_eval_suite_game_gpu(label, &agents, &eval, target, &ruleset, g).await;
-                (match_id, win0)
+                    play_eval_suite_game_gpu(label, &agents, &eval, target, &ruleset, g).await?;
+                Ok((match_id, win0))
             }
-        });
+        })?;
     drop(gpu);
+    let results: Vec<(usize, f32)> = results_res.into_iter().collect::<Result<_>>()?;
 
     let mut win_sums = [0.0f32; 14];
     let mut cnts = [0usize; 14];
@@ -393,7 +395,7 @@ pub fn evaluate_round_suite(
 
     let combined_elo = 0.15 * canon_elo + 0.85 * ood_elo;
 
-    RoundEvalReport {
+    Ok(RoundEvalReport {
         canon_2p_vs_easy: wr(0),
         canon_2p_vs_med: wr(1),
         canon_2p_vs_hard: wr(2),
@@ -411,7 +413,7 @@ pub fn evaluate_round_suite(
         canon_elo,
         ood_elo,
         combined_elo,
-    }
+    })
 }
 
 async fn play_eval_suite_game_gpu(
@@ -421,11 +423,11 @@ async fn play_eval_suite_game_gpu(
     target_points: i16,
     ruleset: &RulesetConfig,
     g: usize,
-) -> f32 {
+) -> Result<f32> {
     let n = agents.len();
     let seed = format!("arena-{label}-{n}p-T{target_points}-{g}");
     let mut state = create_game(&seed, n, target_points, ruleset.clone(), None)
-        .expect("valid arena eval game config");
+        .map_err(|e| anyhow!("create eval suite game `{seed}`: {e}"))?;
     let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
     let rot = g % n;
     let mut sessions: Vec<MctsSession> = (0..state.players.len())
@@ -434,7 +436,9 @@ async fn play_eval_suite_game_gpu(
     let mut steps = 0usize;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
-        let actor = get_acting_player_index(&state).expect("acting player") as usize;
+        let actor = get_acting_player_index(&state)
+            .ok_or_else(|| anyhow!("missing acting player in active eval suite phase"))?
+            as usize;
         let team = if state.is_twin_explorers {
             actor % 2
         } else {
@@ -468,7 +472,8 @@ async fn play_eval_suite_game_gpu(
             }
         };
         let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
-        apply_action_mut(&mut state, action).expect("eval arena action legal");
+        apply_action_mut(&mut state, action)
+            .map_err(|e| anyhow!("eval suite arena action illegal: {e}"))?;
         sessions[actor].advance_after_action_meta(prev_meta, action, &state);
         for (si, sess) in sessions.iter_mut().enumerate() {
             if si != actor {
@@ -496,9 +501,9 @@ async fn play_eval_suite_game_gpu(
     });
     // Seat for original agent 0 under `orig_agent_idx = (seat + rot) % n` is `(n - rot) % n`
     let seat0 = (n - rot) % n;
-    if state.is_twin_explorers {
+    Ok(if state.is_twin_explorers {
         outcome[seat0] + outcome[seat0 ^ 2]
     } else {
         outcome[seat0]
-    }
+    })
 }

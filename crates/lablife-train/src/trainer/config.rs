@@ -1,7 +1,9 @@
 use crate::eval::RoundEvalReport;
-use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
+use crate::model::LabyrinthNet;
+pub use crate::trainer_guards::load_fast_net_from_checkpoint;
 use crate::trainer_guards::save_bpk_atomic;
-use burn::prelude::*;
+use anyhow::{Context, Result};
+use lablife_ai::fast_net::FastNet;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -94,29 +96,15 @@ pub(super) struct RoundMetricsRecord {
     pub(super) eval: RoundEvalReport,
 }
 
-pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
-    save_bpk_atomic(model, path).unwrap_or_else(|e| panic!("{e}"));
-}
-
-pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
-    if matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("laz" | "llnn")
-    ) {
-        let bytes = std::fs::read(path).expect("read LLNN/LAZ file");
-        return FastNet::from_bytes(&bytes).expect("parse LLNN/LAZ weights");
-    }
-    let device = Device::default();
-    let cfg = LabyrinthNetConfig::new();
-    let model = LabyrinthNet::new(&cfg, &device).load_file(path);
-    model.to_fast_net()
+pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) -> Result<()> {
+    save_bpk_atomic(model, path)
 }
 
 pub(super) fn load_league_checkpoints(
     dir: &Path,
     up_to_round: usize,
     round: usize,
-) -> Vec<FastNet> {
+) -> Result<Vec<FastNet>> {
     let mut nets = Vec::new();
     // Sample 2 historical checkpoints per round (latest + rotating older anchor) so self-play
     // maintains full historical opponent diversity across rounds while keeping <= 3 simultaneous
@@ -132,18 +120,19 @@ pub(super) fn load_league_checkpoints(
     for r in picked {
         let p = dir.join(format!("round-{r:02}.bpk"));
         if p.exists() {
-            nets.push(load_fast_net_from_checkpoint(&p));
+            nets.push(load_fast_net_from_checkpoint(&p)?);
         }
     }
-    nets
+    Ok(nets)
 }
 
-pub(super) fn append_metrics_jsonl(path: &Path, rec: &RoundMetricsRecord) {
+pub(super) fn append_metrics_jsonl(path: &Path, rec: &RoundMetricsRecord) -> Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .expect("open metrics.jsonl");
-    let line = serde_json::to_string(rec).expect("serialize metrics");
-    writeln!(file, "{line}").expect("write metrics.jsonl");
+        .with_context(|| format!("open {}", path.display()))?;
+    let line = serde_json::to_string(rec).context("serialize round metrics")?;
+    writeln!(file, "{line}").with_context(|| format!("write {}", path.display()))?;
+    Ok(())
 }

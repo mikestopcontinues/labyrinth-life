@@ -1,7 +1,8 @@
 use super::axes::az_det;
-use super::{V7Axes, V7LabRow};
+use super::{RulesLabAxes, RulesLabRow};
 use crate::eval::{ArenaMatchResult, SeatAgent, run_arena_match};
-use crate::model::FastNet;
+use anyhow::Result;
+use lablife_ai::fast_net::FastNet;
 use lablife_rules::types::RulesetConfig;
 
 /// Fits a 16-power Bradley-Terry log-strength vector from exact `(chosen, unchosen)` pair counts
@@ -46,11 +47,11 @@ fn compute_power_bt_spread(pair_wins: &[[u32; 16]; 16]) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_v7_lab_row(
+pub(crate) fn build_rules_lab_row(
     wave: u8,
     id: &str,
     label: &str,
-    axes: &V7Axes,
+    axes: &RulesLabAxes,
     players: usize,
     target: i16,
     games: usize,
@@ -58,7 +59,7 @@ pub(crate) fn build_v7_lab_row(
     r_ec: Option<&ArenaMatchResult>,
     r_cp: Option<&ArenaMatchResult>,
     r_mix: Option<&ArenaMatchResult>,
-) -> V7LabRow {
+) -> RulesLabRow {
     let (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr) =
         if players == 2 {
             let (er, ec_c, ec_gap, wr_ec) = if let Some(r_ec) = r_ec {
@@ -255,7 +256,7 @@ pub(crate) fn build_v7_lab_row(
     let pareto_mean =
         0.30 * pillar_skill + 0.30 * pillar_pacing + 0.25 * pillar_arc + 0.15 * pillar_fairness;
 
-    V7LabRow {
+    RulesLabRow {
         wave,
         id: id.to_string(),
         label: label.to_string(),
@@ -314,17 +315,17 @@ pub(crate) fn build_v7_lab_row(
 /// - Match 1: Symmetric `Club(32 sims, T=0.05)` for unbiased dynamics, physical seat skew & 16-power telemetry
 /// - Match 2: Stratified Mixed-Tier (`Expert(112, T=0)` vs `Club(32, T=0)` vs `Policy(0, T=0)`) for continuous rank skill!
 #[allow(clippy::too_many_arguments)]
-pub(super) fn evaluate_v7_config_cell(
+pub(super) fn evaluate_rules_lab_cell(
     net: &FastNet,
     wave: u8,
     id: &str,
     label: &str,
-    axes: &V7Axes,
+    axes: &RulesLabAxes,
     ruleset: &RulesetConfig,
     players: usize,
     target: i16,
     games: usize,
-) -> V7LabRow {
+) -> Result<RulesLabRow> {
     let club_sym = az_det(net, 32, 1, 0.05);
     let sym_agents = vec![club_sym; players];
     let exp0 = az_det(net, 112, 1, 0.0);
@@ -341,7 +342,7 @@ pub(super) fn evaluate_v7_config_cell(
                 )
             },
         );
-        build_v7_lab_row(
+        Ok(build_rules_lab_row(
             wave,
             id,
             label,
@@ -349,11 +350,11 @@ pub(super) fn evaluate_v7_config_cell(
             players,
             target,
             games,
-            r_sym,
-            Some(&r_ec),
-            Some(&r_cp),
+            r_sym?,
+            Some(&r_ec?),
+            Some(&r_cp?),
             None,
-        )
+        ))
     } else {
         let mixed_agents: Vec<SeatAgent<'_>> = match players {
             3 => vec![exp0, clb0, pol0],
@@ -365,7 +366,7 @@ pub(super) fn evaluate_v7_config_cell(
             || run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games),
             || run_arena_match("crn-mix", &mixed_agents, target, ruleset, None, games),
         );
-        build_v7_lab_row(
+        Ok(build_rules_lab_row(
             wave,
             id,
             label,
@@ -373,10 +374,10 @@ pub(super) fn evaluate_v7_config_cell(
             players,
             target,
             games,
-            r_sym,
+            r_sym?,
             None,
             None,
-            Some(&r_mix),
-        )
+            Some(&r_mix?),
+        ))
     }
 }

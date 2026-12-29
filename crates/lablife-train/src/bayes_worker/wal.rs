@@ -1,8 +1,9 @@
 use super::CellOutput;
 use super::moments::{CellVarStats, build_uncertainty_summary};
 use crate::eval::ArenaMatchAccumulator;
-use crate::model::FastNet;
-use crate::rules_lab::{RawCellAccumulator, V7Axes, build_v7_lab_row};
+use crate::rules_lab::{RawCellAccumulator, RulesLabAxes, build_rules_lab_row};
+use anyhow::{Context, Result, bail};
+use lablife_ai::fast_net::FastNet;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -13,7 +14,7 @@ use std::path::Path;
 pub(super) struct BayesCellState {
     pub(super) id: String,
     pub(super) label: String,
-    pub(super) axes: V7Axes,
+    pub(super) axes: RulesLabAxes,
     pub(super) acc: RawCellAccumulator,
     pub(super) var: CellVarStats,
 }
@@ -51,15 +52,17 @@ pub(super) struct WalEntry {
     pub(super) updated_cells: Vec<(String, BayesCellState)>,
 }
 
-fn truncate_wal(wal_path: &Path) {
+fn truncate_wal(wal_path: &Path) -> Result<()> {
     if wal_path.exists() {
         let f = OpenOptions::new()
             .write(true)
             .truncate(true)
             .open(wal_path)
-            .expect("truncate bayes wal");
-        f.sync_data().expect("fsync truncated bayes wal");
+            .with_context(|| format!("truncate bayes WAL {}", wal_path.display()))?;
+        f.sync_data()
+            .with_context(|| format!("fsync truncated bayes WAL {}", wal_path.display()))?;
     }
+    Ok(())
 }
 
 /// Typed canonical semantic key (`semantic_cell_key(&axes, players, target)`) used to merge
@@ -133,18 +136,21 @@ pub(super) fn load_worker_state(
     sidecar_path: &Path,
     wal_path: &Path,
     compact_replayed_wal: bool,
-) -> BayesWorkerState {
+) -> Result<BayesWorkerState> {
     let mut state: BayesWorkerState =
         if sidecar_path.exists() && std::fs::metadata(sidecar_path).is_ok_and(|m| m.len() > 0) {
-            let file = File::open(sidecar_path).expect("open bayes sidecar");
+            let file = File::open(sidecar_path)
+                .with_context(|| format!("open bayes sidecar {}", sidecar_path.display()))?;
             let reader = std::io::BufReader::with_capacity(1 << 20, file);
-            serde_json::from_reader(reader).expect("parse bayes sidecar")
+            serde_json::from_reader(reader)
+                .with_context(|| format!("parse bayes sidecar {}", sidecar_path.display()))?
         } else {
             BayesWorkerState::default()
         };
 
     if wal_path.exists() {
-        let raw_wal = std::fs::read_to_string(wal_path).expect("read bayes wal");
+        let raw_wal = std::fs::read_to_string(wal_path)
+            .with_context(|| format!("read bayes WAL {}", wal_path.display()))?;
         let lines: Vec<&str> = raw_wal.split('\n').collect();
         let last_non_empty = lines.iter().rposition(|l| !l.trim().is_empty());
         let mut replayed = 0usize;
@@ -189,8 +195,8 @@ pub(super) fn load_worker_state(
                     break;
                 }
                 Err(e) => {
-                    panic!(
-                        "failed to parse bayes WAL {} line {} (stale v9 schema or corrupt mid-file WAL): {e}",
+                    bail!(
+                        "failed to parse bayes WAL {} line {} (stale schema or corrupt mid-file WAL): {e}",
                         wal_path.display(),
                         line_idx + 1
                     );
@@ -240,7 +246,7 @@ pub(super) fn load_worker_state(
         let _ = deduplicate_canonical_cells(&mut state);
         let _ = backfill_legacy_sd_or_draw(&mut state);
     }
-    state
+    Ok(state)
 }
 
 pub(super) fn flush_and_compact_state(
@@ -249,7 +255,14 @@ pub(super) fn flush_and_compact_state(
     state: &BayesWorkerState,
 ) {
     match lablife_lab::atomic_io::atomic_write_json(sidecar_path, state, false) {
-        Ok(()) => truncate_wal(wal_path),
+        Ok(()) => {
+            if let Err(err) = truncate_wal(wal_path) {
+                eprintln!(
+                    "[bayes-worker] ERROR: failed to truncate WAL {}: {err:#}",
+                    wal_path.display()
+                );
+            }
+        }
         Err(err) => eprintln!(
             "[bayes-worker] ERROR: failed to compact sidecar {}: {err}",
             sidecar_path.display()
@@ -264,7 +277,7 @@ pub(super) fn commit_batch_to_wal(
     games_run: usize,
     leaves_run: u64,
     touched_keys: &mut Vec<String>,
-) {
+) -> Result<()> {
     state.last_wal_seq += 1;
     let wal_seq = state.last_wal_seq;
     state.last_batch_id = batch_id.max(state.last_batch_id);
@@ -286,18 +299,21 @@ pub(super) fn commit_batch_to_wal(
             leaves_run,
             updated_cells,
         },
-    );
+    )
 }
 
-pub(super) fn append_wal_entry(wal_path: &Path, entry: &WalEntry) {
+pub(super) fn append_wal_entry(wal_path: &Path, entry: &WalEntry) -> Result<()> {
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)
         .open(wal_path)
-        .expect("open bayes wal for append");
-    let line = serde_json::to_string(entry).expect("serialize wal entry");
-    writeln!(f, "{line}").expect("write wal line");
-    f.sync_data().expect("fsync bayes wal");
+        .with_context(|| format!("open bayes WAL {} for append", wal_path.display()))?;
+    let line = serde_json::to_string(entry).context("serialize WAL entry")?;
+    writeln!(f, "{line}")
+        .with_context(|| format!("write bayes WAL line to {}", wal_path.display()))?;
+    f.sync_data()
+        .with_context(|| format!("fsync bayes WAL {}", wal_path.display()))?;
+    Ok(())
 }
 
 pub(super) fn build_cell_output(
@@ -328,7 +344,7 @@ pub(super) fn build_cell_output(
         .as_ref()
         .filter(|a| a.games > 0)
         .map(ArenaMatchAccumulator::finalize);
-    let row = build_v7_lab_row(
+    let row = build_rules_lab_row(
         wave,
         &cell.id,
         &cell.label,
@@ -350,23 +366,22 @@ pub(super) fn build_cell_output(
 }
 
 /// Read-only inspection of persisted WAL cells (for dry-runs & parity benchmarks without touching Metal or WAL).
-#[must_use]
 pub fn load_persisted_cells_readonly(
     state_dir: &Path,
     wave: u8,
-) -> (u64, u64, u64, Vec<CellOutput>) {
+) -> Result<(u64, u64, u64, Vec<CellOutput>)> {
     let sidecar_path = state_dir.join("bayes-cells.json");
     let wal_path = state_dir.join("bayes-wal.jsonl");
-    let state = load_worker_state(&sidecar_path, &wal_path, false);
+    let state = load_worker_state(&sidecar_path, &wal_path, false)?;
     let cells: Vec<CellOutput> = state
         .cells
         .iter()
         .filter_map(|(k, c)| build_cell_output(wave, k, c))
         .collect();
-    (
+    Ok((
         state.last_batch_id,
         state.total_games_run,
         state.total_leaves_run,
         cells,
-    )
+    ))
 }

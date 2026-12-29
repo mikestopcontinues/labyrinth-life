@@ -1,8 +1,8 @@
 use super::*;
-use crate::model::FastNet;
 use lablife_ai::encoder::{
     ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state, get_candidate_actions,
 };
+use lablife_ai::fast_net::FastNet;
 use lablife_rules::engine::{apply_action_mut, create_game};
 use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
 use std::time::Instant;
@@ -41,7 +41,7 @@ fn pack_f32_to_f16_sat_padded_matches_reference_and_clamps_nonfinite() {
     pack_f32_to_f16_sat_padded(&src, &mut dst);
 
     for (i, &x) in src.iter().enumerate() {
-        let decoded = lablife_ai::fast_net::f16_to_f32(dst[i]);
+        let decoded = lablife_nn::f16_to_f32(dst[i]);
         assert!(decoded.is_finite(), "non-finite f16 at {i} for input {x}");
         if x.is_nan() {
             assert_eq!(dst[i], 0, "NaN at lane {i} must map to exact +0.0 (0x0000)");
@@ -102,7 +102,7 @@ fn pack_f32_to_f16_sat_padded_panics_when_dst_too_small() {
 fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
     let net = load_v9_net();
     let t0 = Instant::now();
-    let engine = MetalFastNetEngine::new(&net);
+    let engine = MetalFastNetEngine::new(&net).expect("metal engine");
     eprintln!(
         "[metal-fp16] compiled MSL + uploaded 8MB weights in {:.1}ms",
         t0.elapsed().as_secs_f64() * 1000.0
@@ -166,7 +166,7 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
         })
         .collect();
 
-    let gpu_out = engine.eval_batch(&inputs);
+    let gpu_out = engine.eval_batch(&inputs).expect("metal eval_batch");
     assert_eq!(gpu_out.len(), states.len());
 
     // Also verify `submit_slot_f16_slabs` produces BIT-EXACT outputs vs `submit_slot`!
@@ -199,8 +199,10 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
         tok_lens: &slab_lens[mid..],
         player_counts: &slab_pcs[mid..],
     };
-    let slab_inflight = engine.submit_slot_f16_slabs(1, &[slice0, slice1]);
-    let slab_out = engine.finish_slot(slab_inflight);
+    let slab_inflight = engine
+        .submit_slot_f16_slabs(1, &[slice0, slice1])
+        .expect("submit slab");
+    let slab_out = engine.finish_slot(slab_inflight).expect("finish slab");
     assert_eq!(slab_out.len(), gpu_out.len());
     for (i, ((gv, gl), (sv, sl))) in gpu_out.iter().zip(slab_out.iter()).enumerate() {
         assert_eq!(gv, sv, "slab value mismatch at item {i}");
@@ -263,7 +265,7 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
 
     // Cross-batch invariance: verify both a small-K state AND the K=64 FlashAttention state!
     for probe_idx in [7.min(states.len() - 2), states.len() - 1] {
-        let solo = engine.eval_batch(&[inputs[probe_idx]]);
+        let solo = engine.eval_batch(&[inputs[probe_idx]]).expect("solo eval");
         for p in 0..MAX_PLAYERS {
             assert!(
                 (solo[0].0[p] - gpu_out[probe_idx].0[p]).abs() < 1e-5,
@@ -311,17 +313,19 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
             tok_lens: &b_lens,
             player_counts: &b_pcs,
         };
-        let warm = engine.submit_slot_f16_slabs(0, &[sl]);
-        let _ = engine.finish_slot(warm);
+        let warm = engine.submit_slot_f16_slabs(0, &[sl]).expect("warm submit");
+        let _ = engine.finish_slot(warm).expect("warm finish");
         let iters = 30usize;
         let tb = Instant::now();
-        let mut prev = engine.submit_slot_f16_slabs(0, &[sl]);
+        let mut prev = engine.submit_slot_f16_slabs(0, &[sl]).expect("submit 0");
         for it in 1..iters {
-            let next = engine.submit_slot_f16_slabs(it & 1, &[sl]);
-            let _ = engine.finish_slot(prev);
+            let next = engine
+                .submit_slot_f16_slabs(it & 1, &[sl])
+                .expect("submit next");
+            let _ = engine.finish_slot(prev).expect("finish prev");
             prev = next;
         }
-        let _ = engine.finish_slot(prev);
+        let _ = engine.finish_slot(prev).expect("finish last");
         let sec = tb.elapsed().as_secs_f64();
         let eps = (iters * bs) as f64 / sec;
         eprintln!(
@@ -338,13 +342,14 @@ fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
     let device = burn::prelude::Device::default();
     let mut net =
         crate::model::LabyrinthNet::new(&crate::model::LabyrinthNetConfig::new(), &device)
-            .to_fast_net();
+            .to_fast_net()
+            .expect("to_fast_net");
     for blk in &mut net.res_blocks {
         for (i, w) in blk.film_fc.w_t.iter_mut().enumerate() {
             *w = ((i % 19) as f32 - 9.0) * 0.012;
         }
     }
-    let Some(engine) = MetalFastNetEngine::try_new(&net) else {
+    let Some(engine) = MetalFastNetEngine::try_new(&net).expect("try_new") else {
         return;
     };
 
@@ -381,7 +386,7 @@ fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
                 }
             })
             .collect();
-        let out = engine.eval_batch(&batch_items);
+        let out = engine.eval_batch(&batch_items).expect("eval_batch");
         assert_eq!(out.len(), batch_b);
         for (i, (inp, (gv, gl))) in batch_items.iter().zip(out.iter()).enumerate() {
             let (cv, cl, _) = net.evaluate_with_logits(inp.state, inp.actions, inp.player_count);
@@ -407,9 +412,14 @@ fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
 }
 
 #[test]
-#[should_panic(expected = "non-finite")]
 fn metal_try_new_rejects_non_finite_weights() {
     let mut net = FastNet::deterministic_random(7);
     net.res_blocks[2].film_fc.w_t[0] = f32::NAN;
-    let _ = MetalFastNetEngine::try_new(&net);
+    let Err(err) = MetalFastNetEngine::try_new(&net) else {
+        panic!("non-finite weights must be rejected");
+    };
+    assert!(
+        err.to_string().contains("non-finite"),
+        "unexpected error: {err:#}"
+    );
 }

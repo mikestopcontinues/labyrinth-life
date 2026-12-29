@@ -1,10 +1,9 @@
 use super::pack::{ACT_K_PAD, ALL_FILM_OUT_DIM, METAL_MAX_B, METAL_MAX_T, RULE_K_PAD, STATE_K_PAD};
-use crate::model::FastNet;
-use crate::trainer_guards::{f32_to_f16_sat, validate_fast_linear_finite, validate_fast_ln_finite};
+use crate::trainer_guards::{validate_fast_linear_finite, validate_fast_ln_finite};
+use anyhow::{Result, anyhow};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
-use lablife_ai::fast_net::{
-    ACTION_HIDDEN_DIM, FastLayerNorm, FastLinear, HIDDEN_DIM, RULE_HIDDEN_DIM,
-};
+use lablife_ai::fast_net::{ACTION_HIDDEN_DIM, FastNet, HIDDEN_DIM, RULE_HIDDEN_DIM};
+use lablife_nn::{FastLayerNorm, FastLinear, f32_to_f16_sat};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -190,20 +189,20 @@ pub struct MetalF16SlabSlice<'a> {
 pub(super) fn alloc_shared_buf(
     device: &ProtocolObject<dyn MTLDevice>,
     bytes: usize,
-) -> Retained<ProtocolObject<dyn MTLBuffer>> {
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>> {
     let aligned = bytes.max(64);
     device
         .newBufferWithLength_options(
             aligned,
             MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked,
         )
-        .expect("allocate Metal shared buffer")
+        .ok_or_else(|| anyhow!("allocate Metal shared buffer ({aligned} bytes)"))
 }
 
 pub(super) fn alloc_private_buf(
     device: &ProtocolObject<dyn MTLDevice>,
     bytes: usize,
-) -> Retained<ProtocolObject<dyn MTLBuffer>> {
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>> {
     let aligned = bytes.max(64);
     device
         .newBufferWithLength_options(
@@ -211,7 +210,7 @@ pub(super) fn alloc_private_buf(
             MTLResourceOptions::StorageModePrivate
                 | MTLResourceOptions::HazardTrackingModeUntracked,
         )
-        .expect("allocate Metal private buffer")
+        .ok_or_else(|| anyhow!("allocate Metal private buffer ({aligned} bytes)"))
 }
 
 /// Uploads a read-only weight/norm slice into a GPU-private (`StorageModePrivate`) buffer via
@@ -221,9 +220,9 @@ pub(super) fn upload_slice_private<T: Copy>(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     data: &[T],
-) -> Retained<ProtocolObject<dyn MTLBuffer>> {
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>> {
     let byte_len = std::mem::size_of_val(data).max(64);
-    let src = alloc_shared_buf(device, byte_len);
+    let src = alloc_shared_buf(device, byte_len)?;
     if !data.is_empty() {
         // SAFETY: `src` is freshly allocated with at least `size_of_val(data)` bytes in Shared mode.
         unsafe {
@@ -231,7 +230,7 @@ pub(super) fn upload_slice_private<T: Copy>(
             std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
         }
     }
-    let dst_priv = alloc_private_buf(device, byte_len);
+    let dst_priv = alloc_private_buf(device, byte_len)?;
     // SAFETY: both `src` and `dst_priv` have length >= `byte_len`, and `src` is held in `staging_keepalive`
     // until the blit command buffer finishes.
     unsafe {
@@ -240,7 +239,7 @@ pub(super) fn upload_slice_private<T: Copy>(
         );
     }
     staging_keepalive.push(src);
-    dst_priv
+    Ok(dst_priv)
 }
 
 pub(super) fn upload_linear_f16(
@@ -248,9 +247,9 @@ pub(super) fn upload_linear_f16(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     lin: &FastLinear,
-) -> MetalLinear {
+) -> Result<MetalLinear> {
     validate_fast_linear_finite("upload_linear_f16", lin)
-        .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
+        .map_err(|e| anyhow!("MetalFastNetEngine: {e}"))?;
     let k_pad = lin.in_dim.div_ceil(32) * 32;
     let n_pad = lin.out_dim.div_ceil(32) * 32;
     // FastLinear stores w_t as `[out_dim, in_dim]`. Transpose to `[k_pad, n_pad]` FP16 once on upload!
@@ -263,12 +262,12 @@ pub(super) fn upload_linear_f16(
     }
     let mut b_f32 = vec![0.0f32; n_pad];
     b_f32[..lin.out_dim].copy_from_slice(&lin.b);
-    MetalLinear {
-        w_f16: upload_slice_private(device, blit, staging_keepalive, &w_f16),
-        b_f32: upload_slice_private(device, blit, staging_keepalive, &b_f32),
+    Ok(MetalLinear {
+        w_f16: upload_slice_private(device, blit, staging_keepalive, &w_f16)?,
+        b_f32: upload_slice_private(device, blit, staging_keepalive, &b_f32)?,
         k_pad,
         n_pad,
-    }
+    })
 }
 
 /// Concatenates all 6 `res_blocks[0..6].film_fc` layers along `N` into ONE `[64, 6144]` FP16 GEMM.
@@ -277,7 +276,7 @@ pub(super) fn upload_all_film_f16(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     net: &FastNet,
-) -> MetalLinear {
+) -> Result<MetalLinear> {
     let k_pad = RULE_HIDDEN_DIM.div_ceil(32) * 32;
     let per_blk_n = HIDDEN_DIM * 2;
     let n_pad = ALL_FILM_OUT_DIM;
@@ -285,7 +284,7 @@ pub(super) fn upload_all_film_f16(
     let mut b_f32 = vec![0.0f32; n_pad];
     for (bi, rb) in net.res_blocks.iter().enumerate() {
         validate_fast_linear_finite("all_film_fc", &rb.film_fc)
-            .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
+            .map_err(|e| anyhow!("MetalFastNetEngine: {e}"))?;
         let n_off = bi * per_blk_n;
         for n_local in 0..per_blk_n {
             let row = &rb.film_fc.w_t[n_local * RULE_HIDDEN_DIM..(n_local + 1) * RULE_HIDDEN_DIM];
@@ -296,12 +295,12 @@ pub(super) fn upload_all_film_f16(
             b_f32[n_glob] = rb.film_fc.b[n_local];
         }
     }
-    MetalLinear {
-        w_f16: upload_slice_private(device, blit, staging_keepalive, &w_f16),
-        b_f32: upload_slice_private(device, blit, staging_keepalive, &b_f32),
+    Ok(MetalLinear {
+        w_f16: upload_slice_private(device, blit, staging_keepalive, &w_f16)?,
+        b_f32: upload_slice_private(device, blit, staging_keepalive, &b_f32)?,
         k_pad,
         n_pad,
-    }
+    })
 }
 
 pub(super) fn upload_layernorm(
@@ -309,29 +308,29 @@ pub(super) fn upload_layernorm(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     staging_keepalive: &mut Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     ln: &FastLayerNorm,
-) -> MetalLayerNorm {
+) -> Result<MetalLayerNorm> {
     validate_fast_ln_finite("upload_layernorm", ln)
-        .unwrap_or_else(|e| panic!("MetalFastNetEngine: {e}"));
-    MetalLayerNorm {
-        gamma_f32: upload_slice_private(device, blit, staging_keepalive, &ln.gamma),
-        beta_f32: upload_slice_private(device, blit, staging_keepalive, &ln.beta),
+        .map_err(|e| anyhow!("MetalFastNetEngine: {e}"))?;
+    Ok(MetalLayerNorm {
+        gamma_f32: upload_slice_private(device, blit, staging_keepalive, &ln.gamma)?,
+        beta_f32: upload_slice_private(device, blit, staging_keepalive, &ln.beta)?,
         dim: ln.gamma.len(),
         eps: ln.eps,
-    }
+    })
 }
 
 pub(super) fn build_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     lib: &ProtocolObject<dyn MTLLibrary>,
     name: &str,
-) -> Retained<ProtocolObject<dyn MTLComputePipelineState>> {
+) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>> {
     let ns = NSString::from_str(name);
     let func = lib
         .newFunctionWithName(&ns)
-        .unwrap_or_else(|| panic!("MSL function `{name}` not found"));
+        .ok_or_else(|| anyhow!("MSL function `{name}` not found"))?;
     device
         .newComputePipelineStateWithFunction_error(&func)
-        .unwrap_or_else(|e| panic!("build Metal pipeline `{name}` failed: {e:?}"))
+        .map_err(|e| anyhow!("build Metal pipeline `{name}` failed: {e:?}"))
 }
 
 pub(super) fn set_params<T: Copy>(
@@ -358,34 +357,34 @@ pub(super) fn set_buf(
 }
 
 impl MetalSlot {
-    pub(super) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Self {
-        Self {
-            states_f16: alloc_shared_buf(device, METAL_MAX_B * STATE_K_PAD * 2),
-            rule_in_f16: alloc_shared_buf(device, METAL_MAX_B * RULE_K_PAD * 2),
-            rule_owner_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
-            actions_f16: alloc_shared_buf(device, METAL_MAX_T * ACT_K_PAD * 2),
-            tok_offset_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
-            tok_len_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
-            tok_owner_u32: alloc_shared_buf(device, METAL_MAX_T * 4),
-            player_counts_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
+    pub(super) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self> {
+        Ok(Self {
+            states_f16: alloc_shared_buf(device, METAL_MAX_B * STATE_K_PAD * 2)?,
+            rule_in_f16: alloc_shared_buf(device, METAL_MAX_B * RULE_K_PAD * 2)?,
+            rule_owner_u32: alloc_shared_buf(device, METAL_MAX_B * 4)?,
+            actions_f16: alloc_shared_buf(device, METAL_MAX_T * ACT_K_PAD * 2)?,
+            tok_offset_u32: alloc_shared_buf(device, METAL_MAX_B * 4)?,
+            tok_len_u32: alloc_shared_buf(device, METAL_MAX_B * 4)?,
+            tok_owner_u32: alloc_shared_buf(device, METAL_MAX_T * 4)?,
+            player_counts_u32: alloc_shared_buf(device, METAL_MAX_B * 4)?,
 
-            rule_emb_f16: alloc_private_buf(device, METAL_MAX_B * RULE_HIDDEN_DIM * 2),
-            ha_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2),
-            hb_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2),
-            s1_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2),
-            s2_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2),
-            all_film_f16: alloc_private_buf(device, METAL_MAX_B * ALL_FILM_OUT_DIM * 2),
-            vh_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2),
-            s_proj_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2),
+            rule_emb_f16: alloc_private_buf(device, METAL_MAX_B * RULE_HIDDEN_DIM * 2)?,
+            ha_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2)?,
+            hb_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2)?,
+            s1_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2)?,
+            s2_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2)?,
+            all_film_f16: alloc_private_buf(device, METAL_MAX_B * ALL_FILM_OUT_DIM * 2)?,
+            vh_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2)?,
+            s_proj_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2)?,
 
-            tokens_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
-            ln_tokens_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
-            qkv_f16: alloc_private_buf(device, METAL_MAX_T * (ACTION_HIDDEN_DIM * 3) * 2),
-            attn_concat_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
-            ffn_h_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
+            tokens_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2)?,
+            ln_tokens_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2)?,
+            qkv_f16: alloc_private_buf(device, METAL_MAX_T * (ACTION_HIDDEN_DIM * 3) * 2)?,
+            attn_concat_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2)?,
+            ffn_h_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2)?,
 
-            v_probs_out_f32: alloc_shared_buf(device, METAL_MAX_B * MAX_PLAYERS * 4),
-            logits_out_f32: alloc_shared_buf(device, METAL_MAX_T * 4),
-        }
+            v_probs_out_f32: alloc_shared_buf(device, METAL_MAX_B * MAX_PLAYERS * 4)?,
+            logits_out_f32: alloc_shared_buf(device, METAL_MAX_T * 4)?,
+        })
     }
 }

@@ -4333,6 +4333,7 @@ dependencies = [
  "lablife-audience",
  "lablife-core",
  "lablife-lab",
+ "lablife-nn",
  "lablife-rules",
  "mimalloc",
  "objc2",

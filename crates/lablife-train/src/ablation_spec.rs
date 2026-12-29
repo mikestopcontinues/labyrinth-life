@@ -1,4 +1,4 @@
-use crate::rules_lab::V7Axes;
+use crate::rules_lab::RulesLabAxes;
 use lablife_rules::types::{
     ChaptersMode, CreativityMode, FaithMode, MarketMode, RulesetConfig, SideHustleMode,
     TwoPlayerMode,
@@ -6,7 +6,7 @@ use lablife_rules::types::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Wave-A & Wave-B mechanic overrides applied cleanly on top of `V7Axes` in paired-CRN ablations.
+/// Wave-A & Wave-B mechanic overrides applied cleanly on top of `RulesLabAxes` in paired-CRN ablations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WaveAOverrides {
     #[serde(default)]
@@ -47,7 +47,7 @@ impl WaveAOverrides {
 #[serde(untagged)]
 pub enum SpecInput {
     Custom {
-        axes: V7Axes,
+        axes: RulesLabAxes,
         #[serde(default)]
         targets_override: Option<BTreeMap<String, i16>>,
         #[serde(default)]
@@ -57,5 +57,5 @@ pub enum SpecInput {
         #[serde(default)]
         label_suffix: Option<String>,
     },
-    Axes(V7Axes),
+    Axes(RulesLabAxes),
 }

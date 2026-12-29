@@ -1,3 +1,4 @@
+use anyhow::{Result, anyhow};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_core::{DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck};
 use lablife_rules::types::{CardDef, Power, RulesetConfig, TurnOrderMode, resolve_deck_cards};
@@ -70,7 +71,7 @@ pub struct SelfPlayStats {
 }
 
 /// Builds a playable deck for any subset of canonical powers via `lablife-core`.
-pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
+pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Result<Arc<[CardDef]>> {
     let power_ids: Vec<String> = powers.iter().map(|p| p.id().to_string()).collect();
     let mut role_pool = Vec::with_capacity(power_ids.len() * (power_ids.len() - 1) / 2);
     for i in 0..power_ids.len() {
@@ -89,8 +90,8 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
         role_pool,
         config: DeckGenerationConfig::default(),
     })
-    .expect("subset deck generation must succeed");
-    resolve_deck_cards(&deck).expect("subset powers must resolve")
+    .map_err(|e| anyhow!("subset deck generation failed for seed `{seed}`: {e}"))?;
+    resolve_deck_cards(&deck).map_err(|e| anyhow!("subset deck power resolution failed: {e}"))
 }
 
 pub fn sample_generalist_game_spec(
@@ -102,9 +103,9 @@ pub fn sample_generalist_game_spec(
     crate::curriculum::sample_v12_game_spec(round, game_idx)
 }
 
-/// Canonical v7 target-point schedule `T(N)` shared by both self-play training and `rules_lab/`
+/// Canonical target-point schedule `T(N)` shared by both self-play training and `rules_lab/`
 /// so every evaluated cell has direct zero-parity-gap training support.
-pub fn v7_target_points(
+pub fn rules_lab_target_points(
     player_count: usize,
     turn_order: TurnOrderMode,
     mismatch_points: i16,

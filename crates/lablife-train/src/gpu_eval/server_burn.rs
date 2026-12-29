@@ -5,10 +5,11 @@ use super::protocol::{
     SharedMetrics, StagingBuffers, WorkerReply, WorkerSubmission, k_bucket_index,
     pad_batch_size_for_kb,
 };
-use crate::model::{FastNet, LabyrinthNet};
+use crate::model::LabyrinthNet;
 use burn::prelude::*;
 use burn::tensor::FloatDType;
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+use lablife_ai::fast_net::FastNet;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -33,7 +34,7 @@ fn enqueue_submission_multi(
         let _ = sub.reply_tx.send(WorkerReply {
             tag: sub.tag,
             payload: ReplyPayload::Vec(Vec::new()),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             recycled_slab: None,
         });
         return;
@@ -43,7 +44,7 @@ fn enqueue_submission_multi(
         remaining: count,
         results: (0..count).map(|_| None).collect(),
         reply_tx: Some(sub.reply_tx),
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
         recycled_slab: None,
     };
     let sub_id = if let Some(id) = free_ids.pop() {
@@ -203,22 +204,28 @@ fn dispatch_cpu_stragglers(
             &ql.item.actions,
             ql.item.player_count.clamp(1, MAX_PLAYERS),
         );
-        let slot = subs[ql.sub_id].as_mut().expect("active submission");
+        let Some(slot) = subs[ql.sub_id].as_mut() else {
+            debug_assert!(false, "missing active submission {}", ql.sub_id);
+            continue;
+        };
         slot.results[ql.local_idx] = Some((ego_v, raw_logits));
         slot.remaining -= 1;
-        if slot.remaining == 0 {
-            let done = subs[ql.sub_id].take().expect("active submission");
+        if slot.remaining == 0
+            && let Some(done) = subs[ql.sub_id].take()
+        {
             free_ids.push(ql.sub_id);
-            let outputs: Vec<RawEvalOutput> = done
-                .results
-                .into_iter()
-                .map(|r| r.expect("filled result"))
-                .collect();
+            let expected_len = done.results.len();
+            let outputs: Vec<RawEvalOutput> = done.results.into_iter().flatten().collect();
+            debug_assert_eq!(outputs.len(), expected_len);
             if let Some(reply_tx) = done.reply_tx {
                 let _ = reply_tx.send(WorkerReply {
                     tag: done.tag,
                     payload: ReplyPayload::Vec(outputs),
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    #[cfg(all(
+                        feature = "metal-train",
+                        target_os = "macos",
+                        target_arch = "aarch64"
+                    ))]
                     recycled_slab: done.recycled_slab,
                 });
             }
@@ -271,9 +278,10 @@ pub(super) fn sticky_server_loop(
                 ServerMsg::Submit(sub) => {
                     enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
                 }
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
                 ServerMsg::SubmitPackedF16(_) => {
-                    unreachable!("PackedF16 submission sent to Burn server loop");
+                    eprintln!("[gpu-eval] unexpected PackedF16 submission on Burn server loop");
+                    shutting_down = true;
                 }
                 ServerMsg::Shutdown => {
                     shutting_down = true;
@@ -293,9 +301,10 @@ pub(super) fn sticky_server_loop(
                         .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
                     enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
                 }
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
                 Ok(ServerMsg::SubmitPackedF16(_)) => {
-                    unreachable!("PackedF16 submission sent to Burn server loop");
+                    eprintln!("[gpu-eval] unexpected PackedF16 submission on Burn server loop");
+                    shutting_down = true;
                 }
                 Ok(ServerMsg::Shutdown) => {
                     shutting_down = true;
@@ -307,9 +316,14 @@ pub(super) fn sticky_server_loop(
                     ServerMsg::Submit(sub) => {
                         enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
                     }
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    #[cfg(all(
+                        feature = "metal-train",
+                        target_os = "macos",
+                        target_arch = "aarch64"
+                    ))]
                     ServerMsg::SubmitPackedF16(_) => {
-                        unreachable!("PackedF16 submission sent to Burn server loop");
+                        eprintln!("[gpu-eval] unexpected PackedF16 submission on Burn server loop");
+                        shutting_down = true;
                     }
                     ServerMsg::Shutdown => shutting_down = true,
                 }
@@ -340,17 +354,30 @@ pub(super) fn sticky_server_loop(
                                         &mut queues,
                                     );
                                 }
-                                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                                #[cfg(all(
+                                    feature = "metal-train",
+                                    target_os = "macos",
+                                    target_arch = "aarch64"
+                                ))]
                                 ServerMsg::SubmitPackedF16(_) => {
-                                    unreachable!("PackedF16 submission sent to Burn server loop");
+                                    eprintln!(
+                                        "[gpu-eval] unexpected PackedF16 submission on Burn server loop"
+                                    );
+                                    shutting_down = true;
                                 }
                                 ServerMsg::Shutdown => shutting_down = true,
                             }
                         }
                     }
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    #[cfg(all(
+                        feature = "metal-train",
+                        target_os = "macos",
+                        target_arch = "aarch64"
+                    ))]
                     Ok(ServerMsg::SubmitPackedF16(_)) => {
-                        unreachable!("PackedF16 submission sent to Burn server loop");
+                        eprintln!("[gpu-eval] unexpected PackedF16 submission on Burn server loop");
+                        shutting_down = true;
+                        break;
                     }
                     Ok(ServerMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                         shutting_down = true;
@@ -429,11 +456,13 @@ fn finish_in_flight(
     metrics: &SharedMetrics,
 ) {
     let t_sync = Instant::now();
-    let flat = pending
-        .combined_t
-        .into_data()
-        .try_to_vec::<f32>()
-        .expect("gpu combined f32");
+    let flat = match pending.combined_t.into_data().try_to_vec::<f32>() {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("[gpu-eval] ERROR reading Burn combined f32 tensor: {err:?}");
+            return;
+        }
+    };
     let gpu_us = t_sync.elapsed().as_micros() as u64;
     let stride = MAX_PLAYERS + pending.k_pad;
 
@@ -458,22 +487,28 @@ fn finish_in_flight(
             flat[l_off..l_off + k].to_vec()
         };
 
-        let slot = subs[ql.sub_id].as_mut().expect("active submission");
+        let Some(slot) = subs[ql.sub_id].as_mut() else {
+            debug_assert!(false, "missing active submission {}", ql.sub_id);
+            continue;
+        };
         slot.results[ql.local_idx] = Some((ego_v, raw_logits));
         slot.remaining -= 1;
-        if slot.remaining == 0 {
-            let done = subs[ql.sub_id].take().expect("active submission");
+        if slot.remaining == 0
+            && let Some(done) = subs[ql.sub_id].take()
+        {
             free_ids.push(ql.sub_id);
-            let outputs: Vec<RawEvalOutput> = done
-                .results
-                .into_iter()
-                .map(|r| r.expect("filled result"))
-                .collect();
+            let expected_len = done.results.len();
+            let outputs: Vec<RawEvalOutput> = done.results.into_iter().flatten().collect();
+            debug_assert_eq!(outputs.len(), expected_len);
             if let Some(reply_tx) = done.reply_tx {
                 let _ = reply_tx.send(WorkerReply {
                     tag: done.tag,
                     payload: ReplyPayload::Vec(outputs),
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    #[cfg(all(
+                        feature = "metal-train",
+                        target_os = "macos",
+                        target_arch = "aarch64"
+                    ))]
                     recycled_slab: done.recycled_slab,
                 });
             }

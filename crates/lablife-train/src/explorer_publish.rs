@@ -2,7 +2,7 @@
 //! and concurrency-safe priority request queue management for `bayes_explorer`.
 
 use crate::bayes_worker::{CellOutput, block_size_for_players};
-use crate::rules_lab::V7Axes;
+use crate::rules_lab::RulesLabAxes;
 use lablife_lab::surrogate::{PRIMARY_PLAYERS, semantic_cell_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -181,7 +181,7 @@ const fn default_priority_version() -> u32 {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PriorityRequest {
     pub(crate) id: String,
-    pub(crate) axes: V7Axes,
+    pub(crate) axes: RulesLabAxes,
     pub(crate) players: usize,
     pub(crate) target: i16,
     #[serde(default = "default_priority_min_games")]
@@ -335,10 +335,10 @@ pub(crate) fn prune_fulfilled_priority_requests(
 mod tests {
     use super::*;
     use crate::bayes_worker::CellUncertaintySummary;
-    use crate::rules_lab::{RawCellAccumulator, build_v7_lab_row};
+    use crate::rules_lab::{RawCellAccumulator, build_rules_lab_row};
 
     fn dummy_cell(
-        axes: &V7Axes,
+        axes: &RulesLabAxes,
         players: usize,
         target: i16,
         sym: usize,
@@ -348,7 +348,7 @@ mod tests {
         let sk = semantic_cell_key(axes, players, target);
         let id = format!("cell-{players}p-t{target}");
         let acc = RawCellAccumulator::new(id.clone(), players, target);
-        let row = build_v7_lab_row(
+        let row = build_rules_lab_row(
             10,
             &id,
             &id,
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn publish_tracker_preserves_entries_added_while_publish_is_in_flight() {
-        let ax = V7Axes::default();
+        let ax = RulesLabAxes::default();
         let mut tracker = PublishTracker::default();
         tracker.record_delta(dummy_cell(&ax, 2, 16, 4, 0, 0));
         tracker.record_scout_refresh("scout-1".to_owned());
@@ -509,8 +509,8 @@ mod tests {
         }
     }
 
-    fn valid_test_axes() -> V7Axes {
-        V7Axes {
+    fn valid_test_axes() -> RulesLabAxes {
+        RulesLabAxes {
             board: "open".to_owned(),
             turn_order: "choice".to_owned(),
             hazards: "physical-only".to_owned(),

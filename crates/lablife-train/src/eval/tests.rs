@@ -427,12 +427,12 @@ impl SingleGameStatsTestExt for SingleGameStats {
 /// resolving via `FastNet`, verifying async suspension/polling produces bit-identical results to
 /// the synchronous CPU runner across standard 2P, 2P `TwinExplorers`, and 3P games.
 struct YieldingCpuEvaluator<'a> {
-    net: &'a crate::model::FastNet,
+    net: &'a lablife_ai::fast_net::FastNet,
     eval_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl<'a> YieldingCpuEvaluator<'a> {
-    fn new(net: &'a crate::model::FastNet) -> Self {
+    fn new(net: &'a lablife_ai::fast_net::FastNet) -> Self {
         Self {
             net,
             eval_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -507,7 +507,7 @@ fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
     use lablife_ai::mcts::MctsConfig;
     use lablife_rules::types::{RulesetConfig, TwoPlayerMode};
 
-    let net = crate::model::FastNet::deterministic_random(1337);
+    let net = lablife_ai::fast_net::FastNet::deterministic_random(1337);
     let cfg = MctsConfig {
         simulations: 4,
         determinizations: 1,
@@ -538,7 +538,8 @@ fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
         let async_agents = vec![AsyncSeatAgent::AlphaZero(cfg); players];
         let games = 2usize;
 
-        let sync_res = run_arena_match(label, &sync_agents, target, &rs, None, games);
+        let sync_res =
+            run_arena_match(label, &sync_agents, target, &rs, None, games).expect("sync arena");
 
         let mock_eval = YieldingCpuEvaluator::new(&net);
         let mock_ref = &mock_eval;
@@ -552,7 +553,8 @@ fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
                 &rs,
                 None,
                 g,
-            ));
+            ))
+            .expect("async arena");
             async_acc.push(&st);
         }
         let async_res = async_acc.finalize();

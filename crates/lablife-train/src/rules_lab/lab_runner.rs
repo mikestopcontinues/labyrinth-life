@@ -1,18 +1,19 @@
-use super::V7LabRow;
+use super::RulesLabRow;
 use super::promotion::{effective_cell_games, is_coherent_void};
-use super::row::evaluate_v7_config_cell;
+use super::row::evaluate_rules_lab_cell;
 use super::wave_specs::{build_wave_specs, load_existing_cells_from_csv};
-use crate::model::FastNet;
+use anyhow::{Context, Result};
+use lablife_ai::fast_net::FastNet;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// Runs the v7 High-Precision Base-Game-First Lab:
+/// Runs the High-Precision Base-Game-First Rules Lab:
 /// - `wave = 10` (Wave 1A): Exhaustive `3 Luck × 7 Sanctuary × 3 Command × 2 TurnOrder = 126` Open-Table Power Factorial (`N=24` CRN)
 /// - `wave = 1`  (Wave 1B): Exhaustive `3 TurnOrder × 4 Hazards × 2 Void × 2 HazardMove × 3 Top Power Pkgs = 144` Open-Table Mechanics Factorial (`N=28` CRN)
 /// - `wave = 2`  (Wave 2):  Top 36 Open-Table Survivors promoted from `--from-wave` to `N=80` CRN (`{2P, 4P, 6P}`)
 /// - `wave = 3`  (Wave 3):  Top 8 Open-Table Finalists promoted from `--from-wave` to `N=200` CRN across `{2P, 3P, 4P, 5P, 6P}` × `{Open, PM9, PM18, PM0}`!
-pub fn run_v7_lab(
+pub fn run_rules_lab(
     net: &FastNet,
     wave: u8,
     games: usize,
@@ -20,17 +21,17 @@ pub fn run_v7_lab(
     from_wave_path: Option<&Path>,
     top_power_pkgs_csv: Option<&str>,
     out_path: &Path,
-) {
+) -> Result<()> {
     let p_counts: Vec<usize> = if wave == 3 {
         vec![2, 3, 4, 5, 6]
     } else {
         vec![2, 4, 6]
     };
 
-    let specs = build_wave_specs(wave, &p_counts, from_wave_path, top_power_pkgs_csv);
+    let specs = build_wave_specs(wave, &p_counts, from_wave_path, top_power_pkgs_csv)?;
 
     let existing_from_cells: HashSet<(String, usize, i16)> = if matches!(wave, 14 | 15) {
-        load_existing_cells_from_csv(from_wave_path)
+        load_existing_cells_from_csv(from_wave_path)?
     } else {
         HashSet::new()
     };
@@ -47,29 +48,30 @@ pub fn run_v7_lab(
         })
         .sum();
     println!(
-        "=== v7 High-Precision Lab (Wave {wave}, {} configs / {planned_cells} table runs, {games}g CRN/match, players={p_counts:?}) ===",
+        "=== High-Precision Rules Lab (Wave {wave}, {} configs / {planned_cells} table runs, {games}g CRN/match, players={p_counts:?}) ===",
         specs.len()
     );
 
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create v7 out dir");
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create rules-lab output dir {}", parent.display()))?;
     }
 
     // Crash-safe strict resume: abort loudly on corrupt non-empty JSON instead of silently wiping prior work!
-    let mut rows: Vec<V7LabRow> = if out_path.exists()
+    let mut rows: Vec<RulesLabRow> = if out_path.exists()
         && std::fs::metadata(out_path)
-            .unwrap_or_else(|e| panic!("stat resume file {}: {e}", out_path.display()))
+            .with_context(|| format!("stat resume file {}", out_path.display()))?
             .len()
             > 0
     {
         let raw = std::fs::read_to_string(out_path)
-            .unwrap_or_else(|e| panic!("read resume file {}: {e}", out_path.display()));
-        let parsed: Vec<V7LabRow> = serde_json::from_str(&raw).unwrap_or_else(|e| {
-            panic!(
-                "corrupt resume JSON at {} (refusing to overwrite): {e}",
+            .with_context(|| format!("read resume file {}", out_path.display()))?;
+        let parsed: Vec<RulesLabRow> = serde_json::from_str(&raw).with_context(|| {
+            format!(
+                "corrupt resume JSON at {} (refusing to overwrite)",
                 out_path.display()
             )
-        });
+        })?;
         // Deduplicate by (id, players), keeping latest entry.
         let mut dedup_idx: HashMap<(String, usize), usize> = HashMap::with_capacity(parsed.len());
         let mut clean = Vec::with_capacity(parsed.len());
@@ -144,24 +146,26 @@ pub fn run_v7_lab(
     }
 
     for chunk in pending_jobs.chunks(parallel_cell_chunk) {
-        let chunk_rows: Vec<(usize, i16, V7LabRow)> = chunk
+        let chunk_rows: Vec<(usize, i16, RulesLabRow)> = chunk
             .par_iter()
-            .map(|&(ci, p, tgt, cell_games)| {
-                let spec = &specs[ci];
-                let row = evaluate_v7_config_cell(
-                    net,
-                    wave,
-                    &spec.id,
-                    &spec.label,
-                    &spec.axes,
-                    &spec.ruleset,
-                    p,
-                    tgt,
-                    cell_games,
-                );
-                (ci, tgt, row)
-            })
-            .collect();
+            .map(
+                |&(ci, p, tgt, cell_games)| -> Result<(usize, i16, RulesLabRow)> {
+                    let spec = &specs[ci];
+                    let row = evaluate_rules_lab_cell(
+                        net,
+                        wave,
+                        &spec.id,
+                        &spec.label,
+                        &spec.axes,
+                        &spec.ruleset,
+                        p,
+                        tgt,
+                        cell_games,
+                    )?;
+                    Ok((ci, tgt, row))
+                },
+            )
+            .collect::<Result<_>>()?;
 
         for (ci, tgt, row) in chunk_rows {
             let spec = &specs[ci];
@@ -191,11 +195,12 @@ pub fn run_v7_lab(
         }
         // Crash-safe atomic flush after every parallel chunk!
         lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
-            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
+            .with_context(|| format!("atomic write {}", out_path.display()))?;
     }
     if !out_path.exists() {
         lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
-            .unwrap_or_else(|e| panic!("atomic write {}: {e}", out_path.display()));
+            .with_context(|| format!("atomic write {}", out_path.display()))?;
     }
-    println!("Saved v7 Lab JSON -> {}", out_path.display());
+    println!("Saved Rules Lab JSON -> {}", out_path.display());
+    Ok(())
 }

@@ -1,12 +1,12 @@
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use crate::metal_eval::{
     ACT_K_PAD, MetalF16SlabSlice, MetalFlatOutputs, STATE_K_PAD, pack_f32_to_f16_sat_padded,
 };
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use lablife_ai::encoder::MAX_CANDIDATE_ACTIONS;
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
-use lablife_ai::fast_net::softmax_from_logits;
 use lablife_ai::mcts::EvalOutput;
+use lablife_nn::softmax_from_logits;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -21,10 +21,15 @@ pub const GPU_K_BUCKETS: [usize; NUM_K_BUCKETS] = [4, 64];
 pub const GPU_B_BUCKETS_K4: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
 pub const GPU_B_BUCKETS_K64: [usize; 4] = [64, 128, 256, 512];
 pub const GPU_MAX_BATCH_BY_KB: [usize; NUM_K_BUCKETS] = [2048, 512];
+#[cfg(feature = "metal-train")]
 pub(super) const GPU_DISPATCH_IMMEDIATE_BY_KB: [usize; NUM_K_BUCKETS] = [1536, 480];
+#[cfg(feature = "metal-train")]
 pub(super) const GPU_COALESCE_US: u64 = 800;
+#[cfg(feature = "metal-train")]
 pub(super) const MAX_STICKY_STREAK: u8 = 4;
+#[cfg(feature = "metal-train")]
 pub(super) const CPU_STRAGGLER_MAX_B: usize = 12;
+#[cfg(feature = "metal-train")]
 pub(super) const CPU_STRAGGLER_MAX_FIBERS: usize = 32;
 
 #[inline]
@@ -32,6 +37,7 @@ pub(super) fn k_bucket_index(k: usize) -> usize {
     usize::from(k > GPU_K_BUCKETS[0])
 }
 
+#[cfg(feature = "metal-train")]
 #[inline]
 pub(super) fn pad_batch_size_for_kb(kb: usize, actual: usize) -> usize {
     if kb == 0 {
@@ -62,7 +68,7 @@ pub(super) struct LeafItem {
 
 pub(super) enum ReplyPayload {
     Vec(Vec<RawEvalOutput>),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     Flat(MetalFlatOutputs),
 }
 
@@ -76,7 +82,7 @@ impl ReplyPayload {
                     (ego_v, logits, priors)
                 })
                 .collect(),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
             Self::Flat(flat) => {
                 let mut out = Vec::with_capacity(flat.v_probs.len());
                 let mut offset = 0usize;
@@ -102,11 +108,11 @@ impl ReplyPayload {
 pub(super) struct WorkerReply {
     pub(super) tag: usize,
     pub(super) payload: ReplyPayload,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pub(super) recycled_slab: Option<PackedF16Slab>,
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 pub(super) struct PackedF16Slab {
     states_f16: Vec<u16>,
     actions_f16: Vec<u16>,
@@ -115,7 +121,7 @@ pub(super) struct PackedF16Slab {
     player_counts: Vec<u8>,
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 impl PackedF16Slab {
     pub(super) fn with_capacity(leaves: usize, est_tokens: usize) -> Self {
         let mut tok_offsets = Vec::with_capacity(leaves + 1);
@@ -175,13 +181,9 @@ impl PackedF16Slab {
                 self.actions_f16.extend_from_slice(&a_buf);
             }
         }
-        let next_off = self
-            .tok_offsets
-            .last()
-            .copied()
-            .unwrap_or(0)
-            .checked_add(k as u32)
-            .expect("PackedF16Slab u32 token offset overflow");
+        let prev_off = self.tok_offsets.last().copied().unwrap_or(0);
+        let next_off = prev_off.saturating_add(k as u32);
+        debug_assert!(prev_off.checked_add(k as u32).is_some());
         self.tok_lens.push(k as u16);
         self.tok_offsets.push(next_off);
         self.player_counts
@@ -200,7 +202,7 @@ impl PackedF16Slab {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 pub(super) struct WorkerPackedF16Submission {
     pub(super) tag: usize,
     pub(super) model_id: u8,
@@ -217,20 +219,22 @@ pub(super) struct WorkerSubmission {
 
 pub(super) enum ServerMsg {
     Submit(WorkerSubmission),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     SubmitPackedF16(WorkerPackedF16Submission),
     Shutdown,
 }
 
+#[cfg(feature = "metal-train")]
 pub(super) struct ActiveSubmission {
     pub(super) tag: usize,
     pub(super) remaining: usize,
     pub(super) results: Vec<Option<RawEvalOutput>>,
     pub(super) reply_tx: Option<mpsc::Sender<WorkerReply>>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pub(super) recycled_slab: Option<PackedF16Slab>,
 }
 
+#[cfg(feature = "metal-train")]
 pub(super) struct QueuedLeaf {
     pub(super) sub_id: usize,
     pub(super) local_idx: usize,
@@ -308,6 +312,7 @@ pub(super) fn recv_reply_or_server_dead(
     }
 }
 
+#[cfg(feature = "metal-train")]
 pub(super) struct StagingBuffers {
     pub(super) states: Vec<f32>,
     pub(super) actions: Vec<f32>,
@@ -315,6 +320,7 @@ pub(super) struct StagingBuffers {
     pub(super) player_mask: Vec<f32>,
 }
 
+#[cfg(feature = "metal-train")]
 impl StagingBuffers {
     pub(super) fn new_for_kb(kb: usize) -> Self {
         let max_b = GPU_MAX_BATCH_BY_KB[kb];

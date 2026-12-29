@@ -21,7 +21,7 @@ fn move_first_5p_6p_targets_are_unclamped() {
 
 #[test]
 fn incoherent_zero_pt_void_optional_swap_is_excluded() {
-    let make_ax = |hz: &str, vr: &str| V7Axes {
+    let make_ax = |hz: &str, vr: &str| RulesLabAxes {
         board: "open".into(),
         turn_order: "choice".into(),
         hazards: hz.into(),
@@ -50,7 +50,7 @@ fn incoherent_zero_pt_void_optional_swap_is_excluded() {
 
 #[test]
 fn playmat_boards_share_identical_targets_with_open_table() {
-    let base = V7Axes {
+    let base = RulesLabAxes {
         board: "open".into(),
         turn_order: "choice".into(),
         hazards: "physical-only".into(),
@@ -66,12 +66,12 @@ fn playmat_boards_share_identical_targets_with_open_table() {
         target_offset: 0,
         ..Default::default()
     };
-    let open_t = make_spec(base.clone()).targets_by_p;
+    let open_t = make_spec(base.clone()).expect("open spec").targets_by_p;
     for bd in ["pm9", "pm18"] {
         let mut ax = base.clone();
         ax.board = bd.into();
         assert_eq!(
-            make_spec(ax).targets_by_p,
+            make_spec(ax).expect("playmat spec").targets_by_p,
             open_t,
             "board {bd} must match Open Table targets"
         );
@@ -79,8 +79,8 @@ fn playmat_boards_share_identical_targets_with_open_table() {
 }
 
 #[test]
-fn gap1_decoupled_axes_build_expected_rulesets_and_targets() {
-    let ax = V7Axes {
+fn decoupled_mechanics_axes_build_expected_rulesets_and_targets() {
+    let ax = RulesLabAxes {
         board: "open".into(),
         turn_order: "choice".into(),
         hazards: "physical-only".into(),
@@ -96,7 +96,7 @@ fn gap1_decoupled_axes_build_expected_rulesets_and_targets() {
         target_offset: 2,
         ..Default::default()
     };
-    let sp = make_spec(ax);
+    let sp = make_spec(ax).expect("mechanics spec");
     assert_eq!(
         sp.ruleset.hazard_move_mode,
         HazardMoveMode::RicochetWallsStopVoid
@@ -116,7 +116,7 @@ fn gap1_decoupled_axes_build_expected_rulesets_and_targets() {
 
 #[test]
 fn incoherent_games_override_only_applies_to_incoherent_configs() {
-    let mut ax = V7Axes {
+    let mut ax = RulesLabAxes {
         board: "open".into(),
         turn_order: "choice".into(),
         hazards: "canonical".into(),
@@ -151,11 +151,7 @@ fn arena_accumulator_prefix_merge_is_bit_exact() {
     let rs = RulesetConfig::canonical();
     let agents = vec![AsyncSeatAgent::Heuristic(AiDifficulty::Easy); 4];
 
-    let dummy_net = crate::model::LabyrinthNet::new(
-        &crate::model::LabyrinthNetConfig::new(),
-        &burn::prelude::Device::default(),
-    )
-    .to_fast_net();
+    let dummy_net = lablife_ai::fast_net::FastNet::deterministic_random(42);
 
     for g in 0..8 {
         let fut = play_single_arena_game_async("crn-sym", &agents, &dummy_net, 5, &rs, None, g);
@@ -163,7 +159,7 @@ fn arena_accumulator_prefix_merge_is_bit_exact() {
         let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
         let mut pinned = core::pin::pin!(fut);
         let st = match pinned.as_mut().poll(&mut cx) {
-            core::task::Poll::Ready(s) => s,
+            core::task::Poll::Ready(s) => s.expect("heuristic arena game"),
             core::task::Poll::Pending => panic!("heuristic game must not suspend"),
         };
         mono.push(&st);
@@ -214,7 +210,7 @@ fn spec_input_parses_plain_and_custom_targets() {
 
 #[test]
 fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
-    let mk = |slot: &str, mode: &str, kh_ov: &str| V7Axes {
+    let mk = |slot: &str, mode: &str, kh_ov: &str| RulesLabAxes {
         board: "open".to_string(),
         turn_order: "choice".to_string(),
         hazards: "physical-only".to_string(),
@@ -231,12 +227,14 @@ fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
         ..Default::default()
     };
 
-    let r_none_ro = build_ruleset_from_axes(&mk("none", "none", "remove-only"));
+    let r_none_ro =
+        try_build_ruleset_from_axes(&mk("none", "none", "remove-only")).expect("none/remove-only");
     assert_eq!(r_none_ro.know_how_mode, KnowHowMode::RemoveOnly);
     assert_eq!(r_none_ro.deviance_mode, DevianceMode::SwapCards);
     assert_eq!(count_rules_weight(&mk("none", "none", "remove-only")), 5);
 
-    let r_none_rd = build_ruleset_from_axes(&mk("none", "none", "remove-and-draw"));
+    let r_none_rd = try_build_ruleset_from_axes(&mk("none", "none", "remove-and-draw"))
+        .expect("none/remove-and-draw");
     assert_eq!(r_none_rd.know_how_mode, KnowHowMode::RemoveAndDraw);
     assert_eq!(r_none_rd.deviance_mode, DevianceMode::SwapCards);
     assert_eq!(
@@ -250,13 +248,15 @@ fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
         ("self-and-perim", SanctuaryMode::SelfAndPerimeter),
         ("self-only", SanctuaryMode::SelfOnly),
     ] {
-        let r_kh = build_ruleset_from_axes(&mk("know-how", mode_str, ""));
+        let r_kh =
+            try_build_ruleset_from_axes(&mk("know-how", mode_str, "")).expect("know-how sanctuary");
         assert_eq!(r_kh.know_how_mode, KnowHowMode::Sanctuary);
         assert_eq!(r_kh.deviance_mode, DevianceMode::SwapCards);
         assert_eq!(r_kh.sanctuary_mode, expected_mode);
         assert_eq!(count_rules_weight(&mk("know-how", mode_str, "")), 6);
 
-        let r_dev = build_ruleset_from_axes(&mk("deviance", mode_str, "remove-only"));
+        let r_dev = try_build_ruleset_from_axes(&mk("deviance", mode_str, "remove-only"))
+            .expect("deviance sanctuary");
         assert_eq!(r_dev.deviance_mode, DevianceMode::Sanctuary);
         assert_eq!(r_dev.know_how_mode, KnowHowMode::RemoveOnly);
         assert_eq!(r_dev.sanctuary_mode, expected_mode);
@@ -268,9 +268,8 @@ fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
 }
 
 #[test]
-#[should_panic(expected = "invalid `sanctuary_mode` axis value")]
 fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
-    let ax = V7Axes {
+    let ax = RulesLabAxes {
         board: "open".to_string(),
         turn_order: "choice".to_string(),
         hazards: "physical-only".to_string(),
@@ -286,7 +285,11 @@ fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
         target_offset: 0,
         ..Default::default()
     };
-    let _ = build_ruleset_from_axes(&ax);
+    let err = try_build_ruleset_from_axes(&ax).expect_err("unknown sanctuary_mode must fail");
+    assert!(
+        err.contains("invalid `sanctuary_mode` axis value"),
+        "unexpected err: {err}"
+    );
 }
 
 #[test]
@@ -296,7 +299,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     use crate::eval::ArenaMatchResult;
     use std::collections::HashMap;
 
-    let mk_axes = |hz: &str, cmd: &str| V7Axes {
+    let mk_axes = |hz: &str, cmd: &str| RulesLabAxes {
         board: "open".into(),
         turn_order: "choice".into(),
         hazards: hz.into(),
@@ -358,7 +361,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     // 1. Hard gate (`sd_plus_draw > 0.20`): 3/20 overlapping SD+draw games -> exact union = 0.15 (PASS),
     //    whereas naive `sd_rate + draw_rate = 0.30` would falsely fail the > 20% hard gate!
     let ax_overlap = mk_axes("physical-only", "pos3");
-    let row_pass = build_v7_lab_row(
+    let row_pass = build_rules_lab_row(
         1,
         "overlap-pass",
         "overlap-pass",
@@ -379,7 +382,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     );
 
     // 5/20 overlapping SD+draw games -> exact union = 0.25 (> 0.20), must fail hard gate cleanly.
-    let row_fail = build_v7_lab_row(
+    let row_fail = build_rules_lab_row(
         1,
         "overlap-fail",
         "overlap-fail",
@@ -408,11 +411,14 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     //    With exact union 0.25 <= 0.20 + sd_slack (~0.322 at N=24) and <= 0.40, Candidate 0 stays eligible
     //    and beats Candidate 1 (lower pareto_mean).
     let ax_weak = mk_axes("all-three", "canon5");
-    let specs = vec![make_spec(ax_overlap.clone()), make_spec(ax_weak.clone())];
+    let specs = vec![
+        make_spec(ax_overlap.clone()).expect("overlap spec"),
+        make_spec(ax_weak.clone()).expect("weak spec"),
+    ];
     let mut r0 = row_fail.clone();
     r0.pareto_mean = 92.0;
     r0.pillar_skill = 90.0;
-    let mut r1 = build_v7_lab_row(
+    let mut r1 = build_rules_lab_row(
         1,
         "weak-clean",
         "weak-clean",
@@ -440,7 +446,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     // 3. Promotion (`catastrophic > 0.30`):
     //    Candidate with sd_rate=0.20, draw_rate=0.20, exact union=0.20 (naive sum=0.40 > 0.30!)
     //    must remain eligible and outrank weaker clean candidates in `select_promoted_axes`.
-    let mut promo_overlap = build_v7_lab_row(
+    let mut promo_overlap = build_rules_lab_row(
         1,
         "promo-overlap",
         "promo-overlap",

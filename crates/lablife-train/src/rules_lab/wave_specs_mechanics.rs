@@ -1,9 +1,10 @@
-use super::V7Axes;
-use super::axes::{V7Spec, count_rules_weight, make_spec};
+use super::RulesLabAxes;
+use super::axes::{RulesLabSpec, count_rules_weight, make_spec};
+use anyhow::Result;
 use std::collections::HashSet;
 
-pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
-    // Gap 1: The 5 Newly Decoupled Standard-Play Engine Mechanics across our top Open-Table archetypes!
+pub(super) fn build_mechanics_specs(specs: &mut Vec<RulesLabSpec>) -> Result<()> {
+    // Decoupled standard-play engine mechanics across top Open-Table archetypes.
     let make_ax = |to: &str,
                    hz: &str,
                    vr: &str,
@@ -15,7 +16,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
                    kho: &str,
                    de: &str,
                    toff: i16| {
-        let mut ax = V7Axes {
+        let mut ax = RulesLabAxes {
             board: "open".into(),
             turn_order: to.into(),
             hazards: hz.into(),
@@ -36,11 +37,12 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
     };
 
     let mut seen = HashSet::new();
-    let mut push_unique = |ax: V7Axes| {
-        let sp = make_spec(ax);
+    let mut push_unique = |ax: RulesLabAxes| -> Result<()> {
+        let sp = make_spec(ax)?;
         if seen.insert(sp.id.clone()) {
             specs.push(sp);
         }
+        Ok(())
     };
 
     // 4 core archetypes (Kit 2, Kit 1, Kit 3, Kit 4)
@@ -101,7 +103,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
             "",
             "",
             0,
-        ));
+        ))?;
     }
     push_unique(make_ax(
         "choice",
@@ -115,7 +117,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "",
         0,
-    ));
+    ))?;
     push_unique(make_ax(
         "choice",
         "all-three",
@@ -128,12 +130,12 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "",
         0,
-    ));
+    ))?;
 
     // 1B. Decoupled Command across top 3 Choice archetypes
     for (to, hz, vr, hm, lk, ss, sm, _) in arch3 {
         for cmd in ["canon5", "canon3", "pos5", "pos3", "hijack3"] {
-            push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 0));
+            push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 0))?;
         }
     }
 
@@ -152,14 +154,14 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
                 "remove-only",
                 "",
                 0,
-            ));
+            ))?;
         }
     }
 
     // 1D. Target Point Ladder (T-2 and T+2; plus T+1/+2 on Choice Physical-Only to test 2P T=19/20!)
     for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
-        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", -2));
-        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 2));
+        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", -2))?;
+        push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 2))?;
     }
     push_unique(make_ax(
         "choice",
@@ -173,7 +175,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "",
         1,
-    ));
+    ))?;
     push_unique(make_ax(
         "choice",
         "all-three",
@@ -186,7 +188,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "",
         -2,
-    ));
+    ))?;
     push_unique(make_ax(
         "choice",
         "all-three",
@@ -199,7 +201,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "",
         2,
-    ));
+    ))?;
 
     // 1E. No-Reshuffle Deck Exhaustion (SuddenDeathOnly) across 8 contexts
     for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
@@ -215,7 +217,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
             "",
             "no-reshuffle-sd",
             0,
-        ));
+        ))?;
     }
     push_unique(make_ax(
         "choice",
@@ -229,7 +231,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "no-reshuffle-sd",
         0,
-    ));
+    ))?;
     push_unique(make_ax(
         "choice",
         "all-three",
@@ -242,7 +244,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "no-reshuffle-sd",
         0,
-    ));
+    ))?;
     push_unique(make_ax(
         "play-then-move",
         "physical-only",
@@ -255,7 +257,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "no-reshuffle-sd",
         0,
-    ));
+    ))?;
     push_unique(make_ax(
         "move-first",
         "canonical",
@@ -268,7 +270,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
         "",
         "no-reshuffle-sd",
         0,
-    ));
+    ))?;
 
     // 1F. High-value cross-interactions
     for (to, hz, vr, _, lk, ss, sm, _) in [kit2, kit1] {
@@ -285,7 +287,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
                 "",
                 "",
                 0,
-            ));
+            ))?;
         }
     }
     for (to, hz, vr, hm, lk, ss, sm, cmd) in arch3 {
@@ -301,6 +303,7 @@ pub(super) fn build_gap1_specs(specs: &mut Vec<V7Spec>) {
             "",
             "no-reshuffle-sd",
             -2,
-        ));
+        ))?;
     }
+    Ok(())
 }

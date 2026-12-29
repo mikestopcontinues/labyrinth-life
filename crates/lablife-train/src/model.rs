@@ -1,3 +1,4 @@
+use anyhow::{Result, anyhow};
 use burn::config::Config;
 use burn::module::Module;
 use burn::nn::{
@@ -7,9 +8,10 @@ use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, RULE_DIM, STATE_DIM};
 pub use lablife_ai::fast_net::{
-    ACTION_HIDDEN_DIM, ATTN_HEAD_DIM, ATTN_HEADS, FastLayerNorm, FastLinear, FastNet, FastResBlock,
-    HIDDEN_DIM, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
+    ACTION_HIDDEN_DIM, ATTN_HEAD_DIM, ATTN_HEADS, FastNet, HIDDEN_DIM, NUM_RES_BLOCKS,
+    RULE_HIDDEN_DIM,
 };
+pub use lablife_nn::{FastLayerNorm, FastLinear, FastResBlock};
 
 #[derive(Config, Debug)]
 pub struct LabyrinthNetConfig {
@@ -267,8 +269,9 @@ impl LabyrinthNet {
 
     /// Validates that every parameter tensor across the inference trunk and training-only
     /// auxiliary heads is finite (zero `NaN`/`±Inf`) before persisting checkpoints.
-    pub fn validate_finite(&self) -> Result<(), String> {
-        crate::trainer_guards::validate_fast_net_finite(&self.to_fast_net())?;
+    pub fn validate_finite(&self) -> Result<()> {
+        let fast = self.to_fast_net()?;
+        crate::trainer_guards::validate_fast_net_finite(&fast).map_err(|e| anyhow!(e))?;
         for (name, lin) in [
             ("aux_rank_fc1", &self.aux_rank_fc1),
             ("aux_rank_fc2", &self.aux_rank_fc2),
@@ -277,32 +280,39 @@ impl LabyrinthNet {
             ("aux_turns_fc1", &self.aux_turns_fc1),
             ("aux_turns_fc2", &self.aux_turns_fc2),
         ] {
-            crate::trainer_guards::validate_fast_linear_finite(name, &linear_to_fast(lin))?;
+            let fast_lin = linear_to_fast(lin)?;
+            crate::trainer_guards::validate_fast_linear_finite(name, &fast_lin)
+                .map_err(|e| anyhow!(e))?;
         }
         Ok(())
     }
 
-    pub fn to_fast_net(&self) -> FastNet {
-        FastNet {
-            rule_fc: linear_to_fast(&self.rule_fc),
-            in_fc: linear_to_fast(&self.in_fc),
-            in_ln: ln_to_fast(&self.in_ln),
-            res_blocks: self.res_blocks.iter().map(res_to_fast).collect(),
-            trunk_ln: ln_to_fast(&self.trunk_ln),
-            val_fc1: linear_to_fast(&self.val_fc1),
-            val_fc2: linear_to_fast(&self.val_fc2),
-            state_to_act: linear_to_fast(&self.state_to_act),
-            act_fc1: linear_to_fast(&self.act_fc1),
-            act_ln1: ln_to_fast(&self.act_ln1),
-            attn_ln: ln_to_fast(&self.attn_ln),
-            attn_qkv: linear_to_fast(&self.attn_qkv),
-            attn_out: linear_to_fast(&self.attn_out),
-            act_ffn_ln: ln_to_fast(&self.act_ffn_ln),
-            act_ffn1: linear_to_fast(&self.act_ffn1),
-            act_ffn2: linear_to_fast(&self.act_ffn2),
-            act_score: linear_to_fast(&self.act_score),
-            act_out: linear_to_fast(&self.act_out),
-        }
+    pub fn to_fast_net(&self) -> Result<FastNet> {
+        let res_blocks: Vec<FastResBlock> = self
+            .res_blocks
+            .iter()
+            .map(res_to_fast)
+            .collect::<Result<_>>()?;
+        Ok(FastNet {
+            rule_fc: linear_to_fast(&self.rule_fc)?,
+            in_fc: linear_to_fast(&self.in_fc)?,
+            in_ln: ln_to_fast(&self.in_ln)?,
+            res_blocks,
+            trunk_ln: ln_to_fast(&self.trunk_ln)?,
+            val_fc1: linear_to_fast(&self.val_fc1)?,
+            val_fc2: linear_to_fast(&self.val_fc2)?,
+            state_to_act: linear_to_fast(&self.state_to_act)?,
+            act_fc1: linear_to_fast(&self.act_fc1)?,
+            act_ln1: ln_to_fast(&self.act_ln1)?,
+            attn_ln: ln_to_fast(&self.attn_ln)?,
+            attn_qkv: linear_to_fast(&self.attn_qkv)?,
+            attn_out: linear_to_fast(&self.attn_out)?,
+            act_ffn_ln: ln_to_fast(&self.act_ffn_ln)?,
+            act_ffn1: linear_to_fast(&self.act_ffn1)?,
+            act_ffn2: linear_to_fast(&self.act_ffn2)?,
+            act_score: linear_to_fast(&self.act_score)?,
+            act_out: linear_to_fast(&self.act_out)?,
+        })
     }
 
     /// Loads every shared inference layer directly from a `FastNet` (either native `LAZ4` or an
@@ -410,52 +420,63 @@ fn load_ln_from_fast(
     ln
 }
 
-fn linear_to_fast(lin: &Linear) -> FastLinear {
+fn linear_to_fast(lin: &Linear) -> Result<FastLinear> {
     let w_val = lin.weight.val();
     let [in_dim, out_dim] = w_val.dims();
-    let raw = w_val.into_data().try_to_vec::<f32>().expect("f32 weights");
+    let raw = w_val
+        .into_data()
+        .try_to_vec::<f32>()
+        .map_err(|e| anyhow!("extract f32 linear weights: {e:?}"))?;
     let mut w_t = vec![0.0f32; out_dim * in_dim];
     for i in 0..in_dim {
         for o in 0..out_dim {
             w_t[o * in_dim + i] = raw[i * out_dim + o];
         }
     }
-    let b = lin.bias.as_ref().map_or_else(
-        || vec![0.0f32; out_dim],
-        |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"),
-    );
-    FastLinear {
+    let b = match lin.bias.as_ref() {
+        Some(bi) => bi
+            .val()
+            .into_data()
+            .try_to_vec::<f32>()
+            .map_err(|e| anyhow!("extract f32 linear bias: {e:?}"))?,
+        None => vec![0.0f32; out_dim],
+    };
+    Ok(FastLinear {
         in_dim,
         out_dim,
         w_t,
         b,
-    }
+    })
 }
 
-fn ln_to_fast(ln: &LayerNorm) -> FastLayerNorm {
+fn ln_to_fast(ln: &LayerNorm) -> Result<FastLayerNorm> {
     let gamma = ln
         .gamma
         .val()
         .into_data()
         .try_to_vec::<f32>()
-        .expect("gamma");
-    let beta = ln.beta.as_ref().map_or_else(
-        || vec![0.0f32; gamma.len()],
-        |b| b.val().into_data().try_to_vec::<f32>().expect("beta"),
-    );
-    FastLayerNorm {
+        .map_err(|e| anyhow!("extract f32 LayerNorm gamma: {e:?}"))?;
+    let beta = match ln.beta.as_ref() {
+        Some(b) => b
+            .val()
+            .into_data()
+            .try_to_vec::<f32>()
+            .map_err(|e| anyhow!("extract f32 LayerNorm beta: {e:?}"))?,
+        None => vec![0.0f32; gamma.len()],
+    };
+    Ok(FastLayerNorm {
         gamma,
         beta,
         eps: 1e-5,
-    }
+    })
 }
 
-fn res_to_fast(rb: &ResBlock) -> FastResBlock {
-    FastResBlock {
-        ln1: ln_to_fast(&rb.ln1),
-        fc1: linear_to_fast(&rb.fc1),
-        ln2: ln_to_fast(&rb.ln2),
-        film_fc: linear_to_fast(&rb.film_fc),
-        fc2: linear_to_fast(&rb.fc2),
-    }
+fn res_to_fast(rb: &ResBlock) -> Result<FastResBlock> {
+    Ok(FastResBlock {
+        ln1: ln_to_fast(&rb.ln1)?,
+        fc1: linear_to_fast(&rb.fc1)?,
+        ln2: ln_to_fast(&rb.ln2)?,
+        film_fc: linear_to_fast(&rb.film_fc)?,
+        fc2: linear_to_fast(&rb.fc2)?,
+    })
 }
