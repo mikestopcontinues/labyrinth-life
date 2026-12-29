@@ -1,10 +1,8 @@
 use super::queries::{record_scored_coord, record_scored_telemetry};
-use super::{on_maze_rival, patron_tour};
 use crate::board::{explorer_sightline_edge, is_on_sightline};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{
-    OtherYouSynergy, RivalBoardMode, SoloArchetypeConfig, StalkerBountyMode, TwinCollisionRule,
-    UsurperObsession,
+    OtherYouSynergy, SoloArchetypeConfig, StalkerBountyMode, TwinCollisionRule, UsurperObsession,
 };
 use crate::types::{
     ArchetypeState, PendingShadowDare, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase,
@@ -27,518 +25,534 @@ struct ShadowGoalPick {
     bounty_bonus: i16,
 }
 
-/// Called whenever an Explorer enters a hex (`entered_coord: Some(coord)`).
-/// Returns `true` if `WakeCollapse` should mark this hex so it crumbles when exited (fixes C5!).
-pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) -> bool {
-    let Some(placed_id) = state.board.get(&coord).map(|p| p.card_id) else {
-        return false;
-    };
-    let card_mask = state.card(placed_id).power_mask();
+/// Evaluates hex entry for `TheOtherYou`.
+/// Returns `true` if `WakeCollapse` should mark this hex so it crumbles when exited.
+pub(super) fn on_hex_entered_other_you(
+    state: &mut SoloState,
+    actor: SoloActor,
+    coord: HexCoord,
+    card_mask: u16,
+) -> bool {
     let cfg = state.config.clone();
     let playmat = cfg.common.board.playmat_spec();
     let sanc_active = state.sanctuary_active_turn == Some(state.turn);
-
-    match (&cfg.archetype, &mut state.mode) {
-        (
-            SoloArchetypeConfig::TheOtherYou {
-                goal_entries_to_bank,
-                goal_quota_each,
-                synergy,
-                collision_rule,
-                zero_death_burn_cards,
-                ..
-            },
-            ArchetypeState::OtherYou(oy),
-        ) => {
-            // Check twin collision first!
-            let (my_coord, other_coord) = match actor {
-                SoloActor::Primary => (coord, oy.partner.pos.coord),
-                SoloActor::Partner => (coord, state.explorer.pos.coord),
-                SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => return false,
-            };
-            let dist = hex_distance(my_coord, other_coord);
-            // Wave-3 Spent/Reunion: meeting within dist <= 1 immediately refreshes both Twins!
-            if dist <= 1 {
-                oy.spent_a = false;
-                oy.spent_b = false;
-            }
-            if my_coord == other_coord {
-                match collision_rule {
-                    TwinCollisionRule::LoseLife => {
-                        if !sanc_active {
-                            state.telemetry.partner_collisions += 1;
-                            if *zero_death_burn_cards > 0 {
-                                if state.draw_pile.is_empty() {
-                                    state.phase = SoloPhase::GameOver {
-                                        outcome: SoloOutcome::Defeat(
-                                            SoloDefeatReason::DeckExhausted,
-                                        ),
-                                    };
-                                    return false;
-                                }
-                                let c = state.draw_pile.remove(0);
-                                state.known_top_deck_count =
-                                    state.known_top_deck_count.saturating_sub(1);
-                                state.known_bottom_deck_count =
-                                    state.known_bottom_deck_count.min(state.draw_pile.len());
-                                state.discard_pile.push(c);
-                            } else {
-                                if oy.lives > 0 {
-                                    oy.lives -= 1;
-                                }
-                                if oy.lives == 0 {
-                                    state.phase = SoloPhase::GameOver {
-                                        outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                                    };
-                                    return false;
-                                }
+    let (
+        SoloArchetypeConfig::TheOtherYou {
+            goal_entries_to_bank,
+            goal_quota_each,
+            synergy,
+            collision_rule,
+            zero_death_burn_cards,
+            ..
+        },
+        ArchetypeState::OtherYou(oy),
+    ) = (&cfg.archetype, &mut state.mode)
+    else {
+        return false;
+    };
+    {
+        // Check twin collision first!
+        let (my_coord, other_coord) = match actor {
+            SoloActor::Primary => (coord, oy.partner.pos.coord),
+            SoloActor::Partner => (coord, state.explorer.pos.coord),
+            SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => return false,
+        };
+        let dist = hex_distance(my_coord, other_coord);
+        // Wave-3 Spent/Reunion: meeting within dist <= 1 immediately refreshes both Twins!
+        if dist <= 1 {
+            oy.spent_a = false;
+            oy.spent_b = false;
+        }
+        if my_coord == other_coord {
+            match collision_rule {
+                TwinCollisionRule::LoseLife => {
+                    if !sanc_active {
+                        state.telemetry.partner_collisions += 1;
+                        if *zero_death_burn_cards > 0 {
+                            if state.draw_pile.is_empty() {
+                                state.phase = SoloPhase::GameOver {
+                                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                                };
+                                return false;
+                            }
+                            let c = state.draw_pile.remove(0);
+                            state.known_top_deck_count =
+                                state.known_top_deck_count.saturating_sub(1);
+                            state.known_bottom_deck_count =
+                                state.known_bottom_deck_count.min(state.draw_pile.len());
+                            state.discard_pile.push(c);
+                        } else {
+                            if oy.lives > 0 {
+                                oy.lives -= 1;
+                            }
+                            if oy.lives == 0 {
+                                state.phase = SoloPhase::GameOver {
+                                    outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
+                                };
+                                return false;
                             }
                         }
                     }
-                    TwinCollisionRule::SwapGoals => {
-                        if !oy.swapped_goals_this_turn && oy.goal_a.is_some() && oy.goal_b.is_some()
-                        {
-                            std::mem::swap(&mut oy.goal_a, &mut oy.goal_b);
-                            oy.swapped_goals_this_turn = true;
-                            oy.goal_swaps += 1;
-                        }
+                }
+                TwinCollisionRule::SwapGoals => {
+                    if !oy.swapped_goals_this_turn && oy.goal_a.is_some() && oy.goal_b.is_some() {
+                        std::mem::swap(&mut oy.goal_a, &mut oy.goal_b);
+                        oy.swapped_goals_this_turn = true;
+                        oy.goal_swaps += 1;
                     }
                 }
             }
-            let in_harmonic_orbit = match synergy {
-                OtherYouSynergy::HarmonicOrbit | OtherYouSynergy::CrossTwinResonance => {
-                    (2..=3).contains(&dist)
-                }
-                OtherYouSynergy::TwinSightline => {
-                    let (my_exp, other_exp) = match actor {
-                        SoloActor::Primary => (state.explorer, oy.partner),
-                        SoloActor::Partner => (oy.partner, state.explorer),
-                        SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => {
-                            return false;
-                        }
-                    };
-                    let my_in_other = is_on_sightline(
-                        &state.board,
-                        other_coord,
-                        explorer_sightline_edge(other_exp),
-                        my_coord,
-                        playmat,
-                    )
-                    .is_some();
-                    let other_in_my = is_on_sightline(
-                        &state.board,
-                        my_coord,
-                        explorer_sightline_edge(my_exp),
-                        other_coord,
-                        playmat,
-                    )
-                    .is_some();
-                    my_in_other || other_in_my
-                }
-                OtherYouSynergy::None | OtherYouSynergy::InHarmony | OtherYouSynergy::BandEcho => {
-                    false
-                }
-            };
-            let eye_contact = *synergy == OtherYouSynergy::TwinSightline && {
+        }
+        let in_harmonic_orbit = match synergy {
+            OtherYouSynergy::HarmonicOrbit | OtherYouSynergy::CrossTwinResonance => {
+                (2..=3).contains(&dist)
+            }
+            OtherYouSynergy::TwinSightline => {
                 let (my_exp, other_exp) = match actor {
                     SoloActor::Primary => (state.explorer, oy.partner),
                     SoloActor::Partner => (oy.partner, state.explorer),
-                    SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => return false,
+                    SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => {
+                        return false;
+                    }
                 };
-                is_on_sightline(
+                let my_in_other = is_on_sightline(
                     &state.board,
                     other_coord,
                     explorer_sightline_edge(other_exp),
                     my_coord,
                     playmat,
                 )
+                .is_some();
+                let other_in_my = is_on_sightline(
+                    &state.board,
+                    my_coord,
+                    explorer_sightline_edge(my_exp),
+                    other_coord,
+                    playmat,
+                )
+                .is_some();
+                my_in_other || other_in_my
+            }
+            OtherYouSynergy::None | OtherYouSynergy::InHarmony | OtherYouSynergy::BandEcho => false,
+        };
+        let eye_contact = *synergy == OtherYouSynergy::TwinSightline && {
+            let (my_exp, other_exp) = match actor {
+                SoloActor::Primary => (state.explorer, oy.partner),
+                SoloActor::Partner => (oy.partner, state.explorer),
+                SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => return false,
+            };
+            is_on_sightline(
+                &state.board,
+                other_coord,
+                explorer_sightline_edge(other_exp),
+                my_coord,
+                playmat,
+            )
+            .is_some()
+                && is_on_sightline(
+                    &state.board,
+                    my_coord,
+                    explorer_sightline_edge(my_exp),
+                    other_coord,
+                    playmat,
+                )
                 .is_some()
-                    && is_on_sightline(
-                        &state.board,
-                        my_coord,
-                        explorer_sightline_edge(my_exp),
-                        other_coord,
-                        playmat,
-                    )
-                    .is_some()
-            };
-            let hit_step: u8 = if eye_contact && !oy.eye_contact_triggered_this_turn {
-                2
-            } else {
-                1
-            };
-            let mut scored_any = false;
-            let mut used_eye_contact = false;
-            // Check active Twin's own Goal (and sibling's Goal when in Harmonic Orbit / Twin Sightline!),
-            // respecting Spent state (`spent_a`/`spent_b` block scoring until Reunion or sibling bank).
-            let check_a = !oy.spent_a && (matches!(actor, SoloActor::Primary) || in_harmonic_orbit);
-            let check_b = !oy.spent_b && (matches!(actor, SoloActor::Partner) || in_harmonic_orbit);
-            if check_a
-                && oy.banked_a.len() < *goal_quota_each as usize
-                && !oy.pending_bank_a
-                && let Some(gid) = oy.goal_a
-                && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
-                && !state
-                    .turn_scored_coords
-                    .contains(&(SoloActor::Primary, coord))
-            {
-                state.turn_scored_coords.push((SoloActor::Primary, coord));
-                let step = if used_eye_contact { 1 } else { hit_step };
-                if step >= 2 {
-                    used_eye_contact = true;
-                }
-                oy.hits_a = oy.hits_a.saturating_add(step).min(*goal_entries_to_bank);
-                if oy.hits_a >= *goal_entries_to_bank {
-                    oy.pending_bank_a = true;
-                }
-                oy.hit_a_this_turn = true;
-                if matches!(actor, SoloActor::Partner) || eye_contact {
-                    oy.synergy_triggers += 1;
-                }
-                scored_any = true;
+        };
+        let hit_step: u8 = if eye_contact && !oy.eye_contact_triggered_this_turn {
+            2
+        } else {
+            1
+        };
+        let mut scored_any = false;
+        let mut used_eye_contact = false;
+        // Check active Twin's own Goal (and sibling's Goal when in Harmonic Orbit / Twin Sightline!),
+        // respecting Spent state (`spent_a`/`spent_b` block scoring until Reunion or sibling bank).
+        let check_a = !oy.spent_a && (matches!(actor, SoloActor::Primary) || in_harmonic_orbit);
+        let check_b = !oy.spent_b && (matches!(actor, SoloActor::Partner) || in_harmonic_orbit);
+        if check_a
+            && oy.banked_a.len() < *goal_quota_each as usize
+            && !oy.pending_bank_a
+            && let Some(gid) = oy.goal_a
+            && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
+            && !state
+                .turn_scored_coords
+                .contains(&(SoloActor::Primary, coord))
+        {
+            state.turn_scored_coords.push((SoloActor::Primary, coord));
+            let step = if used_eye_contact { 1 } else { hit_step };
+            if step >= 2 {
+                used_eye_contact = true;
             }
-            if check_b
-                && oy.banked_b.len() < *goal_quota_each as usize
-                && !oy.pending_bank_b
-                && let Some(gid) = oy.goal_b
-                && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
-                && !state
-                    .turn_scored_coords
-                    .contains(&(SoloActor::Partner, coord))
-            {
-                state.turn_scored_coords.push((SoloActor::Partner, coord));
-                let step = if used_eye_contact { 1 } else { hit_step };
-                if step >= 2 {
-                    used_eye_contact = true;
-                }
-                oy.hits_b = oy.hits_b.saturating_add(step).min(*goal_entries_to_bank);
-                if oy.hits_b >= *goal_entries_to_bank {
-                    oy.pending_bank_b = true;
-                }
-                oy.hit_b_this_turn = true;
-                if matches!(actor, SoloActor::Primary) || eye_contact {
-                    oy.synergy_triggers += 1;
-                }
-                scored_any = true;
+            oy.hits_a = oy.hits_a.saturating_add(step).min(*goal_entries_to_bank);
+            if oy.hits_a >= *goal_entries_to_bank {
+                oy.pending_bank_a = true;
             }
-            if used_eye_contact {
-                oy.eye_contact_triggered_this_turn = true;
-                oy.eye_contact_triggers += 1;
+            oy.hit_a_this_turn = true;
+            if matches!(actor, SoloActor::Partner) || eye_contact {
+                oy.synergy_triggers += 1;
             }
-            if scored_any {
-                state.turn_score_gained += 1;
-                record_scored_coord(state, coord);
-                return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
-            }
-            false
+            scored_any = true;
         }
-        (
-            SoloArchetypeConfig::ShadowHunt {
-                target_points,
-                goal_entries_to_bank,
-                strike_severity,
-                strike_relocation,
-                dare_bonus,
-                open_goal_count,
-                stalker_bounty,
-                gaze_dare,
-                stalker_stun_on_match,
-                ..
-            },
-            ArchetypeState::ShadowHunt(sh),
-        ) => {
-            if let SoloActor::Hunter(hi) = actor {
-                if coord == state.explorer.pos.coord {
-                    apply_hunter_strike(
-                        state,
-                        hi as usize,
-                        *strike_severity,
-                        *strike_relocation,
-                        None,
-                    );
-                }
-                return false;
+        if check_b
+            && oy.banked_b.len() < *goal_quota_each as usize
+            && !oy.pending_bank_b
+            && let Some(gid) = oy.goal_b
+            && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
+            && !state
+                .turn_scored_coords
+                .contains(&(SoloActor::Partner, coord))
+        {
+            state.turn_scored_coords.push((SoloActor::Partner, coord));
+            let step = if used_eye_contact { 1 } else { hit_step };
+            if step >= 2 {
+                used_eye_contact = true;
             }
-            if actor != SoloActor::Primary {
-                return false;
+            oy.hits_b = oy.hits_b.saturating_add(step).min(*goal_entries_to_bank);
+            if oy.hits_b >= *goal_entries_to_bank {
+                oy.pending_bank_b = true;
             }
-            // Explorer stepping onto Hunter triggers Strike; if Explorer survives (or Sanctuary
-            // repels Hunter), fall through to Goal scoring + WakeCollapse (Audit Loop 2 H2!).
-            if let Some(hi) = sh.hunters.iter().position(|h| h.pos.pos.coord == coord) {
-                apply_hunter_strike(state, hi, *strike_severity, *strike_relocation, None);
-                if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                    return false;
-                }
+            oy.hit_b_this_turn = true;
+            if matches!(actor, SoloActor::Primary) || eye_contact {
+                oy.synergy_triggers += 1;
             }
-            if state.turn_scored_coords.contains(&(actor, coord)) {
-                return false;
-            }
-            let used_command = (state.turn_chain_powers_mask & Power::Command.bit()) != 0;
-            let defer_dare = !*gaze_dare && !state.turn_played_card;
-            // Credit AT MOST ONE open Goal slot per hex entry (fixes Wave-3 multi-goal double-score!).
-            let chosen = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
-                let is_dare = if *gaze_dare {
-                    // Wave-4 S3 (`Gaze-Dare`): +2 pts when scoring INSIDE any unstunned Hunter's
-                    // unbroken Gaze beam (zero adjacent-Dare split, zero COMMAND clawback!).
-                    sh.hunters.iter().any(|h| {
-                        !h.stunned
-                            && is_on_sightline(
-                                &state.board,
-                                h.pos.pos.coord,
-                                h.gaze_edge,
-                                coord,
-                                playmat,
-                            )
-                            .is_some()
-                    })
-                } else {
-                    *dare_bonus
-                        && !used_command
-                        && sh
-                            .hunters
-                            .iter()
-                            .any(|h| hex_distance(h.pos.pos.coord, coord) == 1)
-                };
-                let base_gain: i16 = if is_dare { 2 } else { 1 };
-                let mut best: Option<ShadowGoalPick> = None;
-                for (i, slot) in sh.goals.iter().enumerate() {
-                    let Some(gid) = *slot else {
-                        continue;
-                    };
-                    if (card_mask & state.cards[(gid as usize) - 1].power_mask()) == 0 {
-                        continue;
-                    }
-                    let cur_hits = sh.goal_hits.get(i).copied().unwrap_or(0);
-                    // When open_goal_count >= 2, enforce max 1 bank/turn (skip already-capped slots).
-                    let bank_blocked = *open_goal_count >= 2 && sh.banked_this_turn;
-                    if bank_blocked && cur_hits >= goal_entries_to_bank.saturating_sub(1) {
-                        continue;
-                    }
-                    let will_bank = !bank_blocked
-                        && cur_hits.saturating_add(base_gain as u8) >= *goal_entries_to_bank;
-                    let immediate_will_bank =
-                        !bank_blocked && cur_hits.saturating_add(1) >= *goal_entries_to_bank;
-                    let is_bounty_goal = sh
-                        .stalker_persona
-                        .is_some_and(|sp| shares_any_power(&state.cards, gid, sp));
-                    let bounty_bonus: i16 = if will_bank && is_bounty_goal {
-                        match stalker_bounty {
-                            StalkerBountyMode::None => 0,
-                            StalkerBountyMode::AnyBank => 1,
-                            StalkerBountyMode::DareOnly => i16::from(is_dare),
-                        }
-                    } else {
-                        0
-                    };
-                    let stun_prio =
-                        i16::from(*stalker_stun_on_match && will_bank && is_bounty_goal);
-                    let key = (
-                        bounty_bonus + stun_prio,
-                        u8::from(will_bank),
-                        cur_hits,
-                        u8::from(is_bounty_goal),
-                        -(i as i32),
-                    );
-                    if best.as_ref().is_none_or(|b| key > b.key) {
-                        best = Some(ShadowGoalPick {
-                            key,
-                            idx: i,
-                            goal_id: gid,
-                            is_dare,
-                            will_bank,
-                            immediate_will_bank,
-                            is_bounty_goal,
-                            bounty_bonus,
-                        });
-                    }
-                }
-                best
-            } else {
-                None
-            };
-
-            if let Some(ShadowGoalPick {
-                idx: best_idx,
-                goal_id,
-                is_dare,
-                will_bank,
-                immediate_will_bank,
-                is_bounty_goal,
-                bounty_bonus,
-                ..
-            }) = chosen
-                && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
-            {
-                let bank_blocked = *open_goal_count >= 2 && sh.banked_this_turn;
-                let (applied_hits, applied_bounty, bank_now) = if defer_dare && is_dare {
-                    // MoveThenPlay Dare: commit non-dare base hit now and defer the +1 Dare bonus
-                    // (plus any Dare-triggered bank/bounty/stun) to end-of-turn unless COMMAND cancels it!
-                    let base_bounty = i16::from(
-                        immediate_will_bank
-                            && is_bounty_goal
-                            && *stalker_bounty == StalkerBountyMode::AnyBank,
-                    );
-                    sh.pending_dares.push(PendingShadowDare {
-                        slot_idx: best_idx as u8,
-                        goal_id,
-                        already_banked: immediate_will_bank,
-                        bounty_eligible: is_bounty_goal,
-                    });
-                    sh.dared_this_turn = true;
-                    if will_bank && is_bounty_goal && *stalker_bounty == StalkerBountyMode::DareOnly
-                    {
-                        sh.dared_bounty_this_turn = true;
-                    }
-                    (1u8, base_bounty, immediate_will_bank)
-                } else {
-                    let base_gain: i16 = if is_dare { 2 } else { 1 };
-                    let hits: u8 = if bank_blocked {
-                        goal_entries_to_bank
-                            .saturating_sub(1)
-                            .saturating_sub(sh.goal_hits[best_idx])
-                            .min(base_gain as u8)
-                    } else {
-                        base_gain as u8
-                    };
-                    if is_dare && hits >= 2 {
-                        sh.dares_scored += 1;
-                        sh.dared_this_turn = true;
-                    }
-                    (hits, bounty_bonus, will_bank)
-                };
-                let gain = i16::from(applied_hits) + applied_bounty;
-                if applied_bounty > 0 {
-                    sh.bounties_scored += 1;
-                    if *stalker_bounty == StalkerBountyMode::DareOnly {
-                        sh.dared_bounty_this_turn = true;
-                        if !sh.dare_bounty_paid_goals.contains(&goal_id) {
-                            sh.dare_bounty_paid_goals.push(goal_id);
-                        }
-                    }
-                    if *stalker_bounty == StalkerBountyMode::AnyBank {
-                        state.turn_loud = true;
-                    }
-                }
-                state.turn_scored_coords.push((actor, coord));
-                sh.points += gain;
-                sh.goal_hits[best_idx] = sh.goal_hits[best_idx].saturating_add(applied_hits);
-                state.turn_score_gained += gain;
-                let reached_target = sh.points >= *target_points;
-                record_scored_telemetry(&mut state.telemetry, coord);
-                if bank_now {
-                    if let Some(old_g) = sh.goals[best_idx].take() {
-                        // Wave-5 S5 (`stalker_stun_on_match`): banking an Open Goal sharing a power
-                        // with today's Stalker card stuns the Hunter for 1 turn (zero Loud lookup!).
-                        if *stalker_stun_on_match
-                            && sh
-                                .stalker_persona
-                                .is_some_and(|sp| shares_any_power(&state.cards, old_g, sp))
-                        {
-                            for h in &mut sh.hunters {
-                                h.stunned = true;
-                            }
-                            sh.bounties_scored += 1;
-                        }
-                        sh.banked_goals.push(old_g);
-                    }
-                    sh.goal_hits[best_idx] = 0;
-                    sh.banked_this_turn = true;
-                    // Wave-2 Cell 9 bit-for-bit parity: refill immediately when open_goal_count == 1;
-                    // multi-goal (>= 2) refills empty slots at end-of-turn!
-                    if *open_goal_count == 1 && !reached_target {
-                        let next_g = if state.crossroads_cards.is_empty() {
-                            draw_top(state)
-                        } else {
-                            Some(state.crossroads_cards.remove(0))
-                        };
-                        if let ArchetypeState::ShadowHunt(sh2) = &mut state.mode {
-                            sh2.goals[best_idx] = next_g;
-                        }
-                    }
-                }
-                if reached_target {
-                    state.phase = SoloPhase::GameOver {
-                        outcome: SoloOutcome::Victory,
-                    };
-                }
-                return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
-            }
-            false
+            scored_any = true;
         }
-        (
-            SoloArchetypeConfig::UsurpersWake {
-                claim_cap_per_turn,
-                obsession,
-                rival_board_mode,
-                ..
-            },
-            ArchetypeState::UsurpersWake(uw),
-        ) => {
-            if *rival_board_mode != RivalBoardMode::OffBoardMarket {
-                return on_maze_rival::on_hex_entered_on_maze_rival(state, actor, coord, card_mask);
-            }
-            if actor != SoloActor::Primary {
-                return false;
-            }
-            if state.turn_scored_coords.contains(&(actor, coord)) {
-                return false;
-            }
-            if claim_cap_per_turn.is_some_and(|cap| uw.claims_this_turn >= cap) {
-                return false;
-            }
-            // Prefer rival's slot first if multiple match (clean tactical denial!), else lowest index.
-            let mut chosen: Option<usize> = None;
-            let rs = uw.rival_slot as usize;
-            if rs < uw.slots.len()
-                && !uw.protected_this_turn[rs]
-                && let Some(cid) = uw.slots[rs]
-                && (card_mask & state.cards[(cid as usize) - 1].power_mask()) != 0
-            {
-                chosen = Some(rs);
-            }
-            if chosen.is_none() {
-                for (i, slot) in uw.slots.iter().enumerate() {
-                    if uw.protected_this_turn[i] {
-                        continue;
-                    }
-                    if let Some(cid) = slot
-                        && (card_mask & state.cards[(*cid as usize) - 1].power_mask()) != 0
-                    {
-                        chosen = Some(i);
-                        break;
-                    }
-                }
-            }
-            if let Some(idx) = chosen {
-                if let Some(claimed) = uw.slots[idx].take() {
-                    if idx == rs {
-                        uw.rival_denials += 1;
-                        uw.denied_rival_this_turn = true;
-                        if *obsession == UsurperObsession::FixedRedirectDenyStun
-                            && let Some(persona) = uw.usurper_persona
-                            && shares_any_power(&state.cards, claimed, persona)
-                        {
-                            // Denying an Obsessed Contract right under Rival's nose tips/stuns Rival next turn!
-                            uw.rival_stunned_pending = true;
-                            uw.obsession_triggers += 1;
-                        }
-                    }
-                    uw.player_claimed.push(claimed);
-                }
-                uw.protected_this_turn[idx] = true;
-                // Refill AFTER Rival's end-of-turn check (fixes H3.4!).
-                uw.pending_refill[idx] = true;
-                uw.claims_this_turn += 1;
-                state.turn_scored_coords.push((actor, coord));
-                state.turn_score_gained += 1;
-                record_scored_coord(state, coord);
-                return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
-            }
-            false
+        if used_eye_contact {
+            oy.eye_contact_triggered_this_turn = true;
+            oy.eye_contact_triggers += 1;
         }
-        (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(_)) => {
-            patron_tour::on_hex_entered_patron_tour(state, actor, coord, card_mask)
+        if scored_any {
+            state.turn_score_gained += 1;
+            record_scored_coord(state, coord);
+            return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
         }
-        _ => false,
+        false
     }
+}
+
+/// Evaluates hex entry for `ShadowHunt`.
+/// Returns `true` if `WakeCollapse` should mark this hex so it crumbles when exited.
+pub(super) fn on_hex_entered_shadow_hunt(
+    state: &mut SoloState,
+    actor: SoloActor,
+    coord: HexCoord,
+    card_mask: u16,
+) -> bool {
+    let cfg = state.config.clone();
+    let playmat = cfg.common.board.playmat_spec();
+    let (
+        SoloArchetypeConfig::ShadowHunt {
+            target_points,
+            goal_entries_to_bank,
+            strike_severity,
+            strike_relocation,
+            dare_bonus,
+            open_goal_count,
+            stalker_bounty,
+            gaze_dare,
+            stalker_stun_on_match,
+            ..
+        },
+        ArchetypeState::ShadowHunt(sh),
+    ) = (&cfg.archetype, &mut state.mode)
+    else {
+        return false;
+    };
+    {
+        if let SoloActor::Hunter(hi) = actor {
+            if coord == state.explorer.pos.coord {
+                apply_hunter_strike(
+                    state,
+                    hi as usize,
+                    *strike_severity,
+                    *strike_relocation,
+                    None,
+                );
+            }
+            return false;
+        }
+        if actor != SoloActor::Primary {
+            return false;
+        }
+        // Explorer stepping onto Hunter triggers Strike; if Explorer survives (or Sanctuary
+        // repels Hunter), fall through to Goal scoring + WakeCollapse (Audit Loop 2 H2!).
+        if let Some(hi) = sh.hunters.iter().position(|h| h.pos.pos.coord == coord) {
+            apply_hunter_strike(state, hi, *strike_severity, *strike_relocation, None);
+            if matches!(state.phase, SoloPhase::GameOver { .. }) {
+                return false;
+            }
+        }
+        if state.turn_scored_coords.contains(&(actor, coord)) {
+            return false;
+        }
+        let used_command = (state.turn_chain_powers_mask & Power::Command.bit()) != 0;
+        let defer_dare = !*gaze_dare && !state.turn_played_card;
+        // Credit AT MOST ONE open Goal slot per hex entry (fixes Wave-3 multi-goal double-score!).
+        let chosen = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
+            let is_dare = if *gaze_dare {
+                // Wave-4 S3 (`Gaze-Dare`): +2 pts when scoring INSIDE any unstunned Hunter's
+                // unbroken Gaze beam (zero adjacent-Dare split, zero COMMAND clawback!).
+                sh.hunters.iter().any(|h| {
+                    !h.stunned
+                        && is_on_sightline(
+                            &state.board,
+                            h.pos.pos.coord,
+                            h.gaze_edge,
+                            coord,
+                            playmat,
+                        )
+                        .is_some()
+                })
+            } else {
+                *dare_bonus
+                    && !used_command
+                    && sh
+                        .hunters
+                        .iter()
+                        .any(|h| hex_distance(h.pos.pos.coord, coord) == 1)
+            };
+            let base_gain: i16 = if is_dare { 2 } else { 1 };
+            let mut best: Option<ShadowGoalPick> = None;
+            for (i, slot) in sh.goals.iter().enumerate() {
+                let Some(gid) = *slot else {
+                    continue;
+                };
+                if (card_mask & state.cards[(gid as usize) - 1].power_mask()) == 0 {
+                    continue;
+                }
+                let cur_hits = sh.goal_hits.get(i).copied().unwrap_or(0);
+                // When open_goal_count >= 2, enforce max 1 bank/turn (skip already-capped slots).
+                let bank_blocked = *open_goal_count >= 2 && sh.banked_this_turn;
+                if bank_blocked && cur_hits >= goal_entries_to_bank.saturating_sub(1) {
+                    continue;
+                }
+                let will_bank = !bank_blocked
+                    && cur_hits.saturating_add(base_gain as u8) >= *goal_entries_to_bank;
+                let immediate_will_bank =
+                    !bank_blocked && cur_hits.saturating_add(1) >= *goal_entries_to_bank;
+                let is_bounty_goal = sh
+                    .stalker_persona
+                    .is_some_and(|sp| shares_any_power(&state.cards, gid, sp));
+                let bounty_bonus: i16 = if will_bank && is_bounty_goal {
+                    match stalker_bounty {
+                        StalkerBountyMode::None => 0,
+                        StalkerBountyMode::AnyBank => 1,
+                        StalkerBountyMode::DareOnly => i16::from(is_dare),
+                    }
+                } else {
+                    0
+                };
+                let stun_prio = i16::from(*stalker_stun_on_match && will_bank && is_bounty_goal);
+                let key = (
+                    bounty_bonus + stun_prio,
+                    u8::from(will_bank),
+                    cur_hits,
+                    u8::from(is_bounty_goal),
+                    -(i as i32),
+                );
+                if best.as_ref().is_none_or(|b| key > b.key) {
+                    best = Some(ShadowGoalPick {
+                        key,
+                        idx: i,
+                        goal_id: gid,
+                        is_dare,
+                        will_bank,
+                        immediate_will_bank,
+                        is_bounty_goal,
+                        bounty_bonus,
+                    });
+                }
+            }
+            best
+        } else {
+            None
+        };
+
+        if let Some(ShadowGoalPick {
+            idx: best_idx,
+            goal_id,
+            is_dare,
+            will_bank,
+            immediate_will_bank,
+            is_bounty_goal,
+            bounty_bonus,
+            ..
+        }) = chosen
+            && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
+        {
+            let bank_blocked = *open_goal_count >= 2 && sh.banked_this_turn;
+            let (applied_hits, applied_bounty, bank_now) = if defer_dare && is_dare {
+                // MoveThenPlay Dare: commit non-dare base hit now and defer the +1 Dare bonus
+                // (plus any Dare-triggered bank/bounty/stun) to end-of-turn unless COMMAND cancels it!
+                let base_bounty = i16::from(
+                    immediate_will_bank
+                        && is_bounty_goal
+                        && *stalker_bounty == StalkerBountyMode::AnyBank,
+                );
+                sh.pending_dares.push(PendingShadowDare {
+                    slot_idx: best_idx as u8,
+                    goal_id,
+                    already_banked: immediate_will_bank,
+                    bounty_eligible: is_bounty_goal,
+                });
+                sh.dared_this_turn = true;
+                if will_bank && is_bounty_goal && *stalker_bounty == StalkerBountyMode::DareOnly {
+                    sh.dared_bounty_this_turn = true;
+                }
+                (1u8, base_bounty, immediate_will_bank)
+            } else {
+                let base_gain: i16 = if is_dare { 2 } else { 1 };
+                let hits: u8 = if bank_blocked {
+                    goal_entries_to_bank
+                        .saturating_sub(1)
+                        .saturating_sub(sh.goal_hits[best_idx])
+                        .min(base_gain as u8)
+                } else {
+                    base_gain as u8
+                };
+                if is_dare && hits >= 2 {
+                    sh.dares_scored += 1;
+                    sh.dared_this_turn = true;
+                }
+                (hits, bounty_bonus, will_bank)
+            };
+            let gain = i16::from(applied_hits) + applied_bounty;
+            if applied_bounty > 0 {
+                sh.bounties_scored += 1;
+                if *stalker_bounty == StalkerBountyMode::DareOnly {
+                    sh.dared_bounty_this_turn = true;
+                    if !sh.dare_bounty_paid_goals.contains(&goal_id) {
+                        sh.dare_bounty_paid_goals.push(goal_id);
+                    }
+                }
+                if *stalker_bounty == StalkerBountyMode::AnyBank {
+                    state.turn_loud = true;
+                }
+            }
+            state.turn_scored_coords.push((actor, coord));
+            sh.points += gain;
+            sh.goal_hits[best_idx] = sh.goal_hits[best_idx].saturating_add(applied_hits);
+            state.turn_score_gained += gain;
+            let reached_target = sh.points >= *target_points;
+            record_scored_telemetry(&mut state.telemetry, coord);
+            if bank_now {
+                if let Some(old_g) = sh.goals[best_idx].take() {
+                    // Wave-5 S5 (`stalker_stun_on_match`): banking an Open Goal sharing a power
+                    // with today's Stalker card stuns the Hunter for 1 turn (zero Loud lookup!).
+                    if *stalker_stun_on_match
+                        && sh
+                            .stalker_persona
+                            .is_some_and(|sp| shares_any_power(&state.cards, old_g, sp))
+                    {
+                        for h in &mut sh.hunters {
+                            h.stunned = true;
+                        }
+                        sh.bounties_scored += 1;
+                    }
+                    sh.banked_goals.push(old_g);
+                }
+                sh.goal_hits[best_idx] = 0;
+                sh.banked_this_turn = true;
+                // Wave-2 Cell 9 bit-for-bit parity: refill immediately when open_goal_count == 1;
+                // multi-goal (>= 2) refills empty slots at end-of-turn!
+                if *open_goal_count == 1 && !reached_target {
+                    let next_g = if state.crossroads_cards.is_empty() {
+                        draw_top(state)
+                    } else {
+                        Some(state.crossroads_cards.remove(0))
+                    };
+                    if let ArchetypeState::ShadowHunt(sh2) = &mut state.mode {
+                        sh2.goals[best_idx] = next_g;
+                    }
+                }
+            }
+            if reached_target {
+                state.phase = SoloPhase::GameOver {
+                    outcome: SoloOutcome::Victory,
+                };
+            }
+            return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
+        }
+        false
+    }
+}
+
+/// Evaluates hex entry for off-board market `UsurpersWake`.
+/// Returns `true` if `WakeCollapse` should mark this hex so it crumbles when exited.
+pub(super) fn on_hex_entered_usurpers_offboard(
+    state: &mut SoloState,
+    actor: SoloActor,
+    coord: HexCoord,
+    card_mask: u16,
+) -> bool {
+    let cfg = state.config.clone();
+    let (
+        SoloArchetypeConfig::UsurpersWake {
+            claim_cap_per_turn,
+            obsession,
+            ..
+        },
+        ArchetypeState::UsurpersWake(uw),
+    ) = (&cfg.archetype, &mut state.mode)
+    else {
+        return false;
+    };
+    if actor != SoloActor::Primary {
+        return false;
+    }
+    if state.turn_scored_coords.contains(&(actor, coord)) {
+        return false;
+    }
+    if claim_cap_per_turn.is_some_and(|cap| uw.claims_this_turn >= cap) {
+        return false;
+    }
+    // Prefer rival's slot first if multiple match (clean tactical denial!), else lowest index.
+    let mut chosen: Option<usize> = None;
+    let rs = uw.rival_slot as usize;
+    if rs < uw.slots.len()
+        && !uw.protected_this_turn[rs]
+        && let Some(cid) = uw.slots[rs]
+        && (card_mask & state.cards[(cid as usize) - 1].power_mask()) != 0
+    {
+        chosen = Some(rs);
+    }
+    if chosen.is_none() {
+        for (i, slot) in uw.slots.iter().enumerate() {
+            if uw.protected_this_turn[i] {
+                continue;
+            }
+            if let Some(cid) = slot
+                && (card_mask & state.cards[(*cid as usize) - 1].power_mask()) != 0
+            {
+                chosen = Some(i);
+                break;
+            }
+        }
+    }
+    if let Some(idx) = chosen {
+        if let Some(claimed) = uw.slots[idx].take() {
+            if idx == rs {
+                uw.rival_denials += 1;
+                uw.denied_rival_this_turn = true;
+                if *obsession == UsurperObsession::FixedRedirectDenyStun
+                    && let Some(persona) = uw.usurper_persona
+                    && shares_any_power(&state.cards, claimed, persona)
+                {
+                    // Denying an Obsessed Contract right under Rival's nose tips/stuns Rival next turn!
+                    uw.rival_stunned_pending = true;
+                    uw.obsession_triggers += 1;
+                }
+            }
+            uw.player_claimed.push(claimed);
+        }
+        uw.protected_this_turn[idx] = true;
+        // Refill AFTER Rival's end-of-turn check (fixes H3.4!).
+        uw.pending_refill[idx] = true;
+        uw.claims_this_turn += 1;
+        state.turn_scored_coords.push((actor, coord));
+        state.turn_score_gained += 1;
+        record_scored_coord(state, coord);
+        return cfg.common.erosion == crate::config::ErosionRule::WakeCollapse;
+    }
+    false
 }

@@ -1,16 +1,14 @@
 use super::connectivity::BeforeConnectivity;
 use super::get_actor_explorer;
 use crate::board::{
-    CoordSet8, card_outer_portal_mask, explorer_sightline_edge, hex_sector_relative,
-    internal_reachable_exits, occupied_or_pinned_coords, predict_next_sightline_ray_with_overlay,
-    prioritized_placement_coords, rotate_portal_mask, sightline_ray,
+    CoordSet8, card_outer_portal_mask, hex_sector_relative, internal_reachable_exits,
+    occupied_or_pinned_coords, prioritized_placement_coords, rotate_portal_mask,
 };
-use crate::config::{OtherYouSynergy, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig};
 use crate::modes::{lead_actor, objective_anchors};
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloState};
 use lablife_rules::graph::{
-    BoardOverlay2, get_candidate_placement_coords_unsorted, get_world_tile_type,
-    neighbor_outer_portal_mask, resolve_outer_neighbor,
+    get_candidate_placement_coords_unsorted, get_world_tile_type, neighbor_outer_portal_mask,
+    resolve_outer_neighbor,
 };
 use lablife_rules::hex::{ALL_EDGES, hex_distance, world_to_local_edge};
 use lablife_rules::types::{EdgeIdx, Facing, HexCoord, Portal};
@@ -229,83 +227,7 @@ pub(super) fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut
 
     // Stack-allocated Tier-1 priority coords (Sightline `curr_ext`/`next_ext`, partner/hunter rays).
     let mut tier1_list = CoordSet8::new();
-    match (&state.config.archetype, &state.mode) {
-        (SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
-            if let Some(ec) =
-                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge, playmat).1
-            {
-                tier1_list.push(ec);
-            }
-            if let Some((_, Some(nec))) =
-                predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
-            {
-                tier1_list.push(nec);
-            }
-        }
-        (
-            SoloArchetypeConfig::TheOtherYou {
-                synergy: OtherYouSynergy::TwinSightline,
-                ..
-            },
-            ArchetypeState::OtherYou(oy),
-        ) => {
-            if let Some(ec) = sightline_ray(
-                &state.board,
-                state.explorer.pos.coord,
-                explorer_sightline_edge(state.explorer),
-                playmat,
-            )
-            .1
-            {
-                tier1_list.push(ec);
-            }
-            if let Some(ec) = sightline_ray(
-                &state.board,
-                oy.partner.pos.coord,
-                explorer_sightline_edge(oy.partner),
-                playmat,
-            )
-            .1
-            {
-                tier1_list.push(ec);
-            }
-        }
-        (
-            SoloArchetypeConfig::UsurpersWake {
-                rival_board_mode, ..
-            },
-            ArchetypeState::UsurpersWake(uw),
-        ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
-            if let Some(rp) = uw.rival_pawn {
-                if let Some(ec) =
-                    sightline_ray(&state.board, rp.pos.coord, uw.rival_edge, playmat).1
-                {
-                    tier1_list.push(ec);
-                }
-                if let Some((_, Some(nec))) =
-                    predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
-                {
-                    tier1_list.push(nec);
-                }
-            }
-        }
-        (
-            SoloArchetypeConfig::ShadowHunt {
-                predator_mode: ShadowPredatorMode::TheGaze,
-                ..
-            },
-            ArchetypeState::ShadowHunt(sh),
-        ) => {
-            for h in &sh.hunters {
-                if let Some(ec) =
-                    sightline_ray(&state.board, h.pos.pos.coord, h.gaze_edge, playmat).1
-                {
-                    tier1_list.push(ec);
-                }
-            }
-        }
-        _ => {}
-    }
+    crate::modes::append_tier1_placement_anchors(state, playmat, &mut tier1_list);
 
     // Hoisted per-frontier-coord bitmasks computed ONCE across all hand cards!
     let occ_anchors = occupied.as_slice();

@@ -4,7 +4,7 @@ use crate::types::{ArchetypeState, SoloDefeatReason, SoloOutcome, SoloPhase, Sol
 
 /// End-of-turn resolution for legacy off-board market *Usurper's Wake* (Rival steals, Coup
 /// checks, Rival motion/obsession redirects, slot refills, and `LivingObsession` jumps).
-pub(super) fn end_of_turn_usurpers_offboard(state: &mut SoloState) -> bool {
+pub(in crate::modes) fn end_of_turn_usurpers_offboard(state: &mut SoloState) -> bool {
     let cfg = state.config.clone();
     let SoloArchetypeConfig::UsurpersWake {
         rival_motion,

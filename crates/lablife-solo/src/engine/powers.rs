@@ -4,13 +4,11 @@ use super::turn_flow::advance_after_power;
 use super::{get_actor_explorer, get_actor_explorer_mut, reset_actor_idle};
 use crate::board::{discard_hex_with_stack, flush_pending_wake_collapses, queue_wake_collapse};
 use crate::cards::draw_top;
-use crate::config::{
-    CharmCommandTreatment, DualCadence, RivalSanctuaryMode, ShadowPredatorMode,
-    SoloArchetypeConfig, SoloLuckMode,
-};
+use crate::config::{CharmCommandTreatment, SoloLuckMode};
 use crate::error::SoloError;
 use crate::modes::{
-    active_goal_actor, check_other_you_reunion, lead_actor, on_hex_entered, replace_active_goal,
+    apply_philosophy_swap, check_other_you_reunion, command_pawn_params, lead_actor, on_charm_dir,
+    on_hex_entered, on_sanctuary_activated,
 };
 use crate::types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase, SoloState,
@@ -37,35 +35,7 @@ pub(super) fn apply_power_resolution(
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCharmHunterDir { hunter_idx, edge } => {
-            let e = edge % 6;
-            match &mut state.mode {
-                ArchetypeState::ShadowHunt(sh) => {
-                    let is_gaze = matches!(
-                        state.config.archetype,
-                        SoloArchetypeConfig::ShadowHunt {
-                            predator_mode: ShadowPredatorMode::TheGaze,
-                            ..
-                        }
-                    );
-                    if let Some(h) = sh.hunters.get_mut(hunter_idx as usize) {
-                        if is_gaze {
-                            h.gaze_edge = e;
-                            h.gaze_locked_this_turn = true;
-                        } else {
-                            h.mislead_edge = Some(e);
-                        }
-                    }
-                }
-                ArchetypeState::PatronTour(pt) => {
-                    pt.patron_edge = e;
-                    pt.patron_locked_this_turn = true;
-                }
-                ArchetypeState::UsurpersWake(uw) => {
-                    uw.rival_edge = e;
-                    uw.rival_edge_locked_this_turn = true;
-                }
-                ArchetypeState::OtherYou(_) => {}
-            }
+            on_charm_dir(state, hunter_idx, edge);
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCharmRivalBounce => {
@@ -105,35 +75,7 @@ pub(super) fn apply_power_resolution(
             };
         }
         SoloAction::PowerCommandPawn { target } => {
-            let (steps, ignore_hazards) = match &state.config.archetype {
-                SoloArchetypeConfig::TheOtherYou { cadence, .. } => match cadence {
-                    DualCadence::Both5 => (5u8, true),
-                    DualCadence::Both4 | DualCadence::Alternate => (3u8, true),
-                },
-                SoloArchetypeConfig::ShadowHunt { .. } => {
-                    if let (SoloActor::Hunter(hi), ArchetypeState::ShadowHunt(sh)) =
-                        (target, &mut state.mode)
-                        && let Some(h) = sh.hunters.get_mut(hi as usize)
-                    {
-                        h.command_moved_this_turn = true;
-                        h.mislead_edge = None;
-                    }
-                    // Commanded Hunter ignores player hazard penalties (Audit Loop 2 H2!).
-                    (5u8, true)
-                }
-                SoloArchetypeConfig::PatronTour { .. } => {
-                    if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                        pt.patron_command_moved_this_turn = true;
-                    }
-                    (5u8, true)
-                }
-                SoloArchetypeConfig::UsurpersWake { .. } => {
-                    if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
-                        uw.rival_command_moved_this_turn = true;
-                    }
-                    (5u8, true)
-                }
-            };
+            let (steps, ignore_hazards) = command_pawn_params(state, target);
             state.phase = SoloPhase::Move {
                 actor: target,
                 steps_remaining: steps,
@@ -290,21 +232,7 @@ pub(super) fn apply_power_resolution(
         SoloAction::PowerSanctuary => {
             state.sanctuary_active_turn = Some(state.turn);
             state.sanctuary_last_turn = Some(state.turn);
-            if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
-                match &state.config.archetype {
-                    SoloArchetypeConfig::UsurpersWake {
-                        rival_sanctuary: RivalSanctuaryMode::Embargo,
-                        ..
-                    } => uw.rival_embargoed_this_turn = true,
-                    SoloArchetypeConfig::UsurpersWake {
-                        rival_sanctuary: RivalSanctuaryMode::Freeze,
-                        ..
-                    } => uw.rival_frozen_this_turn = true,
-                    SoloArchetypeConfig::TheOtherYou { .. }
-                    | SoloArchetypeConfig::ShadowHunt { .. }
-                    | SoloArchetypeConfig::PatronTour { .. } => {}
-                }
-            }
+            on_sanctuary_activated(state);
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerLuck => {
@@ -358,49 +286,7 @@ pub(super) fn apply_power_resolution(
             }
         }
         SoloAction::PowerPhilosophy { hand_card_id, slot } => {
-            if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
-                let s = slot as usize;
-                if uw.slots.get(s).is_some_and(Option::is_some)
-                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
-                {
-                    state.hand.remove(pos);
-                    if let Some(o) = uw.slots[s].replace(hand_card_id) {
-                        state.hand.push(o);
-                    }
-                }
-            } else if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                let s = slot as usize;
-                if pt.commissions.get(s).is_some_and(Option::is_some)
-                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
-                {
-                    state.hand.remove(pos);
-                    if let Some(o) = pt.commissions[s].replace(hand_card_id) {
-                        state.hand.push(o);
-                    }
-                }
-            } else if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
-                let s = slot as usize;
-                if sh.goals.get(s).is_some_and(Option::is_some)
-                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
-                {
-                    state.hand.remove(pos);
-                    if let Some(old) = sh.goals[s].replace(hand_card_id) {
-                        state.discard_pile.push(old);
-                    }
-                    sh.goal_hits[s] = 0;
-                    if let Some(c) = draw_top(state) {
-                        state.hand.push(c);
-                    }
-                }
-            } else if let Some(goal_actor) = active_goal_actor(state)
-                && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
-            {
-                state.hand.remove(pos);
-                replace_active_goal(state, goal_actor, hand_card_id);
-                if let Some(c) = draw_top(state) {
-                    state.hand.push(c);
-                }
-            }
+            apply_philosophy_swap(state, hand_card_id, slot);
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerFaith { power } => {

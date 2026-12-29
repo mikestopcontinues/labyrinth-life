@@ -1,6 +1,9 @@
+mod adapter;
 mod archetypes;
 mod common;
 mod validate;
+
+pub use adapter::{RulesetToSoloAdapter, SoloRulebookDelta, SoloRulebookProjection};
 
 pub use archetypes::{
     DualCadence, HunterMotion, HunterRelocation, OtherYouSynergy, PatronMotion, PatronScoring,

@@ -1,6 +1,6 @@
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{OtherYouSynergy, SoloArchetypeConfig};
-use crate::modes::queries::non_lead_actor;
+use crate::modes::dispatch::non_lead_actor;
 use crate::types::{
     ArchetypeState, SoloActor, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
 };
@@ -8,7 +8,7 @@ use lablife_rules::hex::hex_distance;
 
 /// End-of-turn resolution for *The Other You* (tether, synergy, pending banks, Muse Wave-2,
 /// spent reunion, tandem bonuses, and lead alternation).
-pub(super) fn end_of_turn_other_you(state: &mut SoloState) -> bool {
+pub(in crate::modes) fn end_of_turn_other_you(state: &mut SoloState) -> bool {
     let cfg = state.config.clone();
     let SoloArchetypeConfig::TheOtherYou {
         tether_radius,
