@@ -1,14 +1,11 @@
 use super::get_actor_explorer;
 use crate::board::best_connected_explorer_on;
 use crate::cards::draw_top;
-use crate::config::{DualCadence, SoloArchetypeConfig};
 use crate::modes::{
     apply_end_of_turn_archetype, apply_end_of_turn_erosion, check_clock_expiration, lead_actor,
-    non_lead_actor,
+    lead_move_cadence, on_deck_or_clock_empty, start_turn_phase, validate_pawns_after_rollover,
 };
-use crate::types::{
-    AfterSoloMove, ArchetypeState, MoveKind, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
-};
+use crate::types::{AfterSoloMove, MoveKind, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
 use lablife_rules::graph::is_valid_tile_pos;
 use lablife_rules::types::TurnOrderMode;
 
@@ -73,54 +70,7 @@ pub(super) fn advance_after_power(state: &mut SoloState, _is_greed_bonus: bool) 
 
 pub(super) fn begin_primary_move_phase(state: &SoloState, after: AfterSoloMove) -> SoloPhase {
     let lead = lead_actor(state);
-    let (steps, next_after) = if let SoloArchetypeConfig::TheOtherYou {
-        cadence,
-        follow_steps,
-        ..
-    } = &state.config.archetype
-    {
-        match cadence {
-            DualCadence::Both5 => (
-                5u8,
-                match after {
-                    AfterSoloMove::EndTurn => AfterSoloMove::SecondExplorerMove {
-                        actor: non_lead_actor(state),
-                        steps: (*follow_steps).min(5),
-                        then_play_card: false,
-                    },
-                    AfterSoloMove::PlayCard => AfterSoloMove::SecondExplorerMove {
-                        actor: non_lead_actor(state),
-                        steps: (*follow_steps).min(5),
-                        then_play_card: true,
-                    },
-                    other @ (AfterSoloMove::ChoosePower { .. }
-                    | AfterSoloMove::FinishPower { .. }
-                    | AfterSoloMove::SecondExplorerMove { .. }) => other,
-                },
-            ),
-            DualCadence::Both4 => (
-                4u8,
-                match after {
-                    AfterSoloMove::EndTurn => AfterSoloMove::SecondExplorerMove {
-                        actor: non_lead_actor(state),
-                        steps: (*follow_steps).min(4),
-                        then_play_card: false,
-                    },
-                    AfterSoloMove::PlayCard => AfterSoloMove::SecondExplorerMove {
-                        actor: non_lead_actor(state),
-                        steps: (*follow_steps).min(4),
-                        then_play_card: true,
-                    },
-                    other @ (AfterSoloMove::ChoosePower { .. }
-                    | AfterSoloMove::FinishPower { .. }
-                    | AfterSoloMove::SecondExplorerMove { .. }) => other,
-                },
-            ),
-            DualCadence::Alternate => (5u8, after),
-        }
-    } else {
-        (5u8, after)
-    };
+    let (steps, next_after) = lead_move_cadence(state, after);
     SoloPhase::Move {
         actor: lead,
         steps_remaining: steps,
@@ -174,29 +124,9 @@ fn finish_turn_rollover(state: &mut SoloState) {
     while state.hand.len() < 3 {
         let Some(c) = draw_top(state) else {
             // DeckAsClock empties -> immediate loss (except legacy off-board UsurpersWake without win_race_target)!
-            if let (
-                SoloArchetypeConfig::UsurpersWake {
-                    net_target,
-                    win_race_target: None,
-                    ..
-                },
-                ArchetypeState::UsurpersWake(uw),
-            ) = (&state.config.archetype, &state.mode)
-            {
-                let net = uw.player_claimed.len() as i16 - uw.hazard_debt;
-                let won = net > uw.rival_claimed.len() as i16 && net >= *net_target;
-                state.phase = SoloPhase::GameOver {
-                    outcome: if won {
-                        SoloOutcome::Victory
-                    } else {
-                        SoloOutcome::Defeat(SoloDefeatReason::RivalBeatTarget)
-                    },
-                };
-            } else {
-                state.phase = SoloPhase::GameOver {
-                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                };
-            }
+            state.phase = SoloPhase::GameOver {
+                outcome: on_deck_or_clock_empty(state, false),
+            };
             return;
         };
         state.hand.push(c);
@@ -233,40 +163,10 @@ fn finish_turn_rollover(state: &mut SoloState) {
     {
         state.explorer = e;
     }
-    if let ArchetypeState::OtherYou(oy) = &state.mode
-        && !is_valid_tile_pos(&state.board, &state.cards, oy.partner.pos)
-        && let Some(e) =
-            best_connected_explorer_on(&state.board, &state.cards, oy.partner.pos.coord, playmat)
-        && let ArchetypeState::OtherYou(oy_mut) = &mut state.mode
-    {
-        oy_mut.partner = e;
-    }
-    if let ArchetypeState::PatronTour(pt) = &state.mode
-        && !is_valid_tile_pos(&state.board, &state.cards, pt.patron.pos)
-        && let Some(e) =
-            best_connected_explorer_on(&state.board, &state.cards, pt.patron.pos.coord, playmat)
-        && let ArchetypeState::PatronTour(pt_mut) = &mut state.mode
-    {
-        pt_mut.patron = e;
-    }
-    if let ArchetypeState::UsurpersWake(uw) = &state.mode
-        && let Some(rp) = uw.rival_pawn
-        && !is_valid_tile_pos(&state.board, &state.cards, rp.pos)
-        && let Some(e) =
-            best_connected_explorer_on(&state.board, &state.cards, rp.pos.coord, playmat)
-        && let ArchetypeState::UsurpersWake(uw_mut) = &mut state.mode
-    {
-        uw_mut.rival_pawn = Some(e);
-    }
+    validate_pawns_after_rollover(state, playmat);
 
-    if matches!(
-        state.config.archetype,
-        SoloArchetypeConfig::TheOtherYou {
-            choose_lead: true,
-            ..
-        }
-    ) {
-        state.phase = SoloPhase::ChooseLead;
+    if let Some(phase) = start_turn_phase(state) {
+        state.phase = phase;
         return;
     }
 

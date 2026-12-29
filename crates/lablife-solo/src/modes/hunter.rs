@@ -1,4 +1,4 @@
-use super::queries::active_goal_power_mask;
+use super::dispatch::active_goal_power_mask;
 use crate::board::{
     choose_hunter_branch, discard_hex_with_stack, find_hunter_relocation,
     find_hunter_relocation_min_dist, first_valid_explorer_on, flush_pending_wake_collapses,

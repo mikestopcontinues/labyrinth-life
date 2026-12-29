@@ -11,9 +11,9 @@ pub use apply::{apply_action, apply_action_mut};
 pub use legal_actions::{get_all_legal_actions, get_legal_actions, is_power_live};
 
 use crate::cards::prepare_initial_pool;
-use crate::config::{ClockCoupling, SoloArchetypeConfig, SoloConfig, UsurperObsession};
+use crate::config::{ClockCoupling, SoloConfig};
 use crate::error::SoloError;
-use crate::modes::setup_archetype;
+use crate::modes::{deal_reserve_persona, setup_archetype};
 use crate::types::{ArchetypeState, SoloActor, SoloState, SoloTelemetry, SplitMix64};
 use lablife_core::{Seed, hash_seed_64};
 use lablife_rules::types::{CardDef, CardId, ExplorerState};
@@ -59,70 +59,7 @@ pub fn create_solo_game(
     // from the BACK of the unused box reserve AFTER dealing flower, goals, market, hand,
     // crossroads, draw_pile, and clock_pile so Controls & Treatments share 100% identical deals!
     let mut mode = mode;
-    match (&config.archetype, &mut mode) {
-        (
-            SoloArchetypeConfig::UsurpersWake {
-                obsession,
-                rival_starting_claims,
-                ..
-            },
-            ArchetypeState::UsurpersWake(uw),
-        ) => {
-            if *obsession != UsurperObsession::None
-                && let Some(p) = unseen_reserve.pop()
-            {
-                uw.usurper_persona = Some(p);
-            }
-            for _ in 0..*rival_starting_claims {
-                if let Some(c) = unseen_reserve.pop() {
-                    uw.rival_claimed.push(c);
-                }
-            }
-        }
-        (
-            SoloArchetypeConfig::ShadowHunt {
-                stalker_signature,
-                stalker_stun_on_match,
-                open_goal_count,
-                ..
-            },
-            ArchetypeState::ShadowHunt(sh),
-        ) if *stalker_signature || *stalker_stun_on_match => {
-            let pick_idx = if *open_goal_count == 1
-                && let Some(Some(goal_id)) = sh.goals.first()
-            {
-                unseen_reserve
-                    .iter()
-                    .rposition(|&c| !crate::cards::shares_any_power(&cards, c, *goal_id))
-                    .or_else(|| unseen_reserve.len().checked_sub(1))
-            } else {
-                unseen_reserve.len().checked_sub(1)
-            };
-            if let Some(idx) = pick_idx {
-                sh.stalker_persona = Some(unseen_reserve.remove(idx));
-            }
-        }
-        (
-            SoloArchetypeConfig::PatronTour {
-                taste_persona: true,
-                ..
-            },
-            ArchetypeState::PatronTour(pt),
-        ) => {
-            pt.taste_persona = unseen_reserve.pop();
-        }
-        (
-            SoloArchetypeConfig::TheOtherYou {
-                mentor_persona,
-                muse_on_bank,
-                ..
-            },
-            ArchetypeState::OtherYou(oy),
-        ) if *mentor_persona || *muse_on_bank => {
-            oy.mentor_persona = unseen_reserve.pop();
-        }
-        _ => {}
-    }
+    deal_reserve_persona(&config, &cards, &mut mode, &mut unseen_reserve);
 
     let peak_board = board.len() as u16;
     let state = SoloState {

@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod dispatch;
 pub mod end_turn;
 pub mod entry;
 pub mod hazards;
@@ -8,12 +9,15 @@ pub mod patron_tour;
 pub mod queries;
 pub mod setup;
 
-pub use actions::{push_charm_actions, push_command_actions, push_philosophy_actions};
-pub use end_turn::{apply_end_of_turn_archetype, check_clock_expiration};
-pub use entry::on_hex_entered;
-pub use hazards::{apply_end_of_turn_erosion, on_hazard_hit, on_restless_violation};
-pub use queries::{
-    active_goal_actor, active_goal_power_mask, check_other_you_reunion, has_swappable_goal,
-    lead_actor, non_lead_actor, objective_anchors, record_scored_coord, replace_active_goal,
+pub use dispatch::{
+    PatronTourMode, ShadowHuntMode, SoloMode, SoloModeHooks, TheOtherYouMode, UsurpersWakeMode,
+    active_goal_power_mask, append_tier1_placement_anchors, apply_end_of_turn_archetype,
+    apply_philosophy_swap, check_clock_expiration, command_pawn_params, deal_reserve_persona,
+    has_swappable_goal, lead_actor, lead_move_cadence, non_lead_actor, objective_anchors,
+    on_charm_dir, on_deck_or_clock_empty, on_hex_entered, on_sanctuary_activated,
+    push_charm_actions, push_command_actions, push_philosophy_actions, replace_active_goal,
+    start_turn_phase, validate_pawns_after_rollover,
 };
+pub use hazards::{apply_end_of_turn_erosion, on_hazard_hit, on_restless_violation};
+pub use queries::{active_goal_actor, check_other_you_reunion, record_scored_coord};
 pub use setup::setup_archetype;

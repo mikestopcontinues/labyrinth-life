@@ -30,6 +30,9 @@ pub enum SoloError {
 
     #[error("unexpected action in ResolvePower: {action:?}")]
     UnexpectedResolvePowerAction { action: SoloAction },
+
+    #[error("invalid solo replay: {0}")]
+    InvalidReplay(String),
 }
 
 impl From<SoloError> for String {

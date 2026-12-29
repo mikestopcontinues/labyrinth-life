@@ -10,6 +10,7 @@ pub mod invariants;
 pub mod modes;
 #[cfg(test)]
 mod proptest_invariants;
+pub mod session;
 pub mod types;
 
 pub use board::{
@@ -20,8 +21,8 @@ pub use cards::determinize_hidden_cards;
 pub use config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, CommonSoloAxes, DefenseSlot, DualCadence,
     ErosionRule, HunterMotion, PatronMotion, PatronScoring, RivalBoardMode, RivalMotion,
-    RivalSanctuaryMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode, StalkerBountyMode,
-    StrikeSeverity,
+    RivalSanctuaryMode, RulesetToSoloAdapter, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    SoloRulebookDelta, SoloRulebookProjection, StalkerBountyMode, StrikeSeverity,
 };
 pub use engine::{
     apply_action, apply_action_mut, create_solo_game, get_all_legal_actions, get_legal_actions,
@@ -29,6 +30,10 @@ pub use engine::{
 };
 pub use error::SoloError;
 pub use invariants::assert_solo_invariants;
+pub use modes::{SoloMode, SoloModeHooks};
+pub use session::{
+    SoloEvent, SoloSession, SoloTurnDelta, solo_target_points, synthesize_solo_events,
+};
 pub use types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,
     SoloPhase, SoloState, SoloTelemetry, SplitMix64,
