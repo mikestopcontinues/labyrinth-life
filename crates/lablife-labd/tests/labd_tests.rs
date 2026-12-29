@@ -2,8 +2,7 @@
 
 use lablife_labd::{LabdConfig, LabdState, build_router};
 use serde_json::{Value, json};
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Once;
 use tokio::net::TcpListener;
 
@@ -15,55 +14,11 @@ fn ensure_pq_tls_provider() {
     });
 }
 
-struct TestTempDir(PathBuf);
-
-impl TestTempDir {
-    fn new(prefix: &str) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        loop {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-            let path = base.join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("failed to create test temp dir {}: {err}", path.display()),
-            }
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Deref for TestTempDir {
-    type Target = PathBuf;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TestTempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn make_tempdir(prefix: &str) -> TestTempDir {
-    TestTempDir::new(prefix)
+fn make_tempdir(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .expect("create test tempdir")
 }
 
 #[test]
