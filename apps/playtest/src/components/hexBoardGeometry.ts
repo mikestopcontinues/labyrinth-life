@@ -9,12 +9,12 @@ import {
   type CoordKey,
   type EdgeIdx,
   type Facing,
-  type GameState,
   type HexCoord,
   type PlacedCard,
   type TilePos,
 } from '@lablife/engine';
 import { CARD_INNER_R, CARD_OUTER_R } from '@lablife/ui';
+import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import type { computeShieldVisuals } from '../shieldVisuals';
 
 export const HEX_GRID_R = CARD_OUTER_R;
@@ -91,7 +91,7 @@ export interface ExplorerGeometry {
 }
 
 export const computeExplorerGeometryMap = (
-  state: GameState,
+  state: Pick<TableBoardViewState, 'board' | 'players' | 'activePlayerIndex'>,
   shieldVisuals: ReturnType<typeof computeShieldVisuals>,
 ): ReadonlyMap<number, ExplorerGeometry> => {
   const groups = new Map<string, number[]>();
@@ -136,7 +136,7 @@ export const computeExplorerGeometryMap = (
 };
 
 export const getTileWorldPos = (
-  board: GameState['board'],
+  board: TableBoardViewState['board'],
   pos: TilePos,
   facing: Facing = 'out',
 ): { readonly x: number; readonly y: number; readonly angleDeg: number } => {

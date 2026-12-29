@@ -35,6 +35,7 @@ export type TurnPromptPillProps = {
   readonly onPlayAgain: () => void;
   readonly savedReplayId?: string | null;
   readonly onSaveReplay?: () => void;
+  readonly onOpenFeedback?: () => void;
   readonly onStepAi: () => void;
   readonly onCancelAndPauseAi: () => void;
   readonly onExitReplay: () => void;
@@ -273,11 +274,22 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                 <div class={`${styles.pill} ${styles.isVictory}`}>
                   <strong>{over().reason}</strong>
                   <Show when={props.onSaveReplay}>
-                    {(save) => (
-                      <button type="button" class={ui.btnSecondary} onClick={save()}>
-                        {props.savedReplayId ? `Saved (${props.savedReplayId})` : 'Save Replay'}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      class={ui.btnSecondary}
+                      onClick={() => props.onSaveReplay?.()}
+                    >
+                      {props.savedReplayId ? `Saved (${props.savedReplayId})` : 'Save Replay'}
+                    </button>
+                  </Show>
+                  <Show when={props.onOpenFeedback}>
+                    <button
+                      type="button"
+                      class={ui.btnSecondary}
+                      onClick={() => props.onOpenFeedback?.()}
+                    >
+                      Rate Match
+                    </button>
                   </Show>
                   <button type="button" class={ui.btnPrimary} onClick={props.onPlayAgain}>
                     Play Again

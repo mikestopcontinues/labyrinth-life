@@ -17,6 +17,12 @@ import {
   worker_ruleset_schema_version,
 } from '../pkg/lablife_worker.js';
 import {
+  MAX_FEEDBACK_BODY_BYTES,
+  formatPlaytestFeedbackResponse,
+  parsePlaytestFeedbackBody,
+  type PlaytestFeedbackRow,
+} from './feedback.js';
+import {
   DEFAULT_ROOM_EVENTS_LIMIT,
   IMMUTABLE_CACHE_CONTROL,
   MAX_ROOM_BODY_BYTES,
@@ -407,6 +413,88 @@ async function handleCreateReplay(request: Request, env: Env): Promise<Response>
   return jsonResponse({ id, rulesetSchemaVersion, actionCount }, 201);
 }
 
+async function handleReplayFeedback(
+  request: Request,
+  env: Env,
+  replayId: string,
+): Promise<Response> {
+  if (request.method === 'GET') {
+    const row = await env.DB.prepare(
+      'SELECT replay_id, fun_rating, tension_rating, clarity_rating, notes, ruleset_summary, url_search, updated_at FROM playtest_feedback WHERE replay_id = ? LIMIT 1',
+    )
+      .bind(replayId)
+      .first<PlaytestFeedbackRow>();
+    if (!row) {
+      return jsonResponse({ error: `Feedback not found for replay: ${replayId}` }, 404, NO_STORE_HEADERS);
+    }
+    return jsonResponse(formatPlaytestFeedbackResponse(row), 200, NO_STORE_HEADERS);
+  }
+
+  if (request.method === 'PUT') {
+    const rawBody = await readBoundedText(request, MAX_FEEDBACK_BODY_BYTES);
+    if (rawBody === null) {
+      return jsonResponse(
+        { error: `Feedback exceeds maximum size of ${MAX_FEEDBACK_BODY_BYTES} bytes` },
+        413,
+        NO_STORE_HEADERS,
+      );
+    }
+    const parsed = parsePlaytestFeedbackBody(rawBody);
+    if (!parsed.ok) {
+      return jsonResponse({ error: parsed.error }, 400, NO_STORE_HEADERS);
+    }
+    const exists = await env.DB.prepare('SELECT id FROM game_replay WHERE id = ? LIMIT 1')
+      .bind(replayId)
+      .first<ReplayIdRow>();
+    if (!exists) {
+      return jsonResponse({ error: `Replay not found: ${replayId}` }, 404, NO_STORE_HEADERS);
+    }
+    const updatedAt = new Date().toISOString();
+    const { funRating, tensionRating, clarityRating, notes, rulesetSummary, urlSearch } =
+      parsed.value;
+    await env.DB.prepare(
+      `INSERT INTO playtest_feedback (
+        replay_id, fun_rating, tension_rating, clarity_rating, notes, ruleset_summary, url_search, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(replay_id) DO UPDATE SET
+        fun_rating = excluded.fun_rating,
+        tension_rating = excluded.tension_rating,
+        clarity_rating = excluded.clarity_rating,
+        notes = excluded.notes,
+        ruleset_summary = excluded.ruleset_summary,
+        url_search = excluded.url_search,
+        updated_at = excluded.updated_at`,
+    )
+      .bind(
+        replayId,
+        funRating,
+        tensionRating,
+        clarityRating,
+        notes,
+        rulesetSummary,
+        urlSearch,
+        updatedAt,
+      )
+      .run();
+    return jsonResponse(
+      formatPlaytestFeedbackResponse({
+        replay_id: replayId,
+        fun_rating: funRating,
+        tension_rating: tensionRating,
+        clarity_rating: clarityRating,
+        notes,
+        ruleset_summary: rulesetSummary,
+        url_search: urlSearch,
+        updated_at: updatedAt,
+      }),
+      200,
+      NO_STORE_HEADERS,
+    );
+  }
+
+  return methodNotAllowed('GET, PUT', NO_STORE_HEADERS);
+}
+
 async function handleGetReplay(request: Request, env: Env, rawReplayId: string): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');
   const replayId = decodeSegment(rawReplayId);
@@ -484,7 +572,17 @@ export async function handleApiRoute(
   }
 
   if (path.startsWith('/api/replays/')) {
-    return handleGetReplay(request, env, path.slice('/api/replays/'.length));
+    const subpath = path.slice('/api/replays/'.length);
+    const feedbackSuffix = '/feedback';
+    if (subpath.endsWith(feedbackSuffix)) {
+      const rawReplayId = subpath.slice(0, -feedbackSuffix.length);
+      const replayId = decodeSegment(rawReplayId);
+      if (replayId === null || !replayId || replayId.includes('/') || replayId.includes('..')) {
+        return jsonResponse({ error: 'Invalid replay id' }, 400, NO_STORE_HEADERS);
+      }
+      return handleReplayFeedback(request, env, replayId);
+    }
+    return handleGetReplay(request, env, subpath);
   }
 
   if (path.startsWith('/api/rooms/')) {

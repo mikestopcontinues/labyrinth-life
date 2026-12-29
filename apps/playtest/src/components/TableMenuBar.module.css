@@ -1,8 +1,8 @@
 @layer components {
   .menuBar {
     position: fixed;
-    inset-block-start: 14px;
-    inset-inline-end: 14px;
+    inset-block-start: calc(14px + var(--safe-top));
+    inset-inline-end: calc(14px + var(--safe-right));
     z-index: 30;
     display: inline-flex;
     align-items: center;
@@ -13,6 +13,56 @@
     background: var(--bg-float);
     box-shadow: var(--shadow-sm);
     backdrop-filter: blur(10px);
+  }
+
+  .rulesChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-block-size: 34px;
+    padding-inline: 10px;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-primary);
+    font-size: 0.74rem;
+    font-weight: 700;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.96);
+    }
+
+    &.hasOverrides {
+      border-color: var(--border-strong);
+      background: var(--bg-surface);
+    }
+
+    &.isActive {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: var(--accent-ink);
+    }
+  }
+
+  .rulesChipLabel {
+    line-height: 1;
+  }
+
+  .rulesChipCount {
+    display: none;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.7rem;
+    font-weight: 700;
+    line-height: 1;
   }
 
   .iconBtn {
@@ -28,12 +78,14 @@
     border: 1px solid transparent;
     background: transparent;
     color: var(--ink-primary);
+    -webkit-tap-highlight-color: transparent;
     transition:
       background-color 120ms ease,
-      color 120ms ease;
+      color 120ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover:not(:disabled) {
-      background: var(--gray-100);
+    &:active:not(:disabled) {
+      transform: scale(0.96);
     }
 
     &:disabled {
@@ -49,22 +101,39 @@
 
   .countDot {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 0.68rem;
     font-weight: 700;
   }
 
   .menuContent {
     z-index: 70;
-    inline-size: 268px;
+    inline-size: min(276px, calc(100vw - 24px));
+    max-block-size: min(82dvh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 8px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);
     background: var(--bg-float-strong);
     box-shadow: var(--shadow-lg);
     backdrop-filter: blur(14px);
+    transform-origin: top right;
     display: flex;
     flex-direction: column;
     gap: 2px;
+    animation: ll-menu-enter 160ms var(--ease-out) both;
+  }
+
+  @keyframes ll-menu-enter {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   .menuSectionHeader {
@@ -113,6 +182,7 @@
   }
 
   .speedBtn {
+    min-block-size: 32px;
     padding: 4px 0;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -120,10 +190,15 @@
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--ink-muted);
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      border-color 120ms ease,
+      color 120ms ease,
+      background-color 120ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      border-color: var(--ink-primary);
-      color: var(--ink-primary);
+    &:active {
+      transform: scale(0.96);
     }
 
     &.isSelected {
@@ -137,6 +212,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    min-block-size: 38px;
     padding: 8px 10px;
     border-radius: var(--radius-sm);
     font-size: 0.8rem;
@@ -146,7 +222,6 @@
     cursor: pointer;
     outline: none;
 
-    &:hover,
     &[data-highlighted] {
       background: var(--gray-100);
     }
@@ -157,5 +232,74 @@
     font-family: var(--font-mono);
     font-size: 0.7rem;
     color: var(--ink-muted);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .rulesChip:not(.isActive):hover {
+      background: var(--gray-100);
+    }
+
+    .iconBtn:not(:disabled):not(.isActive):hover {
+      background: var(--gray-100);
+    }
+
+    .speedBtn:not(.isSelected):hover {
+      border-color: var(--ink-primary);
+      color: var(--ink-primary);
+    }
+
+    .menuItem:hover {
+      background: var(--gray-100);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .iconBtn {
+      min-inline-size: 40px;
+      block-size: 40px;
+    }
+
+    .rulesChip {
+      min-block-size: 40px;
+    }
+
+    .menuItem {
+      min-block-size: 44px;
+    }
+
+    .speedBtn {
+      min-block-size: 38px;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .menuBar {
+      inset-block-start: calc(10px + var(--safe-top));
+      inset-inline-end: calc(10px + var(--safe-right));
+    }
+
+    .rulesChipLabel {
+      display: none;
+    }
+
+    .rulesChipCount {
+      display: inline;
+    }
+  }
+
+  @keyframes fadeOnly {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .menuContent {
+      animation-name: fadeOnly;
+      animation-duration: 120ms;
+    }
   }
 }

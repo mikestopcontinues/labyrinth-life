@@ -304,4 +304,83 @@ export async function runCoreApiChecks(args: {
     body: 'x'.repeat(256 * 1024 + 32),
   });
   assert.equal(oversizeReplay.status, 413);
+
+  // 8b. Playtest feedback additive D1 table: 404 miss, 400 invalid, 200 put + upsert + get, immutable replay preserved
+  const missingFb = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`);
+  assert.equal(missingFb.status, 404);
+
+  // Real D1 foreign-key guard returns 404 (never 500) for a nonexistent replay ID
+  const missingReplayPut = await fetch(`${baseUrl}/api/replays/rpl-0000000000000000/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ funRating: 4, tensionRating: 3, clarityRating: 4 }),
+  });
+  assert.equal(missingReplayPut.status, 404);
+
+  const badFb = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ funRating: 0, tensionRating: 3, clarityRating: 4 }),
+  });
+  assert.equal(badFb.status, 400);
+
+  const fbPut = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      funRating: 5,
+      tensionRating: 4,
+      clarityRating: 4,
+      notes: 'Super tight endgame loop.',
+      rulesetSummary: 'Kit 1 · open2',
+      urlSearch: '?mk=open-2',
+    }),
+  });
+  assert.equal(fbPut.status, 200);
+  assert.equal(fbPut.headers.get('cache-control'), 'no-store');
+  const fbGet = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`);
+  assert.equal(fbGet.status, 200);
+  const fbSchema = v.object({
+    replayId: v.string(),
+    funRating: v.number(),
+    tensionRating: v.number(),
+    clarityRating: v.number(),
+    notes: v.string(),
+    rulesetSummary: v.string(),
+    urlSearch: v.string(),
+    updatedAt: v.string(),
+  });
+  const fbRecord = v.parse(fbSchema, await fbGet.json());
+  assert.equal(fbRecord.replayId, replayMeta.id);
+  assert.equal(fbRecord.funRating, 5);
+  assert.equal(fbRecord.notes, 'Super tight endgame loop.');
+
+  // Second PUT exercises real D1 ON CONFLICT(replay_id) DO UPDATE upsert
+  const fbUpsert = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      funRating: 4,
+      tensionRating: 5,
+      clarityRating: 5,
+      notes: 'Updated after second look.',
+      rulesetSummary: 'Kit 1 · open2',
+      urlSearch: '?mk=open-2',
+    }),
+  });
+  assert.equal(fbUpsert.status, 200);
+  const fbUpsertedRecord = v.parse(
+    fbSchema,
+    await (await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`)).json(),
+  );
+  assert.equal(fbUpsertedRecord.funRating, 4);
+  assert.equal(fbUpsertedRecord.tensionRating, 5);
+  assert.equal(fbUpsertedRecord.clarityRating, 5);
+  assert.equal(fbUpsertedRecord.notes, 'Updated after second look.');
+
+  // Immutable GET /api/replays/:id ETag stays unchanged after attaching feedback
+  const replayStillImmutable = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`, {
+    headers: { 'If-None-Match': replayEtag },
+  });
+  assert.equal(replayStillImmutable.status, 304);
 }

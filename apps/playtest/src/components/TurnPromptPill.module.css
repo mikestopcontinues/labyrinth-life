@@ -1,8 +1,8 @@
 @layer components {
   .promptStack {
     position: fixed;
-    inset-block-end: 172px;
-    inset-inline: 16px;
+    inset-block-end: calc(172px + var(--safe-bottom));
+    inset-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
     z-index: 28;
     display: flex;
     flex-direction: column;
@@ -16,7 +16,7 @@
   .policyAlert,
   .cardChoicePanel {
     pointer-events: auto;
-    max-inline-size: min(760px, calc(100vw - 32px));
+    max-inline-size: min(760px, calc(100vw - 24px));
   }
 
   .pill {
@@ -32,6 +32,7 @@
     box-shadow: var(--shadow-md);
     backdrop-filter: blur(12px);
     font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
 
     & code {
       font-family: var(--font-mono);
@@ -60,52 +61,55 @@
 
   .pillBtn,
   .pillPrimaryBtn {
+    min-block-size: 32px;
     padding: 5px 12px;
     border-radius: var(--radius-pill);
     font-size: 0.78rem;
     font-weight: 600;
+    -webkit-tap-highlight-color: transparent;
     transition:
       background-color 120ms ease,
-      border-color 120ms ease;
+      border-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.96);
+    }
   }
 
   .pillBtn {
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
     color: var(--ink-primary);
-
-    &:hover {
-      border-color: var(--ink-primary);
-      background: var(--gray-50);
-    }
   }
 
   .pillPrimaryBtn {
     border: 1px solid var(--ink-primary);
     background: var(--ink-primary);
     color: var(--accent-ink);
-
-    &:hover {
-      filter: brightness(1.12);
-    }
   }
 
   .powerBtn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-block-size: 32px;
     padding: 5px 12px;
     border-radius: var(--radius-pill);
     border: 1.5px solid #0e0e11;
     color: #0e0e11;
     font-size: 0.78rem;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      filter 120ms ease,
+      transform 140ms var(--ease-press);
 
     & span {
       opacity: 0.82;
     }
 
-    &:hover {
-      filter: brightness(0.95);
+    &:active {
+      transform: scale(0.96);
     }
   }
 
@@ -158,12 +162,27 @@
     flex-direction: column;
     align-items: center;
     gap: 10px;
+    max-block-size: min(58dvh, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 14px 18px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);
     background: var(--bg-float-strong);
     box-shadow: var(--shadow-lg);
     backdrop-filter: blur(14px);
+    animation: ll-choice-enter 180ms var(--ease-out) both;
+  }
+
+  @keyframes ll-choice-enter {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   .cardChoiceHeader {
@@ -194,13 +213,13 @@
     border-radius: 14px;
     border: 2px solid transparent;
     background: transparent;
+    -webkit-tap-highlight-color: transparent;
     transition:
       transform 140ms var(--ease-out),
       border-color 140ms ease;
 
-    &:hover {
-      transform: translateY(-4px);
-      border-color: var(--ink-primary);
+    &:active {
+      transform: scale(0.97);
     }
   }
 
@@ -209,15 +228,69 @@
     display: block;
   }
 
+  @media (hover: hover) and (pointer: fine) {
+    .pillBtn:hover {
+      border-color: var(--ink-primary);
+      background: var(--gray-50);
+    }
+
+    .pillPrimaryBtn:hover {
+      filter: brightness(1.12);
+    }
+
+    .powerBtn:hover {
+      filter: brightness(0.95);
+    }
+
+    .cardChoiceBtn:hover {
+      transform: translateY(-4px);
+      border-color: var(--ink-primary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .pillBtn,
+    .pillPrimaryBtn,
+    .powerBtn {
+      min-block-size: 40px;
+      padding-inline: 14px;
+    }
+  }
+
   @media (max-width: 720px) {
     .promptStack {
-      inset-block-end: 126px;
+      inset-block-end: calc(126px + var(--safe-bottom));
     }
 
     .pill {
       border-radius: var(--radius-md);
-      font-size: 0.76rem;
-      padding: 6px 10px;
+      font-size: 0.78rem;
+      padding: 7px 11px;
+    }
+
+    .cardChoiceSvg {
+      inline-size: 102px;
+    }
+  }
+
+  @keyframes fadeOnly {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .thinkingDot {
+      animation: none;
+      opacity: 0.85;
+    }
+
+    .cardChoicePanel {
+      animation-name: fadeOnly;
+      animation-duration: 140ms;
     }
   }
 }

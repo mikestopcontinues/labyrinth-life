@@ -12,13 +12,13 @@
     --bg-surface: var(--gray-0);
     --bg-surface-soft: var(--gray-50);
     --bg-float: oklch(1 0 0 / 92%);
-    --bg-float-strong: oklch(1 0 0 / 97%);
+    --bg-float-strong: oklch(1 0 0 / 96%);
     --bg-board: var(--bg-table);
     --border-subtle: oklch(0.11 0.005 180 / 11%);
     --border-strong: oklch(0.11 0.005 180 / 24%);
     --ink-primary: var(--gray-950);
     --ink-muted: var(--gray-600);
-    --ink-subtle: var(--gray-500);
+    --ink-subtle: var(--gray-600);
     --accent: var(--gray-950);
     --accent-soft: var(--gray-100);
     --accent-ink: var(--gray-0);
@@ -33,6 +33,12 @@
     --shadow-md: 0 10px 30px oklch(0.11 0.005 180 / 12%);
     --shadow-lg: 0 18px 48px oklch(0.11 0.005 180 / 18%);
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    --ease-press: cubic-bezier(0.2, 0, 0, 1);
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
   }
 
   *,
@@ -48,19 +54,33 @@
     padding: 0;
     inline-size: 100%;
     block-size: 100%;
+    block-size: 100dvh;
     overflow: hidden;
     background: var(--bg-app);
     color: var(--ink-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    caret-color: var(--ink-primary);
+    scrollbar-color: var(--gray-300) transparent;
+  }
+
+  ::selection {
+    background: oklch(0.856 0.175 91 / 55%);
+    color: var(--ink-primary);
   }
 
   button,
   input,
-  select {
+  select,
+  textarea {
     font: inherit;
     color: inherit;
     accent-color: var(--ink-primary);
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
   }
 
   button {
@@ -69,6 +89,12 @@
 
   a {
     color: inherit;
+    text-underline-offset: 3px;
+  }
+
+  :where(button, a, input, select, textarea, summary, [role='button']):focus-visible {
+    outline: 2px solid var(--ink-primary);
+    outline-offset: 2px;
   }
 
   svg text {
@@ -77,12 +103,19 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
     *,
     *::before,
     *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+      transition-property: opacity, background-color, border-color, color, fill, stroke, filter;
+    }
+
+    button:active,
+    a:active {
+      transform: none !important;
     }
   }
 }

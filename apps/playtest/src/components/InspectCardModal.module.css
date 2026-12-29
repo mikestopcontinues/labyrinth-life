@@ -5,7 +5,10 @@
     align-items: center;
     gap: 12px;
     inline-size: min(420px, 92vw);
-    padding: 18px;
+    max-block-size: 90dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 18px 18px calc(18px + var(--safe-bottom));
     border-radius: var(--radius-lg);
     background: var(--bg-surface);
     box-shadow: var(--shadow-md);

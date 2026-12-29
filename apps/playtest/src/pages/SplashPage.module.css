@@ -3,6 +3,7 @@
     position: relative;
     inline-size: 100%;
     block-size: 100%;
+    block-size: 100dvh;
     overflow: hidden;
     background: radial-gradient(
       circle at 60% 45%,
@@ -46,8 +47,8 @@
 
   .topNav {
     position: fixed;
-    inset-block-start: 16px;
-    inset-inline-end: 16px;
+    inset-block-start: calc(16px + var(--safe-top));
+    inset-inline-end: calc(16px + var(--safe-right));
     z-index: 20;
     display: flex;
     align-items: center;
@@ -63,7 +64,9 @@
     align-items: center;
     justify-content: flex-start;
     padding: clamp(20px, 5vw, 72px);
+    padding-block-end: max(20px, var(--safe-bottom));
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
@@ -72,23 +75,25 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-block-size: 36px;
     padding: 7px 13px;
     border-radius: var(--radius-pill);
     border: 1px solid var(--border-subtle);
     background: var(--bg-float);
     box-shadow: var(--shadow-sm);
-    backdrop-filter: blur(10px);
+    backdrop-filter: blur(8px);
     font-size: 0.78rem;
     font-weight: 600;
     text-decoration: none;
     color: var(--ink-primary);
+    -webkit-tap-highlight-color: transparent;
     transition:
       border-color 140ms ease,
-      background-color 140ms ease;
+      background-color 140ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      background: var(--bg-float-strong);
-      border-color: var(--border-strong);
+    &:active {
+      transform: scale(0.96);
     }
   }
 
@@ -96,10 +101,10 @@
     inline-size: min(432px, 100%);
     padding: 28px 26px 22px;
     border-radius: 22px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-float-strong);
+    border: 1px solid var(--border-subtle);
+    background: oklch(1 0 0 / 94%);
     box-shadow: var(--shadow-lg);
-    backdrop-filter: blur(16px);
+    backdrop-filter: blur(8px);
     display: flex;
     flex-direction: column;
     gap: 20px;
@@ -151,11 +156,12 @@
 
   .valueHint {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 0.72rem;
     font-weight: 500;
     text-transform: none;
     letter-spacing: 0;
-    color: var(--ink-subtle);
+    color: var(--ink-muted);
   }
 
   .segmented5 {
@@ -182,6 +188,7 @@
   }
 
   .segBtn {
+    min-block-size: 38px;
     padding: 8px 6px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -189,15 +196,15 @@
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--ink-muted);
+    -webkit-tap-highlight-color: transparent;
     transition:
       background-color 130ms ease,
       border-color 130ms ease,
-      color 130ms ease;
+      color 130ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      border-color: var(--border-strong);
-      color: var(--ink-primary);
-      background: var(--bg-surface);
+    &:active {
+      transform: scale(0.96);
     }
 
     &.isSelected {
@@ -226,6 +233,7 @@
     justify-content: center;
     gap: 9px;
     inline-size: 100%;
+    min-block-size: 48px;
     padding: 13px 18px;
     border-radius: var(--radius-md);
     border: 1px solid var(--ink-primary);
@@ -235,17 +243,13 @@
     font-weight: 700;
     letter-spacing: 0.01em;
     box-shadow: var(--shadow-sm);
+    -webkit-tap-highlight-color: transparent;
     transition:
       transform 140ms var(--ease-out),
       filter 140ms ease;
 
-    &:hover {
-      filter: brightness(1.1);
-      transform: translateY(-1px);
-    }
-
     &:active {
-      transform: translateY(0);
+      transform: scale(0.97);
     }
   }
 
@@ -254,6 +258,7 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
+    min-block-size: 38px;
     padding: 8px 12px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -262,10 +267,13 @@
     font-weight: 600;
     text-decoration: none;
     color: var(--ink-primary);
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      border-color: var(--ink-primary);
-      background: var(--bg-surface);
+    &:active {
+      transform: scale(0.97);
     }
   }
 
@@ -280,37 +288,83 @@
 
   .canonicalNote {
     font-size: 0.74rem;
-    color: var(--ink-subtle);
+    color: var(--ink-muted);
   }
 
   .advancedLink {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    min-block-size: 34px;
     font-size: 0.8rem;
     font-weight: 600;
     text-decoration: none;
     color: var(--ink-primary);
     padding: 4px 8px;
     border-radius: var(--radius-sm);
+    transition: background-color 120ms ease;
+  }
 
-    &:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .quietBtn:hover {
+      background: var(--bg-float-strong);
+      border-color: var(--border-strong);
+    }
+
+    .segBtn:not(.isSelected):hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+      background: var(--bg-surface);
+    }
+
+    .playBtn:hover {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+
+    .resumeLink:hover {
+      border-color: var(--ink-primary);
+      background: var(--bg-surface);
+    }
+
+    .advancedLink:hover {
       background: var(--gray-100);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .quietBtn,
+    .segBtn,
+    .resumeLink,
+    .advancedLink {
+      min-block-size: 44px;
     }
   }
 
   @media (max-width: 720px) {
     .centerStage {
+      align-items: flex-end;
       justify-content: center;
-      padding: 64px 14px 20px;
+      padding: calc(68px + var(--safe-top)) 12px calc(16px + var(--safe-bottom));
     }
 
     .vignette {
-      background: oklch(0.945 0.004 180 / 74%);
+      background: linear-gradient(
+        180deg,
+        oklch(0.945 0.004 180 / 18%) 0%,
+        oklch(0.945 0.004 180 / 56%) 40%,
+        oklch(0.945 0.004 180 / 84%) 100%
+      );
     }
 
     .startCard {
-      padding: 22px 18px 18px;
+      padding: 20px 16px 16px;
+      gap: 16px;
+      border-radius: 20px;
+    }
+
+    .wordmark {
+      font-size: 1.68rem;
     }
   }
 }

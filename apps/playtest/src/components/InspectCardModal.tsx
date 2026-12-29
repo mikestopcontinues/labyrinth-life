@@ -1,12 +1,13 @@
-import type { CardDef, RulesetConfig } from '@lablife/engine';
+import type { RulesetConfig } from '@lablife/engine';
 import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
 import { Show } from 'solid-js';
+import type { TableCardView } from '../controllers/tableSessionAdapter';
 import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
 import styles from './InspectCardModal.module.css';
 import ui from './ui.module.css';
 
 export type InspectCardModalProps = {
-  readonly card: CardDef;
+  readonly card: TableCardView;
   readonly ruleset: RulesetConfig;
   readonly subtitle?: string;
   readonly titleOverrides: Readonly<Record<string, string>>;

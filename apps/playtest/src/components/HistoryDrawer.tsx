@@ -1,11 +1,11 @@
-import type { GameState } from '@lablife/engine';
 import { ChevronLeft, ChevronRight, SkipBack, X } from '@lucide/solid';
 import { For, Show } from 'solid-js';
+import type { TableHistoryViewState } from '../controllers/tableSessionAdapter';
 import styles from './HistoryDrawer.module.css';
 
 export type HistoryDrawerProps = {
   readonly open: boolean;
-  readonly state: GameState;
+  readonly state: TableHistoryViewState;
   readonly historyLength: number;
   readonly replayIndex: number | null;
   readonly onSetReplayIndex: (index: number | null) => void;
@@ -26,7 +26,7 @@ export function HistoryDrawer(props: HistoryDrawerProps) {
         <header class={styles.drawerHeader}>
           <div>
             <h2>Turn Log</h2>
-            <span class={styles.meta}>{props.state.ruleset.name}</span>
+            <span class={styles.meta}>{props.state.rulesetName}</span>
           </div>
           <button
             type="button"

@@ -1,11 +1,5 @@
-import {
-  ALL_EDGES,
-  coordKey,
-  neighborCoord,
-  type CoordKey,
-  type GameState,
-  type HexCoord,
-} from '@lablife/engine';
+import { ALL_EDGES, coordKey, neighborCoord, type CoordKey, type HexCoord } from '@lablife/engine';
+import type { TableBoardViewState } from './controllers/tableSessionAdapter';
 
 type BoardHexShield = {
   readonly coord: HexCoord;
@@ -47,7 +41,9 @@ const getPerimeterCoords = (center: HexCoord): readonly HexCoord[] => [
  * Derives active Sanctuary perimeter hex overlays and explorer protection badges
  * matching `crates/lablife-rules/src/engine/mod.rs` (`> state.turn`, distance `<= 1`).
  */
-export const computeShieldVisuals = (state: GameState): ShieldVisualSummary => {
+export const computeShieldVisuals = (
+  state: Pick<TableBoardViewState, 'board' | 'players' | 'turn'>,
+): ShieldVisualSummary => {
   const activePerimeters: {
     readonly ownerId: number;
     readonly ownerName: string;

@@ -1,13 +1,13 @@
-import type { GameState, PlayerState } from '@lablife/engine';
 import { CardSvg } from '@lablife/ui';
 import { Eye } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
+import type { TableCardView, TableHandPlayerView } from '../controllers/tableSessionAdapter';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import styles from './FloatingHandDock.module.css';
 
 export type FloatingHandDockProps = {
-  readonly player: PlayerState;
-  readonly state: GameState;
+  readonly player: TableHandPlayerView;
+  readonly cardsById: Readonly<Record<number, TableCardView>>;
   readonly selectedHandCardId: number | null;
   readonly elevated: boolean;
   readonly isReplayMode: boolean;
@@ -19,9 +19,7 @@ export type FloatingHandDockProps = {
 
 export function FloatingHandDock(props: FloatingHandDockProps) {
   const goalCard = createMemo(() =>
-    props.player.goalCardId !== null
-      ? (props.state.cardsById[props.player.goalCardId] ?? null)
-      : null,
+    props.player.goalCardId !== null ? (props.cardsById[props.player.goalCardId] ?? null) : null,
   );
 
   return (
@@ -58,7 +56,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
       <section class={styles.handFan} aria-label={`${props.player.name}'s Hand`}>
         <For each={props.player.hand}>
           {(cardId, idx) => {
-            const card = () => props.state.cardsById[cardId]!;
+            const card = () => props.cardsById[cardId]!;
             const isSelected = () => !props.isReplayMode && props.selectedHandCardId === cardId;
             const total = () => props.player.hand.length;
             const spreadDeg = () => {

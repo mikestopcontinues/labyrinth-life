@@ -24,6 +24,7 @@ vi.mock('solid-js', async () => {
 
 import { createRoot, createSignal, flush } from 'solid-js';
 import type { PlayInteractionMode } from './playSessionHelpers';
+import { MpTableSessionAdapter, type TableSessionAdapter } from './tableSessionAdapter';
 import { useTabletopStaging } from './useTabletopStaging';
 
 function pendingPower(power: PowerName): PendingPowerContext {
@@ -50,6 +51,7 @@ function createRealHumanSession(seed: string): GameSessionClient {
 describe('useTabletopStaging', () => {
   it('stays inert when interactionMode is not live-human and drives setup-goal -> setup-place -> setup-explorer -> choose-turn-order -> move', () => {
     const sess = createRealHumanSession('staging-e2e-flow');
+    const adapter = new MpTableSessionAdapter(sess);
     const clearError = vi.fn();
 
     const { staging, setMode, state, setState, dispose } = createRoot((d) => {
@@ -74,7 +76,7 @@ describe('useTabletopStaging', () => {
       };
 
       const s = useTabletopStaging({
-        session: () => sess,
+        session: () => adapter,
         state: st,
         actingPlayer: () => {
           const cur = st();
@@ -241,13 +243,26 @@ describe('useTabletopStaging', () => {
     const startPos: TilePos = { cardKey: keyA, worldEdge: 0, portal: 'outer' };
 
     const dispatched: GameAction[] = [];
-    const mockSession = {
-      stepExplorer: sess.stepExplorer.bind(sess),
-      getAllBoardTiles: sess.getAllBoardTiles.bind(sess),
-      previewAction: sess.previewAction.bind(sess),
-      previewLegalActions: sess.previewLegalActions.bind(sess),
-      getStealthShortcuts: () => [{ dest: stealthDest, steps: 1 }],
-    } as unknown as GameSessionClient;
+    const baseAdapter = new MpTableSessionAdapter(sess);
+    const mockSession: TableSessionAdapter = {
+      kind: baseAdapter.kind,
+      get isDisposed() {
+        return baseAdapter.isDisposed;
+      },
+      getState: () => baseAdapter.getState(),
+      legalActions: (max) => baseAdapter.legalActions(max),
+      applyAction: (act) => baseAdapter.applyAction(act),
+      previewAction: (act) => baseAdapter.previewAction(act),
+      previewLegalActions: (act, max) => baseAdapter.previewLegalActions(act, max),
+      rewindTo: (count) => baseAdapter.rewindTo(count),
+      actionCount: () => baseAdapter.actionCount(),
+      toReplayJson: () => baseAdapter.toReplayJson(),
+      chooseAiAction: (diff, rng, sims, slot) => baseAdapter.chooseAiAction(diff, rng, sims, slot),
+      stepExplorer: (exp, override) => baseAdapter.stepExplorer(exp, override),
+      getAllBoardTiles: (override) => baseAdapter.getAllBoardTiles(override),
+      getStealthShortcuts: () => [{ dest: stealthDest, enteredCardKeys: [keyB] }],
+      dispose: () => baseAdapter.dispose(),
+    };
 
     const { staging, setSt, setLegal, dispose } = createRoot((d) => {
       const [st, setStateSignal] = createSignal<GameState>(baseState);

@@ -1,6 +1,6 @@
 import {
   CANONICAL_ONLINE_RULESET,
-  GameSessionClient,
+  diffRulesetFromBase,
   getActingPlayerIndex,
   getDefaultTargetPoints,
   type CardDef,
@@ -36,6 +36,7 @@ import {
   type PlayInteractionMode,
   type ResolvedPlaySessionConfig,
 } from './playSessionHelpers';
+import { MpTableSessionAdapter, type TableSessionAdapter } from './tableSessionAdapter';
 
 export interface PlaySessionHooks {
   readonly onCancelAi: () => void;
@@ -63,7 +64,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   );
   const [configLoading, setConfigLoading] = createSignal(false);
 
-  const initialSession = GameSessionClient.create({
+  const initialSession: TableSessionAdapter = MpTableSessionAdapter.create({
     seed: initialConfig.seed,
     players: initialConfig.players,
     targetPoints: initialConfig.targetPoints,
@@ -71,7 +72,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   });
   const initialState = initialSession.getState();
 
-  const [gameSession, setGameSession] = createSignal<GameSessionClient>(initialSession);
+  const [gameSession, setGameSession] = createSignal<TableSessionAdapter>(initialSession);
   const [state, setState] = createSignal<GameState>(initialState);
   const [activeConfigKey, setActiveConfigKey] = createSignal(initialConfig.configKey);
 
@@ -83,7 +84,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
 
   // Authoritative synchronous controller state (SolidJS 2 batches signal writes to microtasks).
-  let activeSession: GameSessionClient = initialSession;
+  let activeSession: TableSessionAdapter = initialSession;
   let latestState: GameState = initialState;
   let latestHistory: HistoryEntry[] = [];
   let latestRecordedActions: GameAction[] = [];
@@ -95,9 +96,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   let configReqSeq = 0;
   let activeConfigController: AbortController | null = null;
   let disposed = false;
-  const pendingDisposals = new Set<GameSessionClient>();
+  const pendingDisposals = new Set<TableSessionAdapter>();
 
-  const scheduleSessionDispose = (sess: GameSessionClient) => {
+  const scheduleSessionDispose = (sess: TableSessionAdapter) => {
     pendingDisposals.add(sess);
     queueMicrotask(() => {
       if (pendingDisposals.delete(sess)) {
@@ -185,6 +186,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   );
 
   const activeRulesSummary = createMemo(() => formatActiveRulesSummary(ruleset(), basePreset()));
+  const activeRuleDiffCount = createMemo(
+    () => diffRulesetFromBase(ruleset(), CANONICAL_ONLINE_RULESET).length,
+  );
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
   // Pre-warm the AlphaZero worker + weights ONLY when the active game has an `az-*` seat.
@@ -249,10 +253,10 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       activeConfigController = null;
     }
 
-    let nextSession: GameSessionClient | null = null;
+    let nextSession: TableSessionAdapter | null = null;
     let nextState: GameState;
     try {
-      nextSession = GameSessionClient.create({
+      nextSession = MpTableSessionAdapter.create({
         seed: cfg.seed,
         players: cfg.players,
         targetPoints: cfg.targetPoints,
@@ -561,6 +565,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   return {
     gameSession,
+    seed,
+    playerCount: () => getLogicalPlayerCount(displayedState()),
+    ruleset,
     toReplayJson,
     getLatestState,
     state,
@@ -568,6 +575,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     interactionMode,
     history,
     savedReplayId,
+    setSavedReplayId,
     replayIndex,
     setReplayIndex,
     isReplayMode,
@@ -578,6 +586,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     highlightGoalMatches,
     settingsHref,
     activeRulesSummary,
+    activeRuleDiffCount,
     cardFaceOverrides,
     actingPlayer,
     isHumanTurn,

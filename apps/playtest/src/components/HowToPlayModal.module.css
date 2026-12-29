@@ -1,7 +1,7 @@
 @layer components {
   .sheet {
     inline-size: min(560px, 94vw);
-    max-block-size: 88vh;
+    max-block-size: 88dvh;
     display: flex;
     flex-direction: column;
     border-radius: var(--radius-lg);
@@ -35,20 +35,25 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 30px;
-    block-size: 30px;
+    inline-size: 34px;
+    block-size: 34px;
     border-radius: var(--radius-pill);
     border: 1px solid transparent;
     background: transparent;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 140ms var(--ease-press);
 
-    &:hover {
-      background: var(--gray-100);
+    &:active {
+      transform: scale(0.96);
     }
   }
 
   .body {
     padding: 16px 20px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -93,9 +98,22 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 12px 20px;
+    padding: 12px 20px calc(12px + var(--safe-bottom));
     border-block-start: 1px solid var(--border-subtle);
     background: var(--bg-surface-soft);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .closeBtn:hover {
+      background: var(--gray-100);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .closeBtn {
+      inline-size: 44px;
+      block-size: 44px;
+    }
   }
 
   .shortcutHint {
