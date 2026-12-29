@@ -57,15 +57,9 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Setbacks' })).toHaveCount(0);
 
-  // Secondary diagnostics start collapsed for calm default scan; "View curves ↓" auto-opens target curves
-  const swapsDisclosure = page.locator('#multi-single-rule-swaps');
-  const curvesDisclosure = page.locator('#multi-target-curves');
-  await expect(swapsDisclosure).not.toHaveAttribute('open', '');
-  await expect(curvesDisclosure).not.toHaveAttribute('open', '');
-  await page.getByRole('button', { name: /Point targets:/ }).click();
-  await page.getByRole('button', { name: /View curves/ }).click();
-  await expect(curvesDisclosure).toHaveAttribute('open', '');
-  await swapsDisclosure.locator('summary').click();
+  // Zero collapsed disclosures on Multi Rules: both Single-Rule Swaps and Point Target Confidence are top-level plates
+  await expect(page.locator('main details')).toHaveCount(0);
+  await expect(page.locator('#multi-single-rule-swaps')).toBeVisible();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
 
   const scatterCanvas = page.locator('canvas').first();
@@ -253,7 +247,6 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   await expect(page.getByRole('button', { name: /Board: Play Mat · 18 loops/ })).toBeVisible({
     timeout: 15_000,
   });
-  await page.locator('#multi-target-curves summary').click();
 
   const gpuButtons = page.getByRole('button', { name: 'Test on GPU (16g)' });
   await expect(gpuButtons).toHaveCount(4, { timeout: 15_000 });
@@ -280,7 +273,6 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   }
 
   await page.reload();
-  await page.locator('#multi-target-curves summary').click();
   await expect(page.getByText('Queued for GPU ✓')).toHaveCount(4, { timeout: 15_000 });
   await expect(page.getByText('4/4 queued for GPU')).toBeVisible();
 
@@ -365,17 +357,27 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   };
 
   await visitHop('/rules');
+  await expect(page.locator('main details')).toHaveCount(0);
   await visitHop('/rules/progress');
+  await expect(page.locator('main details')).toHaveCount(0);
   await visitHop('/rules/solo');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Rules' })).toBeVisible();
+  await expect(page.locator('main details')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
-  await expect(page.getByText('Deep diagnostics')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Deep Diagnostics' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveAttribute(
+    'href',
+    /\/play\?mode=solo&solo=usurpers-wake$/,
+  );
+  await page.getByRole('button', { name: 'No Honor Among Thieves', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveCount(0);
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
   ).toHaveCount(0);
 
   await visitHop('/rules/solo/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
+  await expect(page.locator('main details')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toBeVisible();
   await expect(page.locator('aside[aria-label="Primary navigation"] a[href="/solo"]')).toHaveCount(
     0,

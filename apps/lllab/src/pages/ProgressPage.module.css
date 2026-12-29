@@ -238,7 +238,6 @@
   padding: 6px 8px;
   border-radius: var(--radius);
   background: var(--surface-soft);
-  border: 1px dashed var(--border-strong);
   font-size: 11.5px;
   color: var(--ink-muted);
 }
@@ -385,8 +384,7 @@
   position: relative;
   height: 8px;
   border-radius: 999px;
-  background: var(--surface-soft);
-  border: 1px solid var(--border-subtle);
+  background: var(--board-bg);
   overflow: hidden;
 }
 

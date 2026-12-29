@@ -1,5 +1,7 @@
+import { ExternalLink } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
+import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
 import {
   formatSoloVariantLabel,
   getOracleEvalTier,
@@ -21,6 +23,7 @@ import styles from '../SoloPage.module.css';
 export interface SoloConfigsTablePlateProps {
   readonly mode: 'champions' | 'all';
   readonly distilled?: boolean;
+  readonly showPlayAction?: boolean;
   readonly number?: string;
   readonly title: string;
   readonly configs: readonly SoloConfigEntry[];
@@ -138,6 +141,9 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                   </th>
                 </Show>
               </Show>
+              <Show when={props.showPlayAction}>
+                <th class="num">Play</th>
+              </Show>
             </tr>
           </thead>
           <tbody>
@@ -246,6 +252,25 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                             : '—'}
                         </td>
                       </Show>
+                    </Show>
+                    <Show when={props.showPlayAction}>
+                      <td class="num">
+                        <Show when={buildSoloPlaytestHref(cfg().archetype)} fallback="—">
+                          {(href) => (
+                            <a
+                              href={href()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class={styles.inlinePlayLink}
+                              aria-label={`Play ${humanSoloArchetype(cfg().archetype)} in Playtest`}
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              <span>Play</span>
+                              <ExternalLink size={11} strokeWidth={1.8} aria-hidden="true" />
+                            </a>
+                          )}
+                        </Show>
+                      </td>
                     </Show>
                   </tr>
                 );

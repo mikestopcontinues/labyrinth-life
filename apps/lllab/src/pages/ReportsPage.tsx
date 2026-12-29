@@ -10,6 +10,10 @@ import {
 import { DynamicBlock } from '~/lib/components/DynamicBlock';
 import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
 import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
+import {
+  SoloEvaluatedVariationsPlate,
+  SoloUpcomingVariationsPlate,
+} from '~/lib/components/SoloVariationsPlates';
 import { resolveReportSection } from '~/lib/domain/schemas';
 import { paths } from '~/router';
 import {
@@ -61,19 +65,23 @@ function SoloRulesReportBody() {
 
           <For each={doc().modes} keyed={(m) => m.archetype}>
             {(mode, idx) => (
-              <SoloRulesModeCard
-                number={`#${String(idx() + 1).padStart(2, '0')}`}
-                mode={mode()}
-                headerAction={
-                  <a
-                    href={paths.rules.solo({ archetype: mode().archetype })}
-                    class="mono"
-                    style={{ 'font-size': '11px' }}
-                  >
-                    Open in Solo Rules →
-                  </a>
-                }
-              />
+              <>
+                <SoloRulesModeCard
+                  number={`#${String(idx() + 1).padStart(2, '0')}`}
+                  mode={mode()}
+                  headerAction={
+                    <a
+                      href={paths.rules.solo({ archetype: mode().archetype })}
+                      class="mono"
+                      style={{ 'font-size': '11px' }}
+                    >
+                      Open in Solo Rules →
+                    </a>
+                  }
+                />
+                <SoloEvaluatedVariationsPlate mode={mode()} />
+                <SoloUpcomingVariationsPlate mode={mode()} />
+              </>
             )}
           </For>
         </div>

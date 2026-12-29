@@ -1,7 +1,7 @@
 .body {
-  padding: 12px 16px 16px;
+  padding: 0;
   display: grid;
-  gap: 14px;
+  gap: 0;
   transition: opacity 140ms ease;
 }
 
@@ -14,10 +14,9 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 18px;
-  padding: 10px 12px;
+  padding: 10px 16px;
   background: var(--surface-soft);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .pillGroup {
@@ -50,6 +49,7 @@
 .chartWrap {
   display: grid;
   gap: 6px;
+  padding: 12px 16px;
 }
 
 .legendBar {
@@ -90,22 +90,24 @@
 
 .cardsGrid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pCard {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  padding: 10px 11px;
+  padding: 12px 14px;
   background: var(--surface);
+  border-inline-end: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.pCard:last-child {
+  border-inline-end: 0;
+}
+
 .pCardOverridden {
-  border-color: var(--accent-baseline);
   background: var(--accent-baseline-soft);
 }
 
@@ -178,7 +180,6 @@
   font-weight: 600;
   padding: 4px 6px;
   background: var(--surface-soft);
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
 }
 
@@ -209,10 +210,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding: 7px 11px;
+  padding: 8px 16px;
   background: var(--surface-soft);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
+  border-top: 1px solid var(--border-subtle);
   font-size: 11px;
 }
 
@@ -287,6 +287,10 @@
 @media (max-width: 1100px) {
   .cardsGrid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pCard {
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 
