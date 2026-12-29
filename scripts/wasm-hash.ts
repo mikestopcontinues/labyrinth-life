@@ -23,7 +23,15 @@ export const WASM_TARGETS: Readonly<Record<WasmTarget, WasmTargetSpec>> = {
     binaryFileRel: 'packages/engine/dist-wasm/lablife_wasm_bg.wasm',
     buildCommand: 'pnpm wasm:build',
     rootFiles: ['Cargo.toml', 'Cargo.lock'],
-    crates: ['lablife-nn', 'lablife-core', 'lablife-rules', 'lablife-ai', 'lablife-wasm'],
+    crates: [
+      'lablife-nn',
+      'lablife-core',
+      'lablife-rules',
+      'lablife-ai',
+      'lablife-solo',
+      'lablife-solo-ai',
+      'lablife-wasm',
+    ],
   },
   worker: {
     target: 'worker',

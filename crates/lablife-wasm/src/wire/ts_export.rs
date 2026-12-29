@@ -6,6 +6,11 @@ use super::{
 };
 use crate::WireEngineError;
 use crate::graph_bridge::{WireStealthDest, WireStepOption, WireStepOutcome};
+use crate::solo::{
+    WireSoloAction, WireSoloActor, WireSoloAfterMove, WireSoloDefeatReason, WireSoloEvent,
+    WireSoloHunterPawn, WireSoloModeState, WireSoloMoveKind, WireSoloOutcome, WireSoloPhase,
+    WireSoloPresetMeta, WireSoloState,
+};
 use lablife_core::{PlayerId, Power};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -105,6 +110,18 @@ pub fn render_wasm_types_ts() -> String {
     push_ts::<WireStepOutcome>(&mut out, &cfg);
     push_ts::<WireStealthDest>(&mut out, &cfg);
     push_ts::<WireEngineError>(&mut out, &cfg);
+    push_ts::<WireSoloPresetMeta>(&mut out, &cfg);
+    push_ts::<WireSoloActor>(&mut out, &cfg);
+    push_ts::<WireSoloDefeatReason>(&mut out, &cfg);
+    push_ts::<WireSoloOutcome>(&mut out, &cfg);
+    push_ts::<WireSoloMoveKind>(&mut out, &cfg);
+    push_ts::<WireSoloAfterMove>(&mut out, &cfg);
+    push_ts::<WireSoloPhase>(&mut out, &cfg);
+    push_ts::<WireSoloEvent>(&mut out, &cfg);
+    push_ts::<WireSoloHunterPawn>(&mut out, &cfg);
+    push_ts::<WireSoloModeState>(&mut out, &cfg);
+    push_ts::<WireSoloState>(&mut out, &cfg);
+    push_ts::<WireSoloAction>(&mut out, &cfg);
 
     out
 }

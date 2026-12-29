@@ -1,6 +1,8 @@
 use lablife_ai::AiError;
 use lablife_core::{DeckPairError, ReplayError, ReplayValidationError, RulesetError};
 use lablife_rules::types::EngineError;
+use lablife_solo::SoloError;
+use lablife_solo_ai::SoloAiError;
 use thiserror::Error;
 use wasm_bindgen::JsValue;
 
@@ -50,6 +52,12 @@ pub enum WasmError {
 
     #[error("{0}")]
     Weights(#[from] AiError),
+
+    #[error("{0}")]
+    Solo(#[from] SoloError),
+
+    #[error("{0}")]
+    SoloWeights(#[from] SoloAiError),
 }
 
 pub type WasmResult<T> = Result<T, WasmError>;

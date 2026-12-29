@@ -33,6 +33,29 @@ export class WasmGameSession {
     validate_invariants_json(): string;
 }
 
+/**
+ * Stateful WASM handle over `lablife_solo::SoloSession` providing strict legality validation,
+ * deterministic event synthesis, rewind, replay export/import, invariant checking, and optional
+ * neural/heuristic hint actions across all 4 crowned 1P solo modes.
+ */
+export class WasmSoloSession {
+    free(): void;
+    [Symbol.dispose](): void;
+    action_count(): number;
+    apply_action_and_state_json(action_json: string, include_cards: boolean): string;
+    apply_action_json(action_json: string): string;
+    choose_hint_action_json(difficulty: string, rng_seed: string, sims: number, model_slot?: string | null): string;
+    events_json(): string;
+    static from_replay_json(replay_json: string): WasmSoloSession;
+    is_game_over(): boolean;
+    legal_actions_json(max_actions: number): string;
+    constructor(seed: string, preset_id: string);
+    rewind_to(action_count: number, include_cards: boolean): string;
+    state_json(include_cards: boolean): string;
+    to_replay_json(): string;
+    validate_invariants_json(): string;
+}
+
 export function wasm_apply_action(state_json: string, action_json: string): string;
 
 export function wasm_canonicalize_replay_json(raw_json: string): string;
@@ -65,7 +88,11 @@ export function wasm_has_alphazero_weights(): boolean;
 
 export function wasm_has_model_slot(slot: string): boolean;
 
+export function wasm_has_solo_model_slot(slot: string): boolean;
+
 export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
+
+export function wasm_last_solo_weight_load_error(): string | undefined;
 
 export function wasm_last_weight_load_error(): string | undefined;
 
@@ -73,7 +100,14 @@ export function wasm_load_alphazero_weights(bytes: Uint8Array | number[]): void;
 
 export function wasm_load_model_slot(slot: string, bytes: Uint8Array | number[]): void;
 
+export function wasm_load_solo_model_slot(slot: string, bytes: Uint8Array | number[]): void;
+
 export function wasm_run_simulation(options_json: string): string;
+
+/**
+ * Returns JSON metadata for all 4 crowned `solo-v7` presets.
+ */
+export function wasm_solo_mode_presets_json(): string;
 
 export function wasm_step_explorer(board_json: string, cards_json: string, explorer_json: string, playmat_radius: number, playmat_rim_mode?: string | null): string;
 
@@ -86,6 +120,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmgamesession_free: (a: number, b: number) => void;
+    readonly __wbg_wasmsolosession_free: (a: number, b: number) => void;
     readonly wasm_apply_action: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_canonicalize_replay_json: (a: number, b: number) => [number, number, number, number];
     readonly wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -102,11 +137,15 @@ export interface InitOutput {
     readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_has_alphazero_weights: () => number;
     readonly wasm_has_model_slot: (a: number, b: number) => number;
+    readonly wasm_has_solo_model_slot: (a: number, b: number) => number;
     readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+    readonly wasm_last_solo_weight_load_error: () => [number, number];
     readonly wasm_last_weight_load_error: () => [number, number];
     readonly wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
     readonly wasm_load_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_load_solo_model_slot: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
+    readonly wasm_solo_mode_presets_json: () => [number, number, number, number];
     readonly wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
     readonly wasm_wire_replay_to_canonical_json: (a: number, b: number) => [number, number, number, number];
@@ -132,6 +171,19 @@ export interface InitOutput {
     readonly wasmgamesession_step_explorer_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmgamesession_to_replay_json: (a: number) => [number, number, number, number];
     readonly wasmgamesession_validate_invariants_json: (a: number) => [number, number, number, number];
+    readonly wasmsolosession_action_count: (a: number) => number;
+    readonly wasmsolosession_apply_action_and_state_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmsolosession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmsolosession_choose_hint_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly wasmsolosession_events_json: (a: number) => [number, number, number, number];
+    readonly wasmsolosession_from_replay_json: (a: number, b: number) => [number, number, number];
+    readonly wasmsolosession_is_game_over: (a: number) => number;
+    readonly wasmsolosession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
+    readonly wasmsolosession_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly wasmsolosession_rewind_to: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmsolosession_state_json: (a: number, b: number) => [number, number, number, number];
+    readonly wasmsolosession_to_replay_json: (a: number) => [number, number, number, number];
+    readonly wasmsolosession_validate_invariants_json: (a: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
