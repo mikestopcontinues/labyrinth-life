@@ -8,6 +8,7 @@ export interface DisclosureProps {
   readonly id?: string;
   readonly title: JSX.Element;
   readonly summary?: JSX.Element;
+  readonly open?: boolean;
   readonly defaultOpen?: boolean;
   readonly class?: string;
   readonly onToggle?: (open: boolean) => void;
@@ -16,15 +17,14 @@ export interface DisclosureProps {
 
 /**
  * Calm editorial progressive-disclosure section backed by native `<details>`/`<summary>`.
- * Keeps secondary diagnostics collapsed on first scan while preserving 1-click access,
- * full keyboard semantics, and zero layout nesting overhead.
+ * Supports both uncontrolled (`defaultOpen`) and controlled (`open` + `onToggle`) usage.
  */
 export function Disclosure(props: DisclosureProps) {
   return (
     <details
       id={props.id}
       class={cx(styles.details, props.class)}
-      open={props.defaultOpen}
+      open={props.open !== undefined ? props.open : props.defaultOpen}
       onToggle={(e) => props.onToggle?.(e.currentTarget.open)}
     >
       <summary class={styles.summary}>

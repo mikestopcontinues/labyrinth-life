@@ -192,7 +192,7 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     unit: 'deck recommendation',
     direction: 'Best whole-deck fit',
     plainEnglish:
-      'Marks the strongest replacement for this card when balancing the entire 120-card deck without repeating words or themes.',
+      'Marks the strongest replacement for this card when balancing the full deck without repeating words or themes.',
   },
   {
     key: 'role_punch_appeal',
@@ -219,6 +219,6 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     unit: '0–100',
     direction: 'Higher is better',
     plainEnglish:
-      'Whole-deck score combining average card quality across all 120 roles minus penalties for skewed variety across the 5 theme dimensions and repeated root words.',
+      'Whole-deck score combining average card quality across all roles minus penalties for skewed variety across the 5 theme dimensions and repeated root words.',
   },
 ];

@@ -297,6 +297,7 @@ pub struct OverviewCacheKey {
     pub solo_rules_report_stamp: Option<FileStamp>,
     pub page_stamps: Vec<(String, FileStamp)>,
     pub ratings_stamp: Option<FileStamp>,
+    pub base_roles_stamp: Option<FileStamp>,
     pub audience_stamps: Vec<(PathBuf, FileStamp)>,
     pub has_frontier_audience_file: bool,
 }

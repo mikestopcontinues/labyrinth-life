@@ -70,7 +70,7 @@ function SoloRulesReportBody() {
                     class="mono"
                     style={{ 'font-size': '11px' }}
                   >
-                    Open in Solo Lab →
+                    Open in Solo Rules →
                   </a>
                 }
               />
@@ -230,7 +230,7 @@ export default function ReportsPage() {
                 <a href={paths.rules()} class={styles.jumpCard}>
                   <div class={styles.jumpHead}>
                     <Compass size={16} strokeWidth={1.75} />
-                    <strong>Rules Workbench</strong>
+                    <strong>Multi Rules</strong>
                     <ArrowRight size={14} strokeWidth={1.8} class={styles.jumpArrow} />
                   </div>
                   <p>

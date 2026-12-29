@@ -1,7 +1,10 @@
 //! Audience calibration, Role Studio, Human Role Rater (via `lablife-jury`), browser state
 //! backup, and Icon Studio endpoints.
 
-use super::deck_tiles::{CanonicalTileLoops, load_canonical_tile_loops};
+use super::deck_tiles::{
+    CanonicalTileLoops, load_canonical_tile_loops, load_canonical_tile_loops_async,
+    stat_canonical_tile_loops,
+};
 use super::icon::{load_overview_icon_summary, load_overview_icon_summary_cached};
 pub use super::rater::{
     delete_human_role_rating, delete_human_role_rating_cached, load_human_role_rater_bundle,
@@ -338,17 +341,18 @@ fn build_role_studio_payload(
 /// `GET /api/roles/studio` returning stat-validated cached JSON `Bytes` (parses & projects the
 /// 4.0 MB writers-room JSON on `spawn_blocking` only on cold miss or file change).
 pub async fn load_role_studio_bytes_cached(cfg: &LabdConfig, cache: &LabdCache) -> Bytes {
-    let stamps: Vec<_> = ROLE_STUDIO_FILENAMES
+    let mut stamps: Vec<_> = ROLE_STUDIO_FILENAMES
         .iter()
         .map(|name| {
             let cands = cfg.audience_candidate_paths(name);
             resolve_candidate(&cands).map(|(_, p, st, _)| (p, st))
         })
         .collect();
+    stamps.push(stat_canonical_tile_loops(cfg));
     if let Some(bytes) = cache.get_role_studio_bytes(&stamps) {
         return bytes;
     }
-    let tile_loops = load_canonical_tile_loops(cfg);
+    let tile_loops = load_canonical_tile_loops_async(cfg).await;
     let (audit, wr, set_grad, wb, ext, fat, rank, cat) = tokio::join!(
         load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json"),
         async {

@@ -737,7 +737,9 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
             .unwrap()
             .contains("all-120-roles-deck-audit.json")
     );
-    assert_eq!(m1["screens"]["roleRate"], "empty");
+    let role_rate_fp1 = m1["screens"]["roleRate"].as_str().unwrap();
+    assert!(role_rate_fp1.starts_with("base-roles:base.json:"));
+    assert!(!role_rate_fp1.contains("human-role-ratings.json"));
 
     // Saving a rating writes into cfg.audience_dir and updates screens.roleRate fingerprint.
     lablife_labd::api::audience::save_human_role_rating(
@@ -6295,6 +6297,126 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
     let ck = prio_res["request"]["cellKey"].as_str().unwrap();
     assert_eq!(ck.split('|').count(), 26);
     assert!(ck.ends_with("|3|20"));
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn overview_and_role_studio_refresh_canonical_tile_loops_and_fingerprints_on_base_roles_edit()
+{
+    let tmp = make_tempdir("lablife-labd-base-roles-refresh");
+    let data_dir = tmp.path().join("data");
+    let repo_root = tmp.path().join("repo");
+    let base_roles_path = repo_root.join("data/roles/base.json");
+    std::fs::create_dir_all(data_dir.join("audience")).unwrap();
+    std::fs::create_dir_all(base_roles_path.parent().unwrap()).unwrap();
+
+    let real_base_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("data/roles/base.json");
+    let mut base_doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&real_base_path).unwrap()).unwrap();
+    std::fs::write(&base_roles_path, serde_json::to_vec(&base_doc).unwrap()).unwrap();
+
+    let cfg = LabdConfig::from_env(Some(data_dir), repo_root, None);
+    let state = LabdState::init(cfg).await.unwrap();
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    ensure_pq_tls_provider();
+    let client = reqwest::Client::new();
+
+    let ov1: Value = client
+        .get(format!("{base_url}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rs1: Value = client
+        .get(format!("{base_url}/api/roles/studio"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mf1: Value = client
+        .get(format!("{base_url}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let hash1 = ov1["canonicalTileLoops"]["specHash"]
+        .as_str()
+        .expect("initial overview canonicalTileLoops specHash")
+        .to_owned();
+    assert_eq!(
+        rs1["canonicalTileLoops"]["specHash"].as_str(),
+        Some(hash1.as_str())
+    );
+
+    // Mutate data/roles/base.json in place (change first role's text so specHash changes)
+    let first_role = base_doc["roles"]
+        .as_array_mut()
+        .unwrap()
+        .first_mut()
+        .unwrap();
+    let prev_name = first_role["name"].as_str().unwrap().to_owned();
+    first_role["name"] = Value::String(format!("{prev_name} II"));
+    let updated_bytes = serde_json::to_vec(&base_doc).unwrap();
+    let tmp_write = base_roles_path.with_extension("json.tmp");
+    std::fs::write(&tmp_write, &updated_bytes).unwrap();
+    std::fs::rename(&tmp_write, &base_roles_path).unwrap();
+
+    let ov2: Value = client
+        .get(format!("{base_url}/api/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rs2: Value = client
+        .get(format!("{base_url}/api/roles/studio"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mf2: Value = client
+        .get(format!("{base_url}/api/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let hash2 = ov2["canonicalTileLoops"]["specHash"]
+        .as_str()
+        .expect("refreshed overview canonicalTileLoops specHash");
+    assert_ne!(
+        hash1, hash2,
+        "overview cache must invalidate when base.json changes"
+    );
+    assert_eq!(rs2["canonicalTileLoops"]["specHash"].as_str(), Some(hash2));
+    for screen in ["overview", "roles", "roleRate", "icons"] {
+        assert_ne!(
+            mf1["screens"][screen], mf2["screens"][screen],
+            "manifest screen fingerprint {screen} must advance when base.json changes"
+        );
+    }
 
     handle.abort();
 }

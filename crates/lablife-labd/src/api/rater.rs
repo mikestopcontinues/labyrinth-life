@@ -142,7 +142,7 @@ pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdC
     let store = store_opt.as_deref().unwrap_or(&default_store);
     let pool_ref = pool.as_ref().map(|(v, _, _)| v.as_ref());
     let summary = compute_rater_calibration_summary(pool_ref, store);
-    let tile_loops = super::deck_tiles::load_canonical_tile_loops(cfg);
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
     json!({
         "pool": pool_ref,
         "store": store,

@@ -627,7 +627,6 @@ export const RecordHumanRoleRatingResponseSchema = v.object({
 export const UndoHumanRoleRatingResponseSchema = v.object({
   store: HumanRoleRatingsStoreSchema,
   summary: HumanPpiCalibrationSummarySchema,
-  canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
 });
 
 export const EnqueueEvaluateCustomRoleResponseSchema = v.object({

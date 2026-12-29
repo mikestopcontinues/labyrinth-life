@@ -86,8 +86,8 @@ export function RoleControlsBar(props: RoleControlsBarProps) {
             if (parsed.success) props.onSortChange(parsed.output);
           }}
         >
-          <option value="weakest">Weakest first (#120 → #1)</option>
-          <option value="strongest">Strongest first (#1 → #120)</option>
+          <option value="weakest">Weakest first</option>
+          <option value="strongest">Strongest first</option>
           <option value="grok_low">Lowest Grok score</option>
           <option value="fable_low">Lowest Fable score</option>
           <option value="punch_low">Lowest phrasing punch</option>

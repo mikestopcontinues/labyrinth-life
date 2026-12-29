@@ -9,7 +9,7 @@ use lablife_core::deck::{
 use lablife_core::theme::HUE_PAIRED_ORDER;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 pub const CANONICAL_PREVIEW_SEED: &str = "canonical-preview";
@@ -36,26 +36,37 @@ fn tile_cache() -> &'static StdMutex<CachedTiles> {
     CACHE.get_or_init(|| StdMutex::new(None))
 }
 
+#[must_use]
+pub fn canonical_tile_loops_path(cfg: &LabdConfig) -> PathBuf {
+    cfg.repo_root.join("data/roles/base.json")
+}
+
+#[must_use]
+pub fn stat_canonical_tile_loops(cfg: &LabdConfig) -> Option<(PathBuf, FileStamp)> {
+    let path = canonical_tile_loops_path(cfg);
+    let (stamp, _) = stat_file(&path)?;
+    Some((path, stamp))
+}
+
 /// Generates and caches canonical real-deck tile loops from `data/roles/base.json`.
 /// Returns `None` gracefully if `data/roles/base.json` is absent or invalid in minimal fixtures.
 #[must_use]
-pub fn load_canonical_tile_loops(cfg: &LabdConfig) -> Option<Arc<CanonicalTileLoops>> {
-    let path = cfg.repo_root.join("data/roles/base.json");
-    let (stamp, _) = stat_file(&path)?;
+pub fn load_canonical_tile_loops_from_path(path: &Path) -> Option<Arc<CanonicalTileLoops>> {
+    let (stamp, _) = stat_file(path)?;
 
     {
         let guard = tile_cache()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((cached_path, cached_stamp, loops)) = guard.as_ref()
-            && *cached_path == path
+            && cached_path == path
             && *cached_stamp == stamp
         {
             return Some(Arc::clone(loops));
         }
     }
 
-    let raw = std::fs::read_to_string(&path).ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
     let parsed: BaseRolesFile = serde_json::from_str(&raw).ok()?;
     let powers: Vec<String> = HUE_PAIRED_ORDER.iter().map(|p| p.id().to_owned()).collect();
     let spec = DeckSpec {
@@ -89,11 +100,28 @@ pub fn load_canonical_tile_loops(cfg: &LabdConfig) -> Option<Arc<CanonicalTileLo
     let mut guard = tile_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some((path, stamp, Arc::clone(&arc)));
+    *guard = Some((path.to_path_buf(), stamp, Arc::clone(&arc)));
     Some(arc)
 }
 
+/// Synchronous loader used by non-async helpers and unit tests.
+#[must_use]
+pub fn load_canonical_tile_loops(cfg: &LabdConfig) -> Option<Arc<CanonicalTileLoops>> {
+    let path = canonical_tile_loops_path(cfg);
+    load_canonical_tile_loops_from_path(&path)
+}
+
+/// Async loader offloading file read and `generate_deck` CPU work onto Tokio's blocking pool.
+pub async fn load_canonical_tile_loops_async(cfg: &LabdConfig) -> Option<Arc<CanonicalTileLoops>> {
+    let path = canonical_tile_loops_path(cfg);
+    tokio::task::spawn_blocking(move || load_canonical_tile_loops_from_path(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use lablife_core::deck::allowed_tile_loops;
@@ -103,7 +131,7 @@ mod tests {
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = LabdConfig::from_env(Some(repo_root.clone()), repo_root, None);
         let Some(loops) = load_canonical_tile_loops(&cfg) else {
-            return;
+            panic!("canonical data/roles/base.json must generate legal preview tile loops");
         };
         assert_eq!(loops.by_role_id.len(), 120);
         assert_eq!(loops.by_pair.len(), 120);
@@ -117,5 +145,16 @@ mod tests {
                 "generated tile loop must be rotation of one of the 58 canonical loops"
             );
         }
+    }
+
+    #[test]
+    fn missing_or_malformed_base_roles_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing.json");
+        assert!(load_canonical_tile_loops_from_path(&missing).is_none());
+
+        let corrupt = tmp.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ not valid json").unwrap();
+        assert!(load_canonical_tile_loops_from_path(&corrupt).is_none());
     }
 }

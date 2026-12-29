@@ -57,13 +57,15 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Setbacks' })).toHaveCount(0);
 
-  // Secondary diagnostics start collapsed for calm default scan
+  // Secondary diagnostics start collapsed for calm default scan; "View curves ↓" auto-opens target curves
   const swapsDisclosure = page.locator('#multi-single-rule-swaps');
   const curvesDisclosure = page.locator('#multi-target-curves');
   await expect(swapsDisclosure).not.toHaveAttribute('open', '');
   await expect(curvesDisclosure).not.toHaveAttribute('open', '');
+  await page.getByRole('button', { name: /Point targets:/ }).click();
+  await page.getByRole('button', { name: /View curves/ }).click();
+  await expect(curvesDisclosure).toHaveAttribute('open', '');
   await swapsDisclosure.locator('summary').click();
-  await curvesDisclosure.locator('summary').click();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
 
   const scatterCanvas = page.locator('canvas').first();

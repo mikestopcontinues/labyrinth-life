@@ -125,7 +125,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               </span>
               <span class={styles.kpiSub}>
                 {modifiedCount() > 0
-                  ? `After your ${modifiedCount()} edited cards vs. original 120`
+                  ? `After your ${modifiedCount()} edited cards vs. baseline deck`
                   : 'Card quality minus variety & repetition penalties'}
               </span>
             </div>
@@ -298,7 +298,14 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                                     ),
                                   )
                                 : null;
-                            const cardCount = liveCounts()?.[c] ?? Math.round(sh * 120);
+                            const deckCountSum = Object.values(liveCounts() ?? {}).reduce(
+                              (acc, n) => acc + n,
+                              0,
+                            );
+                            const totalCards = deckCountSum > 0 ? deckCountSum : 0;
+                            const cardCount =
+                              liveCounts()?.[c] ??
+                              (totalCards > 0 ? Math.round(sh * totalCards) : 0);
                             const cardCountLabel = formatCardCount(cardCount);
                             const title =
                               cardCount <= 0

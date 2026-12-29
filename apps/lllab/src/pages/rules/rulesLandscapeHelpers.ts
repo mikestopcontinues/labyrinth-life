@@ -6,7 +6,6 @@ import {
   bggRatingValue,
   jointScoreValue,
   type DeltaMetricKey,
-  type EligibilityFilter,
   type LandscapeIndex,
 } from '~/lib/domain/landscape';
 import { formatRulesetRowLabel, type EditableAxisKey } from '~/lib/domain/ruleset';
@@ -259,39 +258,4 @@ export function buildMonotonicTargetOverrides(opt: TargetOpt): TargetOverrideMap
     if (monoT !== opt.optimal[i]) next[p] = monoT;
   }
   return next;
-}
-
-export function buildInspectGlobalBestPatch(
-  topKey: string,
-  rec: JointRecord | undefined,
-  filter: EligibilityFilter,
-): {
-  key: string;
-  targets: undefined;
-  board?: undefined;
-  turn?: undefined;
-  minN?: undefined;
-} {
-  const patch: {
-    key: string;
-    targets: undefined;
-    board?: undefined;
-    turn?: undefined;
-    minN?: undefined;
-  } = {
-    key: topKey,
-    targets: undefined,
-  };
-  if (rec) {
-    if (filter.boardFilter !== 'all' && filter.boardFilter !== rec.axes.board) {
-      patch.board = undefined;
-    }
-    if (filter.turnOrderFilter !== 'all' && filter.turnOrderFilter !== rec.axes.turn_order) {
-      patch.turn = undefined;
-    }
-    if (filter.minAvgN > 0 && rec.ai.avgN < filter.minAvgN) {
-      patch.minN = undefined;
-    }
-  }
-  return patch;
 }

@@ -215,7 +215,7 @@ export default function SoloProgressPage() {
                 onChange={(e) => {
                   const next = e.currentTarget.value;
                   setSearchParams(
-                    { archetype: next === 'all' ? undefined : next },
+                    { archetype: next === 'all' ? undefined : next, config: undefined },
                     { replace: true, scroll: false },
                   );
                 }}

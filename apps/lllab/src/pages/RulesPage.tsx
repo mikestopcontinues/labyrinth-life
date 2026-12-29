@@ -285,7 +285,7 @@ export default function RulesPage() {
             id="multi-single-rule-swaps"
             title="Single-Rule Swaps"
             summary={activeDeltaLabel()}
-            defaultOpen={swapsOpen()}
+            open={swapsOpen()}
             onToggle={setSwapsOpen}
           >
             <div class={styles.disclosureControls}>
@@ -317,7 +317,7 @@ export default function RulesPage() {
             id="multi-target-curves"
             title="Point Target Confidence (2P–5P)"
             summary={targetCurvesSummary()}
-            defaultOpen={curvesOpen()}
+            open={curvesOpen()}
             onToggle={setCurvesOpen}
           >
             <TargetCurvesPanel

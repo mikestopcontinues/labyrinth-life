@@ -193,7 +193,7 @@ pub async fn load_icon_studio_data_cached(
         "iconAudit": icon_audit,
         "legibilityAudit": legibility,
     });
-    let tile_loops = load_canonical_tile_loops(cfg);
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
 
     let Some((idx, mtime)) = load_icon_index_cached(cfg, cache).await else {
         return json!({
