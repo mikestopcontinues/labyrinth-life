@@ -8,7 +8,9 @@ use lablife_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
 /// Borrowed single-model evaluator wrapper forwarding [`AsyncLeafEvaluator`] to `&FastNet`.
 pub struct FastNetRef<'a>(&'a FastNet);
 
-impl AsyncLeafEvaluator for FastNetRef<'_> {
+impl AsyncLeafEvaluator<STATE_DIM, ACTION_DIM> for FastNetRef<'_> {
+    type Output = EvalOutput;
+
     #[inline]
     fn eval_batch<'a>(
         &'a self,
@@ -22,8 +24,10 @@ impl AsyncLeafEvaluator for FastNetRef<'_> {
 
 /// Extends [`AsyncLeafEvaluator`] with model-slot selection so `AsyncSeatAgent::AlphaZeroModel`
 /// dispatches to the requested model slot instead of silently evaluating slot 0.
-pub trait ArenaModelEvaluator: AsyncLeafEvaluator {
-    type ModelEval<'a>: AsyncLeafEvaluator
+pub trait ArenaModelEvaluator:
+    AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>
+{
+    type ModelEval<'a>: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>
     where
         Self: 'a;
 

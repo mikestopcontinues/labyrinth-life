@@ -86,7 +86,8 @@ fn choose_action_for_parsed(
         ParsedDifficulty::AlphaZero(tier) => {
             let mut mcts_cfg = tier.mcts_config();
             if alphazero_sims > 0 {
-                mcts_cfg.simulations = alphazero_sims as usize;
+                mcts_cfg =
+                    mcts_cfg.with_eval_budget(mcts_cfg.determinizations(), alphazero_sims as usize);
             }
             MODEL_SLOTS.with(|cell| {
                 let mut borrow = cell.borrow_mut();

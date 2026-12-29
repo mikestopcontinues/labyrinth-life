@@ -1,12 +1,14 @@
+use super::backend::{BatchEvalBackend, ServerContext};
 use super::protocol::{
-    RawEvalOutput, ReplyPayload, ServerAliveGuard, ServerMsg, SharedMetrics, WorkerReply,
-    WorkerSubmission, k_bucket_index,
+    RawEvalOutput, ReplyPayload, ServerMsg, SharedMetrics, WorkerReply, WorkerSubmission,
+    k_bucket_index,
 };
+use anyhow::Result;
 use lablife_ai::encoder::MAX_PLAYERS;
 use lablife_ai::fast_net::FastNet;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn eval_submission_cpu(sub: &WorkerSubmission, fast_nets: &[FastNet], metrics: &SharedMetrics) {
     let count = sub.items.len();
@@ -61,23 +63,76 @@ fn eval_submission_cpu(sub: &WorkerSubmission, fast_nets: &[FastNet], metrics: &
     });
 }
 
-/// Pure-CPU multi-model `FastNet` fallback loop used when `--features metal-train` is disabled.
-pub(super) fn cpu_server_loop(
-    rx: &mpsc::Receiver<ServerMsg>,
-    fast_nets: &[FastNet],
-    metrics: &SharedMetrics,
-) {
-    let _alive_guard = ServerAliveGuard(metrics);
-    loop {
-        let tw = Instant::now();
-        match rx.recv() {
-            Ok(ServerMsg::Submit(sub)) => {
-                metrics
-                    .total_wait_us
-                    .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
-                eval_submission_cpu(&sub, fast_nets, metrics);
-            }
-            Ok(ServerMsg::Shutdown) | Err(_) => break,
+/// Pure-CPU multi-model `FastNet` fallback backend used when `--features metal-train` is disabled.
+pub(super) struct CpuFastNetBackend {
+    fast_nets: Vec<FastNet>,
+    queue: VecDeque<WorkerSubmission>,
+    queued_leaves: usize,
+}
+
+impl CpuFastNetBackend {
+    pub(super) fn new(fast_nets: Vec<FastNet>) -> Self {
+        Self {
+            fast_nets,
+            queue: VecDeque::with_capacity(64),
+            queued_leaves: 0,
         }
+    }
+}
+
+impl BatchEvalBackend for CpuFastNetBackend {
+    type Msg = ServerMsg;
+    type Sub = ();
+    type InFlight = ();
+
+    fn log_tag(&self) -> &'static str {
+        "cpu-eval"
+    }
+
+    fn submission_capacity(&self) -> usize {
+        0
+    }
+
+    fn enqueue(&mut self, msg: ServerMsg, _ctx: &mut ServerContext<'_, Self::Sub>) -> bool {
+        match msg {
+            ServerMsg::Submit(sub) => {
+                self.queued_leaves += sub.items.len();
+                self.queue.push_back(sub);
+                false
+            }
+            ServerMsg::Shutdown => true,
+        }
+    }
+
+    fn queued_leaves(&self) -> usize {
+        self.queued_leaves
+    }
+
+    fn ready_immediate(&self, _live_fibers: usize) -> bool {
+        true
+    }
+
+    fn coalesce_window(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn submit_next(
+        &mut self,
+        ctx: &mut ServerContext<'_, Self::Sub>,
+        _prev_in_flight: Option<&Self::InFlight>,
+    ) -> Result<Option<Self::InFlight>> {
+        if let Some(sub) = self.queue.pop_front() {
+            self.queued_leaves = self.queued_leaves.saturating_sub(sub.items.len());
+            eval_submission_cpu(&sub, &self.fast_nets, ctx.metrics);
+        }
+        Ok(None)
+    }
+
+    fn finish_batch(
+        &mut self,
+        _pending: Self::InFlight,
+        _ctx: &mut ServerContext<'_, Self::Sub>,
+    ) -> Result<()> {
+        Ok(())
     }
 }

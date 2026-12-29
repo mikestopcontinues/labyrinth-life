@@ -620,8 +620,11 @@ fn calibrate_phase_b_tier2_multipliers() {
     }
     let mut sym_results: Vec<(&str, SymSummary)> = Vec::new();
     for &(name, sims, clinch) in &sym_variants {
-        let mut mcfg = az_mcts_cfg(sims, 1, 0.05);
-        mcfg.fast_argmax_clinch = clinch;
+        let mcfg = if clinch {
+            crate::rules_lab::az_mcts_cfg_skill_clinch(sims, 1, 0.05)
+        } else {
+            az_mcts_cfg(sims, 1, 0.05)
+        };
         let agent = AsyncSeatAgent::AlphaZero(mcfg);
         let mut jobs = Vec::with_capacity(cfgs.len() * n_sym);
         for (ci, c) in cfgs.iter().enumerate() {

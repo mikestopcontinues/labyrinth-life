@@ -5,7 +5,9 @@ use lablife_ai::encoder::{
     ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state, get_candidate_actions,
 };
 use lablife_ai::fast_net::FastNet;
-use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, determinize_hidden_info, run_mcts};
+use lablife_ai::mcts::{
+    AlphaZeroTier, MctsConfig, SearchStrategy, determinize_hidden_info, run_mcts,
+};
 use lablife_core::hash_seed;
 use lablife_rules::engine::create_game;
 use lablife_rules::types::RulesetConfig;
@@ -162,11 +164,7 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     let mcts_res = run_mcts(
         &state,
         &reloaded,
-        &MctsConfig {
-            simulations: 24,
-            determinizations: 2,
-            ..MctsConfig::default()
-        },
+        &MctsConfig::default().with_eval_budget(2, 24),
         &mut rng,
     );
     assert!((mcts_res.visit_policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
@@ -328,21 +326,19 @@ fn bench_gpu_mcts_end_to_end() {
         t_warm.elapsed().as_secs_f64()
     );
 
-    let cfg = MctsConfig {
-        simulations: 16,
-        determinizations: 1,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: true,
-        gumbel_top_k: 8,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
-    };
+    let cfg = MctsConfig::from_strategy(
+        SearchStrategy::Gumbel {
+            simulations: 16,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: false,
+        },
+        false,
+    );
 
     // 2,400 real games (800 × 6P, 800 × 4P, 800 × 2P LPT) across 10 workers × 2 banks × 96 fibers = 1,920 fibers
     let mut jobs: Vec<(usize, usize)> = Vec::new();

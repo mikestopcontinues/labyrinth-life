@@ -1,32 +1,23 @@
+use super::backend::{BatchEvalBackend, run_backend_loop};
 use super::fiber_eval::LocalBankEval;
 use super::pool::{
     GpuStreamingPool, StreamingQueue, run_streaming_worker_loop, run_worker_event_driven,
 };
-#[cfg(feature = "metal-train")]
-use super::protocol::{GPU_B_BUCKETS_K4, GPU_B_BUCKETS_K64, GPU_K_BUCKETS, StagingBuffers};
-use super::protocol::{
-    GpuEvalStats, LeafItem, NUM_K_BUCKETS, ServerMsg, SharedMetrics, WorkerSubmission,
-};
+use super::protocol::{GpuEvalStats, LeafItem, NUM_K_BUCKETS, ServerMsg, SharedMetrics};
 #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use super::protocol::{PackedF16Slab, WorkerPackedF16Submission};
 #[cfg(feature = "metal-train")]
-use super::server_burn::sticky_server_loop;
+use super::server_burn::BurnMetalBackend;
 #[cfg(not(feature = "metal-train"))]
-use super::server_cpu::cpu_server_loop;
+use super::server_cpu::CpuFastNetBackend;
 #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
-use super::server_metal::native_metal_server_loop_multi;
-#[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
-use crate::metal_eval::{MetalFastNetEngine, MetalLeafInput};
+use super::server_metal::MetalFp16Backend;
 #[cfg(feature = "metal-train")]
-use crate::model::{LabyrinthNet, LabyrinthNetConfig};
+use crate::model::LabyrinthNetConfig;
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(feature = "metal-train")]
-use burn::prelude::*;
 #[cfg(feature = "metal-train")]
 use burn::tensor::FloatDType;
 use core::future::Future;
-#[cfg(feature = "metal-train")]
-use lablife_ai::encoder::MAX_PLAYERS;
 use lablife_ai::encoder::{ACTION_DIM, STATE_DIM};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::EvalOutput;
@@ -35,10 +26,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 
-/// Dedicated batched inference server:
-/// - Under `--features metal-train` on Apple Silicon: Native Metal FP16 Packed-Token server
-///   (up to 16 models) or Burn Metal F32/F16 sticky K-bucket server.
-/// - Without `--features metal-train`: pure-CPU multi-model `FastNet` batched server.
+#[derive(Clone, Copy)]
+struct BackendSpawnSpec {
+    thread_name: &'static str,
+    backend_label: &'static str,
+    unified_packed: bool,
+    num_models: usize,
+}
+
+/// Dedicated batched inference server backed by any [`BatchEvalBackend`] adapter:
+/// - Under `--features metal-train` on Apple Silicon: `MetalFp16Backend` (up to 16 models)
+///   or `BurnMetalBackend` F32/F16 sticky K-bucket server.
+/// - Without `--features metal-train`: `CpuFastNetBackend` multi-model `FastNet` server.
 pub struct GpuEvalServer {
     tx: Option<mpsc::Sender<ServerMsg>>,
     metrics: Arc<SharedMetrics>,
@@ -81,31 +80,72 @@ impl GpuEvalServer {
         }
         #[cfg(not(feature = "metal-train"))]
         {
-            Self::spawn_cpu_multi(fast_nets)
+            let fast_clones: Vec<FastNet> = fast_nets.iter().map(|n| (*n).clone()).collect();
+            let spec = BackendSpawnSpec {
+                thread_name: "labyrinth-cpu-eval",
+                backend_label: "CPU FastNet Batched",
+                unified_packed: false,
+                num_models: fast_clones.len(),
+            };
+            Self::spawn_backend(spec, move || Ok(Some(CpuFastNetBackend::new(fast_clones))))?
+                .ok_or_else(|| anyhow!("CPU FastNet backend unexpectedly declined initialization"))
         }
     }
 
-    #[cfg(not(feature = "metal-train"))]
-    fn spawn_cpu_multi(fast_nets: &[&FastNet]) -> Result<Self> {
-        let num_models = fast_nets.len();
-        let fast_clones: Vec<FastNet> = fast_nets.iter().map(|n| (*n).clone()).collect();
+    fn spawn_backend<B>(
+        spec: BackendSpawnSpec,
+        init: impl FnOnce() -> Result<Option<B>> + Send + 'static,
+    ) -> Result<Option<Self>>
+    where
+        B: BatchEvalBackend<Msg = ServerMsg>,
+    {
         let (tx, rx) = mpsc::channel::<ServerMsg>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<bool, String>>(1);
         let metrics = Arc::new(SharedMetrics::default());
         let metrics_srv = Arc::clone(&metrics);
+        let thread_name = spec.thread_name;
+
         let handle = thread::Builder::new()
-            .name("labyrinth-cpu-eval".to_string())
+            .name(thread_name.to_string())
             .spawn(move || {
-                cpu_server_loop(&rx, &fast_clones, &metrics_srv);
+                let mut backend = match init() {
+                    Ok(Some(b)) => b,
+                    Ok(None) => {
+                        let _ = ready_tx.send(Ok(false));
+                        return;
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(format!("{err:#}")));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(true));
+                run_backend_loop(&rx, &mut backend, &metrics_srv);
             })
-            .context("spawn labyrinth-cpu-eval thread")?;
-        Ok(Self {
-            tx: Some(tx),
-            metrics,
-            handle: Some(handle),
-            unified_packed: false,
-            num_models,
-            backend_label: "CPU FastNet Batched",
-        })
+            .with_context(|| format!("spawn {thread_name} thread"))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(true)) => Ok(Some(Self {
+                tx: Some(tx),
+                metrics,
+                handle: Some(handle),
+                unified_packed: spec.unified_packed,
+                num_models: spec.num_models,
+                backend_label: spec.backend_label,
+            })),
+            Ok(Ok(false)) => {
+                let _ = handle.join();
+                Ok(None)
+            }
+            Ok(Err(msg)) => {
+                let _ = handle.join();
+                bail!("{msg}")
+            }
+            Err(err) => {
+                let _ = handle.join();
+                bail!("{thread_name} exited before warmup completed: {err}")
+            }
+        }
     }
 
     #[must_use]
@@ -118,10 +158,7 @@ impl GpuEvalServer {
         self.num_models
     }
 
-    /// Native Apple Silicon Metal FP16 Packed-Token inference server (`objc2-metal`):
-    /// - Zero Burn/wgpu overhead, ~100ms startup (vs ~43s Burn warmup)
-    /// - Zero K-bucket padding or switching: all leaves pack tightly into `[T, 128]`
-    /// - Double-buffered ping-pong `MTLStorageModeShared` slots overlapping CPU pack/reply with GPU execution!
+    /// Native Apple Silicon Metal FP16 Packed-Token inference server (`objc2-metal`).
     ///
     /// Returns `Ok(None)` gracefully if no Metal device is available (e.g., headless VM).
     #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
@@ -131,68 +168,14 @@ impl GpuEvalServer {
 
     #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
     pub fn try_spawn_native_metal_fp16_multi(fast_nets: &[&FastNet]) -> Result<Option<Self>> {
-        let num_models = fast_nets.len();
         let fast_clones: Vec<FastNet> = fast_nets.iter().map(|n| (*n).clone()).collect();
-        let (tx, rx) = mpsc::channel::<ServerMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<bool, String>>(1);
-        let metrics = Arc::new(SharedMetrics::default());
-        let metrics_srv = Arc::clone(&metrics);
-
-        let handle = thread::Builder::new()
-            .name("labyrinth-metal-fp16-eval".to_string())
-            .spawn(move || {
-                let mut engines = Vec::with_capacity(fast_clones.len());
-                for fc in &fast_clones {
-                    match MetalFastNetEngine::try_new(fc) {
-                        Ok(Some(engine)) => engines.push(engine),
-                        Ok(None) => {
-                            let _ = ready_tx.send(Ok(false));
-                            return;
-                        }
-                        Err(err) => {
-                            let _ = ready_tx.send(Err(format!("{err:#}")));
-                            return;
-                        }
-                    }
-                }
-                // One tiny warmup dispatch on engine 0 to prime Apple Silicon GPU clocks & queue
-                let dummy_state = [0.0f32; STATE_DIM];
-                let dummy_act = [[0.0f32; ACTION_DIM]; 4];
-                if let Err(err) = engines[0].eval_batch(&[MetalLeafInput {
-                    state: &dummy_state,
-                    actions: &dummy_act,
-                    player_count: 2,
-                }]) {
-                    let _ = ready_tx.send(Err(format!("Metal warmup failed: {err:#}")));
-                    return;
-                }
-                let _ = ready_tx.send(Ok(true));
-                native_metal_server_loop_multi(&rx, &engines, &metrics_srv);
-            })
-            .context("spawn labyrinth-metal-fp16-eval thread")?;
-
-        match ready_rx.recv() {
-            Ok(Ok(true)) => Ok(Some(Self {
-                tx: Some(tx),
-                metrics,
-                handle: Some(handle),
-                unified_packed: true,
-                num_models,
-                backend_label: "Native Metal FP16 Packed-Token",
-            })),
-            Ok(Ok(false)) => {
-                let _ = handle.join();
-                Ok(None)
-            }
-            Ok(Err(msg)) => {
-                let _ = handle.join();
-                bail!("{msg}")
-            }
-            Err(err) => {
-                let _ = handle.join();
-                bail!("Metal eval server exited before warmup completed: {err}")
-            }
-        }
+        let spec = BackendSpawnSpec {
+            thread_name: "labyrinth-metal-fp16-eval",
+            backend_label: "Native Metal FP16 Packed-Token",
+            unified_packed: true,
+            num_models: fast_clones.len(),
+        };
+        Self::spawn_backend(spec, move || MetalFp16Backend::try_new_multi(&fast_clones))
     }
 
     #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
@@ -224,96 +207,20 @@ impl GpuEvalServer {
     ) -> Result<Self> {
         let fast_clone = fast_net.clone();
         let cfg_clone = cfg.clone();
-        let (tx, rx) = mpsc::channel::<ServerMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
-        let metrics = Arc::new(SharedMetrics::default());
-        let metrics_srv = Arc::clone(&metrics);
-
-        let handle = thread::Builder::new()
-            .name("labyrinth-gpu-eval".to_string())
-            .spawn(move || {
-                let device = Device::default();
-                let model = LabyrinthNet::new(&cfg_clone, &device).load_from_fast_net_dtype(
-                    &fast_clone,
-                    &device,
-                    dtype,
-                );
-                let mut stagings = [StagingBuffers::new_for_kb(0), StagingBuffers::new_for_kb(1)];
-
-                for kb in 0..NUM_K_BUCKETS {
-                    let k_pad = GPU_K_BUCKETS[kb];
-                    let b_list: &[usize] = if kb == 0 {
-                        &GPU_B_BUCKETS_K4
-                    } else {
-                        &GPU_B_BUCKETS_K64
-                    };
-                    let staging = &mut stagings[kb];
-                    for &b_pad in b_list {
-                        let s_len = b_pad * STATE_DIM;
-                        let a_len = b_pad * k_pad * ACTION_DIM;
-                        let am_len = b_pad * k_pad;
-                        let pm_len = b_pad * MAX_PLAYERS;
-                        staging.states[..s_len].fill(0.0);
-                        staging.actions[..a_len].fill(0.0);
-                        staging.action_mask[..am_len].fill(0.0);
-                        staging.player_mask[..pm_len].fill(0.0);
-                        for i in 0..b_pad {
-                            staging.action_mask[i * k_pad] = 1.0;
-                            staging.player_mask[i * MAX_PLAYERS] = 1.0;
-                        }
-                        let mut s_t = Tensor::<1>::from_floats(&staging.states[..s_len], &device)
-                            .reshape([b_pad, STATE_DIM]);
-                        let mut a_t = Tensor::<1>::from_floats(&staging.actions[..a_len], &device)
-                            .reshape([b_pad, k_pad, ACTION_DIM]);
-                        let mut am_t =
-                            Tensor::<1>::from_floats(&staging.action_mask[..am_len], &device)
-                                .reshape([b_pad, k_pad]);
-                        let mut pm_t =
-                            Tensor::<1>::from_floats(&staging.player_mask[..pm_len], &device)
-                                .reshape([b_pad, MAX_PLAYERS]);
-                        if dtype != FloatDType::F32 {
-                            s_t = s_t.cast(dtype);
-                            a_t = a_t.cast(dtype);
-                            am_t = am_t.cast(dtype);
-                            pm_t = pm_t.cast(dtype);
-                        }
-                        let (v_t, l_t) = model.forward_values_and_logits(s_t, a_t, am_t, pm_t);
-                        let combined = if dtype == FloatDType::F32 {
-                            Tensor::cat(vec![v_t, l_t], 1)
-                        } else {
-                            Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32)
-                        };
-                        let _ = combined.into_data();
-                    }
-                }
-                let _ = ready_tx.send(());
-
-                sticky_server_loop(
-                    &rx,
-                    &model,
-                    &fast_clone,
-                    &device,
-                    dtype,
-                    &mut stagings,
-                    &metrics_srv,
-                );
-            })
-            .context("spawn labyrinth-gpu-eval thread")?;
-
-        ready_rx.recv().context("gpu server warmup failed")?;
-
-        Ok(Self {
-            tx: Some(tx),
-            metrics,
-            handle: Some(handle),
-            unified_packed: false,
-            num_models: 1,
+        let spec = BackendSpawnSpec {
+            thread_name: "labyrinth-gpu-eval",
             backend_label: if dtype == FloatDType::F32 {
                 "Burn Metal F32"
             } else {
                 "Burn Metal F16"
             },
-        })
+            unified_packed: false,
+            num_models: 1,
+        };
+        Self::spawn_backend(spec, move || {
+            Ok(Some(BurnMetalBackend::new(fast_clone, &cfg_clone, dtype)))
+        })?
+        .ok_or_else(|| anyhow!("Burn Metal backend unexpectedly declined initialization"))
     }
 
     pub fn stats(&self) -> GpuEvalStats {
@@ -400,7 +307,7 @@ impl GpuEvalServer {
             })
             .collect();
         server_tx
-            .send(ServerMsg::Submit(WorkerSubmission {
+            .send(ServerMsg::Submit(super::protocol::WorkerSubmission {
                 tag: 0,
                 model_id: 0,
                 items,
@@ -413,8 +320,6 @@ impl GpuEvalServer {
 
     /// Spawns a persistent worker pool of `num_workers` OS threads, each multiplexing
     /// `fibers_per_worker` cooperative game fibers against this `GpuEvalServer`.
-    /// Submitting overlapping batches via `GpuStreamingPool::submit_batch` keeps the GPU
-    /// continuously saturated across batch boundaries with zero tail-drain stalls!
     pub fn spawn_streaming_pool<J, Out, F, Fut>(
         &self,
         num_workers: usize,

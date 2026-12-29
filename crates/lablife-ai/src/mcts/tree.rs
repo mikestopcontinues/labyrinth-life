@@ -1,4 +1,4 @@
-use super::config::{AsyncLeafEvaluator, EvalOutput, MctsConfig, uniform_eval_output};
+use super::config::{AsyncLeafEvaluator, EvalOutput, uniform_eval_output};
 use super::session::{MctsNode, actor_val_sum, ego_to_abs};
 use crate::encoder::{
     ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
@@ -250,14 +250,17 @@ pub(super) fn select_puct_slot(
 
 /// Expands & evaluates `unique_leaves` with L1-hot per-decision transposition lookup over exact
 /// neural-net input tensors `(sf, af)` (deduplicating both across waves and within the same wave!).
-pub(super) async fn expand_and_eval_leaves_async<E: AsyncLeafEvaluator>(
+pub(super) async fn expand_and_eval_leaves_async<E>(
     nodes: &mut [MctsNode],
     unique_leaves: &[usize],
     n: usize,
     eval: &E,
     rng_state: &mut u32,
     trans: &mut DecisionTransTable,
-) -> Vec<(usize, [f32; MAX_PLAYERS])> {
+) -> Vec<(usize, [f32; MAX_PLAYERS])>
+where
+    E: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>,
+{
     let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
         Vec::with_capacity(unique_leaves.len());
     if unique_leaves.is_empty() {
@@ -335,16 +338,19 @@ pub(super) enum RootSlotPlan<'a> {
 /// Unified batched async PUCT descent, leaf evaluation, and multiplayer virtual-loss backup
 /// serving PUCT batches, single-child descents, and Gumbel multi-slot sweeps.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn descend_and_eval_batch_async<E: AsyncLeafEvaluator>(
+pub(super) async fn descend_and_eval_batch_async<E>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
     plan: RootSlotPlan<'_>,
     n: usize,
     eval: &E,
-    cfg: &MctsConfig,
+    c_puct: f32,
+    fpu_reduction: f32,
     rng_state: &mut u32,
     trans: &mut DecisionTransTable,
-) {
+) where
+    E: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>,
+{
     let batch_len = match plan {
         RootSlotPlan::Puct { count, .. } | RootSlotPlan::Repeated { count, .. } => count,
         RootSlotPlan::Explicit(slots) => slots.len(),
@@ -360,13 +366,9 @@ pub(super) async fn descend_and_eval_batch_async<E: AsyncLeafEvaluator>(
         let mut path: Vec<usize> = Vec::with_capacity(16);
         path.push(root_idx);
         let first_slot = match plan {
-            RootSlotPlan::Puct { root_actor, .. } => select_puct_slot(
-                nodes,
-                root_idx,
-                root_actor,
-                cfg.c_puct,
-                cfg.fpu_reduction * 0.75,
-            ),
+            RootSlotPlan::Puct { root_actor, .. } => {
+                select_puct_slot(nodes, root_idx, root_actor, c_puct, fpu_reduction * 0.75)
+            }
             RootSlotPlan::Repeated { slot, .. } => slot,
             RootSlotPlan::Explicit(slots) => slots[i],
         };
@@ -393,13 +395,7 @@ pub(super) async fn descend_and_eval_batch_async<E: AsyncLeafEvaluator>(
             let Some(actor_id) = nodes[curr].actor_id else {
                 break;
             };
-            let best_slot = select_puct_slot(
-                nodes,
-                curr,
-                actor_id as usize,
-                cfg.c_puct,
-                cfg.fpu_reduction,
-            );
+            let best_slot = select_puct_slot(nodes, curr, actor_id as usize, c_puct, fpu_reduction);
             if let Some(next_idx) = nodes[curr].children[best_slot] {
                 curr = next_idx;
             } else {

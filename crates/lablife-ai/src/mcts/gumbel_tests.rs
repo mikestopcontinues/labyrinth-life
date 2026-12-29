@@ -87,7 +87,9 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         calls: Cell<usize>,
     }
 
-    impl AsyncLeafEvaluator for AdversarialZeroEval {
+    impl AsyncLeafEvaluator<STATE_DIM, ACTION_DIM> for AdversarialZeroEval {
+        type Output = EvalOutput;
+
         fn eval_batch<'a>(
             &'a self,
             states: &'a [[f32; STATE_DIM]],
@@ -150,20 +152,13 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
     let root_logits = [10.0f32, -5.0, -5.5];
     let root_priors = [0.9999f32, 0.00005, 0.00005];
     let ego_v = [0.5f32; MAX_PLAYERS];
-    let cfg = MctsConfig {
+    let params = GumbelRunParams {
         simulations: 32,
-        determinizations: 1,
+        top_k: 2,
         c_puct: 1.4,
         fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: true,
-        gumbel_top_k: 2,
         gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: true,
+        can_fast_clinch: true,
     };
     let eval = AdversarialZeroEval {
         calls: Cell::new(0),
@@ -178,9 +173,8 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         2,
         ego_v,
         &root_logits,
-        true,
+        params,
         &eval,
-        &cfg,
         &mut rng,
         &mut trans,
     ));
@@ -250,4 +244,22 @@ fn build_gumbel_root_policy_handles_all_neg_inf_logits_without_nan() {
     let sum: f32 = policy.iter().sum();
     assert!((sum - 1.0).abs() < 1e-5, "policy must sum to 1, got {sum}");
     assert!(chosen < 3);
+}
+
+#[test]
+fn select_index_from_weights_guards_non_finite_and_large_counts() {
+    let mut rng = 99u32;
+    assert_eq!(
+        select_index_from_weights(&[f32::NAN, f32::NAN], 1.0, &mut rng),
+        0
+    );
+    assert_eq!(
+        select_index_from_weights(&[f32::INFINITY, f32::NEG_INFINITY], 1.0, &mut rng),
+        0
+    );
+    assert_eq!(
+        select_index_from_weights(&[0.0, 0.0, 0.0], 1.0, &mut rng),
+        0
+    );
+    assert_eq!(select_index_from_weights(&[1.0, 500.0], 0.06, &mut rng), 1);
 }

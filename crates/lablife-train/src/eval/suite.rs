@@ -6,7 +6,7 @@ use crate::gpu_eval::{GpuEvalServer, LocalBankEval};
 use anyhow::{Result, anyhow};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
-use lablife_ai::mcts::{MctsConfig, MctsSession, run_mcts_with_session_async};
+use lablife_ai::mcts::{MctsConfig, MctsSession, SearchStrategy, run_mcts_with_session_async};
 use lablife_core::hash_seed;
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use lablife_rules::types::{
@@ -67,21 +67,19 @@ pub fn evaluate_round_suite(
     sims: usize,
     games_per_match: usize,
 ) -> Result<RoundEvalReport> {
-    let az_cfg = MctsConfig {
-        simulations: sims,
-        determinizations: 1,
-        c_puct: 1.45,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: true,
-        gumbel_top_k: 16,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: true,
-    };
+    let az_cfg = MctsConfig::from_strategy(
+        SearchStrategy::Gumbel {
+            simulations: sims,
+            determinizations: 1,
+            top_k: 16,
+            c_puct: 1.45,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: true,
+        },
+        false,
+    );
     let az = AsyncSeatAgent::AlphaZeroModel(az_cfg, 0);
     let pb_agent = AsyncSeatAgent::AlphaZeroModel(az_cfg, 1);
     let easy = AsyncSeatAgent::Heuristic(AiDifficulty::Easy);

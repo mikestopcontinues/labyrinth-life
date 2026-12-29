@@ -1170,25 +1170,20 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
         let mut rng_false = 0xDEAD_BEEFu32;
         let mut sess_true: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
         let mut sess_false: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
-        let cfg_true = MctsConfig {
-            simulations: 16,
-            determinizations: 1,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: 0.0,
-            use_gumbel: true,
-            gumbel_top_k: 8,
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: true,
-            fast_argmax_clinch: false,
-        };
-        let cfg_false = MctsConfig {
-            record_features: false,
-            ..cfg_true
-        };
+        let cfg_true = MctsConfig::from_strategy(
+            lablife_ai::mcts::SearchStrategy::Gumbel {
+                simulations: 16,
+                determinizations: 1,
+                top_k: 8,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                temperature: 0.0,
+                gumbel_noise: false,
+                fast_argmax_clinch: false,
+            },
+            true,
+        );
+        let cfg_false = cfg_true.with_record_features(false);
         for step in 0..45 {
             if matches!(s_true.phase, GamePhase::GameOver { .. }) {
                 break;
@@ -1259,25 +1254,32 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
     rs.hazard_move_mode = HazardMoveMode::Ricochet;
     let mut state = create_game("clinch-parity-4p", 4, 18, rs, None).expect("valid game");
 
-    let base_cfg = MctsConfig {
-        simulations: 32,
-        determinizations: 1,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: true,
-        gumbel_top_k: 8,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
-    };
-    let clinch_cfg = MctsConfig {
-        fast_argmax_clinch: true,
-        ..base_cfg
-    };
+    let base_cfg = MctsConfig::from_strategy(
+        lablife_ai::mcts::SearchStrategy::Gumbel {
+            simulations: 32,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: false,
+        },
+        false,
+    );
+    let clinch_cfg = MctsConfig::from_strategy(
+        lablife_ai::mcts::SearchStrategy::Gumbel {
+            simulations: 32,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: true,
+        },
+        false,
+    );
 
     let mut total_decisions = 0usize;
     let mut exact_matches = 0usize;
@@ -1302,16 +1304,32 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
             }
             // Verify blind-root / multi-determinization guard: dets=2 MUST match bit-for-bit!
             if step % 15 == 0 {
-                let d2_full_cfg = MctsConfig {
-                    simulations: 16,
-                    determinizations: 2,
-                    fast_argmax_clinch: false,
-                    ..base_cfg
-                };
-                let d2_clinch_cfg = MctsConfig {
-                    fast_argmax_clinch: true,
-                    ..d2_full_cfg
-                };
+                let d2_full_cfg = MctsConfig::from_strategy(
+                    lablife_ai::mcts::SearchStrategy::Gumbel {
+                        simulations: 16,
+                        determinizations: 2,
+                        top_k: 8,
+                        c_puct: 1.4,
+                        fpu_reduction: 0.24,
+                        temperature: 0.0,
+                        gumbel_noise: false,
+                        fast_argmax_clinch: false,
+                    },
+                    false,
+                );
+                let d2_clinch_cfg = MctsConfig::from_strategy(
+                    lablife_ai::mcts::SearchStrategy::Gumbel {
+                        simulations: 16,
+                        determinizations: 2,
+                        top_k: 8,
+                        c_puct: 1.4,
+                        fpu_reduction: 0.24,
+                        temperature: 0.0,
+                        gumbel_noise: false,
+                        fast_argmax_clinch: true,
+                    },
+                    false,
+                );
                 let mut ra = rng_drive;
                 let mut rb = rng_drive;
                 let res_a = run_mcts_with_session(&state, &net, &d2_full_cfg, &mut ra, None);
@@ -1394,7 +1412,9 @@ fn probe_mcts_transposition_and_clinch() {
         h
     }
 
-    impl AsyncLeafEvaluator for CountingEval<'_> {
+    impl AsyncLeafEvaluator<STATE_DIM, { lablife_ai::encoder::ACTION_DIM }> for CountingEval<'_> {
+        type Output = EvalOutput;
+
         fn eval_batch<'a>(
             &'a self,
             states: &'a [[f32; STATE_DIM]],
@@ -1466,21 +1486,19 @@ fn probe_mcts_transposition_and_clinch() {
         ("exp112-clinch", 112usize, true),
         ("club32-sym", 32usize, false),
     ] {
-        let cfg = MctsConfig {
-            simulations: sims,
-            determinizations: 1,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: if clinch { 0.0 } else { 0.05 },
-            use_gumbel: true,
-            gumbel_top_k: if sims <= 40 { 8 } else { 16 },
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: false,
-            fast_argmax_clinch: clinch,
-        };
+        let cfg = MctsConfig::from_strategy(
+            lablife_ai::mcts::SearchStrategy::Gumbel {
+                simulations: sims,
+                determinizations: 1,
+                top_k: if sims <= 40 { 8 } else { 16 },
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                temperature: if clinch { 0.0 } else { 0.05 },
+                gumbel_noise: false,
+                fast_argmax_clinch: clinch,
+            },
+            false,
+        );
         let eval = CountingEval {
             net: &net,
             total: RefCell::new(0),
@@ -2476,7 +2494,9 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         }
     }
 
-    impl AsyncLeafEvaluator for SpyEvaluator {
+    impl AsyncLeafEvaluator<STATE_DIM, ACTION_DIM> for SpyEvaluator {
+        type Output = EvalOutput;
+
         fn eval_batch<'a>(
             &'a self,
             states: &'a [[f32; STATE_DIM]],
@@ -2511,21 +2531,19 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
         }
     }
 
-    let cfg = MctsConfig {
-        simulations: 16,
-        determinizations: 1,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: false,
-        gumbel_top_k: 8,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
-    };
+    let cfg = MctsConfig::from_strategy(
+        lablife_ai::mcts::SearchStrategy::Puct {
+            simulations: 16,
+            determinizations: 1,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.0,
+            prune_policy_target: false,
+        },
+        false,
+    );
 
     let spy = SpyEvaluator::new(false);
 

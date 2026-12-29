@@ -247,7 +247,9 @@ impl Future for BankEvalFuture {
     }
 }
 
-impl AsyncLeafEvaluator for LocalBankEval {
+impl AsyncLeafEvaluator<STATE_DIM, ACTION_DIM> for LocalBankEval {
+    type Output = EvalOutput;
+
     fn eval_batch<'a>(
         &'a self,
         states: &'a [[f32; STATE_DIM]],

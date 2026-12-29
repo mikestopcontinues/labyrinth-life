@@ -2,31 +2,44 @@ use super::RulesLabAxes;
 use crate::eval::SeatAgent;
 use anyhow::{Result, anyhow};
 use lablife_ai::fast_net::FastNet;
-use lablife_ai::mcts::MctsConfig;
+use lablife_ai::mcts::{MctsConfig, SearchStrategy};
 use lablife_rules::types::{RulesetConfig, TurnOrderMode};
 
+fn az_mcts_cfg_inner(sims: usize, dets: usize, temp: f32, fast_argmax_clinch: bool) -> MctsConfig {
+    let strategy = if sims == 0 {
+        SearchStrategy::Direct { temperature: temp }
+    } else if sims < 4 {
+        SearchStrategy::Puct {
+            simulations: sims,
+            determinizations: dets,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: temp,
+            prune_policy_target: false,
+        }
+    } else {
+        SearchStrategy::Gumbel {
+            simulations: sims,
+            determinizations: dets,
+            top_k: if sims <= 40 { 8 } else { 16 },
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: temp,
+            gumbel_noise: false,
+            fast_argmax_clinch,
+        }
+    };
+    MctsConfig::from_strategy(strategy, false)
+}
+
 pub(crate) fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
-    MctsConfig {
-        simulations: sims,
-        determinizations: dets,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: temp,
-        use_gumbel: sims >= 4,
-        gumbel_top_k: if sims <= 40 { 8 } else { 16 },
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
-    }
+    az_mcts_cfg_inner(sims, dets, temp, false)
 }
 
 pub(crate) fn az_mcts_cfg_skill_clinch(sims: usize, dets: usize, temp: f32) -> MctsConfig {
-    let mut cfg = az_mcts_cfg(sims, dets, temp);
-    cfg.fast_argmax_clinch = sims >= 4 && temp <= 0.05;
-    cfg
+    az_mcts_cfg_inner(sims, dets, temp, sims >= 4 && temp <= 0.05)
 }
 
 pub(super) fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> SeatAgent<'_> {

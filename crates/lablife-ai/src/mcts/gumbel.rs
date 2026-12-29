@@ -1,16 +1,25 @@
-use super::config::{AsyncLeafEvaluator, MctsConfig};
+use super::config::{AsyncLeafEvaluator, EvalOutput};
 use super::session::{MctsNode, actor_val_sum, ego_team_val};
 use super::tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
-use crate::encoder::MAX_PLAYERS;
+use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_core::next_rng;
+use lablife_nn::{
+    GumbelHalving, GumbelSigma, HalvingRounding, gumbel_completed_q_policy, gumbel_phase_visits,
+    select_gumbel_root_index, select_weighted_index,
+};
 
 const GUMBEL_LEAF_CHUNK: usize = 16;
 
 #[inline]
-pub(super) fn sample_gumbel(rng_state: &mut u32) -> f32 {
+fn next_rng_unit_f32(rng_state: &mut u32) -> f32 {
     let (ns, u) = next_rng(*rng_state);
     *rng_state = ns;
-    lablife_nn::sample_gumbel_from_unit((u as f32).clamp(1e-6, 1.0 - 1e-6))
+    u as f32
+}
+
+#[inline]
+fn next_rng_unit_clamped(rng_state: &mut u32) -> f32 {
+    next_rng_unit_f32(rng_state).clamp(1e-6, 1.0 - 1e-6)
 }
 
 fn sample_gamma_approx(alpha: f32, rng_state: &mut u32) -> f32 {
@@ -64,66 +73,24 @@ pub(super) fn select_index_from_weights(
     temperature: f32,
     rng_state: &mut u32,
 ) -> usize {
-    let k = weights_in.len();
-    if k <= 1 {
-        return 0;
-    }
-    if temperature <= 0.05 {
-        let mut best_i = 0usize;
-        let mut best_v = f32::NEG_INFINITY;
-        for (i, &v) in weights_in.iter().enumerate() {
-            if v.is_finite() && v > best_v {
-                best_v = v;
-                best_i = i;
-            }
-        }
-        return best_i;
-    }
-
-    let inv_t = 1.0 / temperature;
-    let max_w = weights_in
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(0.0f32, f32::max);
-    if !max_w.is_finite() || max_w <= 0.0 {
-        return 0;
-    }
-    let weights: Vec<f32> = weights_in
-        .iter()
-        .map(|&v| {
-            if v.is_finite() && v > 0.0 {
-                (v / max_w).powf(inv_t)
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let wsum: f32 = weights.iter().sum();
-    if !wsum.is_finite() || wsum <= 0.0 {
-        return 0;
-    }
-    let (ns, r) = next_rng(*rng_state);
-    *rng_state = ns;
-    let mut thresh = (r as f32) * wsum;
-    for (i, w) in weights.into_iter().enumerate() {
-        thresh -= w;
-        if thresh <= 0.0 {
-            return i;
-        }
-    }
-    k - 1
+    select_weighted_index(weights_in, temperature, || next_rng_unit_f32(rng_state))
 }
 
 #[inline]
-pub(super) fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
+pub(super) const fn mp_gumbel_sigma(player_count: usize) -> GumbelSigma {
     // Multiplayer-normalized Gumbel AlphaZero transformation (Danihelka et al., ICLR 2022):
     // Win-probability spread scales as ~1/N in N-player games, so scaling by (N * 0.5)
     // gives 3P..6P the exact same sharp policy improvement gain as 2P!
     const C_VISIT: f32 = 50.0;
     const C_SCALE: f32 = 0.25;
-    let mp_scale = (player_count.max(2) as f32) * 0.5;
-    lablife_nn::gumbel_sigma_scaled(q, max_visits, C_VISIT, C_SCALE * mp_scale)
+    let clamped_players = if player_count > 2 { player_count } else { 2 };
+    let mp_scale = (clamped_players as f32) * 0.5;
+    GumbelSigma::new(C_VISIT, C_SCALE * mp_scale)
+}
+
+#[inline]
+pub(super) fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
+    mp_gumbel_sigma(player_count).scale(q, max_visits)
 }
 
 #[inline]
@@ -352,85 +319,97 @@ fn solo_finalist_exact_clinched(
     )
 }
 
+/// Parameters controlling one Gumbel Top-K Sequential Halving run.
+#[derive(Clone, Copy)]
+pub(super) struct GumbelRunParams {
+    pub(super) simulations: usize,
+    pub(super) top_k: usize,
+    pub(super) c_puct: f32,
+    pub(super) fpu_reduction: f32,
+    pub(super) gumbel_noise: bool,
+    pub(super) can_fast_clinch: bool,
+}
+
 /// Gumbel Top-K Sequential Halving (Danihelka et al., ICLR 2022) with per-candidate water-filling,
 /// virtual-loss sub-batching, and optional deterministic early clinching.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
+pub(super) async fn run_gumbel_halving_async<E>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
     actor_u: usize,
     n: usize,
     ego_v: [f32; MAX_PLAYERS],
     root_logits: &[f32],
-    can_fast_clinch: bool,
+    params: GumbelRunParams,
     eval: &E,
-    cfg: &MctsConfig,
     rng_state: &mut u32,
     trans: &mut DecisionTransTable,
-) {
-    let k = root_logits.len();
-    let m_init = cfg.gumbel_top_k.min(k).max(2);
-    let mut gumbel = vec![0.0f32; k];
-    if cfg.gumbel_noise {
-        for g in &mut gumbel {
-            *g = sample_gumbel(rng_state);
-        }
-    }
-    let mut active: Vec<usize> = (0..k).collect();
-    active.sort_by(|&a, &b| (gumbel[b] + root_logits[b]).total_cmp(&(gumbel[a] + root_logits[a])));
-    active.truncate(m_init);
-
-    let phases = ((m_init as f32).log2().ceil() as usize).max(1);
+) where
+    E: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>,
+{
+    let noise_scale = if params.gumbel_noise { 1.0 } else { 0.0 };
+    let mut sched = GumbelHalving::new(
+        root_logits,
+        params.top_k,
+        noise_scale,
+        HalvingRounding::Floor,
+        || next_rng_unit_clamped(rng_state),
+    );
+    let phases = sched.phases();
     let (mut budget_used, mut cum_target_visits, mut clinched_early) = (0usize, 0u32, false);
     let mut need_slots: Vec<usize> = Vec::with_capacity(GUMBEL_LEAF_CHUNK);
     let mut sub_batch_slots: Vec<usize> = Vec::with_capacity(GUMBEL_LEAF_CHUNK);
 
     for phase in 0..phases {
-        if active.len() <= 1 || budget_used >= cfg.simulations || clinched_early {
+        if sched.active().len() <= 1 || budget_used >= params.simulations || clinched_early {
             break;
         }
-        let rem_phases = phases - phase;
-        let phase_budget = ((cfg.simulations - budget_used) / rem_phases).max(active.len());
-        let visits_per_cand = (phase_budget / active.len()).max(1);
+        let visits_per_cand = gumbel_phase_visits(
+            params.simulations,
+            budget_used,
+            phases - phase,
+            sched.active().len(),
+        );
         let phase_start_target = cum_target_visits;
 
         let mut round = 0usize;
-        while round < visits_per_cand && budget_used < cfg.simulations {
+        while round < visits_per_cand && budget_used < params.simulations {
             let desired_v = phase_start_target + (round as u32) + 1;
-            if can_fast_clinch
-                && (2..=4).contains(&active.len())
+            if params.can_fast_clinch
+                && (2..=4).contains(&sched.active().len())
                 && round >= 2
                 && let Some(clinch) = try_clinch_active_candidates(
                     nodes,
                     root_idx,
-                    &active,
+                    sched.active(),
                     root_logits,
                     &ego_v,
                     actor_u,
                     n,
                     (visits_per_cand - round) as f32,
-                    cfg.simulations.saturating_sub(budget_used) as f32,
+                    params.simulations.saturating_sub(budget_used) as f32,
                 )
             {
                 match clinch {
                     ClinchOutcome::Exact(_) => return,
                     ClinchOutcome::Se(lead_s) => {
-                        active.clear();
-                        active.push(lead_s);
+                        sched.active_mut().clear();
+                        sched.active_mut().push(lead_s);
                         clinched_early = true;
                         break;
                     }
                 }
             }
 
+            let active = sched.active();
             need_slots.clear();
-            for &s in &active {
+            for &s in active {
                 if nodes[root_idx].children[s].map_or(0, |c| nodes[c].visits) < desired_v {
                     need_slots.push(s);
                 }
             }
             if need_slots.is_empty() {
-                budget_used = (budget_used + active.len()).min(cfg.simulations);
+                budget_used = (budget_used + active.len()).min(params.simulations);
                 round += 1;
                 continue;
             }
@@ -450,7 +429,7 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
             let sub_reps =
                 if need_slots.len() <= 4 && need_slots.len() == active.len() && all_expanded {
                     let target_vl = (8 / need_slots.len()).clamp(1, 4);
-                    let max_by_sims = (cfg.simulations - budget_used) / active.len();
+                    let max_by_sims = (params.simulations - budget_used) / active.len();
                     target_vl
                         .min(visits_per_cand - round)
                         .min(min_deficit)
@@ -466,26 +445,44 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                     sub_batch_slots.extend_from_slice(&need_slots);
                 }
                 let plan = RootSlotPlan::Explicit(&sub_batch_slots);
-                descend_and_eval_batch_async(nodes, root_idx, plan, n, eval, cfg, rng_state, trans)
-                    .await;
-                budget_used = (budget_used + active.len() * sub_reps).min(cfg.simulations);
+                descend_and_eval_batch_async(
+                    nodes,
+                    root_idx,
+                    plan,
+                    n,
+                    eval,
+                    params.c_puct,
+                    params.fpu_reduction,
+                    rng_state,
+                    trans,
+                )
+                .await;
+                budget_used = (budget_used + active.len() * sub_reps).min(params.simulations);
                 round += sub_reps;
             } else {
                 for chunk in need_slots.chunks(GUMBEL_LEAF_CHUNK) {
-                    let rem = cfg.simulations.saturating_sub(budget_used);
+                    let rem = params.simulations.saturating_sub(budget_used);
                     if rem == 0 {
                         break;
                     }
                     let take = chunk.len().min(rem);
                     let plan = RootSlotPlan::Explicit(&chunk[..take]);
                     descend_and_eval_batch_async(
-                        nodes, root_idx, plan, n, eval, cfg, rng_state, trans,
+                        nodes,
+                        root_idx,
+                        plan,
+                        n,
+                        eval,
+                        params.c_puct,
+                        params.fpu_reduction,
+                        rng_state,
+                        trans,
                     )
                     .await;
-                    budget_used = (budget_used + take).min(cfg.simulations);
+                    budget_used = (budget_used + take).min(params.simulations);
                 }
                 let cached_satisfied = active.len().saturating_sub(need_slots.len());
-                budget_used = (budget_used + cached_satisfied).min(cfg.simulations);
+                budget_used = (budget_used + cached_satisfied).min(params.simulations);
                 round += 1;
             }
         }
@@ -495,7 +492,8 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
             break;
         }
 
-        let max_v = active
+        let max_v = sched
+            .active()
             .iter()
             .map(|&s| nodes[root_idx].children[s].map_or(0, |c| nodes[c].visits))
             .max()
@@ -503,18 +501,14 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
         let is_twin_r = nodes[root_idx].state.is_twin_explorers;
         let eff_sides_r = if is_twin_r { 2 } else { n };
         let root_ego_r = ego_team_val(is_twin_r, &ego_v);
-        active.sort_by(|&a, &b| {
-            let qa = root_child_q(nodes, root_idx, a, is_twin_r, actor_u, root_ego_r);
-            let qb = root_child_q(nodes, root_idx, b, is_twin_r, actor_u, root_ego_r);
-            let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v, eff_sides_r);
-            let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v, eff_sides_r);
-            sb.total_cmp(&sa)
+        sched.halve(root_logits, max_v, mp_gumbel_sigma(eff_sides_r), |slot| {
+            root_child_q(nodes, root_idx, slot, is_twin_r, actor_u, root_ego_r)
         });
-        active.truncate((active.len() / 2).max(1));
     }
 
-    while budget_used < cfg.simulations && !active.is_empty() {
-        if can_fast_clinch
+    while budget_used < params.simulations && !sched.active().is_empty() {
+        let active = sched.active();
+        if params.can_fast_clinch
             && active.len() == 1
             && solo_finalist_exact_clinched(
                 nodes,
@@ -523,13 +517,13 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
                 root_logits,
                 actor_u,
                 n,
-                cfg.simulations,
+                params.simulations,
                 budget_used,
             )
         {
             break;
         }
-        let rem = cfg.simulations - budget_used;
+        let rem = params.simulations - budget_used;
         let (plan, used) = if active.len() == 1 && rem > 1 {
             let b = rem.min(4);
             (
@@ -546,7 +540,18 @@ pub(super) async fn run_gumbel_halving_async<E: AsyncLeafEvaluator>(
             let slot = active[budget_used % active.len()];
             (RootSlotPlan::Repeated { slot, count: 1 }, 1)
         };
-        descend_and_eval_batch_async(nodes, root_idx, plan, n, eval, cfg, rng_state, trans).await;
+        descend_and_eval_batch_async(
+            nodes,
+            root_idx,
+            plan,
+            n,
+            eval,
+            params.c_puct,
+            params.fpu_reduction,
+            rng_state,
+            trans,
+        )
+        .await;
         budget_used += used;
     }
 }
@@ -565,55 +570,20 @@ pub(super) fn build_gumbel_root_policy(
     temperature: f32,
     rng_state: &mut u32,
 ) -> (Vec<f32>, usize) {
-    let k = root_logits.len();
-    let total_v: f32 = agg_visits.iter().sum();
-    let (mut weighted_q_sum, mut visited_prior_sum, mut max_v) = (0.0f32, 0.0f32, 0.0f32);
-    for i in 0..k {
-        if agg_q_cnt[i] > 0.0 {
-            weighted_q_sum += root_priors[i] * (agg_q_sum[i] / agg_q_cnt[i]);
-            visited_prior_sum += root_priors[i];
-            max_v = max_v.max(agg_visits[i]);
-        }
-    }
     let eff_sides_root = if is_twin_root { 2 } else { n };
     let root_ego_v = ego_team_val(is_twin_root, ego_v);
-    let v_mix = if visited_prior_sum > 1e-6 {
-        (root_ego_v + total_v * (weighted_q_sum / visited_prior_sum)) / (1.0 + total_v)
-    } else {
-        root_ego_v
-    };
-
-    let mut imp_logits = Vec::with_capacity(k);
-    for i in 0..k {
-        let cq = if agg_q_cnt[i] > 0.0 {
-            agg_q_sum[i] / agg_q_cnt[i]
-        } else {
-            v_mix
-        };
-        let l = root_logits[i] + sigma_q(cq - v_mix, max_v, eff_sides_root);
-        imp_logits.push(l);
-    }
-
-    let mut policy = imp_logits.clone();
-    lablife_nn::softmax_in_place(&mut policy);
-
-    let chosen = if temperature <= 0.05 {
-        let mut best_i = 0usize;
-        let mut best_s = f32::NEG_INFINITY;
-        for i in 0..k {
-            if agg_q_cnt[i] > 0.0 && imp_logits[i].is_finite() && imp_logits[i] > best_s {
-                best_s = imp_logits[i];
-                best_i = i;
-            }
-        }
-        if best_s.is_finite() {
-            best_i
-        } else {
-            select_index_from_weights(&policy, 0.0, rng_state)
-        }
-    } else {
-        select_index_from_weights(&policy, temperature, rng_state)
-    };
+    let (imp_logits, policy) = gumbel_completed_q_policy(
+        agg_visits,
+        agg_q_sum,
+        agg_q_cnt,
+        root_priors,
+        root_logits,
+        root_ego_v,
+        mp_gumbel_sigma(eff_sides_root),
+    );
+    let chosen = select_gumbel_root_index(&imp_logits, &policy, agg_q_cnt, temperature, || {
+        next_rng_unit_f32(rng_state)
+    });
     (policy, chosen)
 }
 
