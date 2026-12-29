@@ -231,7 +231,7 @@ export default defineConfig({
       enabled: !isWatch,
       clean: true,
       cleanOnRerun: true,
-      reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'github-actions' : 'html'],
+      reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'lcov' : 'html'],
       reportsDirectory: '.test/unit',
       exclude: [
         '**/*.{config,test,spec,mock}.*',

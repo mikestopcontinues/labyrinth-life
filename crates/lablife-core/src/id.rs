@@ -108,6 +108,14 @@ macro_rules! branded_string_id {
             }
         }
 
+        impl core::str::FromStr for $name {
+            type Err = &'static str;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Self::new(s)
+            }
+        }
+
         impl TryFrom<&str> for $name {
             type Error = &'static str;
 

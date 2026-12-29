@@ -13,7 +13,7 @@ export default defineConfig({
       provider: 'v8',
       clean: true,
       cleanOnRerun: true,
-      reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'github-actions' : 'html'],
+      reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'lcov' : 'html'],
       reportsDirectory: '.test/unit',
       include: ['src/**/*.ts'],
       exclude: [
