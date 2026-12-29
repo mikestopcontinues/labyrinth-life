@@ -4,6 +4,7 @@ mod score;
 
 use crate::agents::{SoloAgentConfig, choose_action_with_policy, is_progress_value};
 use crate::encoder::encode_solo_rule_features;
+use crate::error::SoloAiError;
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace};
 use crate::gumbel::{SoloGumbelConfig, run_solo_gumbel_mcts_with_cache};
 use lablife_rules::types::{CardDef, Power};
@@ -87,7 +88,7 @@ pub fn play_solo_game(
     cards: Arc<[CardDef]>,
     agent: SoloAgentConfig,
     action_seed: u64,
-) -> Result<SoloGameResult, String> {
+) -> Result<SoloGameResult, SoloAiError> {
     let mut state = create_solo_game(seed, config, cards)?;
     let mut rng = SplitMix64::new(action_seed);
 
@@ -154,7 +155,7 @@ pub fn play_solo_game_with_net(
     net: &SoloFastNet,
     search_cfg: SoloGumbelConfig,
     action_seed: u64,
-) -> Result<SoloGameResult, String> {
+) -> Result<SoloGameResult, SoloAiError> {
     let rule_feat = encode_solo_rule_features(&config);
     let rule_cache = net.prepare_rule_cache(&rule_feat);
     let mut ws = SoloFastWorkspace::new();

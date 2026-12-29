@@ -26,7 +26,8 @@ fn common_charm_command_and_clock_guards_reject_invalid_and_accept_boundaries() 
     off_board_verbatim.common.charm_command = CharmCommandTreatment::VerbatimPawn;
     let err = off_board_verbatim
         .validate()
-        .expect_err("off-board UsurpersWake must reject VerbatimPawn");
+        .expect_err("off-board UsurpersWake must reject VerbatimPawn")
+        .to_string();
     assert!(
         err.contains("VerbatimPawn") && err.contains("usurpers-wake"),
         "unexpected err: {err}"
@@ -46,7 +47,8 @@ fn common_charm_command_and_clock_guards_reject_invalid_and_accept_boundaries() 
     deck_too_small.common.clock = ClockCoupling::DeckAsClock { deck_size: 5 };
     let err = deck_too_small
         .validate()
-        .expect_err("deck_size=5 must fail");
+        .expect_err("deck_size=5 must fail")
+        .to_string();
     assert!(err.contains("deck_size must be >= 6"), "got: {err}");
 
     let mut deck_min = deck_too_small;
@@ -58,7 +60,8 @@ fn common_charm_command_and_clock_guards_reject_invalid_and_accept_boundaries() 
     clock_too_short.common.clock = ClockCoupling::SeparateClock { clock_turns: 3 };
     let err = clock_too_short
         .validate()
-        .expect_err("clock_turns=3 must fail");
+        .expect_err("clock_turns=3 must fail")
+        .to_string();
     assert!(err.contains("clock_turns must be >= 4"), "got: {err}");
 
     let mut clock_min = clock_too_short;
@@ -109,7 +112,8 @@ fn the_other_you_validation_guards_enforce_bounds_and_persona_reserve() {
     ] {
         let err = cfg
             .validate()
-            .expect_err(&format!("{label} must be rejected"));
+            .expect_err(&format!("{label} must be rejected"))
+            .to_string();
         assert!(
             err.contains("TheOtherYou entries, quota, and lives must be >= 1"),
             "{label}: got {err}"
@@ -121,7 +125,10 @@ fn the_other_you_validation_guards_enforce_bounds_and_persona_reserve() {
         if let SoloArchetypeConfig::TheOtherYou { follow_steps, .. } = &mut cfg.archetype {
             *follow_steps = bad_steps;
         }
-        let err = cfg.validate().expect_err("bad follow_steps must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad follow_steps must fail")
+            .to_string();
         assert!(err.contains("follow_steps must be 1..=5"), "got: {err}");
     }
     for ok_steps in [1u8, 5u8] {
@@ -153,7 +160,8 @@ fn the_other_you_validation_guards_enforce_bounds_and_persona_reserve() {
         };
         let err_sep = with_persona(ClockCoupling::SeparateClock { clock_turns: 10 })
             .validate()
-            .expect_err("persona with SeparateClock must fail");
+            .expect_err("persona with SeparateClock must fail")
+            .to_string();
         assert!(
             err_sep.contains("TheOtherYou Persona requires DeckAsClock"),
             "got: {err_sep}"
@@ -161,7 +169,8 @@ fn the_other_you_validation_guards_enforce_bounds_and_persona_reserve() {
 
         let err_big = with_persona(ClockCoupling::DeckAsClock { deck_size: 71 })
             .validate()
-            .expect_err("persona with deck_size=71 must fail");
+            .expect_err("persona with deck_size=71 must fail")
+            .to_string();
         assert!(err_big.contains("deck_size <= 70"), "got: {err_big}");
 
         assert!(
@@ -179,7 +188,10 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         if let SoloArchetypeConfig::ShadowHunt { hunter_count, .. } = &mut cfg.archetype {
             *hunter_count = bad_hunters;
         }
-        let err = cfg.validate().expect_err("bad hunter_count must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad hunter_count must fail")
+            .to_string();
         assert!(err.contains("hunter_count must be 1 or 2"), "got: {err}");
     }
     for ok_hunters in [1u8, 2u8] {
@@ -198,7 +210,10 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         {
             *open_goal_count = bad_goals;
         }
-        let err = cfg.validate().expect_err("bad open_goal_count must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad open_goal_count must fail")
+            .to_string();
         assert!(err.contains("open_goal_count must be 1..=3"), "got: {err}");
     }
     for ok_goals in [1u8, 3u8] {
@@ -220,7 +235,8 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("stalker_bounty without Stalker Persona must fail");
+            .expect_err("stalker_bounty without Stalker Persona must fail")
+            .to_string();
         assert!(
             err.contains("stalker_bounty requires a Stalker Persona"),
             "got: {err}"
@@ -261,7 +277,10 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         if let SoloArchetypeConfig::ShadowHunt { hunter_motion, .. } = &mut cfg.archetype {
             *hunter_motion = motion;
         }
-        let err = cfg.validate().expect_err("zero PathFollow steps must fail");
+        let err = cfg
+            .validate()
+            .expect_err("zero PathFollow steps must fail")
+            .to_string();
         assert!(err.contains("PathFollow steps must be >= 1"), "got: {err}");
     }
 
@@ -281,7 +300,8 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("invalid torches/target/entries must fail");
+            .expect_err("invalid torches/target/entries must fail")
+            .to_string();
         assert!(
             err.contains("ShadowHunt torches, target_points, and entries must be >= 1"),
             "got: {err}"
@@ -309,14 +329,16 @@ fn shadow_hunt_validation_guards_enforce_bounds_bounty_pathfollow_and_persona_re
         };
         let err_sep = with_stalker(ClockCoupling::SeparateClock { clock_turns: 12 })
             .validate()
-            .expect_err("Stalker Persona with SeparateClock must fail");
+            .expect_err("Stalker Persona with SeparateClock must fail")
+            .to_string();
         assert!(
             err_sep.contains("ShadowHunt Stalker Persona requires DeckAsClock"),
             "got: {err_sep}"
         );
         let err_big = with_stalker(ClockCoupling::DeckAsClock { deck_size: 71 })
             .validate()
-            .expect_err("Stalker Persona with deck_size=71 must fail");
+            .expect_err("Stalker Persona with deck_size=71 must fail")
+            .to_string();
         assert!(err_big.contains("deck_size <= 70"), "got: {err_big}");
         assert!(
             with_stalker(ClockCoupling::DeckAsClock { deck_size: 70 })
@@ -339,7 +361,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("bad restless_burn_cards must fail");
+            .expect_err("bad restless_burn_cards must fail")
+            .to_string();
         assert!(
             err.contains("restless_burn_cards must be 1..=3"),
             "got: {err}"
@@ -351,7 +374,10 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut cfg.archetype {
             *market_width = bad_width;
         }
-        let err = cfg.validate().expect_err("bad market_width must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad market_width must fail")
+            .to_string();
         assert!(err.contains("market_width must be 2..=4"), "got: {err}");
     }
     for ok_width in [2u8, 4u8] {
@@ -369,7 +395,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("non-positive net_target must fail");
+            .expect_err("non-positive net_target must fail")
+            .to_string();
         assert!(err.contains("net_target must be >= 1"), "got: {err}");
     }
 
@@ -384,7 +411,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("rival_starting_claims=5 must fail");
+            .expect_err("rival_starting_claims=5 must fail")
+            .to_string();
         assert!(
             err.contains("rival_starting_claims must be <= 4"),
             "got: {err}"
@@ -402,7 +430,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("auditor_spotlight with OffBoardMarket must fail");
+            .expect_err("auditor_spotlight with OffBoardMarket must fail")
+            .to_string();
         assert!(
             err.contains("auditor_spotlight requires an on-maze rival_board_mode"),
             "got: {err}"
@@ -428,7 +457,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("win_race_target=Some(0) must fail");
+            .expect_err("win_race_target=Some(0) must fail")
+            .to_string();
         assert!(err.contains("win_race_target must be >= 1"), "got: {err}");
 
         if let SoloArchetypeConfig::UsurpersWake {
@@ -442,7 +472,8 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         }
         let err = cfg
             .validate()
-            .expect_err("rival_race_target=Some(0) must fail");
+            .expect_err("rival_race_target=Some(0) must fail")
+            .to_string();
         assert!(err.contains("rival_race_target must be >= 1"), "got: {err}");
 
         if let SoloArchetypeConfig::UsurpersWake {
@@ -475,14 +506,16 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         };
         let err_sep = build(ClockCoupling::SeparateClock { clock_turns: 12 })
             .validate()
-            .expect_err("Persona/handicap with SeparateClock must fail");
+            .expect_err("Persona/handicap with SeparateClock must fail")
+            .to_string();
         assert!(
             err_sep.contains("UsurpersWake Persona/handicap requires DeckAsClock"),
             "{mode}: got {err_sep}"
         );
         let err_big = build(ClockCoupling::DeckAsClock { deck_size: 71 })
             .validate()
-            .expect_err("Persona/handicap with deck_size=71 must fail");
+            .expect_err("Persona/handicap with deck_size=71 must fail")
+            .to_string();
         assert!(err_big.contains("deck_size <= 70"), "{mode}: got {err_big}");
         assert!(
             build(ClockCoupling::DeckAsClock { deck_size: 70 })
@@ -502,7 +535,10 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         {
             *open_commissions = bad_comm;
         }
-        let err = cfg.validate().expect_err("bad open_commissions must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad open_commissions must fail")
+            .to_string();
         assert!(err.contains("open_commissions must be 1..=4"), "got: {err}");
     }
     for ok_comm in [1u8, 4u8] {
@@ -523,7 +559,8 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         }
         let err = cfg
             .validate()
-            .expect_err("non-positive target_points must fail");
+            .expect_err("non-positive target_points must fail")
+            .to_string();
         assert!(err.contains("target_points must be >= 1"), "got: {err}");
     }
 
@@ -535,7 +572,10 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         {
             *taste_bonus_pts = bad_bonus;
         }
-        let err = cfg.validate().expect_err("bad taste_bonus_pts must fail");
+        let err = cfg
+            .validate()
+            .expect_err("bad taste_bonus_pts must fail")
+            .to_string();
         assert!(err.contains("taste_bonus_pts must be 1..=3"), "got: {err}");
     }
     for ok_bonus in [1u8, 3u8] {
@@ -560,7 +600,8 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
         }
         let err = cfg
             .validate()
-            .expect_err("bad restless_burn_cards must fail");
+            .expect_err("bad restless_burn_cards must fail")
+            .to_string();
         assert!(
             err.contains("restless_burn_cards must be 1..=4"),
             "got: {err}"
@@ -589,14 +630,16 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
     };
     let err_sep = with_taste(ClockCoupling::SeparateClock { clock_turns: 12 })
         .validate()
-        .expect_err("taste_persona with SeparateClock must fail");
+        .expect_err("taste_persona with SeparateClock must fail")
+        .to_string();
     assert!(
         err_sep.contains("PatronTour taste_persona requires DeckAsClock"),
         "got: {err_sep}"
     );
     let err_big = with_taste(ClockCoupling::DeckAsClock { deck_size: 71 })
         .validate()
-        .expect_err("taste_persona with deck_size=71 must fail");
+        .expect_err("taste_persona with deck_size=71 must fail")
+        .to_string();
     assert!(err_big.contains("deck_size <= 70"), "got: {err_big}");
     assert!(
         with_taste(ClockCoupling::DeckAsClock { deck_size: 70 })

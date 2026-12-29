@@ -5,6 +5,89 @@ use crate::ruleset::{
     FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
     RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
 };
+use thiserror::Error;
+
+/// Typed errors for applying canonical axis values and parsing self-describing `ConfigKey`s.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum AxisApplyError {
+    #[error("unknown {axis} value '{value}'")]
+    UnknownAxisValue { axis: &'static str, value: String },
+
+    #[error("invalid axis segment '{segment}' (expected key=value)")]
+    InvalidSemanticSegment { segment: String },
+
+    #[error("unknown axis key '{key}'")]
+    UnknownAxisKey { key: String },
+}
+
+impl From<AxisApplyError> for String {
+    fn from(err: AxisApplyError) -> Self {
+        err.to_string()
+    }
+}
+
+fn unknown_value(axis: AxisId, value: &str) -> AxisApplyError {
+    AxisApplyError::UnknownAxisValue {
+        axis: axis.id(),
+        value: value.to_owned(),
+    }
+}
+
+/// Canonical `WireRulesetConfig` / `RulesetTunableDefaults` camelCase wire keys owned by an
+/// `(AxisId, option_value)` pair. Co-located with [`apply_axis_value`] so `lablife-codegen`
+/// derives wire patches directly from `lablife-core` with zero hand-maintained mirror list.
+#[must_use]
+pub fn axis_owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] {
+    let norm = axis.normalize_option(option_value).unwrap_or(option_value);
+    match axis {
+        AxisId::Board => {
+            if norm == "open" {
+                &["infinitePlaymat", "boardRadiusLimit"]
+            } else {
+                &["infinitePlaymat", "boardRadiusLimit", "playmatRimMode"]
+            }
+        }
+        AxisId::TurnOrder => &["turnOrderMode"],
+        AxisId::Hazards => &["mismatchPoints", "deadEndPenalty", "voidPoints"],
+        AxisId::VoidRule => &["voidBehavior"],
+        AxisId::HazardMove => &["hazardMoveMode"],
+        AxisId::Luck => &["luckMode"],
+        AxisId::SanctuarySlot => match norm {
+            "deviance" | "none" => &["devianceMode"],
+            "know-how" => &["devianceMode", "knowHowMode"],
+            "luck" => &["devianceMode", "luckMode"],
+            _ => &[],
+        },
+        AxisId::SanctuaryMode => {
+            if norm == "none" {
+                &[]
+            } else {
+                &["sanctuaryMode"]
+            }
+        }
+        AxisId::KnowHowOverride => {
+            if norm == "default" {
+                &[]
+            } else {
+                &["knowHowMode"]
+            }
+        }
+        AxisId::Command => &["commandMode", "commandSteps"],
+        AxisId::DeckExhaustion => &["deckExhaustionMode"],
+        AxisId::PowerUse => &["optionalPower"],
+        AxisId::FreshHex => &["freshHexMode"],
+        AxisId::GoalSwap => &["goalSwapMode"],
+        AxisId::Chapters => &["chaptersMode"],
+        AxisId::SideHustle => &["sideHustleMode"],
+        AxisId::GreedReinvention => &["greedReinvention"],
+        AxisId::LastLap => &["lastLapFinale"],
+        AxisId::MidStride => &["midStridePlay"],
+        AxisId::Market => &["marketMode"],
+        AxisId::Creativity => &["creativityMode"],
+        AxisId::Faith => &["faithMode"],
+        AxisId::TwoPlayerMode => &["twoPlayerMode"],
+    }
+}
 
 /// Resolves `(neg_mismatch, neg_dead_end, neg_void)` hazard penalty flags for a `hazards` axis
 /// value (accepting both canonical sweep spellings and aliases).
@@ -21,10 +104,14 @@ pub fn hazard_channels(raw: &str) -> Option<(u8, u8, u8)> {
 
 /// Applies a single `(AxisId, value)` assignment onto a `RulesetConfig`, accepting both canonical
 /// sweep spellings and registered aliases via [`AxisId::normalize_option`].
-pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> Result<(), String> {
+pub fn apply_axis_value(
+    cfg: &mut RulesetConfig,
+    axis: AxisId,
+    value: &str,
+) -> Result<(), AxisApplyError> {
     let norm = axis
         .normalize_option(value)
-        .ok_or_else(|| format!("unknown {} value '{value}'", axis.id()))?;
+        .ok_or_else(|| unknown_value(axis, value))?;
 
     match axis {
         AxisId::Board => match norm {
@@ -42,19 +129,19 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 cfg.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
                 cfg.playmat_rim_mode = PlaymatRimMode::Full18Loops;
             }
-            _ => return Err(format!("unknown board value '{value}'")),
+            _ => return Err(unknown_value(axis, value)),
         },
         AxisId::TurnOrder => {
             cfg.turn_order_mode = match norm {
                 "choice" => TurnOrderMode::ChoicePerTurn,
                 "move-first" => TurnOrderMode::MoveThenPlay,
                 "play-then-move" => TurnOrderMode::PlayThenMove,
-                _ => return Err(format!("unknown turn-order value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Hazards => {
             let Some((neg_m, neg_d, neg_v)) = hazard_channels(norm) else {
-                return Err(format!("unknown hazards value '{value}'"));
+                return Err(unknown_value(axis, value));
             };
             cfg.mismatch_points = -i16::from(neg_m);
             cfg.dead_end_penalty = -i16::from(neg_d);
@@ -65,7 +152,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "optional-swap" => VoidBehavior::OptionalSwap,
                 "auto-replace" => VoidBehavior::ReplaceGoal,
                 "keep-goal" => VoidBehavior::KeepGoal,
-                _ => return Err(format!("unknown void-rule value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::HazardMove => {
@@ -73,7 +160,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "stop" => HazardMoveMode::StopOnHazard,
                 "ricochet" => HazardMoveMode::Ricochet,
                 "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
-                _ => return Err(format!("unknown hazard-move value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Luck => {
@@ -91,7 +178,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                     }
                     LuckMode::Sanctuary
                 }
-                _ => return Err(format!("unknown luck value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::SanctuarySlot => match norm {
@@ -127,7 +214,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                     cfg.luck_mode = LuckMode::Draw3Keep3;
                 }
             }
-            _ => return Err(format!("unknown sanctuary-slot value '{value}'")),
+            _ => return Err(unknown_value(axis, value)),
         },
         AxisId::SanctuaryMode => match norm {
             "none" => {}
@@ -136,7 +223,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
             "self-or-perim" => cfg.sanctuary_mode = SanctuaryMode::SelfOrPerimeter,
             "self-and-perim" => cfg.sanctuary_mode = SanctuaryMode::SelfAndPerimeter,
             "self-only" => cfg.sanctuary_mode = SanctuaryMode::SelfOnly,
-            _ => return Err(format!("unknown sanctuary-mode value '{value}'")),
+            _ => return Err(unknown_value(axis, value)),
         },
         AxisId::KnowHowOverride => match norm {
             "default" => {
@@ -158,7 +245,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                     cfg.know_how_mode = KnowHowMode::RemoveAndDraw;
                 }
             }
-            _ => return Err(format!("unknown know-how-override value '{value}'")),
+            _ => return Err(unknown_value(axis, value)),
         },
         AxisId::Command => match norm {
             "canon5" => {
@@ -181,7 +268,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 cfg.command_mode = CommandMode::HijackScore;
                 cfg.command_steps = 3;
             }
-            _ => return Err(format!("unknown command value '{value}'")),
+            _ => return Err(unknown_value(axis, value)),
         },
         AxisId::DeckExhaustion => {
             cfg.deck_exhaustion_mode = match norm {
@@ -189,14 +276,14 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "reshuffle-discard" => DeckExhaustionMode::ReshuffleDiscard,
                 "no-reshuffle-sd" | "sudden-death-only" => DeckExhaustionMode::SuddenDeathOnly,
                 "no-reshuffle-draw" => DeckExhaustionMode::NoReshuffleDraw,
-                _ => return Err(format!("unknown deck-exhaustion value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::PowerUse => {
             cfg.optional_power = match norm {
                 "mandatory" => false,
                 "optional" => true,
-                _ => return Err(format!("unknown power-use value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::FreshHex => {
@@ -204,7 +291,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "off" => FreshHexMode::Off,
                 "once-per-turn" => FreshHexMode::OncePerTurn,
                 "exclude-turn-start" => FreshHexMode::ExcludeTurnStart,
-                _ => return Err(format!("unknown fresh-hex value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::GoalSwap => {
@@ -212,7 +299,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "blind-top" => GoalSwapMode::BlindTop,
                 "draw2-pick1" => GoalSwapMode::Draw2Pick1,
                 "crossroads3" => GoalSwapMode::Crossroads3,
-                _ => return Err(format!("unknown goal-swap value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Chapters => {
@@ -221,7 +308,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "midlife-50" => ChaptersMode::Midlife50,
                 "late-twist-66" => ChaptersMode::LateTwist66,
                 "three-act-33-66" => ChaptersMode::ThreeAct33_66,
-                _ => return Err(format!("unknown chapters value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::SideHustle => {
@@ -230,28 +317,28 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "luck-only" => SideHustleMode::LuckOnly,
                 "know-how-only" => SideHustleMode::KnowHowOnly,
                 "greed-only" => SideHustleMode::GreedOnly,
-                _ => return Err(format!("unknown side-hustle value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::GreedReinvention => {
             cfg.greed_reinvention = match norm {
                 "off" => false,
                 "on" => true,
-                _ => return Err(format!("unknown greed-reinvention value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::LastLap => {
             cfg.last_lap_finale = match norm {
                 "off" => false,
                 "on" => true,
-                _ => return Err(format!("unknown last-lap value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::MidStride => {
             cfg.mid_stride_play = match norm {
                 "off" => false,
                 "on" => true,
-                _ => return Err(format!("unknown mid-stride value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Market => {
@@ -259,21 +346,21 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "blind-deck" => MarketMode::BlindDeck,
                 "open-2" => MarketMode::Open2,
                 "open-3" => MarketMode::Open3,
-                _ => return Err(format!("unknown market value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Creativity => {
             cfg.creativity_mode = match norm {
                 "board-only" => CreativityMode::BoardOnly,
                 "board-or-market" => CreativityMode::BoardOrMarket,
-                _ => return Err(format!("unknown creativity value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Faith => {
             cfg.faith_mode = match norm {
                 "own-goal-only" => FaithMode::OwnGoalOnly,
                 "table-goal-fallback" => FaithMode::TableGoalFallback,
-                _ => return Err(format!("unknown faith value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::TwoPlayerMode => {
@@ -281,7 +368,7 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "standard" => TwoPlayerMode::Standard,
                 "twin-explorers-min" => TwoPlayerMode::TwinExplorersMin,
                 "twin-explorers-sum" => TwoPlayerMode::TwinExplorersSum,
-                _ => return Err(format!("unknown two-player-mode value '{value}'")),
+                _ => return Err(unknown_value(axis, value)),
             };
         }
     }

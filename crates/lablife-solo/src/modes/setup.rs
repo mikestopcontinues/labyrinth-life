@@ -2,6 +2,7 @@ use super::{on_maze_rival, patron_tour};
 use crate::board::{best_connected_explorer_on, find_connecting_rotation, place_setup_card};
 use crate::cards::shares_any_power;
 use crate::config::{RivalBoardMode, SoloArchetypeConfig};
+use crate::error::SoloError;
 use crate::types::{
     AfterSoloMove, ArchetypeState, HunterPawn, OtherYouState, ShadowHuntState, SoloActor,
     SoloPhase, UsurpersWakeState,
@@ -14,13 +15,13 @@ pub fn setup_archetype(
     config: &crate::config::SoloConfig,
     cards: &[CardDef],
     pool: &mut Vec<CardId>,
-) -> Result<(BoardMap, ExplorerState, ArchetypeState, SoloPhase), String> {
+) -> Result<(BoardMap, ExplorerState, ArchetypeState, SoloPhase), SoloError> {
     let mut board = BoardMap::new();
     let playmat = config.common.board.playmat_spec();
 
-    let take_card = |pool: &mut Vec<CardId>| -> Result<CardId, String> {
+    let take_card = |pool: &mut Vec<CardId>| -> Result<CardId, SoloError> {
         if pool.is_empty() {
-            return Err("shuffled playable pool exhausted during setup".into());
+            return Err(SoloError::SetupPoolExhausted { context: "setup" });
         }
         Ok(pool.remove(0))
     };
@@ -47,7 +48,9 @@ pub fn setup_archetype(
     }
 
     let default_explorer = best_connected_explorer_on(&board, cards, HexCoord::ORIGIN, playmat)
-        .ok_or_else(|| "center card has no valid explorer position".to_string())?;
+        .ok_or(SoloError::InvalidSetupPosition(
+            "center card has no valid explorer position",
+        ))?;
 
     let mut initial_phase = match config.common.turn_order {
         lablife_rules::types::TurnOrderMode::MoveThenPlay => SoloPhase::Move {
@@ -159,8 +162,9 @@ pub fn setup_archetype(
             }
             let mut hunters = Vec::with_capacity(*hunter_count as usize);
             let h0_coord = neighbor_coord(HexCoord::ORIGIN, 0);
-            let h0_pos = best_connected_explorer_on(&board, cards, h0_coord, playmat)
-                .ok_or_else(|| "no valid hunter 0 position".to_string())?;
+            let h0_pos = best_connected_explorer_on(&board, cards, h0_coord, playmat).ok_or(
+                SoloError::InvalidSetupPosition("no valid hunter 0 position"),
+            )?;
             hunters.push(HunterPawn {
                 pos: h0_pos,
                 triggered_devour: false,
@@ -174,8 +178,9 @@ pub fn setup_archetype(
             });
             if *hunter_count >= 2 {
                 let h1_coord = neighbor_coord(HexCoord::ORIGIN, 3);
-                let h1_pos = best_connected_explorer_on(&board, cards, h1_coord, playmat)
-                    .ok_or_else(|| "no valid hunter 1 position".to_string())?;
+                let h1_pos = best_connected_explorer_on(&board, cards, h1_coord, playmat).ok_or(
+                    SoloError::InvalidSetupPosition("no valid hunter 1 position"),
+                )?;
                 hunters.push(HunterPawn {
                     pos: h1_pos,
                     triggered_devour: false,

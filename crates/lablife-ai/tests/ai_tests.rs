@@ -2320,7 +2320,7 @@ fn fast_net_from_bytes_rejects_malformed_llnn_and_laz4_envelopes() {
     wrong_hash[40..48].copy_from_slice(&bad_hash.to_le_bytes());
     let hash_err = FastNet::from_bytes(&wrong_hash).expect_err("wrong encoder_hash must fail");
     assert!(
-        hash_err.contains("hash"),
+        hash_err.to_string().contains("hash"),
         "expected encoder hash mismatch message, got: {hash_err}"
     );
 

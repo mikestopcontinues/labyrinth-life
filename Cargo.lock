@@ -4150,6 +4150,7 @@ dependencies = [
  "lablife-nn",
  "lablife-rules",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4283,6 +4284,7 @@ dependencies = [
  "lablife-rules",
  "proptest",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4294,6 +4296,7 @@ dependencies = [
  "lablife-rules",
  "lablife-solo",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

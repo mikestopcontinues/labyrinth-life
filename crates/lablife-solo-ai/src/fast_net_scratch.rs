@@ -4,6 +4,7 @@ use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 use crate::fast_net::{
     SOLO_ACTION_HIDDEN_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM, SoloFastNet,
 };
+use lablife_nn::NnError;
 
 /// Maximum state batch width for AMX/SIMD batched `SoloFastNet` trunk GEMMs.
 pub const MAX_SOLO_TRUNK_BATCH: usize = 16;
@@ -13,7 +14,7 @@ pub(crate) const MAX_BATCH_TOKENS: usize = 256;
 /// Verifies every parameter tensor in `SoloFastNet` is finite in `f32` (and representable as
 /// finite `f16` for weight matrices serialized into `LLNN`) and every `LayerNorm` has positive
 /// finite `eps`.
-pub(crate) fn validate_solo_fast_net_finite(net: &SoloFastNet) -> Result<(), String> {
+pub(crate) fn validate_solo_fast_net_finite(net: &SoloFastNet) -> Result<(), NnError> {
     net.rule_fc1.validate_f16_finite("rule_fc1")?;
     net.rule_fc2.validate_f16_finite("rule_fc2")?;
     net.in_fc.validate_f16_finite("in_fc")?;
@@ -186,7 +187,7 @@ mod tests {
         let err = bad_eps
             .validate_finite()
             .expect_err("zero LayerNorm eps must fail");
-        assert!(err.contains("res[1].ln2"), "got: {err}");
+        assert!(err.to_string().contains("res[1].ln2"), "got: {err}");
 
         let mut nan_eps = SoloFastNet::deterministic_random(17);
         nan_eps.trunk_ln.eps = f32::NAN;
@@ -194,6 +195,7 @@ mod tests {
             nan_eps
                 .validate_finite()
                 .expect_err("NaN LayerNorm eps must fail")
+                .to_string()
                 .contains("trunk_ln")
         );
 
@@ -202,6 +204,7 @@ mod tests {
         assert!(
             ovf.validate_finite()
                 .expect_err("f16-overflow weight must fail")
+                .to_string()
                 .contains("act_skip.w_t[0]")
         );
     }

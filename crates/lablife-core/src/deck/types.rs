@@ -1,4 +1,4 @@
-use crate::id::{CardId, PowerId};
+use crate::id::{CardId, PowerId, SpecHash};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -145,4 +145,11 @@ pub struct GeneratedDeck {
     pub config: DeckGenerationConfig,
     pub cards: Vec<DeckCard>,
     pub power_value_delta: f64,
+}
+
+impl GeneratedDeck {
+    /// Returns the validated branded [`SpecHash`] for this deck.
+    pub fn typed_spec_hash(&self) -> Result<SpecHash, &'static str> {
+        SpecHash::new(self.spec_hash.as_str())
+    }
 }

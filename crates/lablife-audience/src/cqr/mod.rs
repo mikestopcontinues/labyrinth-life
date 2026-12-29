@@ -17,7 +17,7 @@ pub use model::{
 };
 pub use specs::{
     DENSE_FEATURE_SPECS, ExecutionDiagnostics, MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR,
-    compute_feature_spec_hash, compute_within_game_exec_delta,
+    compute_feature_spec_hash, compute_feature_spec_hash_id, compute_within_game_exec_delta,
 };
 pub use validate::{validate_cqr_model_v3, validate_flat_gbdt_block};
 

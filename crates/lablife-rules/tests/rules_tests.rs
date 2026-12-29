@@ -76,7 +76,7 @@ fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
     .expect("bad deck generates");
     let err = resolve_deck_cards(&bad_deck).expect_err("unknown power should fail");
     assert!(
-        err.contains("telepathy"),
+        err.to_string().contains("telepathy"),
         "expected unknown power error, got: {err}"
     );
 }

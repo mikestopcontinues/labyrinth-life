@@ -41,6 +41,24 @@ pub enum NnError {
     #[error("invalid LayerNorm eps: {0}")]
     InvalidLayerNormEps(String),
 
+    #[error("invalid non-finite/non-positive eps {eps} in {layer}")]
+    InvalidLayerNormEpsInLayer { layer: String, eps: String },
+
+    #[error("non-finite or f16-overflow weight {value} in {layer}.w_t[{index}]")]
+    InvalidWeightF16 {
+        layer: String,
+        index: usize,
+        value: String,
+    },
+
+    #[error("non-finite {param} {value} in {layer}.{param}[{index}]")]
+    NonFiniteParam {
+        layer: String,
+        param: &'static str,
+        index: usize,
+        value: String,
+    },
+
     #[error("non-finite weight value in {0}")]
     NonFiniteValue(&'static str),
 
@@ -52,4 +70,10 @@ pub enum NnError {
 
     #[error("cannot compute SWA average over empty slice")]
     EmptyAverage,
+}
+
+impl From<NnError> for String {
+    fn from(err: NnError) -> Self {
+        err.to_string()
+    }
 }

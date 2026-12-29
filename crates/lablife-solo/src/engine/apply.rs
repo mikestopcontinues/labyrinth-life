@@ -4,6 +4,7 @@ use super::powers::apply_power_resolution;
 use super::turn_flow::{advance_after_power, begin_primary_move_phase, resume_after_move};
 use crate::cards::{draw_top, push_bottom_known};
 use crate::config::{OtherYouSynergy, SoloArchetypeConfig, SoloLuckMode};
+use crate::error::SoloError;
 use crate::modes::{has_swappable_goal, replace_active_goal};
 use crate::types::{
     AfterSoloMove, ArchetypeState, SoloAction, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
@@ -12,23 +13,23 @@ use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{PlacedCard, Power, TurnOrderMode};
 
 /// Applies a single legal `SoloAction` purely, returning a new `SoloState`.
-pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, String> {
+pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, SoloError> {
     let mut state = prev.clone();
     apply_action_mut(&mut state, action)?;
     Ok(state)
 }
 
 /// Applies a single legal `SoloAction` in place (zero-clone hot path for MCTS/rollouts/eval!).
-pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(), String> {
+pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(), SoloError> {
     if matches!(state.phase, SoloPhase::GameOver { .. }) {
-        return Err("game is already over".into());
+        return Err(SoloError::GameOver);
     }
     state.telemetry.actions_applied += 1;
 
     match action {
         SoloAction::ChooseLead { primary } => {
             if !matches!(state.phase, SoloPhase::ChooseLead) {
-                return Err("not in ChooseLead".into());
+                return Err(SoloError::InvalidPhase("not in ChooseLead"));
             }
             if let ArchetypeState::OtherYou(oy) = &mut state.mode {
                 oy.lead_is_a = primary;
@@ -46,7 +47,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         }
         SoloAction::ChooseTurnOrder { play_first } => {
             if !matches!(state.phase, SoloPhase::ChooseTurnOrder) {
-                return Err("not in ChooseTurnOrder".into());
+                return Err(SoloError::InvalidPhase("not in ChooseTurnOrder"));
             }
             if play_first {
                 state.phase = SoloPhase::PlayCard {
@@ -67,13 +68,13 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 greed_depth,
             } = state.phase
             else {
-                return Err("not in PlayCard".into());
+                return Err(SoloError::InvalidPhase("not in PlayCard"));
             };
             let idx = state
                 .hand
                 .iter()
                 .position(|&c| c == card_id)
-                .ok_or_else(|| "card not in hand".to_string())?;
+                .ok_or(SoloError::CardNotInHand)?;
             state.hand.remove(idx);
             let old = state
                 .board
@@ -106,7 +107,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         }
         SoloAction::PassSealedPlacement => {
             if !matches!(state.phase, SoloPhase::PlayCard { .. }) {
-                return Err("not in PlayCard".into());
+                return Err(SoloError::InvalidPhase("not in PlayCard"));
             }
             state.phase = SoloPhase::GameOver {
                 outcome: SoloOutcome::Defeat(SoloDefeatReason::MazeSealed),
@@ -119,10 +120,10 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 greed_depth,
             } = state.phase
             else {
-                return Err("not in ChoosePower".into());
+                return Err(SoloError::InvalidPhase("not in ChoosePower"));
             };
             if !is_power_live(state, power) {
-                return Err("selected power is not live".into());
+                return Err(SoloError::PowerNotLive);
             }
             record_power_activation(state, power, None);
             state.phase = SoloPhase::ResolvePower {
@@ -147,12 +148,14 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
             | SoloPhase::Move { .. }
             | SoloPhase::ChooseSwapGoal { .. }
             | SoloPhase::GameOver { .. } => {
-                return Err("not in ChoosePower/ChooseLuckDiscard".into());
+                return Err(SoloError::InvalidPhase(
+                    "not in ChoosePower/ChooseLuckDiscard",
+                ));
             }
         },
         SoloAction::PowerFizzle => {
             let SoloPhase::ResolvePower { is_greed_bonus, .. } = state.phase else {
-                return Err("not in ResolvePower".into());
+                return Err(SoloError::InvalidPhase("not in ResolvePower"));
             };
             advance_after_power(state, is_greed_bonus);
         }
@@ -161,7 +164,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         }
         SoloAction::ChooseSwapGoal { swap, card_id } => {
             let SoloPhase::ChooseSwapGoal { actor, after } = state.phase else {
-                return Err("not in ChooseSwapGoal".into());
+                return Err(SoloError::InvalidPhase("not in ChooseSwapGoal"));
             };
             if swap && has_swappable_goal(state, actor) {
                 if let Some(cid) = card_id
@@ -185,13 +188,13 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 greed_depth,
             } = state.phase
             else {
-                return Err("not in ChooseLuckDiscard".into());
+                return Err(SoloError::InvalidPhase("not in ChooseLuckDiscard"));
             };
             let pos = state
                 .hand
                 .iter()
                 .position(|&c| c == card_id)
-                .ok_or_else(|| "card not in hand".to_string())?;
+                .ok_or(SoloError::CardNotInHand)?;
             state.hand.remove(pos);
             if matches!(
                 state.config.common.luck_mode,
@@ -240,7 +243,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 ..
             } = state.phase
             else {
-                return Err("not in ResolvePower".into());
+                return Err(SoloError::InvalidPhase("not in ResolvePower"));
             };
             apply_power_resolution(
                 state,

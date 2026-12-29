@@ -2,27 +2,36 @@ use super::{
     CharmCommandTreatment, ClockCoupling, HunterMotion, RivalBoardMode, SoloArchetypeConfig,
     SoloConfig, StalkerBountyMode, UsurperObsession,
 };
+use crate::error::SoloError;
+
+fn invalid_cfg(msg: impl Into<String>) -> SoloError {
+    SoloError::InvalidConfig(msg.into())
+}
 
 impl SoloConfig {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), SoloError> {
         if self.common.charm_command == CharmCommandTreatment::VerbatimPawn
             && !self.archetype.supports_verbatim_pawn()
         {
-            return Err(format!(
+            return Err(invalid_cfg(format!(
                 "VerbatimPawn Charm/Command requires a board-pawn archetype, not '{}'",
                 self.archetype.key()
-            ));
+            )));
         }
 
         match self.common.clock {
             ClockCoupling::DeckAsClock { deck_size } => {
                 if deck_size < 6 {
-                    return Err(format!("deck_size must be >= 6, got {deck_size}"));
+                    return Err(invalid_cfg(format!(
+                        "deck_size must be >= 6, got {deck_size}"
+                    )));
                 }
             }
             ClockCoupling::SeparateClock { clock_turns } => {
                 if clock_turns < 4 {
-                    return Err(format!("clock_turns must be >= 4, got {clock_turns}"));
+                    return Err(invalid_cfg(format!(
+                        "clock_turns must be >= 4, got {clock_turns}"
+                    )));
                 }
             }
         }
@@ -38,26 +47,26 @@ impl SoloConfig {
                 ..
             } => {
                 if *goal_entries_to_bank == 0 || *goal_quota_each == 0 || *lives == 0 {
-                    return Err("TheOtherYou entries, quota, and lives must be >= 1".into());
+                    return Err(invalid_cfg(
+                        "TheOtherYou entries, quota, and lives must be >= 1",
+                    ));
                 }
                 if !matches!(follow_steps, 1..=5) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "TheOtherYou follow_steps must be 1..=5, got {follow_steps}"
-                    ));
+                    )));
                 }
                 if *mentor_persona || *muse_on_bank {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err(
-                                "TheOtherYou Persona requires DeckAsClock with unused reserve cards"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "TheOtherYou Persona requires DeckAsClock with unused reserve cards",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err(
-                                "TheOtherYou Persona requires deck_size <= 70 for reserve draw"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "TheOtherYou Persona requires deck_size <= 70 for reserve draw",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }
@@ -76,17 +85,21 @@ impl SoloConfig {
                 ..
             } => {
                 if !matches!(hunter_count, 1 | 2) {
-                    return Err(format!("hunter_count must be 1 or 2, got {hunter_count}"));
+                    return Err(invalid_cfg(format!(
+                        "hunter_count must be 1 or 2, got {hunter_count}"
+                    )));
                 }
                 if !matches!(open_goal_count, 1..=3) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "ShadowHunt open_goal_count must be 1..=3, got {open_goal_count}"
-                    ));
+                    )));
                 }
                 if *stalker_bounty != StalkerBountyMode::None
                     && !(*stalker_signature || *stalker_stun_on_match)
                 {
-                    return Err("ShadowHunt stalker_bounty requires a Stalker Persona".into());
+                    return Err(invalid_cfg(
+                        "ShadowHunt stalker_bounty requires a Stalker Persona",
+                    ));
                 }
                 if let HunterMotion::PathFollow {
                     quiet_steps,
@@ -94,26 +107,24 @@ impl SoloConfig {
                 } = hunter_motion
                     && (*quiet_steps == 0 || *surge_steps == 0)
                 {
-                    return Err("PathFollow steps must be >= 1".into());
+                    return Err(invalid_cfg("PathFollow steps must be >= 1"));
                 }
                 if *torches == 0 || *target_points <= 0 || *goal_entries_to_bank == 0 {
-                    return Err(
-                        "ShadowHunt torches, target_points, and entries must be >= 1".into(),
-                    );
+                    return Err(invalid_cfg(
+                        "ShadowHunt torches, target_points, and entries must be >= 1",
+                    ));
                 }
                 if *stalker_signature || *stalker_stun_on_match {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err(
-                                "ShadowHunt Stalker Persona requires DeckAsClock with unused reserve cards"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "ShadowHunt Stalker Persona requires DeckAsClock with unused reserve cards",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err(
-                                "ShadowHunt Stalker Persona requires deck_size <= 70 for reserve draw"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "ShadowHunt Stalker Persona requires deck_size <= 70 for reserve draw",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }
@@ -132,50 +143,49 @@ impl SoloConfig {
                 ..
             } => {
                 if !matches!(restless_burn_cards, 1..=3) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "UsurpersWake restless_burn_cards must be 1..=3, got {restless_burn_cards}"
-                    ));
+                    )));
                 }
                 if !matches!(market_width, 2..=4) {
-                    return Err(format!("market_width must be 2..=4, got {market_width}"));
+                    return Err(invalid_cfg(format!(
+                        "market_width must be 2..=4, got {market_width}"
+                    )));
                 }
                 if *net_target <= 0 {
-                    return Err("UsurpersWake net_target must be >= 1".into());
+                    return Err(invalid_cfg("UsurpersWake net_target must be >= 1"));
                 }
                 if *rival_starting_claims > 4 {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "rival_starting_claims must be <= 4, got {rival_starting_claims}"
-                    ));
+                    )));
                 }
                 if *auditor_spotlight && *rival_board_mode == RivalBoardMode::OffBoardMarket {
-                    return Err(
-                        "UsurpersWake auditor_spotlight requires an on-maze rival_board_mode"
-                            .into(),
-                    );
+                    return Err(invalid_cfg(
+                        "UsurpersWake auditor_spotlight requires an on-maze rival_board_mode",
+                    ));
                 }
                 if let Some(wt) = win_race_target
                     && *wt == 0
                 {
-                    return Err("UsurpersWake win_race_target must be >= 1".into());
+                    return Err(invalid_cfg("UsurpersWake win_race_target must be >= 1"));
                 }
                 if let Some(rt) = rival_race_target
                     && *rt == 0
                 {
-                    return Err("UsurpersWake rival_race_target must be >= 1".into());
+                    return Err(invalid_cfg("UsurpersWake rival_race_target must be >= 1"));
                 }
                 if *obsession != UsurperObsession::None || *rival_starting_claims > 0 {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err(
-                                "UsurpersWake Persona/handicap requires DeckAsClock with unused reserve cards"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "UsurpersWake Persona/handicap requires DeckAsClock with unused reserve cards",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err(
-                                "UsurpersWake Persona/handicap requires deck_size <= 70 for reserve draw"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "UsurpersWake Persona/handicap requires deck_size <= 70 for reserve draw",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }
@@ -190,36 +200,34 @@ impl SoloConfig {
                 ..
             } => {
                 if !matches!(open_commissions, 1..=4) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "PatronTour open_commissions must be 1..=4, got {open_commissions}"
-                    ));
+                    )));
                 }
                 if *target_points <= 0 {
-                    return Err("PatronTour target_points must be >= 1".into());
+                    return Err(invalid_cfg("PatronTour target_points must be >= 1"));
                 }
                 if !matches!(taste_bonus_pts, 1..=3) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "PatronTour taste_bonus_pts must be 1..=3, got {taste_bonus_pts}"
-                    ));
+                    )));
                 }
                 if !matches!(restless_burn_cards, 1..=4) {
-                    return Err(format!(
+                    return Err(invalid_cfg(format!(
                         "PatronTour restless_burn_cards must be 1..=4, got {restless_burn_cards}"
-                    ));
+                    )));
                 }
                 if *taste_persona {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err(
-                                "PatronTour taste_persona requires DeckAsClock with unused reserve cards"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "PatronTour taste_persona requires DeckAsClock with unused reserve cards",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err(
-                                "PatronTour taste_persona requires deck_size <= 70 for reserve draw"
-                                    .into(),
-                            );
+                            return Err(invalid_cfg(
+                                "PatronTour taste_persona requires deck_size <= 70 for reserve draw",
+                            ));
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }

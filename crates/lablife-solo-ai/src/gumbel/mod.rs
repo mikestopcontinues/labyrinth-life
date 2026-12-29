@@ -14,6 +14,7 @@ use crate::gumbel::tree::{
     ObsEdge, ObsNode, compute_pwin_mix, compute_v_mix, edge_completed_q, simulate_from_root_edge,
 };
 use lablife_nn::{gumbel_sigma_scaled, sample_gumbel_from_unit, softmax_in_place};
+use lablife_solo::SoloError;
 use lablife_solo::engine::{apply_action_mut, get_legal_actions};
 use lablife_solo::types::{SoloAction, SoloOutcome, SoloPhase, SoloState, SplitMix64};
 
@@ -154,7 +155,7 @@ pub struct SoloSearchOutcome {
 pub fn advance_forced_solo_child_mut(
     state: &mut SoloState,
     action: SoloAction,
-) -> Result<(), String> {
+) -> Result<(), SoloError> {
     apply_action_mut(state, action)?;
     for _ in 0..16 {
         if matches!(state.phase, SoloPhase::GameOver { .. }) {
@@ -173,7 +174,7 @@ pub fn advance_forced_solo_child_mut(
 pub fn advance_forced_solo_child(
     state: &SoloState,
     action: SoloAction,
-) -> Result<SoloState, String> {
+) -> Result<SoloState, SoloError> {
     let mut cur = state.clone();
     advance_forced_solo_child_mut(&mut cur, action)?;
     Ok(cur)

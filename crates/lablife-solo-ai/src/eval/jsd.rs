@@ -2,6 +2,7 @@ use crate::agents::{
     SoloAgentConfig, SoloAgentTier, choose_action_with_policy, choose_action_with_q_policy,
 };
 use crate::encoder::encode_solo_rule_features;
+use crate::error::SoloAiError;
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloRuleCache};
 use crate::gumbel::{SoloGumbelConfig, run_solo_gumbel_mcts_with_cache};
 use lablife_rules::types::CardDef;
@@ -69,7 +70,7 @@ pub fn measure_paired_crn_policy_jsd_seed_with_net(
     search_cfg: SoloGumbelConfig,
     seed_idx: u32,
     seed_prefix: &str,
-) -> Result<(f32, u32), String> {
+) -> Result<(f32, u32), SoloAiError> {
     let advance_cfg = SoloGumbelConfig::eval_az(24);
     let seed = format!("{seed_prefix}:{seed_idx}");
     let mut s_base = create_solo_game(&seed, base.clone(), cards.clone())?;
@@ -144,7 +145,7 @@ pub fn measure_paired_crn_policy_jsd_with_net(
     search_cfg: SoloGumbelConfig,
     num_seeds: u32,
     seed_prefix: &str,
-) -> Result<f32, String> {
+) -> Result<f32, SoloAiError> {
     let base_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(base));
     let abl_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(ablated));
     let mut ws = SoloFastWorkspace::new();
@@ -238,7 +239,7 @@ pub fn measure_identity_policy_jsd_seed_with_net(
     search_cfg: SoloGumbelConfig,
     seed_idx: u32,
     seed_prefix: &str,
-) -> Result<(f32, u32), String> {
+) -> Result<(f32, u32), SoloAiError> {
     let advance_cfg = SoloGumbelConfig::eval_az(24);
     let seed = format!("{seed_prefix}:{seed_idx}");
     let mut s_base = create_solo_game(&seed, cfg.clone(), cards.clone())?;
@@ -301,7 +302,7 @@ pub fn measure_identity_policy_jsd_with_net(
     search_cfg: SoloGumbelConfig,
     num_seeds: u32,
     seed_prefix: &str,
-) -> Result<f32, String> {
+) -> Result<f32, SoloAiError> {
     let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(cfg));
     let mut ws = SoloFastWorkspace::new();
     let mut per_seed = Vec::with_capacity(num_seeds as usize);
@@ -360,7 +361,7 @@ pub fn measure_paired_crn_policy_jsd_seed(
     agent: SoloAgentConfig,
     seed_idx: u32,
     seed_prefix: &str,
-) -> Result<(f32, u32), String> {
+) -> Result<(f32, u32), SoloAiError> {
     let adv_agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
     let seed = format!("{seed_prefix}:{seed_idx}");
     let mut s_base = create_solo_game(&seed, base.clone(), cards.clone())?;
@@ -414,7 +415,7 @@ pub fn measure_paired_crn_policy_jsd(
     agent: SoloAgentConfig,
     num_seeds: u32,
     seed_prefix: &str,
-) -> Result<f32, String> {
+) -> Result<f32, SoloAiError> {
     let ablated_arc = Arc::new(ablated.clone());
     let mut per_seed = Vec::with_capacity(num_seeds as usize);
     for i in 0..num_seeds {
@@ -438,7 +439,7 @@ pub fn measure_identity_policy_jsd_seed(
     agent: SoloAgentConfig,
     seed_idx: u32,
     seed_prefix: &str,
-) -> Result<(f32, u32), String> {
+) -> Result<(f32, u32), SoloAiError> {
     let adv_agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
     let seed = format!("{seed_prefix}:{seed_idx}");
     let mut s_base = create_solo_game(&seed, cfg.clone(), cards.clone())?;
@@ -490,7 +491,7 @@ pub fn measure_identity_policy_jsd(
     agent: SoloAgentConfig,
     num_seeds: u32,
     seed_prefix: &str,
-) -> Result<f32, String> {
+) -> Result<f32, SoloAiError> {
     let mut per_seed = Vec::with_capacity(num_seeds as usize);
     for i in 0..num_seeds {
         per_seed.push(measure_identity_policy_jsd_seed(

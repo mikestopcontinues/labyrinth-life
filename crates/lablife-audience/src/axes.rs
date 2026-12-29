@@ -1,9 +1,53 @@
 use crate::error::{AudienceError, AudienceResult};
-use lablife_core::{AxisId, BoardModifyScope, RulesetConfig, apply_axis_value, hazard_channels};
+use lablife_core::{
+    AxisAssignment, AxisId, BoardModifyScope, CommandMode, ConfigKey, HazardMoveMode, LuckMode,
+    MarketMode, RulesetConfig, SanctuaryMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+    apply_axis_value, hazard_channels,
+};
 use serde::{Deserialize, Serialize};
 
 /// Canonical Playmat radius (`R = 3`, 37 hexes total).
 pub const INFINITE_PLAYMAT_RADIUS: i16 = lablife_core::INFINITE_PLAYMAT_RADIUS;
+
+/// Typed board topology variant decoded from [`RulesetAxes::board`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoardKind {
+    Open,
+    Playmat9,
+    Playmat18,
+}
+
+/// Typed sanctuary slot assignment decoded from [`RulesetAxes::sanctuary_slot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SanctuarySlotKind {
+    None,
+    KnowHow,
+    Deviance,
+    Luck,
+}
+
+/// Typed effective Know-How behavior resolved from `(sanctuary_slot, know_how_override)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectiveKnowHow {
+    /// Know-How itself is the Sanctuary slot (canonical key segment `""`).
+    Sanctuary,
+    /// Know-How removes a tile without drawing (`"remove-only"`).
+    RemoveOnly,
+    /// Know-How removes a tile and draws a replacement (`"remove-and-draw"`).
+    RemoveAndDraw,
+}
+
+impl EffectiveKnowHow {
+    /// Canonical key/surrogate string representation shared with `lablife-lab` (`""` when Sanctuary).
+    #[must_use]
+    pub const fn as_key_str(self) -> &'static str {
+        match self {
+            Self::Sanctuary => "",
+            Self::RemoveOnly => "remove-only",
+            Self::RemoveAndDraw => "remove-and-draw",
+        }
+    }
+}
 
 /// Canonical flat ruleset axis tuple shared across audience CQR scoring, Bayesian surrogates,
 /// and lab sweep storage.
@@ -139,24 +183,219 @@ pub fn resolve_hazard_channels(hazards: &str) -> AudienceResult<(u8, u8, u8)> {
     hazard_channels(hazards).ok_or_else(|| invalid_axis("hazards", hazards))
 }
 
-/// Resolves the effective Know-How behavior given `sanctuary_slot` and optional `know_how_override`.
-pub fn resolve_effective_know_how<'a>(
+/// Resolves the effective Know-How behavior given `sanctuary_slot` and optional `know_how_override`,
+/// returning `""` when `sanctuary_slot == "know-how"` (matching `lablife-lab`'s canonical key schema).
+pub fn resolve_effective_know_how(
     sanctuary_slot: &str,
-    kh_override: &'a str,
-) -> AudienceResult<&'a str> {
-    match sanctuary_slot {
-        "know-how" => Ok("sanctuary"),
+    kh_override: &str,
+) -> AudienceResult<&'static str> {
+    let eff = match sanctuary_slot {
+        "know-how" => EffectiveKnowHow::Sanctuary,
         "none" | "luck" => match AxisId::KnowHowOverride.normalize_option(kh_override) {
-            Some("default" | "remove-only") => Ok("remove-only"),
-            Some("remove-and-draw") => Ok("remove-and-draw"),
-            _ => Err(invalid_axis("know_how_override", kh_override)),
+            Some("default" | "remove-only") => EffectiveKnowHow::RemoveOnly,
+            Some("remove-and-draw") => EffectiveKnowHow::RemoveAndDraw,
+            _ => return Err(invalid_axis("know_how_override", kh_override)),
         },
         "deviance" => match AxisId::KnowHowOverride.normalize_option(kh_override) {
-            Some("default" | "remove-and-draw") => Ok("remove-and-draw"),
-            Some("remove-only") => Ok("remove-only"),
-            _ => Err(invalid_axis("know_how_override", kh_override)),
+            Some("default" | "remove-and-draw") => EffectiveKnowHow::RemoveAndDraw,
+            Some("remove-only") => EffectiveKnowHow::RemoveOnly,
+            _ => return Err(invalid_axis("know_how_override", kh_override)),
         },
-        other => Err(invalid_axis("sanctuary_slot", other)),
+        other => return Err(invalid_axis("sanctuary_slot", other)),
+    };
+    Ok(eff.as_key_str())
+}
+
+impl RulesetAxes {
+    /// Returns a validated canonical baseline `RulesetAxes` with all required fields populated.
+    #[must_use]
+    pub fn canonical_baseline() -> Self {
+        Self {
+            board: AxisId::Board.rules_default().to_owned(),
+            turn_order: AxisId::TurnOrder.rules_default().to_owned(),
+            hazards: AxisId::Hazards.rules_default().to_owned(),
+            void_rule: AxisId::VoidRule.rules_default().to_owned(),
+            hazard_move: AxisId::HazardMove.rules_default().to_owned(),
+            luck: AxisId::Luck.rules_default().to_owned(),
+            sanctuary_slot: AxisId::SanctuarySlot.rules_default().to_owned(),
+            sanctuary_mode: AxisId::SanctuaryMode.rules_default().to_owned(),
+            command: AxisId::Command.rules_default().to_owned(),
+            rules_weight: 0,
+            know_how_override: String::new(),
+            deck_exhaustion: AxisId::DeckExhaustion.rules_default().to_owned(),
+            target_offset: 0,
+            move_steps: "5".to_owned(),
+            power_use: AxisId::PowerUse.rules_default().to_owned(),
+            fresh_hex: AxisId::FreshHex.rules_default().to_owned(),
+            goal_swap: AxisId::GoalSwap.rules_default().to_owned(),
+            market_mode: AxisId::Market.rules_default().to_owned(),
+            chapters_mode: AxisId::Chapters.rules_default().to_owned(),
+            side_hustle_mode: AxisId::SideHustle.rules_default().to_owned(),
+            greed_reinvention: AxisId::GreedReinvention.rules_default().to_owned(),
+            last_lap_finale: AxisId::LastLap.rules_default().to_owned(),
+            mid_stride_play: AxisId::MidStride.rules_default().to_owned(),
+            creativity_mode: AxisId::Creativity.rules_default().to_owned(),
+            faith_mode: AxisId::Faith.rules_default().to_owned(),
+            two_player_mode: AxisId::TwoPlayerMode.rules_default().to_owned(),
+        }
+    }
+
+    pub fn board_kind(&self) -> AudienceResult<BoardKind> {
+        match AxisId::Board.normalize_sweep_option(&self.board) {
+            Some("open") => Ok(BoardKind::Open),
+            Some("pm9") => Ok(BoardKind::Playmat9),
+            Some("pm18") => Ok(BoardKind::Playmat18),
+            _ => Err(invalid_axis("board", &self.board)),
+        }
+    }
+
+    pub fn turn_order_kind(&self) -> AudienceResult<TurnOrderMode> {
+        match AxisId::TurnOrder.normalize_sweep_option(&self.turn_order) {
+            Some("choice") => Ok(TurnOrderMode::ChoicePerTurn),
+            Some("move-first") => Ok(TurnOrderMode::MoveThenPlay),
+            Some("play-then-move") => Ok(TurnOrderMode::PlayThenMove),
+            _ => Err(invalid_axis("turn_order", &self.turn_order)),
+        }
+    }
+
+    pub fn hazard_channels(&self) -> AudienceResult<(u8, u8, u8)> {
+        resolve_hazard_channels(&self.hazards)
+    }
+
+    pub fn void_rule_kind(&self) -> AudienceResult<VoidBehavior> {
+        match AxisId::VoidRule.normalize_option(&self.void_rule) {
+            Some("optional-swap") => Ok(VoidBehavior::OptionalSwap),
+            Some("auto-replace") => Ok(VoidBehavior::ReplaceGoal),
+            Some("keep-goal") => Ok(VoidBehavior::KeepGoal),
+            _ => Err(invalid_axis("void_rule", &self.void_rule)),
+        }
+    }
+
+    pub fn hazard_move_kind(&self) -> AudienceResult<HazardMoveMode> {
+        match AxisId::HazardMove.normalize_sweep_option(&self.hazard_move) {
+            Some("stop") => Ok(HazardMoveMode::StopOnHazard),
+            Some("ricochet") => Ok(HazardMoveMode::Ricochet),
+            Some("ricochet-walls-stop-void") => Ok(HazardMoveMode::RicochetWallsStopVoid),
+            _ => Err(invalid_axis("hazard_move", &self.hazard_move)),
+        }
+    }
+
+    pub fn luck_kind(&self) -> AudienceResult<LuckMode> {
+        match AxisId::Luck.normalize_sweep_option(&self.luck) {
+            Some("draw3-keep3") => Ok(LuckMode::Draw3Keep3),
+            Some("draw2-keep3") => Ok(LuckMode::Draw2Keep3),
+            Some("replace-hand") => Ok(LuckMode::DiscardAndDraw),
+            Some("top-deck-power") => Ok(LuckMode::TopDeckPower),
+            Some("sanctuary") => Ok(LuckMode::Sanctuary),
+            _ => Err(invalid_axis("luck", &self.luck)),
+        }
+    }
+
+    pub fn sanctuary_slot_kind(&self) -> AudienceResult<SanctuarySlotKind> {
+        match AxisId::SanctuarySlot.normalize_sweep_option(&self.sanctuary_slot) {
+            Some("none") => Ok(SanctuarySlotKind::None),
+            Some("know-how") => Ok(SanctuarySlotKind::KnowHow),
+            Some("deviance") => Ok(SanctuarySlotKind::Deviance),
+            Some("luck") => Ok(SanctuarySlotKind::Luck),
+            _ => Err(invalid_axis("sanctuary_slot", &self.sanctuary_slot)),
+        }
+    }
+
+    pub fn sanctuary_mode_kind(&self) -> AudienceResult<Option<SanctuaryMode>> {
+        match AxisId::SanctuaryMode.normalize_option(&self.sanctuary_mode) {
+            Some("none") => Ok(None),
+            Some("self-only") => Ok(Some(SanctuaryMode::SelfOnly)),
+            Some("perim-only") => Ok(Some(SanctuaryMode::PerimeterOnly)),
+            Some("self-and-perim") => Ok(Some(SanctuaryMode::SelfAndPerimeter)),
+            Some("perim-inhab") => Ok(Some(SanctuaryMode::PerimeterAndInhabitants)),
+            Some("self-or-perim") => Ok(Some(SanctuaryMode::SelfOrPerimeter)),
+            _ => Err(invalid_axis("sanctuary_mode", &self.sanctuary_mode)),
+        }
+    }
+
+    pub fn effective_know_how(&self) -> AudienceResult<EffectiveKnowHow> {
+        match resolve_effective_know_how(&self.sanctuary_slot, &self.know_how_override)? {
+            "" => Ok(EffectiveKnowHow::Sanctuary),
+            "remove-only" => Ok(EffectiveKnowHow::RemoveOnly),
+            "remove-and-draw" => Ok(EffectiveKnowHow::RemoveAndDraw),
+            other => Err(invalid_axis("know_how_override", other)),
+        }
+    }
+
+    pub fn command_kind(&self) -> AudienceResult<(CommandMode, u8)> {
+        match AxisId::Command.normalize_sweep_option(&self.command) {
+            Some("canon5") => Ok((CommandMode::Canonical, 5)),
+            Some("canon3") => Ok((CommandMode::Canonical, 3)),
+            Some("pos5") => Ok((CommandMode::PositionalOnly, 5)),
+            Some("pos3") => Ok((CommandMode::PositionalOnly, 3)),
+            Some("hijack3") => Ok((CommandMode::HijackScore, 3)),
+            _ => Err(invalid_axis("command", &self.command)),
+        }
+    }
+
+    pub fn market_kind(&self) -> AudienceResult<MarketMode> {
+        match AxisId::Market.normalize_sweep_option(&self.market_mode) {
+            Some("blind-deck") => Ok(MarketMode::BlindDeck),
+            Some("open-2") => Ok(MarketMode::Open2),
+            Some("open-3") => Ok(MarketMode::Open3),
+            _ => Err(invalid_axis("market_mode", &self.market_mode)),
+        }
+    }
+
+    pub fn two_player_kind(&self) -> AudienceResult<TwoPlayerMode> {
+        match AxisId::TwoPlayerMode.normalize_sweep_option(&self.two_player_mode) {
+            Some("standard") => Ok(TwoPlayerMode::Standard),
+            Some("twin-explorers-min") => Ok(TwoPlayerMode::TwinExplorersMin),
+            Some("twin-explorers-sum") => Ok(TwoPlayerMode::TwinExplorersSum),
+            _ => Err(invalid_axis("two_player_mode", &self.two_player_mode)),
+        }
+    }
+
+    /// Validates all axes + coupled coherence invariants and materializes a concrete `RulesetConfig`.
+    pub fn validate(&self) -> AudienceResult<RulesetConfig> {
+        try_build_ruleset_from_axes(self)
+    }
+
+    /// Projects this validated `RulesetAxes` into a normalized `AxisAssignment` covering all 23 axes.
+    pub fn to_axis_assignment(&self) -> AudienceResult<AxisAssignment> {
+        let _ = try_build_ruleset_from_axes(self)?;
+        let mut assignment = AxisAssignment::new();
+        for (axis, raw) in [
+            (AxisId::Board, self.board.as_str()),
+            (AxisId::TurnOrder, self.turn_order.as_str()),
+            (AxisId::Hazards, self.hazards.as_str()),
+            (AxisId::VoidRule, self.void_rule.as_str()),
+            (AxisId::HazardMove, self.hazard_move.as_str()),
+            (AxisId::Luck, self.luck.as_str()),
+            (AxisId::SanctuarySlot, self.sanctuary_slot.as_str()),
+            (AxisId::SanctuaryMode, self.sanctuary_mode.as_str()),
+            (AxisId::KnowHowOverride, self.know_how_override.as_str()),
+            (AxisId::Command, self.command.as_str()),
+            (AxisId::DeckExhaustion, self.deck_exhaustion.as_str()),
+            (AxisId::PowerUse, self.power_use.as_str()),
+            (AxisId::FreshHex, self.fresh_hex.as_str()),
+            (AxisId::GoalSwap, self.goal_swap.as_str()),
+            (AxisId::Chapters, self.chapters_mode.as_str()),
+            (AxisId::SideHustle, self.side_hustle_mode.as_str()),
+            (AxisId::GreedReinvention, self.greed_reinvention.as_str()),
+            (AxisId::LastLap, self.last_lap_finale.as_str()),
+            (AxisId::MidStride, self.mid_stride_play.as_str()),
+            (AxisId::Market, self.market_mode.as_str()),
+            (AxisId::Creativity, self.creativity_mode.as_str()),
+            (AxisId::Faith, self.faith_mode.as_str()),
+            (AxisId::TwoPlayerMode, self.two_player_mode.as_str()),
+        ] {
+            let norm = axis
+                .normalize_option(raw)
+                .ok_or_else(|| invalid_axis(axis.sweep_key(), raw))?;
+            assignment.set(axis, norm);
+        }
+        Ok(assignment)
+    }
+
+    /// Returns the deterministic branded [`ConfigKey`] for this validated ruleset configuration.
+    pub fn semantic_config_key(&self) -> AudienceResult<ConfigKey> {
+        Ok(self.to_axis_assignment()?.semantic_key())
     }
 }
 

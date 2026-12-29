@@ -28,7 +28,7 @@ pub(crate) fn measure_identity_policy_jsd_with_net_parallel(
     seed_prefix: &str,
 ) -> Result<f32, String> {
     let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(cfg));
-    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+    let per_seed: Result<Vec<(f32, u32)>, _> = (0..num_seeds)
         .into_par_iter()
         .map_init(SoloFastWorkspace::new, |ws, i| {
             measure_identity_policy_jsd_seed_with_net(
@@ -58,7 +58,7 @@ pub(crate) fn measure_paired_crn_policy_jsd_with_net_parallel(
     let base_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(base));
     let abl_rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(ablated));
     let ablated_arc = Arc::new(ablated.clone());
-    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+    let per_seed: Result<Vec<(f32, u32)>, _> = (0..num_seeds)
         .into_par_iter()
         .map_init(SoloFastWorkspace::new, |ws, i| {
             measure_paired_crn_policy_jsd_seed_with_net(
@@ -165,7 +165,7 @@ pub async fn run_eval_nn(
             .div_ceil(rayon::current_num_threads().max(1))
             .clamp(1, MAX_SOLO_TRUNK_BATCH);
         let chunks: Vec<&[(String, u64)]> = jobs.chunks(chunk_sz).collect();
-        let nested: Result<Vec<Vec<_>>, String> = chunks
+        let nested: Result<Vec<Vec<_>>, _> = chunks
             .into_par_iter()
             .map(|chunk| play_solo_games_with_net_batched(chunk, cfg, &cards, &net, search_cfg))
             .collect();

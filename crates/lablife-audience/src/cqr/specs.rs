@@ -1,5 +1,6 @@
 use super::model::WithinGameReviewModel;
 use super::round4;
+use lablife_core::SpecHash;
 
 pub const MATURE_STANDALONE_YEAR: f64 = 2022.0;
 pub const MATURE_STANDALONE_MIN_AGE: f64 = 12.0;
@@ -95,9 +96,10 @@ pub struct ExecutionDiagnostics {
     pub craft_loop_coupling_alpha: f64,
 }
 
-/// Exact double-lane 32-bit FNV-1a feature registry hash matching `computeFeatureSpecHash`.
+/// Exact double-lane 32-bit FNV-1a feature registry hash matching `computeFeatureSpecHash`,
+/// returned as a branded [`SpecHash`].
 #[must_use]
-pub fn compute_feature_spec_hash(selected_tags: &[String]) -> String {
+pub fn compute_feature_spec_hash_id(selected_tags: &[String]) -> SpecHash {
     let mut h1: u32 = 0x811c_9dc5;
     let mut h2: u32 = 0x0100_0193;
     let feed = |i: usize, name: &str, sign: i8, h1: &mut u32, h2: &mut u32| {
@@ -117,7 +119,13 @@ pub fn compute_feature_spec_hash(selected_tags: &[String]) -> String {
         let full = format!("tag:{tag}");
         feed(DENSE_FEATURE_SPECS.len() + k, &full, 0, &mut h1, &mut h2);
     }
-    format!("{h1:08x}{h2:08x}")
+    SpecHash::from_u64_hex((u64::from(h1) << 32) | u64::from(h2))
+}
+
+/// Exact double-lane 32-bit FNV-1a feature registry hash matching `computeFeatureSpecHash`.
+#[must_use]
+pub fn compute_feature_spec_hash(selected_tags: &[String]) -> String {
+    compute_feature_spec_hash_id(selected_tags).into_inner()
 }
 
 #[must_use]

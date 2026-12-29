@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod encoder;
+pub mod error;
 pub mod eval;
 pub mod fast_net;
 mod fast_net_batch;
@@ -16,10 +17,12 @@ pub use agents::{
     evaluate_state_lexicographic, is_progress_value,
 };
 pub use encoder::{
-    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM, encode_solo_action_features,
-    encode_solo_input, encode_solo_input_with_rule_feat, encode_solo_rule_features,
-    encode_solo_state_and_actions, encode_solo_state_and_actions_into, encode_solo_state_features,
+    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, SOLO_ENCODER_HASH,
+    SOLO_ENCODER_HASH_ID, STATE_DIM, encode_solo_action_features, encode_solo_input,
+    encode_solo_input_with_rule_feat, encode_solo_rule_features, encode_solo_state_and_actions,
+    encode_solo_state_and_actions_into, encode_solo_state_features,
 };
+pub use error::SoloAiError;
 pub use eval::{
     SoloAblationSignal, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown, compute_policy_jsd,
     compute_solo_score, measure_identity_policy_jsd, measure_identity_policy_jsd_seed,

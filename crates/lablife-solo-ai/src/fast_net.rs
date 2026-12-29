@@ -5,10 +5,11 @@
 )]
 
 use crate::encoder::{
-    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, SOLO_ENCODER_HASH, STATE_DIM,
+    ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, SOLO_ENCODER_HASH_ID, STATE_DIM,
 };
+use crate::error::SoloAiError;
 pub use crate::fast_net_scratch::{SoloFastWorkspace, SoloRuleCache};
-use lablife_nn::{BinaryCursor, axpy_32, dot_f32, softmax_in_place};
+use lablife_nn::{BinaryCursor, NnError, axpy_32, dot_f32, softmax_in_place};
 pub use lablife_nn::{
     FastLayerNorm as SoloFastLayerNorm, FastLinear as SoloFastLinear,
     FastResBlock as SoloFastResBlock, LLNN_MAGIC, LlnnHeader, ModelDims, ModelFamily, f16_to_f32,
@@ -386,8 +387,8 @@ impl SoloFastNet {
     }
 
     /// Verifies every parameter tensor in this `SoloFastNet` is finite (and `f16`-safe for weights).
-    pub fn validate_finite(&self) -> Result<(), String> {
-        crate::fast_net_scratch::validate_solo_fast_net_finite(self)
+    pub fn validate_finite(&self) -> Result<(), SoloAiError> {
+        crate::fast_net_scratch::validate_solo_fast_net_finite(self).map_err(Into::into)
     }
 
     /// Serializes weights to the canonical self-describing `LLNN` envelope (`f16` matrices + `f32`
@@ -398,7 +399,7 @@ impl SoloFastNet {
             num_blocks: self.res_blocks.len(),
             ..SOLO_MODEL_DIMS
         };
-        LlnnHeader::new(ModelFamily::SoloAz, dims, SOLO_ENCODER_HASH).write(&mut buf);
+        LlnnHeader::new(ModelFamily::SoloAz, dims, SOLO_ENCODER_HASH_ID.as_u64()).write(&mut buf);
         self.write_layers(&mut buf);
         buf
     }
@@ -429,15 +430,14 @@ impl SoloFastNet {
         self.act_skip.write_bytes_f16(buf);
     }
 
-    fn read_layers(cursor: &mut BinaryCursor<'_>, num_blocks: usize) -> Result<Self, String> {
-        let map_err = |e: lablife_nn::NnError| e.to_string();
-        let rule_fc1 = SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?;
-        let rule_fc2 = SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?;
-        let in_fc = SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?;
-        let in_ln = SoloFastLayerNorm::read_bytes(cursor).map_err(map_err)?;
+    fn read_layers(cursor: &mut BinaryCursor<'_>, num_blocks: usize) -> Result<Self, SoloAiError> {
+        let rule_fc1 = SoloFastLinear::read_bytes_f16(cursor)?;
+        let rule_fc2 = SoloFastLinear::read_bytes_f16(cursor)?;
+        let in_fc = SoloFastLinear::read_bytes_f16(cursor)?;
+        let in_ln = SoloFastLayerNorm::read_bytes(cursor)?;
         let mut res_blocks = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            res_blocks.push(SoloFastResBlock::read_bytes_f16(cursor).map_err(map_err)?);
+            res_blocks.push(SoloFastResBlock::read_bytes_f16(cursor)?);
         }
         let net = Self {
             rule_fc1,
@@ -445,135 +445,110 @@ impl SoloFastNet {
             in_fc,
             in_ln,
             res_blocks,
-            trunk_ln: SoloFastLayerNorm::read_bytes(cursor).map_err(map_err)?,
-            val_fc1: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            val_fc2: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            state_to_act: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_fc1: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_ln1: SoloFastLayerNorm::read_bytes(cursor).map_err(map_err)?,
-            act_film_fc: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            attn_ln: SoloFastLayerNorm::read_bytes(cursor).map_err(map_err)?,
-            attn_qkv: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            attn_out: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_ffn_ln: SoloFastLayerNorm::read_bytes(cursor).map_err(map_err)?,
-            act_ffn1: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_ffn2: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_score: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_out: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
-            act_skip: SoloFastLinear::read_bytes_f16(cursor).map_err(map_err)?,
+            trunk_ln: SoloFastLayerNorm::read_bytes(cursor)?,
+            val_fc1: SoloFastLinear::read_bytes_f16(cursor)?,
+            val_fc2: SoloFastLinear::read_bytes_f16(cursor)?,
+            state_to_act: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_fc1: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_ln1: SoloFastLayerNorm::read_bytes(cursor)?,
+            act_film_fc: SoloFastLinear::read_bytes_f16(cursor)?,
+            attn_ln: SoloFastLayerNorm::read_bytes(cursor)?,
+            attn_qkv: SoloFastLinear::read_bytes_f16(cursor)?,
+            attn_out: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_ffn_ln: SoloFastLayerNorm::read_bytes(cursor)?,
+            act_ffn1: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_ffn2: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_score: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_out: SoloFastLinear::read_bytes_f16(cursor)?,
+            act_skip: SoloFastLinear::read_bytes_f16(cursor)?,
         };
-        cursor.ensure_eof().map_err(map_err)?;
+        cursor.ensure_eof()?;
         net.validate_layer_dims()?;
         Ok(net)
     }
 
-    fn validate_layer_dims(&self) -> Result<(), String> {
-        let map_err = |e: lablife_nn::NnError| e.to_string();
+    fn validate_layer_dims(&self) -> Result<(), NnError> {
         self.rule_fc1
-            .check_dims("rule_fc1", RULE_DIM, SOLO_RULE_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("rule_fc1", RULE_DIM, SOLO_RULE_HIDDEN_DIM)?;
         self.rule_fc2
-            .check_dims("rule_fc2", SOLO_RULE_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)
-            .map_err(map_err)?;
-        self.in_fc
-            .check_dims("in_fc", INPUT_DIM, SOLO_HIDDEN_DIM)
-            .map_err(map_err)?;
-        self.in_ln
-            .check_dim("in_ln", SOLO_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("rule_fc2", SOLO_RULE_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)?;
+        self.in_fc.check_dims("in_fc", INPUT_DIM, SOLO_HIDDEN_DIM)?;
+        self.in_ln.check_dim("in_ln", SOLO_HIDDEN_DIM)?;
         for (i, blk) in self.res_blocks.iter().enumerate() {
-            blk.check_dims(&format!("res[{i}]"), SOLO_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)
-                .map_err(map_err)?;
+            blk.check_dims(&format!("res[{i}]"), SOLO_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)?;
         }
-        self.trunk_ln
-            .check_dim("trunk_ln", SOLO_HIDDEN_DIM)
-            .map_err(map_err)?;
+        self.trunk_ln.check_dim("trunk_ln", SOLO_HIDDEN_DIM)?;
         self.val_fc1
-            .check_dims("val_fc1", SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("val_fc1", SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         self.val_fc2
-            .check_dims("val_fc2", SOLO_ACTION_HIDDEN_DIM, 2)
-            .map_err(map_err)?;
+            .check_dims("val_fc2", SOLO_ACTION_HIDDEN_DIM, 2)?;
         self.state_to_act
-            .check_dims("state_to_act", SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("state_to_act", SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         self.act_fc1
-            .check_dims("act_fc1", ACTION_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
-        self.act_ln1
-            .check_dim("act_ln1", SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
-        self.act_film_fc
-            .check_dims(
-                "act_film_fc",
-                SOLO_RULE_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM * 2,
-            )
-            .map_err(map_err)?;
-        self.attn_ln
-            .check_dim("attn_ln", SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
-        self.attn_qkv
-            .check_dims(
-                "attn_qkv",
-                SOLO_ACTION_HIDDEN_DIM,
-                SOLO_ACTION_HIDDEN_DIM * 3,
-            )
-            .map_err(map_err)?;
+            .check_dims("act_fc1", ACTION_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        self.act_ln1.check_dim("act_ln1", SOLO_ACTION_HIDDEN_DIM)?;
+        self.act_film_fc.check_dims(
+            "act_film_fc",
+            SOLO_RULE_HIDDEN_DIM,
+            SOLO_ACTION_HIDDEN_DIM * 2,
+        )?;
+        self.attn_ln.check_dim("attn_ln", SOLO_ACTION_HIDDEN_DIM)?;
+        self.attn_qkv.check_dims(
+            "attn_qkv",
+            SOLO_ACTION_HIDDEN_DIM,
+            SOLO_ACTION_HIDDEN_DIM * 3,
+        )?;
         self.attn_out
-            .check_dims("attn_out", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("attn_out", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         self.act_ffn_ln
-            .check_dim("act_ffn_ln", SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dim("act_ffn_ln", SOLO_ACTION_HIDDEN_DIM)?;
         self.act_ffn1
-            .check_dims("act_ffn1", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("act_ffn1", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         self.act_ffn2
-            .check_dims("act_ffn2", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)
-            .map_err(map_err)?;
+            .check_dims("act_ffn2", SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         self.act_score
-            .check_dims("act_score", SOLO_ACTION_HIDDEN_DIM, 64)
-            .map_err(map_err)?;
-        self.act_out.check_dims("act_out", 64, 1).map_err(map_err)?;
-        self.act_skip
-            .check_dims("act_skip", ACTION_DIM, 1)
-            .map_err(map_err)?;
+            .check_dims("act_score", SOLO_ACTION_HIDDEN_DIM, 64)?;
+        self.act_out.check_dims("act_out", 64, 1)?;
+        self.act_skip.check_dims("act_skip", ACTION_DIM, 1)?;
         Ok(())
     }
 
     /// Deserializes a canonical self-describing `LLNN` (`ModelFamily::SoloAz`) checkpoint.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SoloAiError> {
         let mut cursor = BinaryCursor::new(bytes);
-        let hdr = LlnnHeader::read(&mut cursor).map_err(|e| e.to_string())?;
-        hdr.validate_exact(ModelFamily::SoloAz, SOLO_MODEL_DIMS, SOLO_ENCODER_HASH)
-            .map_err(|e| e.to_string())?;
+        let hdr = LlnnHeader::read(&mut cursor)?;
+        hdr.validate_exact(
+            ModelFamily::SoloAz,
+            SOLO_MODEL_DIMS,
+            SOLO_ENCODER_HASH_ID.as_u64(),
+        )?;
         Self::read_layers(&mut cursor, hdr.dims.num_blocks)
     }
 
     /// Computes a Stochastic Weight Average (SWA) in `f32` across checkpoints from the same run.
-    pub fn average(nets: &[&Self]) -> Result<Self, String> {
-        let first = *nets
-            .first()
-            .ok_or_else(|| "cannot SWA average 0 nets".to_string())?;
+    pub fn average(nets: &[&Self]) -> Result<Self, SoloAiError> {
+        let first = *nets.first().ok_or(SoloAiError::EmptySwaBatch)?;
         let n_blocks = first.res_blocks.len();
         for net in nets {
             if net.res_blocks.len() != n_blocks {
-                return Err("SoloFastNet res_block count mismatch in SWA average".into());
+                return Err(SoloAiError::ResBlockCountMismatch {
+                    expected: n_blocks,
+                    found: net.res_blocks.len(),
+                });
             }
         }
-        let avg_lin = |f: fn(&Self) -> &SoloFastLinear| -> Result<SoloFastLinear, String> {
+        let avg_lin = |f: fn(&Self) -> &SoloFastLinear| -> Result<SoloFastLinear, NnError> {
             let v: Vec<&SoloFastLinear> = nets.iter().map(|n| f(n)).collect();
-            SoloFastLinear::average(&v).map_err(|e| e.to_string())
+            SoloFastLinear::average(&v)
         };
-        let avg_ln = |f: fn(&Self) -> &SoloFastLayerNorm| -> Result<SoloFastLayerNorm, String> {
+        let avg_ln = |f: fn(&Self) -> &SoloFastLayerNorm| -> Result<SoloFastLayerNorm, NnError> {
             let v: Vec<&SoloFastLayerNorm> = nets.iter().map(|n| f(n)).collect();
-            SoloFastLayerNorm::average(&v).map_err(|e| e.to_string())
+            SoloFastLayerNorm::average(&v)
         };
         let mut res_blocks = Vec::with_capacity(n_blocks);
         for b in 0..n_blocks {
             let v: Vec<&SoloFastResBlock> = nets.iter().map(|n| &n.res_blocks[b]).collect();
-            res_blocks.push(SoloFastResBlock::average(&v).map_err(|e| e.to_string())?);
+            res_blocks.push(SoloFastResBlock::average(&v)?);
         }
         Ok(Self {
             rule_fc1: avg_lin(|n| &n.rule_fc1)?,

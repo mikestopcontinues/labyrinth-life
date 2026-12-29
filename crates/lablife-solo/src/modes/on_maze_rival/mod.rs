@@ -6,6 +6,7 @@ pub use end_turn::end_of_turn_on_maze_rival;
 use crate::board::{best_connected_explorer_on, is_on_sightline};
 use crate::cards::shares_any_power;
 use crate::config::{ErosionRule, SoloArchetypeConfig, UsurperObsession};
+use crate::error::SoloError;
 use crate::modes::record_scored_coord;
 use crate::types::{
     ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState, UsurpersWakeState,
@@ -24,12 +25,14 @@ pub fn setup_on_maze_rival(
     pool: &mut Vec<CardId>,
     market_width: u8,
     default_explorer: ExplorerState,
-) -> Result<(ExplorerState, UsurpersWakeState), String> {
+) -> Result<(ExplorerState, UsurpersWakeState), SoloError> {
     let w = market_width as usize;
     let mut slots = Vec::with_capacity(w);
     for _ in 0..w {
         if pool.is_empty() {
-            return Err("shuffled playable pool exhausted during OnMazeRival setup".into());
+            return Err(SoloError::SetupPoolExhausted {
+                context: "OnMazeRival setup",
+            });
         }
         slots.push(Some(pool.remove(0)));
     }

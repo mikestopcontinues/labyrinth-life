@@ -10,6 +10,7 @@ lablife-core = { path = "../lablife-core", default-features = false }
 lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 serde = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true

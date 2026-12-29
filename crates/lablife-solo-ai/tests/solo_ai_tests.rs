@@ -328,9 +328,14 @@ fn solo_fast_net_rejects_legacy_slz2_magic_cleanly() {
     // Overwrite canonical LLNN magic with retired legacy SLZ2 magic bytes
     legacy[0..4].copy_from_slice(b"SLZ2");
     let err = SoloFastNet::from_bytes(&legacy).expect_err("legacy SLZ2 magic must be rejected");
+    let err_msg = err.to_string();
     assert!(
-        err.contains("LLNN") || err.contains("magic"),
+        err_msg.contains("LLNN") || err_msg.contains("magic"),
         "expected invalid magic error referencing LLNN, got: {err}"
+    );
+    assert_eq!(
+        SOLO_ENCODER_HASH_ID,
+        lablife_core::EncoderHash::new(0xe2b9_57c3_8b25_e161)
     );
 }
 

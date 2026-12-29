@@ -47,19 +47,19 @@ pub fn load_fast_net_from_checkpoint(path: &Path) -> Result<FastNet> {
 /// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
 /// bias scalar in a `FastLinear` layer is finite (delegates to canonical `lablife-nn` validator).
 pub fn validate_fast_linear_finite(name: &str, lin: &FastLinear) -> Result<(), String> {
-    lin.validate_f16_finite(name)
+    lin.validate_f16_finite(name).map_err(Into::into)
 }
 
 /// Validates that every `gamma`, `beta`, and `eps` scalar in a `FastLayerNorm` layer is finite
 /// (delegates to canonical `lablife-nn` validator).
 pub fn validate_fast_ln_finite(name: &str, ln: &FastLayerNorm) -> Result<(), String> {
-    ln.validate_finite(name)
+    ln.validate_finite(name).map_err(Into::into)
 }
 
 /// Exhaustively validates that every parameter tensor in `FastNet` is finite and `f16`-safe
 /// (delegates to canonical `FastNet::validate_finite`).
 pub fn validate_fast_net_finite(net: &FastNet) -> Result<(), String> {
-    net.validate_finite()
+    net.validate_finite().map_err(Into::into)
 }
 
 /// Validates that training epoch loss scalars are all finite before continuing or saving.

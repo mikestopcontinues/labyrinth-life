@@ -1,3 +1,4 @@
+use crate::id::ModelId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -15,7 +16,7 @@ pub enum ManifestError {
     UnsupportedVersion { found: u32, expected: u32 },
 
     #[error("model '{id}' missing valid 64-char hex sha256: '{sha256}'")]
-    InvalidSha256 { id: String, sha256: String },
+    InvalidSha256 { id: ModelId, sha256: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +55,7 @@ pub struct ModelEntry {
 #[derive(Deserialize)]
 struct RawModelManifest {
     schema_version: u32,
-    models: BTreeMap<String, ModelEntry>,
+    models: BTreeMap<ModelId, ModelEntry>,
 }
 
 impl TryFrom<RawModelManifest> for ModelManifest {
@@ -75,7 +76,7 @@ impl TryFrom<RawModelManifest> for ModelManifest {
 #[serde(try_from = "RawModelManifest")]
 pub struct ModelManifest {
     pub schema_version: u32,
-    pub models: BTreeMap<String, ModelEntry>,
+    pub models: BTreeMap<ModelId, ModelEntry>,
 }
 
 impl ModelManifest {
@@ -114,6 +115,10 @@ impl ModelManifest {
     }
 
     pub fn get(&self, id: &str) -> Option<&ModelEntry> {
+        self.models.get(id)
+    }
+
+    pub fn get_id(&self, id: &ModelId) -> Option<&ModelEntry> {
         self.models.get(id)
     }
 }

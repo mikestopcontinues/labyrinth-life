@@ -144,57 +144,6 @@ fn render_types_ts() -> String {
     out
 }
 
-fn owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] {
-    match axis {
-        AxisId::Board => {
-            if option_value == "open" {
-                &["infinitePlaymat", "boardRadiusLimit"]
-            } else {
-                &["infinitePlaymat", "boardRadiusLimit", "playmatRimMode"]
-            }
-        }
-        AxisId::TurnOrder => &["turnOrderMode"],
-        AxisId::Hazards => &["mismatchPoints", "deadEndPenalty", "voidPoints"],
-        AxisId::VoidRule => &["voidBehavior"],
-        AxisId::HazardMove => &["hazardMoveMode"],
-        AxisId::Luck => &["luckMode"],
-        AxisId::SanctuarySlot => match option_value {
-            "deviance" | "none" => &["devianceMode"],
-            "know-how" => &["devianceMode", "knowHowMode"],
-            "luck" => &["devianceMode", "luckMode"],
-            _ => &[],
-        },
-        AxisId::SanctuaryMode => {
-            if option_value == "none" {
-                &[]
-            } else {
-                &["sanctuaryMode"]
-            }
-        }
-        AxisId::KnowHowOverride => {
-            if option_value == "default" {
-                &[]
-            } else {
-                &["knowHowMode"]
-            }
-        }
-        AxisId::Command => &["commandMode", "commandSteps"],
-        AxisId::DeckExhaustion => &["deckExhaustionMode"],
-        AxisId::PowerUse => &["optionalPower"],
-        AxisId::FreshHex => &["freshHexMode"],
-        AxisId::GoalSwap => &["goalSwapMode"],
-        AxisId::Chapters => &["chaptersMode"],
-        AxisId::SideHustle => &["sideHustleMode"],
-        AxisId::GreedReinvention => &["greedReinvention"],
-        AxisId::LastLap => &["lastLapFinale"],
-        AxisId::MidStride => &["midStridePlay"],
-        AxisId::Market => &["marketMode"],
-        AxisId::Creativity => &["creativityMode"],
-        AxisId::Faith => &["faithMode"],
-        AxisId::TwoPlayerMode => &["twoPlayerMode"],
-    }
-}
-
 fn render_axis_catalog_ts() -> Result<String> {
     let catalog = canonical_axis_catalog();
 
@@ -236,7 +185,7 @@ fn render_axis_catalog_ts() -> Result<String> {
             let wire_obj = wire_val
                 .as_object()
                 .context("RulesetTunableDefaults must serialize as object")?;
-            let owned = owned_wire_keys(axis.id, opt.value);
+            let owned = axis.id.owned_wire_keys(opt.value);
             let mut patch = Map::new();
             for &key in owned {
                 let v = wire_obj
@@ -468,23 +417,23 @@ mod tests {
         let rendered = render_axis_catalog_ts().expect("render axisCatalog.ts");
         assert!(rendered.contains("reshuffle-discard"));
         assert_eq!(
-            owned_wire_keys(AxisId::KnowHowOverride, "default"),
+            AxisId::KnowHowOverride.owned_wire_keys("default"),
             &[] as &[&str]
         );
         assert_eq!(
-            owned_wire_keys(AxisId::SanctuarySlot, "deviance"),
+            AxisId::SanctuarySlot.owned_wire_keys("deviance"),
             &["devianceMode"]
         );
         assert_eq!(
-            owned_wire_keys(AxisId::SanctuarySlot, "know-how"),
+            AxisId::SanctuarySlot.owned_wire_keys("know-how"),
             &["devianceMode", "knowHowMode"]
         );
         assert_eq!(
-            owned_wire_keys(AxisId::SanctuarySlot, "luck"),
+            AxisId::SanctuarySlot.owned_wire_keys("luck"),
             &["devianceMode", "luckMode"]
         );
         assert_eq!(
-            owned_wire_keys(AxisId::SanctuarySlot, "none"),
+            AxisId::SanctuarySlot.owned_wire_keys("none"),
             &["devianceMode"]
         );
     }
