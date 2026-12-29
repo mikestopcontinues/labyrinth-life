@@ -79,8 +79,16 @@ function SoloRulesReportBody() {
                     </a>
                   }
                 />
-                <SoloEvaluatedVariationsPlate mode={mode()} />
-                <SoloUpcomingVariationsPlate mode={mode()} />
+                <SoloEvaluatedVariationsPlate
+                  id={`solo-evaluated-variations-${mode().archetype}`}
+                  title={`${mode().name} · Evaluated Variations`}
+                  mode={mode()}
+                />
+                <SoloUpcomingVariationsPlate
+                  id={`solo-upcoming-variations-${mode().archetype}`}
+                  title={`${mode().name} · Upcoming Variations`}
+                  mode={mode()}
+                />
               </>
             )}
           </For>

@@ -311,8 +311,8 @@ export default function SoloPage() {
                       </a>
                     }
                   />
-                  <SoloEvaluatedVariationsPlate mode={mode()} />
-                  <SoloUpcomingVariationsPlate mode={mode()} />
+                  <SoloEvaluatedVariationsPlate id="solo-evaluated-variations" mode={mode()} />
+                  <SoloUpcomingVariationsPlate id="solo-upcoming-variations" mode={mode()} />
                 </>
               )}
             </Show>

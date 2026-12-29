@@ -369,6 +369,9 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
     'href',
     /\/play\?mode=solo&solo=usurpers-wake$/,
   );
+  await expect(
+    page.locator('table tbody tr a[aria-label="Play Usurper\'s Wake in Playtest"]'),
+  ).toHaveAttribute('href', /\/play\?mode=solo&solo=usurpers-wake$/);
   await page.getByRole('button', { name: 'No Honor Among Thieves', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveCount(0);
   await expect(
@@ -469,6 +472,18 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await reportsSelect.selectOption('audience-cqr-v2');
   await expect(page).toHaveURL(/\/reports\/audience-cqr-v2$/);
   await expect(page.getByText('Audience report body A.')).toBeVisible();
+
+  await page.goto('/reports/solo-rules');
+  const dupIds = await page.evaluate(() => {
+    const seen = new Set<string>();
+    const dups: string[] = [];
+    for (const el of document.querySelectorAll('[id]')) {
+      if (seen.has(el.id)) dups.push(el.id);
+      seen.add(el.id);
+    }
+    return dups;
+  });
+  expect(dupIds).toEqual([]);
 
   await visitHop('/');
 

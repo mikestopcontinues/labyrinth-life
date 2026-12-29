@@ -9,11 +9,17 @@ function statusTone(status: string): 'accent' | 'caution' | undefined {
   return undefined;
 }
 
-export function SoloEvaluatedVariationsPlate(props: { readonly mode: SoloRulesModeSpec }) {
+export interface SoloVariationsPlateProps {
+  readonly mode: SoloRulesModeSpec;
+  readonly id?: string;
+  readonly title?: string;
+}
+
+export function SoloEvaluatedVariationsPlate(props: SoloVariationsPlateProps) {
   return (
     <Show when={props.mode.evaluatedVariations.length > 0}>
-      <Plate id="solo-evaluated-variations" aria-label={`${props.mode.name} evaluated variations`}>
-        <PlateHeader title="Evaluated Variations" />
+      <Plate id={props.id} aria-label={`${props.mode.name} evaluated variations`}>
+        <PlateHeader title={props.title ?? 'Evaluated Variations'} />
         <TableScroll>
           <DataTable>
             <thead>
@@ -47,11 +53,11 @@ export function SoloEvaluatedVariationsPlate(props: { readonly mode: SoloRulesMo
   );
 }
 
-export function SoloUpcomingVariationsPlate(props: { readonly mode: SoloRulesModeSpec }) {
+export function SoloUpcomingVariationsPlate(props: SoloVariationsPlateProps) {
   return (
     <Show when={props.mode.upcomingWave3Variations.length > 0}>
-      <Plate id="solo-upcoming-variations" aria-label={`${props.mode.name} upcoming variations`}>
-        <PlateHeader title="Upcoming Variations" />
+      <Plate id={props.id} aria-label={`${props.mode.name} upcoming variations`}>
+        <PlateHeader title={props.title ?? 'Upcoming Variations'} />
         <TableScroll>
           <DataTable>
             <thead>
