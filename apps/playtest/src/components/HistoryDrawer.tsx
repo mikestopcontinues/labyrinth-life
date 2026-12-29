@@ -8,7 +8,7 @@ export type HistoryDrawerProps = {
   readonly state: TableHistoryViewState;
   readonly historyLength: number;
   readonly replayIndex: number | null;
-  readonly onSetReplayIndex: (index: number | null) => void;
+  readonly onSetReplayIndex?: (index: number | null) => void;
   readonly onClose: () => void;
 };
 
@@ -16,6 +16,7 @@ export function HistoryDrawer(props: HistoryDrawerProps) {
   const currentStep = () => (props.replayIndex === null ? props.historyLength : props.replayIndex);
 
   const stepTo = (next: number) => {
+    if (!props.onSetReplayIndex) return;
     const clamped = Math.max(0, Math.min(props.historyLength, next));
     props.onSetReplayIndex(clamped >= props.historyLength ? null : clamped);
   };
@@ -38,7 +39,7 @@ export function HistoryDrawer(props: HistoryDrawerProps) {
           </button>
         </header>
 
-        <Show when={props.historyLength > 0}>
+        <Show when={props.historyLength > 0 && props.onSetReplayIndex}>
           <div class={styles.replayBar} aria-label="Turn history replay">
             <div class={styles.replayControls}>
               <button
@@ -84,7 +85,7 @@ export function HistoryDrawer(props: HistoryDrawerProps) {
                 type="button"
                 class={`${styles.replayLiveBtn}${props.replayIndex !== null ? ` ${styles.isScrubbing}` : ''}`}
                 disabled={props.replayIndex === null}
-                onClick={() => props.onSetReplayIndex(null)}
+                onClick={() => props.onSetReplayIndex?.(null)}
               >
                 Live
               </button>

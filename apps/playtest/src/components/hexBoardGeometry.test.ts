@@ -138,9 +138,9 @@ describe('hexBoardGeometry', () => {
     expect(g1.isActive).toBe(true);
     expect(g1.isShielded).toBe(false);
 
-    // Two explorers sharing (0,0, edge 0, outer) are offset perpendicular by 14px (-7 and +7)
+    // Two explorers sharing (0,0, edge 0, outer) are offset perpendicular by 10px (-5 and +5)
     const dist = Math.hypot(g1.x - g0.x, g1.y - g0.y);
-    expect(dist).toBeCloseTo(14, 5);
+    expect(dist).toBeCloseTo(10, 5);
     expect(g0.angleDeg).not.toBe(g1.angleDeg);
 
     // Missing board card falls back to origin [0, 0] + tile anchor
@@ -152,7 +152,15 @@ describe('hexBoardGeometry', () => {
     expect(originX + originY).toBe(0);
   });
 
-  it('computes getTileWorldPos for placed cards (in/out facing) and missing cards', () => {
+  it('computes getTileWorldPos for placed cards (with and without cardsById) and missing cards', () => {
+    const base = createGame({
+      seed: 'tile-world-pos',
+      players: [
+        { name: 'P1', control: 'human', color: PLAYER_COLORS[0]! },
+        { name: 'P2', control: 'easy', color: PLAYER_COLORS[1]! },
+      ],
+      ruleset: CANONICAL_ONLINE_RULESET,
+    });
     const board: GameState['board'] = {
       '1,-1': { cardId: 10, coord: { q: 1, r: -1 }, rotation: 0, underStack: [] },
     };
@@ -164,6 +172,17 @@ describe('hexBoardGeometry', () => {
     expect(inPos.x).toBeCloseTo(outPos.x, 5);
     expect(inPos.y).toBeCloseTo(outPos.y, 5);
     expect(Math.abs(inPos.angleDeg - outPos.angleDeg)).toBe(180);
+
+    const card = base.cardsById[10]!;
+    const nonWallEdge = card.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
+    const portal = card.tiles[nonWallEdge] === 'loop' ? 'ccw' : 'outer';
+    const stonePos = getTileWorldPos(
+      board,
+      { cardKey: '1,-1', worldEdge: nonWallEdge, portal },
+      'out',
+      base.cardsById,
+    );
+    expect(Math.hypot(stonePos.x - cx, stonePos.y - cy)).toBeGreaterThan(0);
 
     expect(getTileWorldPos(board, { cardKey: '5,5', worldEdge: 0, portal: 'outer' })).toEqual({
       x: 0,

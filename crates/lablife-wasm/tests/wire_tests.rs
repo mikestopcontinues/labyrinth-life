@@ -649,6 +649,19 @@ fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
         ),
         "expected typed PayloadTooLarge error, got: {session_err:?}"
     );
+
+    let solo_err = lablife_wasm::WasmSoloSession::from_replay_json_inner(&huge_malformed)
+        .err()
+        .expect("oversized solo replay must fail before JSON parsing");
+    assert!(
+        matches!(
+            solo_err,
+            lablife_wasm::WasmError::ReplayValidation(
+                lablife_core::ReplayValidationError::PayloadTooLarge { .. }
+            )
+        ),
+        "expected typed PayloadTooLarge error, got: {solo_err:?}"
+    );
     assert!(
         session_err.to_string().contains("exceeds maximum size"),
         "expected size error before JSON parse, got: {session_err}"
@@ -1143,4 +1156,159 @@ fn wasm_wire_types_ts_matches_generated_contract() {
         on_disk, generated,
         "packages/contract/src/generated/wasmTypes.ts drifted from lablife-wasm wire DTOs; rerun with UPDATE_WASM_TYPES=1"
     );
+}
+
+#[test]
+fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
+    use lablife_wasm::WasmSoloSession;
+    use lablife_wasm::solo::{
+        ALL_SOLO_PRESET_IDS, WireSoloAction, WireSoloState, all_solo_preset_meta,
+        load_solo_model_slot_inner, wasm_has_solo_model_slot,
+    };
+
+    let presets = all_solo_preset_meta().expect("solo preset metadata");
+    assert_eq!(presets.len(), 4);
+
+    for &preset_id in &ALL_SOLO_PRESET_IDS {
+        let seed = format!("solo-wire-{preset_id}");
+        let mut sess =
+            WasmSoloSession::from_preset_inner(&seed, preset_id).expect("create solo session");
+        let full_raw = sess.state_json_inner(true).expect("full solo state");
+        let full: WireSoloState = serde_json::from_str(&full_raw).expect("parse full solo state");
+        assert_eq!(full.preset_id, preset_id);
+        assert_eq!(full.cards_by_id.len(), 120);
+        assert_eq!(full.events.len(), 1);
+        assert_eq!(full.events[0].kind, "game-start");
+        assert_eq!(full.action_count, 0);
+
+        let slim_raw = sess.state_json_inner(false).expect("slim solo state");
+        let slim: WireSoloState = serde_json::from_str(&slim_raw).expect("parse slim solo state");
+        assert!(slim.cards_by_id.is_empty());
+
+        let invariants: Vec<String> = serde_json::from_str(
+            &sess
+                .validate_invariants_json_inner()
+                .expect("solo invariants"),
+        )
+        .expect("parse invariants");
+        assert_eq!(invariants, Vec::<String>::new());
+
+        // Illegal action rejected cleanly with ok:false + typed code.
+        let bad_res: serde_json::Value = serde_json::from_str(
+            &sess
+                .apply_action_and_state_inner(r#"{"type":"power-gusto"}"#, false)
+                .expect("illegal solo action JSON"),
+        )
+        .expect("parse illegal result");
+        assert_eq!(bad_res["ok"], false);
+        assert_eq!(sess.action_count(), 0);
+
+        let bad_rot: serde_json::Value = serde_json::from_str(
+            &sess
+                .apply_action_and_state_inner(
+                    r#"{"type":"play-card","cardId":1,"coord":{"q":0,"r":0},"rotation":6}"#,
+                    false,
+                )
+                .expect("bad rotation JSON"),
+        )
+        .expect("parse bad rotation");
+        assert_eq!(bad_rot["ok"], false);
+        assert_eq!(bad_rot["error"]["code"], "INVALID_ACTION");
+
+        // Step 6 legal actions via hint fallback (works even without loaded LLNN weights).
+        for step in 0..6 {
+            if sess.is_game_over() {
+                break;
+            }
+            let hint_raw = sess
+                .choose_hint_action_json_inner("az", &format!("{seed}-{step}"), 16, None)
+                .expect("hint action");
+            let hint_act: WireSoloAction =
+                serde_json::from_str(&hint_raw).expect("parse hint action");
+            let legal: Vec<WireSoloAction> =
+                serde_json::from_str(&sess.legal_actions_json_inner(0).expect("legal actions"))
+                    .expect("parse legal");
+            assert!(!legal.is_empty());
+            let apply_res: serde_json::Value = serde_json::from_str(
+                &sess
+                    .apply_action_and_state_inner(
+                        &serde_json::to_string(&hint_act).expect("ser"),
+                        false,
+                    )
+                    .expect("apply hint action"),
+            )
+            .expect("parse apply result");
+            assert_eq!(
+                apply_res["ok"], true,
+                "hint action must be legal for {preset_id}"
+            );
+        }
+
+        let count_after = sess.action_count();
+        assert!(count_after >= 1);
+
+        // Replay export + restore matches state & events.
+        let replay_json = sess.to_replay_json_inner().expect("export solo replay");
+        let restored =
+            WasmSoloSession::from_replay_json_inner(&replay_json).expect("restore solo replay");
+        assert_eq!(restored.action_count(), count_after);
+        assert_eq!(
+            restored.state_json_inner(false).expect("restored state"),
+            sess.state_json_inner(false).expect("orig state")
+        );
+
+        // Rewind deterministically to action 0 and reject out-of-range.
+        assert!(sess.rewind_to_inner(count_after + 1, false).is_err());
+        let rewound = sess.rewind_to_inner(0, false).expect("rewind to 0");
+        assert_eq!(sess.action_count(), 0);
+        assert_eq!(rewound, slim_raw);
+
+        // Unknown preset rejected cleanly.
+        assert!(WasmSoloSession::from_preset_inner("bad", "unknown-preset").is_err());
+    }
+
+    // apply_action_inner delta event seq matches state_json / events_json (shifted past game-start seq=1).
+    let mut seq_sess =
+        WasmSoloSession::from_preset_inner("solo-seq-parity", "the-other-you").expect("seq sess");
+    let first_hint = seq_sess
+        .choose_hint_action_json_inner("greedy", "seq-hint", 0, None)
+        .expect("greedy hint");
+    let delta: serde_json::Value = serde_json::from_str(
+        &seq_sess
+            .apply_action_inner(&first_hint)
+            .expect("apply_action_inner"),
+    )
+    .expect("parse delta");
+    let delta_events = delta["events"].as_array().expect("delta events array");
+    assert_ne!(delta_events.len(), 0);
+    let state_after: WireSoloState =
+        serde_json::from_str(&seq_sess.state_json_inner(false).expect("state after"))
+            .expect("parse state after");
+    let events_after: serde_json::Value =
+        serde_json::from_str(&seq_sess.events_json_inner().expect("events after"))
+            .expect("parse events after");
+    let state_tail: Vec<u32> = state_after.events[1..].iter().map(|e| e.seq).collect();
+    let delta_seqs: Vec<u32> = delta_events
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("u64 seq") as u32)
+        .collect();
+    let events_tail: Vec<u32> = events_after.as_array().expect("events array")[1..]
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("u64 seq") as u32)
+        .collect();
+    assert_eq!(delta_seqs, state_tail);
+    assert_eq!(delta_seqs, events_tail);
+    assert!(delta_seqs[0] > 1);
+
+    // Solo model slot rejects corrupt bytes and validates LLNN round-trip cleanly.
+    assert!(load_solo_model_slot_inner("test-solo", b"not-llnn").is_err());
+    assert!(!wasm_has_solo_model_slot("test-solo"));
+    let fake_bytes = lablife_solo_ai::SoloFastNet::deterministic_random(42).to_bytes();
+    load_solo_model_slot_inner("test-solo", &fake_bytes).expect("load deterministic SoloFastNet");
+    assert!(wasm_has_solo_model_slot("test-solo"));
+    let sess = WasmSoloSession::from_preset_inner("solo-nn-seed", "shadow-hunt").expect("session");
+    let nn_hint = sess
+        .choose_hint_action_json_inner("pol", "nn-hint", 0, Some("test-solo"))
+        .expect("neural policy hint");
+    assert!(serde_json::from_str::<WireSoloAction>(&nn_hint).is_ok());
 }

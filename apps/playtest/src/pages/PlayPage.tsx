@@ -1,4 +1,5 @@
 import { initEngine, isEngineReady, type CoordKey, type PowerName } from '@lablife/engine';
+import { useSearchParams } from '@solidjs/router';
 import {
   createEffect,
   createMemo,
@@ -16,9 +17,11 @@ import { HexBoard } from '../components/HexBoard';
 import { HistoryDrawer } from '../components/HistoryDrawer';
 import { InspectCardModal } from '../components/InspectCardModal';
 import { PlaytestFeedbackModal } from '../components/PlaytestFeedbackModal';
+import { SoloPlayTabletop } from '../components/SoloPlayTabletop';
 import { TableMenuBar } from '../components/TableMenuBar';
 import { TurnPromptPill } from '../components/TurnPromptPill';
 import ui from '../components/ui.module.css';
+import { isSoloPresetId } from '../controllers/soloAdapters';
 import { toHandPlayerView, toHistoryViewState } from '../controllers/tableSessionAdapter';
 import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
@@ -269,6 +272,7 @@ function PlayTabletop() {
         selectedHandCardId={staging.selectedHandCardId()}
         selectedBoardKey1={staging.selectedBoardKey1()}
         selectedBoardKey2={staging.selectedBoardKey2()}
+        handElevated={isHandElevated()}
         titleOverrides={session.cardFaceOverrides().titleOverrides}
         blurbOverrides={session.cardFaceOverrides().blurbOverrides}
         onDispatch={(act) => {
@@ -395,9 +399,16 @@ function PlayTabletop() {
 }
 
 function PlayPage() {
+  const [search] = useSearchParams(paths.play);
   const [engineReady, setEngineReady] = createSignal(isEngineReady());
   const [engineError, setEngineError] = createSignal<string | null>(null);
   const [retrySeq, setRetrySeq] = createSignal(0);
+
+  const isSolo = createMemo(() => search.mode === 'solo' || search.solo !== undefined);
+  const soloPresetId = createMemo(() =>
+    isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt',
+  );
+  const soloSeed = createMemo(() => search.seed ?? 'solo-default');
 
   createEffect(
     () => retrySeq(),
@@ -450,7 +461,9 @@ function PlayPage() {
         </div>
       }
     >
-      <PlayTabletop />
+      <Show when={isSolo()} fallback={<PlayTabletop />}>
+        <SoloPlayTabletop presetId={soloPresetId()} seed={soloSeed()} />
+      </Show>
     </Show>
   );
 }

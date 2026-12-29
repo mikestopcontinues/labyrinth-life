@@ -1,5 +1,14 @@
 @layer components {
   .dockAnchor {
+    --card-w: clamp(270px, 22.8vw, 356px);
+    --fan-overlap: calc(var(--card-w) * -1 * var(--crowd-overlap, 0.255));
+    --fan-arc-step: 9px;
+    --fan-rest-tuck: 45%;
+    --fan-selected-tuck: 36%;
+    --fan-elevated-tuck: 24%;
+    --part-dist: calc(108px * var(--crowd-part-scale, 1));
+    --expand-lift: -36px;
+    --expand-scale: 1.12;
     position: fixed;
     inset-block-end: var(--safe-bottom);
     inset-inline: 0;
@@ -7,164 +16,242 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    gap: 14px;
     padding-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
     pointer-events: none;
+
+    &.hasExpanded {
+      z-index: 30;
+    }
   }
 
-  .goalMiniCard {
-    pointer-events: auto;
-    position: relative;
+  /* Pure floating hexagonal Goal card tucked cleanly at bottom-left */
+  .goalFloatWrap {
+    pointer-events: none;
+    position: fixed;
+    inset-block-end: calc(12px + var(--safe-bottom));
+    inset-inline-start: calc(18px + var(--safe-left));
+    z-index: 28;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    inline-size: 98px;
-    padding: 5px 5px 8px;
-    margin-block-end: 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-float);
-    box-shadow: var(--shadow-md);
-    backdrop-filter: blur(8px);
-    transform: translateY(10px);
-    -webkit-tap-highlight-color: transparent;
-    transition:
-      transform 180ms var(--ease-out),
-      border-color 140ms ease,
-      box-shadow 180ms var(--ease-out);
-
-    &:focus-visible {
-      transform: translateY(-6px);
-      border-color: var(--ink-primary);
-      box-shadow: var(--shadow-lg);
-    }
-
-    &:active {
-      transform: translateY(8px) scale(0.96);
-    }
+    gap: 3px;
   }
 
   .goalLabel {
-    font-size: 0.64rem;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-float-strong);
+    border: 1px solid var(--border-strong);
+    font-size: 0.62rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--ink-muted);
+    color: var(--ink-primary);
+    box-shadow: var(--shadow-sm);
+    pointer-events: none;
   }
 
-  .goalSvg {
-    inline-size: 86px;
-    display: block;
-  }
-
-  .handFan {
+  .goalHexShell {
     pointer-events: auto;
-    display: flex;
-    align-items: flex-end;
-    justify-content: safe center;
-    padding-inline: 14px;
-    padding-block-start: 28px;
-    max-inline-size: calc(100vw - 24px);
-    overflow-x: auto;
-    overflow-y: visible;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
-  }
-
-  .dockAnchor:has(.goalMiniCard) .handFan {
-    max-inline-size: calc(100vw - 140px);
-  }
-
-  .cardSlot {
     position: relative;
-    flex: 0 0 auto;
-    margin-inline: -8px;
-    transform: translateY(44px) rotate(var(--fan-deg, 0deg));
-    transform-origin: bottom center;
+    inline-size: 132px;
+    filter: drop-shadow(0 8px 18px oklch(0.11 0.005 180 / 20%));
     transition:
-      transform 200ms var(--ease-out),
-      margin 180ms var(--ease-out),
-      z-index 0ms;
+      transform 220ms var(--ease-out),
+      filter 200ms var(--ease-out);
 
     &:focus-within {
-      z-index: 12;
-      margin-inline: 6px;
-      transform: translateY(-10px) rotate(0deg) scale(1.06);
+      transform: translateY(-6px) scale(1.06);
+      filter: drop-shadow(0 12px 24px oklch(0.11 0.005 180 / 28%));
     }
-
-    &.isSelected {
-      z-index: 10;
-      margin-inline: 4px;
-      transform: translateY(-6px) rotate(0deg);
-    }
-  }
-
-  .dockAnchor.isElevated .cardSlot {
-    margin-inline: 2px;
-    transform: translateY(-2px) rotate(calc(var(--fan-deg, 0deg) * 0.45));
-
-    &:focus-within {
-      transform: translateY(-18px) rotate(0deg) scale(1.07);
-    }
-
-    &.isSelected {
-      transform: translateY(-14px) rotate(0deg) scale(1.05);
-    }
-  }
-
-  .handCardBtn {
-    display: block;
-    padding: 4px;
-    border-radius: 16px;
-    border: 2px solid transparent;
-    background: transparent;
-    filter: drop-shadow(0 6px 14px oklch(0.11 0.005 180 / 16%));
-    -webkit-tap-highlight-color: transparent;
-    transition:
-      border-color 140ms ease,
-      filter 180ms ease,
-      transform 140ms var(--ease-press);
 
     &:active {
       transform: scale(0.96);
     }
+  }
 
+  .goalHexBtn {
+    display: block;
+    padding: 0;
+    border: none;
+    background: transparent;
+    clip-path: polygon(
+      26.42% 3.93%,
+      73.58% 3.93%,
+      97.17% 50%,
+      73.58% 96.07%,
+      26.42% 96.07%,
+      2.83% 50%
+    );
+    -webkit-tap-highlight-color: transparent;
+
+    &:focus,
     &:focus-visible {
       outline: none;
-      border-color: var(--ink-primary);
     }
   }
 
-  .cardSlot.isSelected .handCardBtn {
-    border-color: var(--ink-primary);
-    background: oklch(1 0 0 / 70%);
-    filter: drop-shadow(0 10px 22px oklch(0.11 0.005 180 / 24%));
-  }
-
-  .handSvg {
+  .goalSvg {
     inline-size: 132px;
     display: block;
   }
 
-  .inspectBadge {
+  /* Organic overlapping fanned hand with zero vertical clipping */
+  .handFan {
+    pointer-events: none;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    overflow: visible;
+    padding-inline: 28px;
+  }
+
+  .cardSlot {
+    pointer-events: none;
+    position: relative;
+    flex: 0 0 auto;
+    margin-inline: var(--fan-overlap);
+    z-index: calc(1 + var(--card-idx, 0));
+    transform: translateX(calc(var(--part-dir, 0) * var(--part-dist)))
+      translateY(calc(var(--fan-rest-tuck) + var(--fan-arc, 0) * var(--fan-arc-step)))
+      rotate(var(--fan-deg, 0deg));
+    transform-origin: bottom center;
+    transition:
+      transform 260ms var(--ease-out),
+      filter 220ms var(--ease-out);
+  }
+
+  .cardSlot.isSelected {
+    z-index: 12;
+    transform: translateX(calc(var(--part-dir, 0) * var(--part-dist)))
+      translateY(calc(var(--fan-selected-tuck) + var(--fan-arc, 0) * var(--fan-arc-step)))
+      rotate(calc(var(--fan-deg, 0deg) * 0.6));
+  }
+
+  .dockAnchor.isElevated .cardSlot {
+    transform: translateX(calc(var(--part-dir, 0) * var(--part-dist)))
+      translateY(calc(var(--fan-elevated-tuck) + var(--fan-arc, 0) * var(--fan-arc-step) * 0.7))
+      rotate(calc(var(--fan-deg, 0deg) * 0.55));
+  }
+
+  .cardSlot.isExpanded,
+  .dockAnchor.isElevated .cardSlot.isExpanded {
+    z-index: 32;
+    transform: translateY(var(--expand-lift)) rotate(0deg) scale(var(--expand-scale));
+  }
+
+  .cardVisualWrap {
+    position: relative;
+    inline-size: var(--card-w);
+    pointer-events: none;
+    filter: drop-shadow(0 10px 22px oklch(0.11 0.005 180 / 20%));
+    transition: filter 220ms var(--ease-out);
+  }
+
+  .cardSlot.isSelected .cardVisualWrap {
+    filter: drop-shadow(0 14px 26px oklch(0.11 0.005 180 / 26%));
+  }
+
+  .cardSlot.isExpanded .cardVisualWrap {
+    filter: drop-shadow(0 20px 38px oklch(0.11 0.005 180 / 32%));
+  }
+
+  /* Pure hexagonal hit-target & silhouette — zero rectangular box/border/outline */
+  .handCardBtn {
+    pointer-events: auto;
+    display: block;
+    inline-size: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    clip-path: polygon(
+      26.42% 3.93%,
+      73.58% 3.93%,
+      97.17% 50%,
+      73.58% 96.07%,
+      26.42% 96.07%,
+      2.83% 50%
+    );
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.985);
+    }
+
+    &:focus,
+    &:focus-visible {
+      outline: none;
+    }
+  }
+
+  .handSvg {
+    inline-size: 100%;
+    display: block;
+  }
+
+  /* Pure SVG hexagonal border frame matching CardSvg viewBox -106 -94 212 188 */
+  .hexFrameOverlay {
     position: absolute;
-    inset-block-start: 6px;
-    inset-inline-end: 6px;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .hexHaloPath {
+    fill: none;
+    stroke: oklch(1 0 0 / 92%);
+    stroke-width: 7.5;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 150ms var(--ease-out);
+  }
+
+  .hexStrokePath {
+    fill: none;
+    stroke: var(--ink-primary);
+    stroke-width: 3.6;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition:
+      opacity 150ms var(--ease-out),
+      stroke 150ms ease;
+  }
+
+  .cardSlot.isSelected .hexHaloPath,
+  .cardSlot.isExpanded .hexHaloPath,
+  .goalHexShell:focus-within .hexHaloPath {
+    opacity: 1;
+  }
+
+  .cardSlot.isSelected .hexStrokePath {
+    opacity: 0.92;
+  }
+
+  .cardSlot.isExpanded .hexStrokePath,
+  .goalHexShell:focus-within .hexStrokePath {
+    stroke: #154d66;
+    stroke-width: 4.2;
+    opacity: 1;
+  }
+
+  .inspectBadge {
+    pointer-events: none;
+    position: absolute;
+    inset-block-start: 7%;
+    inset-inline-end: 21%;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 26px;
-    block-size: 26px;
+    inline-size: 30px;
+    block-size: 30px;
     border-radius: var(--radius-pill);
     border: 1px solid var(--border-strong);
     background: var(--bg-float-strong);
     color: var(--ink-primary);
+    box-shadow: var(--shadow-sm);
     opacity: 0;
     -webkit-tap-highlight-color: transparent;
     transition:
@@ -175,7 +262,7 @@
     &::after {
       content: '';
       position: absolute;
-      inset: -9px;
+      inset: -8px;
     }
 
     &:active {
@@ -183,29 +270,19 @@
     }
   }
 
-  .cardSlot:focus-within .inspectBadge,
-  .cardSlot.isSelected .inspectBadge {
+  .cardSlot.isExpanded .inspectBadge {
+    pointer-events: auto;
     opacity: 1;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .goalMiniCard:hover {
-      transform: translateY(-6px);
-      border-color: var(--ink-primary);
-      box-shadow: var(--shadow-lg);
+    .goalHexShell:hover {
+      transform: translateY(-6px) scale(1.06);
+      filter: drop-shadow(0 12px 24px oklch(0.11 0.005 180 / 28%));
     }
 
-    .cardSlot:hover {
-      z-index: 12;
-      margin-inline: 6px;
-      transform: translateY(-10px) rotate(0deg) scale(1.06);
-    }
-
-    .dockAnchor.isElevated .cardSlot:hover {
-      transform: translateY(-18px) rotate(0deg) scale(1.07);
-    }
-
-    .cardSlot:hover .inspectBadge {
+    .goalHexShell:hover .hexHaloPath,
+    .goalHexShell:hover .hexStrokePath {
       opacity: 1;
     }
 
@@ -215,50 +292,95 @@
     }
   }
 
+  /* Narrow desktop (1025–1220px): keep outer fan cards clear of the floating Goal hex */
+  @media (max-width: 1220px) and (min-width: 1025px) {
+    .dockAnchor {
+      --card-w: clamp(220px, 20.5vw, 268px);
+      --part-dist: calc(68px * var(--crowd-part-scale, 1));
+    }
+
+    .goalHexShell,
+    .goalSvg {
+      inline-size: 104px;
+    }
+  }
+
+  /* Tablet */
+  @media (max-width: 1024px) {
+    .dockAnchor {
+      --card-w: clamp(180px, 26vw, 232px);
+      --fan-overlap: calc(var(--card-w) * -1 * max(0.285, var(--crowd-overlap, 0.285)));
+      --fan-arc-step: 6px;
+      --fan-rest-tuck: 42%;
+      --fan-selected-tuck: 30%;
+      --fan-elevated-tuck: 18%;
+      --part-dist: calc(64px * var(--crowd-part-scale, 1));
+      --expand-lift: -22px;
+      --expand-scale: 1.1;
+    }
+
+    .goalFloatWrap {
+      inset-block-start: calc(64px + var(--safe-top));
+      inset-block-end: auto;
+      inset-inline-start: calc(12px + var(--safe-left));
+    }
+
+    .goalHexShell,
+    .goalSvg {
+      inline-size: 86px;
+    }
+  }
+
+  /* Phone */
   @media (max-width: 720px) {
     .dockAnchor {
-      gap: 6px;
-      padding-inline: calc(6px + var(--safe-left)) calc(6px + var(--safe-right));
-    }
-
-    .goalMiniCard {
-      inline-size: 62px;
-      padding: 4px 3px 5px;
-    }
-
-    .goalSvg {
-      inline-size: 54px;
+      --card-w: clamp(102px, 29.5vw, 128px);
+      --fan-overlap: calc(var(--card-w) * -1 * max(0.275, var(--crowd-overlap, 0.275)));
+      --fan-arc-step: 4px;
+      --fan-rest-tuck: 32%;
+      --fan-selected-tuck: 20%;
+      --fan-elevated-tuck: 10%;
+      --part-dist: calc(30px * var(--crowd-part-scale, 1));
+      --expand-lift: -12px;
+      --expand-scale: 1.16;
+      padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right));
     }
 
     .handFan {
-      max-inline-size: calc(100vw - 12px);
-      padding-inline: 12px;
-      padding-block-start: 20px;
+      padding-inline: 10px;
     }
 
-    .dockAnchor:has(.goalMiniCard) .handFan {
-      max-inline-size: calc(100vw - 80px);
+    .goalFloatWrap {
+      inset-block-start: calc(62px + var(--safe-top));
+      inset-block-end: auto;
+      inset-inline-start: calc(10px + var(--safe-left));
     }
 
-    .handSvg {
-      inline-size: 76px;
+    .goalLabel {
+      font-size: 0.54rem;
+      padding: 1px 6px;
     }
 
-    .cardSlot {
-      margin-inline: -7px;
-      transform: translateY(24px) rotate(var(--fan-deg, 0deg));
+    .goalHexShell,
+    .goalSvg {
+      inline-size: 64px;
     }
 
-    .dockAnchor.isElevated .cardSlot {
-      margin-inline: -5px;
-      transform: translateY(-2px) rotate(calc(var(--fan-deg, 0deg) * 0.35));
+    .inspectBadge {
+      inset-block-start: 4%;
+      inset-inline-end: 16%;
+      inline-size: 24px;
+      block-size: 24px;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .cardSlot,
-    .goalMiniCard {
-      transition-property: opacity, border-color;
+    .goalHexShell,
+    .cardVisualWrap,
+    .hexHaloPath,
+    .hexStrokePath {
+      transition-property: opacity, stroke, filter;
     }
   }
 }

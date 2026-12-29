@@ -4,7 +4,6 @@ import {
   getEffectivePlaymatRimMode,
   getPlaymatRimFeatures,
   hexToPixel,
-  tilePosEqual,
   type CoordKey,
   type EdgeIdx,
   type Facing,
@@ -19,6 +18,8 @@ import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
+import { HexBoardExplorers } from './HexBoardExplorers';
+import { HexBoardSoloEntities, type SoloBoardEntities } from './HexBoardSoloEntities';
 import {
   computeBgGridKeys,
   computeExplorerGeometryMap,
@@ -28,22 +29,17 @@ import {
   parseCoordKey,
   PLAYMAT_BOLD_COLORS,
 } from './hexBoardGeometry';
+import { HexBoardTileHighlights, type TileHighlight } from './HexBoardTileHighlights';
 import { StagedActionToolbar, type StagedHexOverlay } from './StagedActionToolbar';
 import { useHexBoardCamera } from './useHexBoardCamera';
 
 export type { StagedHexOverlay } from './StagedActionToolbar';
+export type { TileHighlight } from './HexBoardTileHighlights';
 
 export type PlacementPreview = {
   readonly cardId: number;
   readonly coord: HexCoord;
   readonly rotation: EdgeIdx;
-};
-
-export type TileHighlight = {
-  readonly pos: TilePos;
-  readonly kind: 'branch' | 'stealth' | 'explorer-start' | 'next-step' | 'dead-end' | 'void';
-  readonly label?: string;
-  readonly onSelect: () => void;
 };
 
 export type HexBoardProps = {
@@ -60,29 +56,15 @@ export type HexBoardProps = {
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
   readonly stagedOverlay?: StagedHexOverlay | null;
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
+  readonly soloEntities?: SoloBoardEntities | null;
   readonly cardTitleOverrides?: Readonly<Record<string, string>>;
   readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
 };
 
-const tileTargetKindClass = (kind: TileHighlight['kind']): string => {
-  switch (kind) {
-    case 'stealth':
-      return styles.targetStealth ?? '';
-    case 'branch':
-      return styles.targetBranch ?? '';
-    case 'next-step':
-      return styles.targetNextStep ?? '';
-    case 'dead-end':
-      return styles.targetDeadEnd ?? '';
-    case 'void':
-      return styles.targetVoid ?? '';
-    case 'explorer-start':
-      return '';
-    default: {
-      const exhaustive: never = kind;
-      return String(exhaustive);
-    }
-  }
+const cardHighlightClass = (kind: 'selected' | 'target' | 'goal-match'): string => {
+  if (kind === 'selected') return styles.boardCardRingSelected ?? '';
+  if (kind === 'target') return styles.boardCardRingTarget ?? '';
+  return styles.boardCardRingGoalMatch ?? '';
 };
 
 export function HexBoard(props: HexBoardProps) {
@@ -186,13 +168,33 @@ export function HexBoard(props: HexBoardProps) {
     const overlay = props.stagedOverlay;
     if (!overlay) return null;
     const vp = camera.viewport();
+    const bottomReserve = vp.w >= 1025 ? 245 : 185;
     let sx: number;
     let sy: number;
     if (overlay.kind === 'tile') {
-      const pt = getTileWorldPos(props.state.board, overlay.pos, overlay.facing);
-      const s = camera.worldToScreen(pt.x, pt.y + 30);
-      sx = s.x;
-      sy = s.y;
+      const placed = props.state.board[overlay.pos.cardKey];
+      if (placed) {
+        // Place the toolbar clear of the card's corridors & role text
+        const [wx, wy] = hexToPixel(placed.coord, HEX_GRID_R);
+        const upperHalf =
+          overlay.pos.worldEdge === 5 || overlay.pos.worldEdge === 0 || overlay.pos.worldEdge === 1;
+        const s = camera.worldToScreen(
+          wx,
+          upperHalf ? wy - HEX_GRID_R * 1.48 : wy + HEX_GRID_R * 1.06,
+        );
+        sx = s.x;
+        sy = s.y;
+      } else {
+        const pt = getTileWorldPos(
+          props.state.board,
+          overlay.pos,
+          overlay.facing,
+          props.state.cardsById,
+        );
+        const s = camera.worldToScreen(pt.x, pt.y + 38);
+        sx = s.x;
+        sy = s.y;
+      }
     } else {
       const [wx, wy] = hexToPixel(overlay.coord, HEX_GRID_R);
       const s = camera.worldToScreen(wx, wy + HEX_GRID_R * 0.98);
@@ -200,8 +202,8 @@ export function HexBoard(props: HexBoardProps) {
       sy = s.y;
     }
     return {
-      x: Math.max(120, Math.min(vp.w - 120, sx)),
-      y: Math.max(84, Math.min(vp.h - 175, sy)),
+      x: Math.max(136, Math.min(vp.w - 136, sx)),
+      y: Math.max(76, Math.min(vp.h - bottomReserve, sy)),
     };
   });
 
@@ -279,8 +281,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Snapping placement slot ghosts */}
-          <g>
+          {/* Inset pure-hex placement slot wells (zero dash bleed onto neighboring cards) */}
+          <g data-layer="placement-slots">
             <For each={placementSlotKeys()}>
               {(key) => {
                 const coord = parseCoordKey(key);
@@ -297,7 +299,7 @@ export function HexBoard(props: HexBoardProps) {
                       shouldIgnoreClick: camera.didDrag,
                     })}
                   >
-                    <path d={OUTER_HEX_PATH} class={styles.snapSlotHex} />
+                    <path d={OUTER_HEX_PATH} transform="scale(0.95)" class={styles.snapSlotHex} />
                     <Show when={!isPreviewHere()}>
                       <text
                         x="0"
@@ -315,8 +317,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Placed cards with flat vector tabletop elevation */}
-          <g>
+          {/* Placed cards with flat vector tabletop elevation & inset pure-hex rings */}
+          <g data-layer="placed-cards">
             <For each={boardKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -328,10 +330,11 @@ export function HexBoard(props: HexBoardProps) {
                       const isTargetable = () => props.targetableCardKeys.has(key);
                       const canInspect = () => !isTargetable() && Boolean(props.onInspectBoardCard);
                       const roleText = () => def().roleName.replace(/\s+/g, ' ').trim();
+                      const highlightKind = () => cardHighlightFor(p());
                       return (
                         <g
                           transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
-                          class={canInspect() ? styles.inspectableCard : undefined}
+                          class={`${styles.boardCardWrap}${canInspect() ? ` ${styles.inspectableCard}` : ''}`}
                         >
                           <path
                             d={OUTER_HEX_PATH}
@@ -356,7 +359,7 @@ export function HexBoard(props: HexBoardProps) {
                             sharedClipPrefix="ll-board"
                             titleOverrides={props.cardTitleOverrides}
                             blurbOverrides={props.cardBlurbOverrides}
-                            highlight={cardHighlightFor(p())}
+                            highlight={null}
                             dimmed={props.dimmedCardKeys.has(key)}
                             stackCount={p().underStack.length}
                             ariaLabel={
@@ -373,6 +376,35 @@ export function HexBoard(props: HexBoardProps) {
                             }
                             shouldIgnoreClick={camera.didDrag}
                           />
+                          <Show when={highlightKind()}>
+                            {(hk) => (
+                              <>
+                                <Show when={hk() === 'selected'}>
+                                  <path
+                                    d={OUTER_HEX_PATH}
+                                    transform="scale(0.955)"
+                                    fill="none"
+                                    pointer-events="none"
+                                    class={styles.boardCardRingHalo}
+                                  />
+                                </Show>
+                                <path
+                                  d={OUTER_HEX_PATH}
+                                  transform="scale(0.955)"
+                                  fill="none"
+                                  pointer-events="none"
+                                  class={`${styles.boardCardRing} ${cardHighlightClass(hk())}`}
+                                />
+                              </>
+                            )}
+                          </Show>
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="scale(0.955)"
+                            fill="none"
+                            pointer-events="none"
+                            class={styles.boardCardFocusRing}
+                          />
                         </g>
                       );
                     }}
@@ -382,7 +414,7 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Active Sanctuary 7-card perimeter shield overlays */}
+          {/* Active Sanctuary 7-card perimeter shields, strictly inset inside each hex */}
           <g pointer-events="none" data-layer="sanctuary-shields">
             <For each={shieldedHexKeys()}>
               {(key) => {
@@ -399,23 +431,25 @@ export function HexBoard(props: HexBoardProps) {
                         >
                           <path
                             d={OUTER_HEX_PATH}
+                            transform="scale(0.925)"
                             fill="none"
-                            stroke="rgb(255 255 255 / 72%)"
-                            stroke-width={sh().isAnchor ? '7.2' : '5.6'}
-                            stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
+                            stroke="rgb(255 255 255 / 78%)"
+                            stroke-width={sh().isAnchor ? '6.4' : '4.8'}
+                            stroke-dasharray={sh().isAnchor ? undefined : '9 5'}
                             stroke-linejoin="round"
                           />
                           <path
                             d={OUTER_HEX_PATH}
+                            transform="scale(0.925)"
                             fill={sh().primaryColor}
                             fill-opacity={sh().isAnchor ? '0.13' : '0.07'}
                             stroke={sh().primaryColor}
-                            stroke-width={sh().isAnchor ? '4.5' : '3.2'}
-                            stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
+                            stroke-width={sh().isAnchor ? '4.0' : '2.8'}
+                            stroke-dasharray={sh().isAnchor ? undefined : '9 5'}
                             stroke-linejoin="round"
                           />
                           <Show when={sh().isAnchor}>
-                            <g transform="translate(-62, -62)">
+                            <g transform="translate(-58, -58)">
                               <circle cy="1.5" r="13.6" fill="rgb(14 14 17 / 24%)" />
                               <circle
                                 r="13"
@@ -439,7 +473,7 @@ export function HexBoard(props: HexBoardProps) {
           </g>
 
           {/* Live snapped card preview(s) */}
-          <g pointer-events="none">
+          <g pointer-events="none" data-layer="card-previews">
             <For each={Array.from({ length: props.previews.length }, (_, i) => i)}>
               {(idx) => {
                 const prev = () => props.previews[idx];
@@ -466,7 +500,19 @@ export function HexBoard(props: HexBoardProps) {
                             titleOverrides={props.cardTitleOverrides}
                             blurbOverrides={props.cardBlurbOverrides}
                             ghost={true}
-                            highlight="selected"
+                            highlight={null}
+                          />
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="scale(0.955)"
+                            fill="none"
+                            class={styles.boardCardRingHalo}
+                          />
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="scale(0.955)"
+                            fill="none"
+                            class={`${styles.boardCardRing} ${styles.boardCardRingSelected}`}
                           />
                         </g>
                       );
@@ -477,118 +523,31 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Clickable tile highlights */}
-          <g>
-            <For each={props.tileHighlights}>
-              {(hl) => {
-                const pt = () => getTileWorldPos(props.state.board, hl.pos);
-                const isSelectedStart = () =>
-                  props.selectedExplorerStart !== null &&
-                  tilePosEqual(props.selectedExplorerStart.pos, hl.pos);
-                return (
-                  <g
-                    transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)})`}
-                    class={`${styles.tileTarget} ${tileTargetKindClass(hl.kind)}${isSelectedStart() ? ` ${styles.isSelected}` : ''}`}
-                    {...svgButtonProps({
-                      label: `Tile ${hl.pos.cardKey} edge ${hl.pos.worldEdge} ${hl.pos.portal}`,
-                      onActivate: () => hl.onSelect(),
-                      shouldIgnoreClick: camera.didDrag,
-                    })}
-                  >
-                    <circle
-                      r={hl.kind === 'explorer-start' ? 10 : 13.5}
-                      class={styles.tileTargetRing}
-                    />
-                    <Show when={hl.label}>
-                      <text
-                        x="0"
-                        y="0.5"
-                        text-anchor="middle"
-                        dominant-baseline="middle"
-                        class={styles.tileTargetText}
-                      >
-                        {hl.label}
-                      </text>
-                    </Show>
-                  </g>
-                );
-              }}
-            </For>
-          </g>
+          {/* Tile-native illuminated corridor highlights */}
+          <HexBoardTileHighlights
+            board={props.state.board}
+            cardsById={props.state.cardsById}
+            tileHighlights={props.tileHighlights}
+            selectedExplorerStart={props.selectedExplorerStart}
+            shouldIgnoreClick={camera.didDrag}
+          />
 
-          {/* Preview arrow for explorer starting placement / STEALTH arrival */}
-          <Show when={props.selectedExplorerStart}>
-            {(sel) => {
-              const pt = () => getTileWorldPos(props.state.board, sel().pos, sel().facing);
-              return (
-                <g
-                  transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)}) rotate(${pt().angleDeg})`}
-                  pointer-events="none"
-                >
-                  <polygon
-                    points="16,0 -9.5,-9.5 -5,0 -9.5,9.5"
-                    fill={explorerPreviewPlayer()?.color ?? '#18181b'}
-                    stroke="#ffffff"
-                    stroke-width="2.6"
-                    stroke-linejoin="round"
-                    opacity="0.94"
-                  />
-                </g>
-              );
-            }}
-          </Show>
+          {/* Mode-specific Solo tokens & sightline rays (when active) */}
+          <HexBoardSoloEntities
+            board={props.state.board}
+            cardsById={props.state.cardsById}
+            entities={props.soloEntities}
+          />
 
-          {/* Directional SVG Explorer tokens */}
-          <g pointer-events="none">
-            <For each={orderedExplorerIds()}>
-              {(playerId) => {
-                const geom = () => explorerGeometryById().get(playerId);
-                return (
-                  <Show when={geom()}>
-                    {(g) => (
-                      <g transform={`translate(${g().x.toFixed(2)} ${g().y.toFixed(2)})`}>
-                        <Show when={g().isShielded}>
-                          <circle
-                            r="22"
-                            fill="none"
-                            stroke="#ffffff"
-                            stroke-width="4.2"
-                            opacity="0.92"
-                          />
-                          <circle
-                            r="22"
-                            fill="none"
-                            stroke={g().color}
-                            stroke-width="2.6"
-                            stroke-dasharray="5 3"
-                            data-explorer-shield={playerId}
-                          />
-                        </Show>
-                        <Show when={g().isActive}>
-                          <circle
-                            r="17"
-                            fill="none"
-                            stroke={g().color}
-                            stroke-width="2.4"
-                            opacity="0.55"
-                          />
-                        </Show>
-                        <g transform={`rotate(${g().angleDeg})`}>
-                          <polygon
-                            points="14.5,0 -10,-9.5 -5.5,0 -10,9.5"
-                            fill={g().color}
-                            stroke="#ffffff"
-                            stroke-width="2.4"
-                            stroke-linejoin="round"
-                          />
-                        </g>
-                      </g>
-                    )}
-                  </Show>
-                );
-              }}
-            </For>
-          </g>
+          {/* Optically centered directional Explorer tokens & placement preview */}
+          <HexBoardExplorers
+            board={props.state.board}
+            cardsById={props.state.cardsById}
+            orderedExplorerIds={orderedExplorerIds()}
+            explorerGeometryById={explorerGeometryById()}
+            selectedExplorerStart={props.selectedExplorerStart}
+            previewColor={explorerPreviewPlayer()?.color ?? '#18181b'}
+          />
         </g>
       </svg>
 

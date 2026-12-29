@@ -1,0 +1,55 @@
+@layer components {
+  .soloHud {
+    max-inline-size: calc(100vw - 180px);
+  }
+
+  .soloTrigger {
+    overflow: hidden;
+  }
+
+  .soloTitle {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    white-space: nowrap;
+    padding-inline: 2px 3px;
+  }
+
+  .chipLabelFull {
+    display: inline;
+  }
+
+  .chipLabelShort {
+    display: none;
+  }
+
+  .popoverChips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  @media (max-width: 1380px) {
+    .chipSecondary {
+      display: none;
+    }
+
+    .chipLabelFull {
+      display: none;
+    }
+
+    .chipLabelShort {
+      display: inline;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .soloHud {
+      max-inline-size: calc(100vw - 196px);
+    }
+
+    .soloTitle {
+      display: none;
+    }
+  }
+}

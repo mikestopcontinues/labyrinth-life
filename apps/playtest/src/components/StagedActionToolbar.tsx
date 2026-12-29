@@ -17,6 +17,8 @@ export type StagedHexOverlay =
   | {
       readonly kind: 'deviance';
       readonly coord: HexCoord;
+      readonly canRotateA?: boolean;
+      readonly canRotateB?: boolean;
       readonly onRotateA: () => void;
       readonly onRotateB: () => void;
       readonly onConfirm: () => void;
@@ -27,6 +29,7 @@ export type StagedHexOverlay =
       readonly pos: TilePos;
       readonly facing: Facing;
       readonly confirmLabel: string;
+      readonly canFlip?: boolean;
       readonly onFlip: () => void;
       readonly onConfirm: () => void;
       readonly onCancel: () => void;
@@ -107,20 +110,24 @@ export function StagedActionToolbar(props: StagedActionToolbarProps) {
           <Show when={stagedDevianceOverlay()}>
             {(devOv) => (
               <>
-                <button
-                  type="button"
-                  class={styles.onBoardTextBtn}
-                  onClick={() => devOv().onRotateA()}
-                >
-                  ↻ A
-                </button>
-                <button
-                  type="button"
-                  class={styles.onBoardTextBtn}
-                  onClick={() => devOv().onRotateB()}
-                >
-                  ↻ B
-                </button>
+                <Show when={devOv().canRotateA ?? true}>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => devOv().onRotateA()}
+                  >
+                    ↻ A
+                  </button>
+                </Show>
+                <Show when={devOv().canRotateB ?? true}>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => devOv().onRotateB()}
+                  >
+                    ↻ B
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class={styles.onBoardConfirmBtn}
@@ -144,14 +151,16 @@ export function StagedActionToolbar(props: StagedActionToolbarProps) {
           <Show when={stagedTileOverlay()}>
             {(tileOv) => (
               <>
-                <button
-                  type="button"
-                  class={styles.onBoardTextBtn}
-                  onClick={() => tileOv().onFlip()}
-                >
-                  <FlipHorizontal2 size={14} />
-                  <span>Flip ({tileOv().facing})</span>
-                </button>
+                <Show when={tileOv().canFlip ?? true}>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => tileOv().onFlip()}
+                  >
+                    <FlipHorizontal2 size={14} />
+                    <span>Flip ({tileOv().facing})</span>
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class={styles.onBoardConfirmBtn}

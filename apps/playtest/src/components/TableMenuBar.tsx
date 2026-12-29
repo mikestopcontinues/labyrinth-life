@@ -1,5 +1,15 @@
 import { DropdownMenu } from '@kobalte/core/dropdown-menu';
-import { BookOpen, History, Home, Menu, SlidersHorizontal, Sparkles, Undo2 } from '@lucide/solid';
+import {
+  BookOpen,
+  History,
+  Home,
+  Menu,
+  RotateCcw,
+  Shuffle,
+  SlidersHorizontal,
+  Sparkles,
+  Undo2,
+} from '@lucide/solid';
 import { Show } from 'solid-js';
 import type { AiSpeed } from '../search';
 import styles from './TableMenuBar.module.css';
@@ -8,8 +18,8 @@ export type TableMenuBarProps = {
   readonly canUndo: boolean;
   readonly historyOpen: boolean;
   readonly historyCount: number;
-  readonly aiSpeed: AiSpeed;
-  readonly highlightGoalMatches: boolean;
+  readonly aiSpeed?: AiSpeed;
+  readonly highlightGoalMatches?: boolean;
   readonly settingsHref: string;
   readonly homeHref: string;
   readonly activeRulesSummary: string;
@@ -18,8 +28,10 @@ export type TableMenuBarProps = {
   readonly onToggleRulesDrawer?: () => void;
   readonly onUndo: () => void;
   readonly onToggleHistory: () => void;
-  readonly onChangeAiSpeed: (speed: AiSpeed) => void;
-  readonly onToggleHighlightGoals: (checked: boolean) => void;
+  readonly onChangeAiSpeed?: (speed: AiSpeed) => void;
+  readonly onToggleHighlightGoals?: (checked: boolean) => void;
+  readonly onRestartSeed?: () => void;
+  readonly onNewSeed?: () => void;
   readonly onOpenHowToPlay: () => void;
 };
 
@@ -95,34 +107,64 @@ export function TableMenuBar(props: TableMenuBarProps) {
               <span class={styles.menuSubtitle}>{props.activeRulesSummary}</span>
             </div>
 
-            <DropdownMenu.Separator class={styles.separator} />
+            <Show when={props.onChangeAiSpeed || props.onToggleHighlightGoals}>
+              <DropdownMenu.Separator class={styles.separator} />
 
-            <div class={styles.speedRow}>
-              <span class={styles.speedLabel}>AI Pace</span>
-              <div class={styles.speedPills} role="group" aria-label="AI pace">
-                {(['fast', 'normal', 'slow', 'paused'] as const).map((sp) => (
-                  <button
-                    type="button"
-                    class={`${styles.speedBtn}${props.aiSpeed === sp ? ` ${styles.isSelected}` : ''}`}
-                    onClick={() => props.onChangeAiSpeed(sp)}
+              <Show when={props.onChangeAiSpeed}>
+                {(onChangeSpeed) => (
+                  <div class={styles.speedRow}>
+                    <span class={styles.speedLabel}>AI Pace</span>
+                    <div class={styles.speedPills} role="group" aria-label="AI pace">
+                      {(['fast', 'normal', 'slow', 'paused'] as const).map((sp) => (
+                        <button
+                          type="button"
+                          class={`${styles.speedBtn}${props.aiSpeed === sp ? ` ${styles.isSelected}` : ''}`}
+                          onClick={() => onChangeSpeed()(sp)}
+                        >
+                          {SPEED_LABELS[sp]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </Show>
+
+              <Show when={props.onToggleHighlightGoals}>
+                {(onToggleGoals) => (
+                  <DropdownMenu.CheckboxItem
+                    class={styles.menuItem}
+                    checked={Boolean(props.highlightGoalMatches)}
+                    onChange={onToggleGoals()}
                   >
-                    {SPEED_LABELS[sp]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <DropdownMenu.CheckboxItem
-              class={styles.menuItem}
-              checked={props.highlightGoalMatches}
-              onChange={props.onToggleHighlightGoals}
-            >
-              <Sparkles size={14} />
-              <span>Highlight Goal Matches</span>
-              <span class={styles.checkState}>{props.highlightGoalMatches ? 'On' : 'Off'}</span>
-            </DropdownMenu.CheckboxItem>
+                    <Sparkles size={14} />
+                    <span>Highlight Goal Matches</span>
+                    <span class={styles.checkState}>
+                      {props.highlightGoalMatches ? 'On' : 'Off'}
+                    </span>
+                  </DropdownMenu.CheckboxItem>
+                )}
+              </Show>
+            </Show>
 
             <DropdownMenu.Separator class={styles.separator} />
+
+            <Show when={props.onRestartSeed}>
+              {(onRestart) => (
+                <DropdownMenu.Item class={styles.menuItem} onSelect={() => onRestart()()}>
+                  <RotateCcw size={14} />
+                  <span>Retry Seed</span>
+                </DropdownMenu.Item>
+              )}
+            </Show>
+
+            <Show when={props.onNewSeed}>
+              {(onNew) => (
+                <DropdownMenu.Item class={styles.menuItem} onSelect={() => onNew()()}>
+                  <Shuffle size={14} />
+                  <span>New Seed</span>
+                </DropdownMenu.Item>
+              )}
+            </Show>
 
             <DropdownMenu.Item class={styles.menuItem} onSelect={props.onOpenHowToPlay}>
               <BookOpen size={14} />

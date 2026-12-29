@@ -4377,6 +4377,8 @@ dependencies = [
  "lablife-ai",
  "lablife-core",
  "lablife-rules",
+ "lablife-solo",
+ "lablife-solo-ai",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

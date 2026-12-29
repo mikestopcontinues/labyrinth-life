@@ -1,14 +1,20 @@
 @layer components {
+  /* Open top-center bar on desktop — expanded 4x hand cards never cover or block controls */
   .promptStack {
     position: fixed;
-    inset-block-end: calc(172px + var(--safe-bottom));
-    inset-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
-    z-index: 28;
+    inset-block-start: calc(14px + var(--safe-top));
+    inset-block-end: auto;
+    inset-inline: calc(330px + var(--safe-left)) calc(330px + var(--safe-right));
+    z-index: 31;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
     pointer-events: none;
+
+    &.isHandElevated {
+      inset-block-start: calc(14px + var(--safe-top));
+    }
   }
 
   .pill,
@@ -208,23 +214,79 @@
     gap: 10px;
   }
 
-  .cardChoiceBtn {
-    padding: 4px;
-    border-radius: 14px;
-    border: 2px solid transparent;
-    background: transparent;
-    -webkit-tap-highlight-color: transparent;
+  .cardChoiceHexWrap {
+    position: relative;
+    display: inline-block;
+    filter: drop-shadow(0 6px 14px oklch(0.11 0.005 180 / 16%));
     transition:
       transform 140ms var(--ease-out),
-      border-color 140ms ease;
+      filter 140ms ease;
+
+    &:focus-within {
+      transform: translateY(-4px) scale(1.04);
+      filter: drop-shadow(0 10px 20px oklch(0.11 0.005 180 / 24%));
+    }
+  }
+
+  .cardChoiceBtn {
+    display: block;
+    padding: 0;
+    border: none;
+    background: transparent;
+    clip-path: polygon(
+      26.42% 3.93%,
+      73.58% 3.93%,
+      97.17% 50%,
+      73.58% 96.07%,
+      26.42% 96.07%,
+      2.83% 50%
+    );
+    -webkit-tap-highlight-color: transparent;
+
+    &:focus,
+    &:focus-visible {
+      outline: none;
+    }
 
     &:active {
       transform: scale(0.97);
     }
   }
 
+  .cardChoiceHexFrame {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .cardChoiceHexHalo {
+    fill: none;
+    stroke: oklch(1 0 0 / 92%);
+    stroke-width: 7.5;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .cardChoiceHexRing {
+    fill: none;
+    stroke: #154d66;
+    stroke-width: 4.2;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .cardChoiceHexWrap:focus-within .cardChoiceHexHalo,
+  .cardChoiceHexWrap:focus-within .cardChoiceHexRing {
+    opacity: 1;
+  }
+
   .cardChoiceSvg {
-    inline-size: 136px;
+    inline-size: 164px;
     display: block;
   }
 
@@ -242,9 +304,14 @@
       filter: brightness(0.95);
     }
 
-    .cardChoiceBtn:hover {
-      transform: translateY(-4px);
-      border-color: var(--ink-primary);
+    .cardChoiceHexWrap:hover {
+      transform: translateY(-4px) scale(1.04);
+      filter: drop-shadow(0 10px 20px oklch(0.11 0.005 180 / 24%));
+    }
+
+    .cardChoiceHexWrap:hover .cardChoiceHexHalo,
+    .cardChoiceHexWrap:hover .cardChoiceHexRing {
+      opacity: 1;
     }
   }
 
@@ -257,9 +324,21 @@
     }
   }
 
+  @media (max-width: 1240px) {
+    .promptStack,
+    .promptStack.isHandElevated {
+      inset-block-start: calc(64px + var(--safe-top));
+      inset-block-end: auto;
+      inset-inline: calc(108px + var(--safe-left)) calc(74px + var(--safe-right));
+    }
+  }
+
   @media (max-width: 720px) {
-    .promptStack {
-      inset-block-end: calc(126px + var(--safe-bottom));
+    .promptStack,
+    .promptStack.isHandElevated {
+      inset-block-start: auto;
+      inset-block-end: calc(122px + var(--safe-bottom));
+      inset-inline: calc(10px + var(--safe-left)) calc(10px + var(--safe-right));
     }
 
     .pill {
@@ -269,7 +348,7 @@
     }
 
     .cardChoiceSvg {
-      inline-size: 102px;
+      inline-size: 112px;
     }
   }
 
@@ -283,6 +362,14 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .promptStack {
+      transition: none;
+    }
+
+    .cardChoiceHexWrap {
+      transition-property: opacity, filter;
+    }
+
     .thinkingDot {
       animation: none;
       opacity: 0.85;

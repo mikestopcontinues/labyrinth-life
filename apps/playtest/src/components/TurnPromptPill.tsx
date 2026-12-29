@@ -29,6 +29,7 @@ export type TurnPromptPillProps = {
   readonly selectedHandCardId: number | null;
   readonly selectedBoardKey1: CoordKey | null;
   readonly selectedBoardKey2: CoordKey | null;
+  readonly handElevated?: boolean;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onDispatch: (action: GameAction) => void;
@@ -169,7 +170,10 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
   );
 
   return (
-    <div class={styles.promptStack} aria-live="polite">
+    <div
+      class={`${styles.promptStack}${props.handElevated ? ` ${styles.isHandElevated}` : ''}`}
+      aria-live="polite"
+    >
       <Show when={policyViolations().length > 0}>
         <div class={styles.policyAlert} role="alert">
           <span>

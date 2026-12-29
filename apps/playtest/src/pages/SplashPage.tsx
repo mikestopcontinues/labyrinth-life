@@ -9,11 +9,13 @@ import {
   INFINITE_PLAYMAT_RADIUS,
   type EdgeIdx,
   type HexCoord,
+  type SoloPresetId,
 } from '@lablife/engine';
 import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
 import { useNavigate } from '@solidjs/router';
 import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucide/solid';
 import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'solid-js';
+import { SoloModePicker } from '../components/SoloModePicker';
 import ui from '../components/ui.module.css';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
@@ -114,6 +116,8 @@ function SplashPage() {
   const navigate = useNavigate();
   const initialPrefs = readSplashPrefs();
 
+  const [playMode, setPlayMode] = createSignal<'mp' | 'solo'>('mp');
+  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>('shadow-hunt');
   const [players, setPlayers] = createSignal(initialPrefs.players);
   const [opponentMode, setOpponentMode] = createSignal<OpponentMode>(initialPrefs.opponentMode);
   const [playmat, setPlaymat] = createSignal(initialPrefs.playmat);
@@ -170,6 +174,10 @@ function SplashPage() {
   });
 
   const handlePlay = () => {
+    if (playMode() === 'solo') {
+      navigate(paths.play({ mode: 'solo', solo: soloPreset(), seed: rollFreshSeed() }));
+      return;
+    }
     const rs = activeRuleset();
     const seats = buildPlayersForOpponentMode(players(), opponentMode());
     const targetPoints = getDefaultTargetPoints(players(), rs);
@@ -320,86 +328,119 @@ function SplashPage() {
           </header>
 
           <div class={styles.controlStack}>
-            {/* Players 2–6 */}
-            <div class={styles.controlGroup}>
-              <div class={styles.labelRow}>
-                <span>Players</span>
-                <span class={styles.valueHint}>
-                  Target {getDefaultTargetPoints(players(), activeRuleset())} pts
-                </span>
-              </div>
-              <div class={styles.segmented5} role="group" aria-label="Player count">
-                <For each={[2, 3, 4, 5, 6]}>
-                  {(n) => (
-                    <button
-                      type="button"
-                      class={`${styles.segBtn}${players() === n ? ` ${styles.isSelected}` : ''}`}
-                      aria-pressed={players() === n ? 'true' : 'false'}
-                      onClick={() => savePrefs({ players: n })}
-                    >
-                      {n}
-                    </button>
-                  )}
-                </For>
-              </div>
+            {/* Multiplayer vs 1P Solo */}
+            <div class={styles.segmented2} role="group" aria-label="Game format">
+              <button
+                type="button"
+                class={`${styles.segBtn}${playMode() === 'mp' ? ` ${styles.isSelected}` : ''}`}
+                aria-pressed={playMode() === 'mp' ? 'true' : 'false'}
+                onClick={() => setPlayMode('mp')}
+              >
+                Multiplayer (2–6P)
+              </button>
+              <button
+                type="button"
+                class={`${styles.segBtn}${playMode() === 'solo' ? ` ${styles.isSelected}` : ''}`}
+                aria-pressed={playMode() === 'solo' ? 'true' : 'false'}
+                onClick={() => setPlayMode('solo')}
+              >
+                1P Solo
+              </button>
             </div>
 
-            {/* Opponents */}
-            <div class={styles.controlGroup}>
-              <div class={styles.labelRow}>
-                <span>Opponents</span>
-                <span class={styles.valueHint}>{OPPONENT_MODE_META[opponentMode()].label}</span>
+            <Show
+              when={playMode() === 'mp'}
+              fallback={
+                <div class={styles.controlGroup}>
+                  <div class={styles.labelRow}>
+                    <span>Solo Mode</span>
+                    <span class={styles.valueHint}>4 crowned variants</span>
+                  </div>
+                  <SoloModePicker value={soloPreset()} onChange={setSoloPreset} compact={true} />
+                </div>
+              }
+            >
+              {/* Players 2–6 */}
+              <div class={styles.controlGroup}>
+                <div class={styles.labelRow}>
+                  <span>Players</span>
+                  <span class={styles.valueHint}>
+                    Target {getDefaultTargetPoints(players(), activeRuleset())} pts
+                  </span>
+                </div>
+                <div class={styles.segmented5} role="group" aria-label="Player count">
+                  <For each={[2, 3, 4, 5, 6]}>
+                    {(n) => (
+                      <button
+                        type="button"
+                        class={`${styles.segBtn}${players() === n ? ` ${styles.isSelected}` : ''}`}
+                        aria-pressed={players() === n ? 'true' : 'false'}
+                        onClick={() => savePrefs({ players: n })}
+                      >
+                        {n}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </div>
-              <div class={styles.opponentGrid} role="group" aria-label="Opponent difficulty">
-                <For each={OPPONENT_MODES}>
-                  {(mode) => (
-                    <button
-                      type="button"
-                      class={`${styles.segBtn}${opponentMode() === mode ? ` ${styles.isSelected}` : ''}`}
-                      aria-pressed={opponentMode() === mode ? 'true' : 'false'}
-                      onClick={() => savePrefs({ opponentMode: mode })}
-                    >
-                      {OPPONENT_MODE_META[mode].label}
-                    </button>
-                  )}
-                </For>
-              </div>
-              <p class={styles.helperText}>{OPPONENT_MODE_META[opponentMode()].hint}</p>
-            </div>
 
-            {/* Table Surface: Open Table vs 37-Hex Play Mat */}
-            <div class={styles.controlGroup}>
-              <div class={styles.labelRow}>
-                <span>Table</span>
-                <span class={styles.valueHint}>
-                  {playmat() ? '37-hex bounded mat' : 'Unbounded maze'}
-                </span>
+              {/* Opponents */}
+              <div class={styles.controlGroup}>
+                <div class={styles.labelRow}>
+                  <span>Opponents</span>
+                  <span class={styles.valueHint}>{OPPONENT_MODE_META[opponentMode()].label}</span>
+                </div>
+                <div class={styles.opponentGrid} role="group" aria-label="Opponent difficulty">
+                  <For each={OPPONENT_MODES}>
+                    {(mode) => (
+                      <button
+                        type="button"
+                        class={`${styles.segBtn}${opponentMode() === mode ? ` ${styles.isSelected}` : ''}`}
+                        aria-pressed={opponentMode() === mode ? 'true' : 'false'}
+                        onClick={() => savePrefs({ opponentMode: mode })}
+                      >
+                        {OPPONENT_MODE_META[mode].label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <p class={styles.helperText}>{OPPONENT_MODE_META[opponentMode()].hint}</p>
               </div>
-              <div class={styles.segmented2} role="group" aria-label="Table mode">
-                <button
-                  type="button"
-                  class={`${styles.segBtn}${!playmat() ? ` ${styles.isSelected}` : ''}`}
-                  aria-pressed={!playmat() ? 'true' : 'false'}
-                  onClick={() => savePrefs({ playmat: false })}
-                >
-                  Open Table
-                </button>
-                <button
-                  type="button"
-                  class={`${styles.segBtn}${playmat() ? ` ${styles.isSelected}` : ''}`}
-                  aria-pressed={playmat() ? 'true' : 'false'}
-                  onClick={() => savePrefs({ playmat: true })}
-                >
-                  37-Hex Play Mat
-                </button>
+
+              {/* Table Surface: Open Table vs 37-Hex Play Mat */}
+              <div class={styles.controlGroup}>
+                <div class={styles.labelRow}>
+                  <span>Table</span>
+                  <span class={styles.valueHint}>
+                    {playmat() ? '37-hex bounded mat' : 'Unbounded maze'}
+                  </span>
+                </div>
+                <div class={styles.segmented2} role="group" aria-label="Table mode">
+                  <button
+                    type="button"
+                    class={`${styles.segBtn}${!playmat() ? ` ${styles.isSelected}` : ''}`}
+                    aria-pressed={!playmat() ? 'true' : 'false'}
+                    onClick={() => savePrefs({ playmat: false })}
+                  >
+                    Open Table
+                  </button>
+                  <button
+                    type="button"
+                    class={`${styles.segBtn}${playmat() ? ` ${styles.isSelected}` : ''}`}
+                    aria-pressed={playmat() ? 'true' : 'false'}
+                    onClick={() => savePrefs({ playmat: true })}
+                  >
+                    37-Hex Play Mat
+                  </button>
+                </div>
               </div>
-            </div>
+            </Show>
           </div>
 
           <div class={styles.ctaStack}>
             <button type="button" class={styles.playBtn} onClick={handlePlay}>
               <Play size={18} />
-              <span>Play Now</span>
+              <span>{playMode() === 'solo' ? 'Play Solo' : 'Play Now'}</span>
             </button>
 
             <Show when={resumeSummary}>

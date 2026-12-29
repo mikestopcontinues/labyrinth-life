@@ -7,7 +7,7 @@ import type {
   PowerName,
   RulesetConfig,
 } from '@lablife/engine';
-import { CardSvg, PowerPill } from '@lablife/ui';
+import { CardSvg, OUTER_HEX_PATH, PowerPill } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
 import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
 import styles from './TurnPromptPill.module.css';
@@ -25,23 +25,29 @@ export type CardChoiceOptionProps = {
 
 export function CardChoiceOption(props: CardChoiceOptionProps) {
   return (
-    <button
-      type="button"
-      class={styles.cardChoiceBtn}
-      aria-label={props.ariaLabel}
-      onClick={props.onSelect}
-    >
-      <CardSvg
-        roleText={getCardRolePrintText(props.card)}
-        powers={props.card.powers}
-        corridors={props.card.tiles}
-        roleSpin={props.card.roleSpin}
-        clipId={props.clipId}
-        titleOverrides={props.titleOverrides}
-        blurbOverrides={props.blurbOverrides}
-        class={styles.cardChoiceSvg}
-      />
-    </button>
+    <div class={styles.cardChoiceHexWrap}>
+      <button
+        type="button"
+        class={styles.cardChoiceBtn}
+        aria-label={props.ariaLabel}
+        onClick={props.onSelect}
+      >
+        <CardSvg
+          roleText={getCardRolePrintText(props.card)}
+          powers={props.card.powers}
+          corridors={props.card.tiles}
+          roleSpin={props.card.roleSpin}
+          clipId={props.clipId}
+          titleOverrides={props.titleOverrides}
+          blurbOverrides={props.blurbOverrides}
+          class={styles.cardChoiceSvg}
+        />
+      </button>
+      <svg class={styles.cardChoiceHexFrame} viewBox="-106 -94 212 188" aria-hidden="true">
+        <path d={OUTER_HEX_PATH} class={styles.cardChoiceHexHalo} />
+        <path d={OUTER_HEX_PATH} class={styles.cardChoiceHexRing} />
+      </svg>
+    </div>
   );
 }
 
