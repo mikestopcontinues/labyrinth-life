@@ -1,3 +1,4 @@
+use super::factor_space::{FactorAxisSpec, FactorSpace};
 use super::features::build_feature_plan_spec;
 use super::keys::{effective_creativity_mode, effective_know_how, is_zero_void_hazard};
 pub(super) use super::space_validate::dedup_strings;
@@ -10,7 +11,40 @@ use super::types::{
     TargetRangeConfig,
 };
 use lablife_core::AxisId;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+pub(super) const AXIS_TWO_PLAYER: usize = 0;
+pub(super) const AXIS_FAITH: usize = 1;
+pub(super) const AXIS_MID_STRIDE: usize = 2;
+pub(super) const AXIS_LAST_LAP: usize = 3;
+pub(super) const AXIS_GREED: usize = 4;
+pub(super) const AXIS_SIDE_HUSTLE: usize = 5;
+pub(super) const AXIS_CHAPTERS: usize = 6;
+pub(super) const AXIS_FRESH_HEX: usize = 7;
+pub(super) const AXIS_POWER_USE: usize = 8;
+pub(super) const AXIS_MOVE_STEPS: usize = 9;
+pub(super) const AXIS_DECK: usize = 10;
+pub(super) const AXIS_CMD: usize = 11;
+pub(super) const AXIS_SK: usize = 12;
+pub(super) const AXIS_HMOVE: usize = 13;
+pub(super) const AXIS_HV: usize = 14;
+pub(super) const AXIS_TURN: usize = 15;
+pub(super) const AXIS_BOARD: usize = 16;
+pub(super) const MP_AXIS_COUNT: usize = 17;
+
+pub(super) fn format_hv_level(
+    hazards: &str,
+    void_rule: &str,
+    goal_swap: &str,
+    market_mode: &str,
+    creativity_mode: &str,
+) -> String {
+    format!("{hazards}|{void_rule}|{goal_swap}|{market_mode}|{creativity_mode}")
+}
+
+/// Source-compatible alias emphasizing that [`CartesianSpace`] is the Labyrinth Life MP adapter
+/// sitting over the game-agnostic [`FactorSpace`] core.
+pub type MpAxisSpaceAdapter = CartesianSpace;
 
 #[derive(Debug, Clone)]
 pub struct CartesianSpace {
@@ -37,27 +71,17 @@ pub struct CartesianSpace {
     pub per_board_total: usize,
     pub total_configs: usize,
 
-    pub(super) board_set: HashSet<BoardId>,
-    pub(super) turn_set: HashSet<String>,
-    pub(super) hv_map: HashMap<(String, String, String, String, String), usize>,
-    pub(super) hm_set: HashSet<String>,
-    pub(super) sk_by_key: HashMap<String, usize>,
-    pub(super) cmd_set: HashSet<String>,
-    pub(super) deck_set: HashSet<String>,
-    pub(super) ms_set: HashSet<String>,
-    pub(super) pu_set: HashSet<String>,
-    pub(super) fh_set: HashSet<String>,
-    pub(super) ch_set: HashSet<String>,
-    pub(super) sh_set: HashSet<String>,
-    pub(super) gr_set: HashSet<String>,
-    pub(super) ll_set: HashSet<String>,
-    pub(super) mid_set: HashSet<String>,
-    pub(super) fa_set: HashSet<String>,
-    pub(super) tp_set: HashSet<String>,
+    pub(super) factor_space: FactorSpace,
     pub(super) coprime_stride: usize,
 }
 
 impl CartesianSpace {
+    /// Returns the underlying game-agnostic declarative [`FactorSpace`] backing this MP adapter.
+    #[must_use]
+    pub const fn factor_space(&self) -> &FactorSpace {
+        &self.factor_space
+    }
+
     pub fn from_sweep_config(sweep_cfg: SweepConfig) -> Result<Self, String> {
         let mut boards = Vec::new();
         let mut board_set = HashSet::new();
@@ -133,7 +157,8 @@ impl CartesianSpace {
         let void_rules_list =
             validate_sweep_axis_values(&sweep_cfg.axes.void_rule, AxisId::VoidRule)?;
         let mut hazard_void_pairs = Vec::new();
-        let mut hv_map = HashMap::new();
+        let mut hv_seen = HashSet::new();
+        let mut hv_levels = Vec::new();
         for hazards in hazards_list {
             for void_rule in &void_rules_list {
                 let coherent = !(void_rule == "optional-swap" && is_zero_void_hazard(&hazards));
@@ -157,17 +182,11 @@ impl CartesianSpace {
                         };
                         for cr in cr_choices {
                             let eff_cr = effective_creativity_mode(mkt, &cr).to_owned();
-                            let key = (
-                                hazards.clone(),
-                                void_rule.clone(),
-                                gs.clone(),
-                                mkt.clone(),
-                                eff_cr.clone(),
-                            );
-                            if hv_map.contains_key(&key) {
+                            let level = format_hv_level(&hazards, void_rule, gs, mkt, &eff_cr);
+                            if !hv_seen.insert(level.clone()) {
                                 continue;
                             }
-                            hv_map.insert(key, hazard_void_pairs.len());
+                            hv_levels.push(level);
                             hazard_void_pairs.push(HazardVoidPair {
                                 hazards: hazards.clone(),
                                 void_rule: void_rule.clone(),
@@ -249,14 +268,13 @@ impl CartesianSpace {
         };
 
         let mut sk_combos = Vec::new();
-        let mut sk_by_key = HashMap::new();
+        let mut sk_seen = HashSet::new();
         let mut push_sk = |luck: &str, slot: &str, mode: &str, kh_ov: &str, slug: String| {
             let sk_key = format!("{slot}|{mode}|{kh_ov}");
             let combo_key = format!("{luck}|{sk_key}");
-            if sk_by_key.contains_key(&combo_key) {
+            if !sk_seen.insert(combo_key.clone()) {
                 return;
             }
-            sk_by_key.insert(combo_key.clone(), sk_combos.len());
             sk_combos.push(SkCombo {
                 luck: luck.to_owned(),
                 slot: slot.to_owned(),
@@ -398,54 +416,36 @@ impl CartesianSpace {
             target_range,
         );
 
-        let factors = [
-            turns.len(),
-            hazard_void_pairs.len(),
-            hmoves.len(),
-            sk_combos.len(),
-            cmds.len(),
-            decks.len(),
-            move_steps.len(),
-            power_uses.len(),
-            fresh_hexes.len(),
-            chapters_modes.len(),
-            side_hustle_modes.len(),
-            greed_reinventions.len(),
-            last_lap_finales.len(),
-            mid_stride_plays.len(),
-            faith_modes.len(),
-            two_player_modes.len(),
-        ];
-        let mut per_board_total = 1usize;
-        for f in factors {
-            per_board_total = per_board_total
-                .checked_mul(f)
-                .ok_or_else(|| "CartesianSpace per_board_total overflowed usize".to_owned())?;
-        }
-        let total_configs = per_board_total
-            .checked_mul(boards.len())
-            .ok_or_else(|| "CartesianSpace total_configs overflowed usize".to_owned())?;
+        let board_levels: Vec<String> = boards.iter().map(|b| b.as_str().to_owned()).collect();
+        let sk_levels: Vec<String> = sk_combos.iter().map(|s| s.combo_key.clone()).collect();
+        let factor_space = FactorSpace::try_new(vec![
+            FactorAxisSpec::new("two_player_mode", two_player_modes.iter().cloned()),
+            FactorAxisSpec::new("faith_mode", faith_modes.iter().cloned()),
+            FactorAxisSpec::new("mid_stride_play", mid_stride_plays.iter().cloned()),
+            FactorAxisSpec::new("last_lap_finale", last_lap_finales.iter().cloned()),
+            FactorAxisSpec::new("greed_reinvention", greed_reinventions.iter().cloned()),
+            FactorAxisSpec::new("side_hustle_mode", side_hustle_modes.iter().cloned()),
+            FactorAxisSpec::new("chapters_mode", chapters_modes.iter().cloned()),
+            FactorAxisSpec::new("fresh_hex", fresh_hexes.iter().cloned()),
+            FactorAxisSpec::new("power_use", power_uses.iter().cloned()),
+            FactorAxisSpec::new("move_steps", move_steps.iter().cloned()),
+            FactorAxisSpec::new("deck_exhaustion", decks.iter().cloned()),
+            FactorAxisSpec::new("command", cmds.iter().cloned()),
+            FactorAxisSpec::new("luck_sanctuary_combo", sk_levels),
+            FactorAxisSpec::new("hazard_move", hmoves.iter().cloned()),
+            FactorAxisSpec::new("hazard_void_market_combo", hv_levels),
+            FactorAxisSpec::new("turn_order", turns.iter().cloned()),
+            FactorAxisSpec::new("board", board_levels),
+        ])
+        .map_err(|e| e.to_string())?;
+        let per_board_total = factor_space
+            .axis_stride(AXIS_BOARD)
+            .ok_or_else(|| "CartesianSpace missing board axis stride".to_owned())?;
+        let total_configs = factor_space.total_size();
         let coprime_stride = pick_coprime_stride(per_board_total);
 
         Ok(Self {
             sweep_cfg,
-            board_set,
-            turn_set: turns.iter().cloned().collect(),
-            hv_map,
-            hm_set: hmoves.iter().cloned().collect(),
-            sk_by_key,
-            cmd_set: cmds.iter().cloned().collect(),
-            deck_set: decks.iter().cloned().collect(),
-            ms_set: move_steps.iter().cloned().collect(),
-            pu_set: power_uses.iter().cloned().collect(),
-            fh_set: fresh_hexes.iter().cloned().collect(),
-            ch_set: chapters_modes.iter().cloned().collect(),
-            sh_set: side_hustle_modes.iter().cloned().collect(),
-            gr_set: greed_reinventions.iter().cloned().collect(),
-            ll_set: last_lap_finales.iter().cloned().collect(),
-            mid_set: mid_stride_plays.iter().cloned().collect(),
-            fa_set: faith_modes.iter().cloned().collect(),
-            tp_set: two_player_modes.iter().cloned().collect(),
             boards,
             turns,
             hazard_void_pairs,
@@ -467,6 +467,7 @@ impl CartesianSpace {
             feature_plan,
             per_board_total,
             total_configs,
+            factor_space,
             coprime_stride,
         })
     }

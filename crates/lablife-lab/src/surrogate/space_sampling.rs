@@ -4,7 +4,7 @@ use super::keys::{
     effective_market_mode, effective_mid_stride_play, effective_side_hustle_mode,
     effective_two_player_mode, full_key, is_zero_void_hazard, parse_config_key_axes,
 };
-use super::space_core::CartesianSpace;
+use super::space_core::{AXIS_HV, AXIS_SK, CartesianSpace, format_hv_level};
 use super::space_index::GridConfigChoices;
 use super::types::{BoardId, GridConfig};
 use lablife_audience::{RulesetAxes, try_build_ruleset_from_axes};
@@ -16,10 +16,17 @@ impl CartesianSpace {
     #[must_use]
     pub fn one_edit_neighbors(&self, cfg: &GridConfig) -> Vec<GridConfig> {
         let n = NormalizedAxes::from_axes(&cfg.axes);
-        let Some(&hv_idx) = self.hv_map.get(&n.hv_key()) else {
+        let hv_level = format_hv_level(
+            n.hazards,
+            n.void_rule,
+            n.goal_swap,
+            n.market_mode,
+            n.creativity_mode,
+        );
+        let Some(hv_idx) = self.factor_space.lookup_level(AXIS_HV, &hv_level) else {
             return Vec::new();
         };
-        let Some(&sk_idx) = self.sk_by_key.get(&n.combo_key()) else {
+        let Some(sk_idx) = self.factor_space.lookup_level(AXIS_SK, &n.combo_key()) else {
             return Vec::new();
         };
 

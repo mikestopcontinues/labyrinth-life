@@ -16,6 +16,9 @@ pub enum LabError {
         expected_dim: usize,
     },
 
+    #[error("invalid factor space: {0}")]
+    InvalidFactorSpace(String),
+
     #[error("fail-loud CQR v3 evaluation inside OnDemandSurrogateEngine: {0}")]
     Audience(#[from] lablife_audience::AudienceError),
 }

@@ -1,4 +1,4 @@
-//! Validation & stride helpers for [`super::CartesianSpace`].
+//! Validation & stride helpers shared by [`super::FactorSpace`] and [`super::CartesianSpace`].
 
 use super::types::SweepSamplerConfig;
 use lablife_core::AxisId;

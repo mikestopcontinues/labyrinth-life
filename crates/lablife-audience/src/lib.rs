@@ -1,5 +1,20 @@
 //! Pure zero-Burn, zero-`unsafe` BGG audience modeling, CQR v3 conformal scorer & trainer,
-//! and calibrated Solo BGG / PPI++ estimators for Labyrinth Life.
+//! and calibrated Solo BGG / PPI++ estimators.
+//!
+//! # Architecture & Tabletoss Reuse Seam
+//!
+//! This crate intentionally separates two conceptual layers:
+//! - **Game-agnostic platform core** (reusable directly by Tabletoss and future games):
+//!   - [`solo`] — solo cohort audience model, shared-box uplift, and optimal-tuning PPI++
+//!     estimator (`compute_ppi_estimate`).
+//!   - [`cqr::model`] / [`cqr::train`] / [`cqr::validate`] — generic GBDT, ridge, and conformal
+//!     quantile runtime & training primitives.
+//! - **Labyrinth Life feature adapter**:
+//!   - [`axes`] — maps Labyrinth Life's 23 ruleset axes into validated `RulesetConfig` tuples.
+//!   - [`coalition`] — translates Labyrinth simulation telemetry and `RulesetConfig` into
+//!     `GameDesignProfile` and player-count poll predictions.
+//!   - `cqr::{features, wave_features, specs}` — projects Labyrinth axes and telemetry onto the
+//!     pinned `featureSpecHash` (`9f1a4da6b18e7f5c`) vector expected by the v3 runtime model.
 #![forbid(unsafe_code)]
 
 pub mod axes;
@@ -33,5 +48,6 @@ pub use cqr::{
 pub use error::{AudienceError, AudienceResult};
 pub use solo::{
     PpiEstimate, SharedBoxUplift, SoloAudienceResult, SoloModeProfile, compute_ppi_estimate,
-    evaluate_shared_box_uplift, evaluate_solo_mode_bgg,
+    evaluate_shared_box_uplift, evaluate_solo_mode_bgg, try_evaluate_shared_box_uplift,
+    try_evaluate_solo_mode_bgg,
 };

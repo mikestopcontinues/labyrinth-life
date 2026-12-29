@@ -6,7 +6,12 @@ use super::keys::{
     effective_move_steps, effective_power_use, effective_side_hustle_mode,
     effective_two_player_mode, format_decoupled_label, full_key, parse_config_key_axes,
 };
-use super::space_core::{CartesianSpace, dedup_strings};
+use super::space_core::{
+    AXIS_BOARD, AXIS_CHAPTERS, AXIS_CMD, AXIS_DECK, AXIS_FAITH, AXIS_FRESH_HEX, AXIS_GREED,
+    AXIS_HMOVE, AXIS_HV, AXIS_LAST_LAP, AXIS_MID_STRIDE, AXIS_MOVE_STEPS, AXIS_POWER_USE,
+    AXIS_SIDE_HUSTLE, AXIS_SK, AXIS_TURN, AXIS_TWO_PLAYER, CartesianSpace, MP_AXIS_COUNT,
+    dedup_strings, format_hv_level,
+};
 use super::types::{
     BoardId, FeaturePlanDomains, FeaturePlanSpec, GridConfig, HazardVoidPair, SkCombo, SweepConfig,
 };
@@ -458,47 +463,31 @@ impl CartesianSpace {
     }
 
     #[must_use]
-    pub fn decode_index(&self, board: BoardId, mut rem: usize) -> GridConfig {
-        let mut take = |len: usize| -> usize {
-            let i = rem % len;
-            rem /= len;
-            i
-        };
-        let i_tp = take(self.two_player_modes.len());
-        let i_fa = take(self.faith_modes.len());
-        let i_mid = take(self.mid_stride_plays.len());
-        let i_ll = take(self.last_lap_finales.len());
-        let i_gr = take(self.greed_reinventions.len());
-        let i_sh = take(self.side_hustle_modes.len());
-        let i_ch = take(self.chapters_modes.len());
-        let i_fh = take(self.fresh_hexes.len());
-        let i_pu = take(self.power_uses.len());
-        let i_ms = take(self.move_steps.len());
-        let i_deck = take(self.decks.len());
-        let i_cmd = take(self.cmds.len());
-        let i_sk = take(self.sk_combos.len());
-        let i_hm = take(self.hmoves.len());
-        let i_hv = take(self.hazard_void_pairs.len());
-        let i_turn = take(self.turns.len());
+    pub fn decode_index(&self, board: BoardId, rem: usize) -> GridConfig {
+        let mut coords = [0usize; MP_AXIS_COUNT];
+        let per_board_rem = rem % self.per_board_total;
+        let _ok = self
+            .factor_space
+            .decode_index_into(per_board_rem, &mut coords);
 
         self.make_config(&GridConfigChoices {
             board,
-            turn_order: &self.turns[i_turn],
-            hv: &self.hazard_void_pairs[i_hv],
-            hazard_move: &self.hmoves[i_hm],
-            sk: &self.sk_combos[i_sk],
-            command: &self.cmds[i_cmd],
-            deck_exhaustion: &self.decks[i_deck],
-            move_steps: &self.move_steps[i_ms],
-            power_use: &self.power_uses[i_pu],
-            fresh_hex: &self.fresh_hexes[i_fh],
-            chapters_mode: &self.chapters_modes[i_ch],
-            side_hustle_mode: &self.side_hustle_modes[i_sh],
-            greed_reinvention: &self.greed_reinventions[i_gr],
-            last_lap_finale: &self.last_lap_finales[i_ll],
-            mid_stride_play: &self.mid_stride_plays[i_mid],
-            faith_mode: &self.faith_modes[i_fa],
-            two_player_mode: &self.two_player_modes[i_tp],
+            turn_order: &self.turns[coords[AXIS_TURN]],
+            hv: &self.hazard_void_pairs[coords[AXIS_HV]],
+            hazard_move: &self.hmoves[coords[AXIS_HMOVE]],
+            sk: &self.sk_combos[coords[AXIS_SK]],
+            command: &self.cmds[coords[AXIS_CMD]],
+            deck_exhaustion: &self.decks[coords[AXIS_DECK]],
+            move_steps: &self.move_steps[coords[AXIS_MOVE_STEPS]],
+            power_use: &self.power_uses[coords[AXIS_POWER_USE]],
+            fresh_hex: &self.fresh_hexes[coords[AXIS_FRESH_HEX]],
+            chapters_mode: &self.chapters_modes[coords[AXIS_CHAPTERS]],
+            side_hustle_mode: &self.side_hustle_modes[coords[AXIS_SIDE_HUSTLE]],
+            greed_reinvention: &self.greed_reinventions[coords[AXIS_GREED]],
+            last_lap_finale: &self.last_lap_finales[coords[AXIS_LAST_LAP]],
+            mid_stride_play: &self.mid_stride_plays[coords[AXIS_MID_STRIDE]],
+            faith_mode: &self.faith_modes[coords[AXIS_FAITH]],
+            two_player_mode: &self.two_player_modes[coords[AXIS_TWO_PLAYER]],
         })
     }
 
@@ -516,28 +505,32 @@ impl CartesianSpace {
     pub(super) fn resolve_axes_to_config(&self, ax: &RulesetAxes) -> Option<GridConfig> {
         let n = NormalizedAxes::from_axes(ax);
         let board = BoardId::from_str_opt(n.board)?;
-        if !self.board_set.contains(&board) || !self.turn_set.contains(n.turn_order) {
-            return None;
-        }
-        let hv_idx = *self.hv_map.get(&n.hv_key())?;
-        if !self.hm_set.contains(n.hazard_move) || !self.cmd_set.contains(n.command) {
-            return None;
-        }
-        let sk_idx = *self.sk_by_key.get(&n.combo_key())?;
-        if !self.deck_set.contains(n.deck_exhaustion)
-            || !self.ms_set.contains(n.move_steps)
-            || !self.pu_set.contains(n.power_use)
-            || !self.fh_set.contains(n.fresh_hex)
-            || !self.ch_set.contains(n.chapters_mode)
-            || !self.sh_set.contains(n.side_hustle_mode)
-            || !self.gr_set.contains(n.greed_reinvention)
-            || !self.ll_set.contains(n.last_lap_finale)
-            || !self.mid_set.contains(n.mid_stride_play)
-            || !self.fa_set.contains(n.faith_mode)
-            || !self.tp_set.contains(n.two_player_mode)
-        {
-            return None;
-        }
+        let hv_level = format_hv_level(
+            n.hazards,
+            n.void_rule,
+            n.goal_swap,
+            n.market_mode,
+            n.creativity_mode,
+        );
+        let sk_level = n.combo_key();
+        let fs = &self.factor_space;
+        let _board_idx = fs.lookup_level(AXIS_BOARD, n.board)?;
+        let _turn_idx = fs.lookup_level(AXIS_TURN, n.turn_order)?;
+        let hv_idx = fs.lookup_level(AXIS_HV, &hv_level)?;
+        let _hm_idx = fs.lookup_level(AXIS_HMOVE, n.hazard_move)?;
+        let _cmd_idx = fs.lookup_level(AXIS_CMD, n.command)?;
+        let sk_idx = fs.lookup_level(AXIS_SK, &sk_level)?;
+        let _deck_idx = fs.lookup_level(AXIS_DECK, n.deck_exhaustion)?;
+        let _ms_idx = fs.lookup_level(AXIS_MOVE_STEPS, n.move_steps)?;
+        let _pu_idx = fs.lookup_level(AXIS_POWER_USE, n.power_use)?;
+        let _fh_idx = fs.lookup_level(AXIS_FRESH_HEX, n.fresh_hex)?;
+        let _ch_idx = fs.lookup_level(AXIS_CHAPTERS, n.chapters_mode)?;
+        let _sh_idx = fs.lookup_level(AXIS_SIDE_HUSTLE, n.side_hustle_mode)?;
+        let _gr_idx = fs.lookup_level(AXIS_GREED, n.greed_reinvention)?;
+        let _ll_idx = fs.lookup_level(AXIS_LAST_LAP, n.last_lap_finale)?;
+        let _mid_idx = fs.lookup_level(AXIS_MID_STRIDE, n.mid_stride_play)?;
+        let _fa_idx = fs.lookup_level(AXIS_FAITH, n.faith_mode)?;
+        let _tp_idx = fs.lookup_level(AXIS_TWO_PLAYER, n.two_player_mode)?;
         self.try_make_config(&GridConfigChoices {
             board,
             turn_order: n.turn_order,
