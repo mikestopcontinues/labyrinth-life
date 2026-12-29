@@ -2,10 +2,131 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stripTomlComment } from './cargo';
 
-const UNSAFE_ALLOWED_CRATES = new Set(['lablife-nn', 'lablife-train', 'lablife-solo-train']);
+const UNSAFE_ALLOWED_CRATES = new Set(['lablife-nn', 'lablife-train']);
 
 const FORBID_UNSAFE_PATTERN = /^\s*#!\[forbid\(\s*unsafe_code\s*\)\]/m;
 const TEMP_DIR_FORMAT_PATTERN = /\btemp_dir\s*\(\s*\)\s*\.\s*join\s*\(\s*format!/;
+const TEMP_DIR_BINDING_PATTERN =
+  /\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*[^=;]+)?\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*temp_dir\s*\(\s*\)\s*;/g;
+
+export function stripRustComments(content: string): string {
+  let out = '';
+  let i = 0;
+  let blockDepth = 0;
+
+  while (i < content.length) {
+    const ch = content[i] ?? '';
+    const next = content[i + 1] ?? '';
+
+    if (blockDepth > 0) {
+      if (ch === '/' && next === '*') {
+        blockDepth += 1;
+        out += '  ';
+        i += 2;
+      } else if (ch === '*' && next === '/') {
+        blockDepth -= 1;
+        out += '  ';
+        i += 2;
+      } else if (ch === '\n') {
+        out += '\n';
+        i += 1;
+      } else {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < content.length && content[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      blockDepth = 1;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+
+    if (
+      (ch === 'r' || ((ch === 'b' || ch === 'c') && next === 'r')) &&
+      (i === 0 || !/[A-Za-z0-9_]/.test(content[i - 1] ?? ''))
+    ) {
+      const rIdx = ch === 'r' ? i : i + 1;
+      let hashes = 0;
+      let j = rIdx + 1;
+      while (content[j] === '#') {
+        hashes += 1;
+        j += 1;
+      }
+      if (content[j] === '"') {
+        const start = i;
+        j += 1;
+        const closing = `"${'#'.repeat(hashes)}`;
+        const closeIdx = content.indexOf(closing, j);
+        if (closeIdx === -1) {
+          out += content.slice(start);
+          break;
+        }
+        const end = closeIdx + closing.length;
+        out += content.slice(start, end);
+        i = end;
+        continue;
+      }
+    }
+
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < content.length) {
+        if (content[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (content[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += content.slice(start, i);
+      continue;
+    }
+
+    if (ch === "'") {
+      if (next === '\\' && i + 2 < content.length) {
+        let j = i + 2;
+        if (content[j] === 'x' || content[j] === 'u') {
+          while (j < content.length && content[j] !== "'" && content[j] !== '\n') {
+            j += 1;
+          }
+          if (content[j] === "'") {
+            out += content.slice(i, j + 1);
+            i = j + 1;
+            continue;
+          }
+        } else if (content[i + 3] === "'") {
+          out += content.slice(i, i + 4);
+          i += 4;
+          continue;
+        }
+      } else if (next !== '\n' && next !== "'" && content[i + 2] === "'") {
+        out += content.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
 
 function listCrateDirs(repoRoot: string): { readonly name: string; readonly dir: string }[] {
   const cratesDir = path.join(repoRoot, 'crates');
@@ -39,7 +160,7 @@ export function checkRustForbidUnsafe(repoRoot: string): string[] {
     }
 
     for (const abs of entrypoints) {
-      const content = fs.readFileSync(abs, 'utf8');
+      const content = stripRustComments(fs.readFileSync(abs, 'utf8'));
       if (!FORBID_UNSAFE_PATTERN.test(content)) {
         const rel = path.relative(repoRoot, abs).replaceAll('\\', '/');
         violations.push(
@@ -130,19 +251,26 @@ export function checkRustWorkspaceLints(repoRoot: string): string[] {
 }
 
 export function findRustTempDirFormatViolations(rel: string, content: string): string[] {
-  const uncommented = content
-    .split('\n')
-    .map((line) => {
-      const commentIdx = line.indexOf('//');
-      return commentIdx === -1 ? line : line.slice(0, commentIdx);
-    })
-    .join('\n');
+  const uncommented = stripRustComments(content);
 
   if (TEMP_DIR_FORMAT_PATTERN.test(uncommented)) {
     return [
       `[temp-dir] "${rel}" uses bare \`temp_dir().join(format!...)\`; use an RAII TestTempDir/atomic-counter helper instead.`,
     ];
   }
+
+  for (const match of uncommented.matchAll(TEMP_DIR_BINDING_PATTERN)) {
+    const varName = match[1];
+    if (!varName) continue;
+    const afterBinding = uncommented.slice((match.index ?? 0) + match[0].length);
+    const joinFormatPattern = new RegExp(`\\b${varName}\\s*\\.\\s*join\\s*\\(\\s*format!`);
+    if (joinFormatPattern.test(afterBinding)) {
+      return [
+        `[temp-dir] "${rel}" binds \`temp_dir()\` to \`${varName}\` and calls \`${varName}.join(format!...)\`; use an RAII TestTempDir/atomic-counter helper instead.`,
+      ];
+    }
+  }
+
   return [];
 }
 

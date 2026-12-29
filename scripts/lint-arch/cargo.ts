@@ -426,10 +426,37 @@ export function computeTransitiveDeps(
   return result;
 }
 
+function isCiEnvironment(): boolean {
+  return process.env.CI === 'true' || process.env.CI === '1';
+}
+
+function summarizeExecError(err: unknown): string {
+  if (isRecord(err)) {
+    const stderr = err.stderr;
+    if (typeof stderr === 'string' && stderr.trim().length > 0) {
+      return stderr.trim().split('\n')[0] ?? 'cargo tree failed';
+    }
+    if (Buffer.isBuffer(stderr)) {
+      const text = stderr.toString('utf8').trim();
+      if (text.length > 0) {
+        return text.split('\n')[0] ?? 'cargo tree failed';
+      }
+    }
+    if (typeof err.message === 'string' && err.message.trim().length > 0) {
+      return err.message.trim().split('\n')[0] ?? 'cargo tree failed';
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+type CargoTreeLoadResult =
+  | { readonly ok: true; readonly deps: Map<string, Set<string>> }
+  | { readonly ok: false; readonly error: string };
+
 function tryLoadCargoTreeTransitiveDeps(
   repoRoot: string,
   excludedCrates: readonly string[],
-): Map<string, Set<string>> | null {
+): CargoTreeLoadResult {
   try {
     const args = ['tree', '--offline', '--locked', '--workspace'];
     for (const crate of excludedCrates) {
@@ -442,9 +469,9 @@ function tryLoadCargoTreeTransitiveDeps(
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 64 * 1024 * 1024,
     });
-    return parseCargoTreeTransitiveDeps(raw);
-  } catch {
-    return null;
+    return { ok: true, deps: parseCargoTreeTransitiveDeps(raw) };
+  } catch (err: unknown) {
+    return { ok: false, error: summarizeExecError(err) };
   }
 }
 
@@ -472,7 +499,13 @@ export function checkRustCrateDag(repoRoot: string): string[] {
   const excludedTrainers = crateEntries
     .map((entry) => entry.name)
     .filter((name) => BURN_TRAINER_CRATES.has(name));
-  const resolvedTransitive = tryLoadCargoTreeTransitiveDeps(repoRoot, excludedTrainers);
+  const cargoTreeResult = tryLoadCargoTreeTransitiveDeps(repoRoot, excludedTrainers);
+  if (!cargoTreeResult.ok && isCiEnvironment()) {
+    violations.push(
+      `[crate-dag] Failed to resolve transitive Rust dependencies via \`cargo tree --offline --locked\` in CI (${cargoTreeResult.error}). Warm/fetch the Cargo registry before running lint:arch so transitive isolation cannot silently fall back to direct Cargo.toml deps.`,
+    );
+  }
+  const resolvedTransitive = cargoTreeResult.ok ? cargoTreeResult.deps : null;
   const fallbackTransitive = computeTransitiveDeps(directDepsMap);
 
   for (const { name: crateName, cargoToml } of crateEntries) {

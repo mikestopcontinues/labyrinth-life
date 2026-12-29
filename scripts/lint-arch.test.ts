@@ -25,7 +25,14 @@ import {
   findRustTempDirFormatViolations,
   hasPrivatePublishSetting,
   hasWorkspaceLintsInheritance,
+  stripRustComments,
 } from './lint-arch/rustPolicy';
+import {
+  checkWasmInputHashes,
+  computeWasmInputHash,
+  WASM_TARGETS,
+  writeWasmInputHash,
+} from './wasm-hash';
 
 function withTempDir(run: (tmpRoot: string) => void): void {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lablife-lint-arch-'));
@@ -33,6 +40,24 @@ function withTempDir(run: (tmpRoot: string) => void): void {
     run(tmpRoot);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+function withCiEnv(value: string | undefined, run: () => void): void {
+  const previous = process.env.CI;
+  if (value === undefined) {
+    delete process.env.CI;
+  } else {
+    process.env.CI = value;
+  }
+  try {
+    run();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.CI;
+    } else {
+      process.env.CI = previous;
+    }
   }
 }
 
@@ -103,13 +128,17 @@ describe('lint-arch scripts/ guardrails', () => {
 });
 
 describe('lint-arch Rust policy guardrails', () => {
-  test('checkRustForbidUnsafe enforces #![forbid(unsafe_code)] on all non-exempt crates', () => {
+  test('checkRustForbidUnsafe enforces #![forbid(unsafe_code)] on all non-exempt crates including lablife-solo-train and strips block comments', () => {
     withTempDir((tmpRoot) => {
-      // Safe crate with forbid attribute passes
+      // Safe crate with leading block comment + real forbid attribute passes
       writeTmpFile(tmpRoot, 'crates/lablife-core/Cargo.toml', '[package]\nname = "lablife-core"\n');
-      writeTmpFile(tmpRoot, 'crates/lablife-core/src/lib.rs', '#![forbid(unsafe_code)]\n');
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-core/src/lib.rs',
+        '/* header comment */\n#![forbid(unsafe_code)]\n',
+      );
 
-      // Exempt crates (nn, train, solo-train) pass without forbid attribute
+      // Exempt crates (nn, train only) pass without forbid attribute
       writeTmpFile(tmpRoot, 'crates/lablife-nn/Cargo.toml', '[package]\nname = "lablife-nn"\n');
       writeTmpFile(tmpRoot, 'crates/lablife-nn/src/lib.rs', 'pub fn simd() {}\n');
       writeTmpFile(
@@ -118,6 +147,8 @@ describe('lint-arch Rust policy guardrails', () => {
         '[package]\nname = "lablife-train"\n',
       );
       writeTmpFile(tmpRoot, 'crates/lablife-train/src/main.rs', 'fn main() {}\n');
+
+      // lablife-solo-train is NO LONGER exempt
       writeTmpFile(
         tmpRoot,
         'crates/lablife-solo-train/Cargo.toml',
@@ -125,7 +156,7 @@ describe('lint-arch Rust policy guardrails', () => {
       );
       writeTmpFile(tmpRoot, 'crates/lablife-solo-train/src/main.rs', 'fn main() {}\n');
 
-      // Safe crate missing forbid attribute (or only commented out) fails
+      // Safe crate with line-commented forbid attribute fails
       writeTmpFile(
         tmpRoot,
         'crates/lablife-rules/Cargo.toml',
@@ -137,14 +168,26 @@ describe('lint-arch Rust policy guardrails', () => {
         '// #![forbid(unsafe_code)]\npub fn bad() {}\n',
       );
 
+      // Safe crate with block-commented (including nested) forbid attribute fails
+      writeTmpFile(tmpRoot, 'crates/lablife-ai/Cargo.toml', '[package]\nname = "lablife-ai"\n');
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-ai/src/lib.rs',
+        '/* outer /* #![forbid(unsafe_code)] */\n#![forbid(unsafe_code)]\n*/\npub fn bad() {}\n',
+      );
+
       // Safe crate with both lib.rs (passing) and main.rs (missing) fails on main.rs
       writeTmpFile(tmpRoot, 'crates/lablife-jury/Cargo.toml', '[package]\nname = "lablife-jury"\n');
       writeTmpFile(tmpRoot, 'crates/lablife-jury/src/lib.rs', '#![forbid(unsafe_code)]\n');
       writeTmpFile(tmpRoot, 'crates/lablife-jury/src/main.rs', 'fn main() {}\n');
 
       const violations = checkRustForbidUnsafe(tmpRoot);
-      expect(violations).toHaveLength(2);
+      expect(violations).toHaveLength(4);
+      expect(violations.some((v) => v.includes('crates/lablife-solo-train/src/main.rs'))).toBe(
+        true,
+      );
       expect(violations.some((v) => v.includes('crates/lablife-rules/src/lib.rs'))).toBe(true);
+      expect(violations.some((v) => v.includes('crates/lablife-ai/src/lib.rs'))).toBe(true);
       expect(violations.some((v) => v.includes('crates/lablife-jury/src/main.rs'))).toBe(true);
     });
   });
@@ -206,7 +249,14 @@ describe('lint-arch Rust policy guardrails', () => {
     });
   });
 
-  test('checkRustTempDirFormat bans temp_dir().join(format!...) in Rust code and tests', () => {
+  test('checkRustTempDirFormat bans direct and variable-bound temp_dir().join(format!...) while ignoring comments', () => {
+    expect(stripRustComments('let s = "/* keep */"; /* drop */ let x = 1; // tail\n')).toContain(
+      '"/* keep */"',
+    );
+    expect(stripRustComments('/* outer /* inner */ still */ pub fn ok() {}')).not.toContain(
+      'inner',
+    );
+
     expect(
       findRustTempDirFormatViolations(
         'crates/lablife-lab/src/store.rs',
@@ -221,11 +271,42 @@ describe('lint-arch Rust policy guardrails', () => {
       ),
     ).toHaveLength(1);
 
-    // Commented explanation or RAII helper without temp_dir().join(format!...) passes
+    // Variable-bound temp_dir() followed by .join(format!(...)) is caught
     expect(
       findRustTempDirFormatViolations(
         'crates/lablife-lab/src/store.rs',
-        '// Never use temp_dir().join(format!...) here\nlet dir = TestTempDir::new("store");',
+        'let base = std::env::temp_dir();\nlet p = base.join(format!("job-{id}.json"));',
+      ),
+    ).toHaveLength(1);
+
+    expect(
+      findRustTempDirFormatViolations(
+        'crates/lablife-lab/src/store.rs',
+        'let mut tmp: PathBuf = env::temp_dir();\nlet p = tmp\n  .join(format!("job-{id}"));',
+      ),
+    ).toHaveLength(1);
+
+    // String literal with // or /* before a real violation must not mask the violation
+    expect(
+      findRustTempDirFormatViolations(
+        'crates/lablife-lab/src/store.rs',
+        'let url = "https://example.com/*x"; let base = std::env::temp_dir(); base.join(format!("x"));',
+      ),
+    ).toHaveLength(1);
+
+    // Line-commented and block-commented examples pass
+    expect(
+      findRustTempDirFormatViolations(
+        'crates/lablife-lab/src/store.rs',
+        '// Never use temp_dir().join(format!...) here\n/* let base = std::env::temp_dir(); base.join(format!("x")); */\nlet dir = TestTempDir::new("store");',
+      ),
+    ).toEqual([]);
+
+    // Legitimate RAII helper passing pre-bound name into base.join(name) passes
+    expect(
+      findRustTempDirFormatViolations(
+        'crates/lablife-lab/src/store.rs',
+        'let base = std::env::temp_dir();\nlet name = format!("raii-{pid}-{nanos}-{seq}");\nlet path = base.join(name);',
       ),
     ).toEqual([]);
 
@@ -233,7 +314,7 @@ describe('lint-arch Rust policy guardrails', () => {
       writeTmpFile(
         tmpRoot,
         'crates/lablife-lab/tests/bad.rs',
-        'fn t() { let _ = std::env::temp_dir().join(format!("x-{}", 1)); }\n',
+        'fn t() { let base = std::env::temp_dir(); let _ = base.join(format!("x-{}", 1)); }\n',
       );
       const violations = checkRustTempDirFormat(tmpRoot, ['crates/lablife-lab/tests/bad.rs']);
       expect(violations).toHaveLength(1);
@@ -272,47 +353,143 @@ describe('lint-arch Rust policy guardrails', () => {
   });
 
   test('checkRustCrateDag enforces transitive isolation for pure WASM, solo-ai rayon, and non-Burn crypto/time crates', () => {
+    withCiEnv(undefined, () => {
+      withTempDir((tmpRoot) => {
+        writeTmpFile(
+          tmpRoot,
+          'crates/lablife-core/Cargo.toml',
+          '[package]\nname = "lablife-core"\n[dependencies]\nopenssl-sys = "0.9"\n',
+        );
+        writeTmpFile(
+          tmpRoot,
+          'crates/lablife-solo/Cargo.toml',
+          '[package]\nname = "lablife-solo"\n[dependencies]\nlablife-core = { path = "../lablife-core" }\nrayon = "1"\n',
+        );
+        writeTmpFile(
+          tmpRoot,
+          'crates/lablife-solo-ai/Cargo.toml',
+          '[package]\nname = "lablife-solo-ai"\n[dependencies]\nlablife-solo = { path = "../lablife-solo" }\n',
+        );
+        writeTmpFile(
+          tmpRoot,
+          'crates/lablife-jury/Cargo.toml',
+          '[package]\nname = "lablife-jury"\n[dependencies]\nring = "0.17"\nchrono = "0.4"\n',
+        );
+        // Burn trainer crates are exempt from the ring/chrono/openssl-sys non-Burn check
+        writeTmpFile(
+          tmpRoot,
+          'crates/lablife-train/Cargo.toml',
+          '[package]\nname = "lablife-train"\n[dependencies]\nchrono = "0.4"\n',
+        );
+
+        const violations = checkRustCrateDag(tmpRoot);
+        expect(
+          violations.some((v) => v.includes('lablife-core') && v.includes('openssl-sys')),
+        ).toBe(true);
+        expect(violations.some((v) => v.includes('lablife-solo-ai') && v.includes('rayon'))).toBe(
+          true,
+        );
+        expect(
+          violations.some((v) => v.includes('lablife-solo-ai') && v.includes('openssl-sys')),
+        ).toBe(true);
+        expect(violations.some((v) => v.includes('lablife-jury') && v.includes('ring'))).toBe(true);
+        expect(violations.some((v) => v.includes('lablife-jury') && v.includes('chrono'))).toBe(
+          true,
+        );
+        expect(violations.some((v) => v.includes('lablife-train'))).toBe(false);
+      });
+    });
+  });
+
+  test('checkRustCrateDag falls back outside CI but fails loudly when CI=true or CI=1 and cargo tree fails', () => {
     withTempDir((tmpRoot) => {
       writeTmpFile(
         tmpRoot,
         'crates/lablife-core/Cargo.toml',
-        '[package]\nname = "lablife-core"\n[dependencies]\nopenssl-sys = "0.9"\n',
-      );
-      writeTmpFile(
-        tmpRoot,
-        'crates/lablife-solo/Cargo.toml',
-        '[package]\nname = "lablife-solo"\n[dependencies]\nlablife-core = { path = "../lablife-core" }\nrayon = "1"\n',
-      );
-      writeTmpFile(
-        tmpRoot,
-        'crates/lablife-solo-ai/Cargo.toml',
-        '[package]\nname = "lablife-solo-ai"\n[dependencies]\nlablife-solo = { path = "../lablife-solo" }\n',
-      );
-      writeTmpFile(
-        tmpRoot,
-        'crates/lablife-jury/Cargo.toml',
-        '[package]\nname = "lablife-jury"\n[dependencies]\nring = "0.17"\nchrono = "0.4"\n',
-      );
-      // Burn trainer crates are exempt from the ring/chrono/openssl-sys non-Burn check
-      writeTmpFile(
-        tmpRoot,
-        'crates/lablife-train/Cargo.toml',
-        '[package]\nname = "lablife-train"\n[dependencies]\nchrono = "0.4"\n',
+        '[package]\nname = "lablife-core"\n[dependencies]\nserde = "1"\n',
       );
 
-      const violations = checkRustCrateDag(tmpRoot);
-      expect(violations.some((v) => v.includes('lablife-core') && v.includes('openssl-sys'))).toBe(
+      withCiEnv(undefined, () => {
+        expect(checkRustCrateDag(tmpRoot)).toEqual([]);
+      });
+
+      withCiEnv('true', () => {
+        const violations = checkRustCrateDag(tmpRoot);
+        expect(violations).toHaveLength(1);
+        expect(violations[0]).toContain('cargo tree --offline --locked');
+        expect(violations[0]).toContain('CI');
+      });
+
+      withCiEnv('1', () => {
+        const violations = checkRustCrateDag(tmpRoot);
+        expect(violations).toHaveLength(1);
+        expect(violations[0]).toContain('cargo tree --offline --locked');
+      });
+    });
+  });
+});
+
+describe('lint-arch WASM input-hash freshness', () => {
+  test('checkWasmInputHashes detects missing and stale playtest/worker hashes and ignores unrelated crates', () => {
+    withTempDir((tmpRoot) => {
+      writeTmpFile(tmpRoot, 'Cargo.toml', '[workspace]\nmembers = []\n');
+      writeTmpFile(tmpRoot, 'Cargo.lock', 'version = 4\n');
+      writeTmpFile(tmpRoot, 'data/roles/base.json', '{"roles":[]}\n');
+      writeTmpFile(tmpRoot, 'data/models/manifest.toml', '[models]\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-core/Cargo.toml', '[package]\nname = "lablife-core"\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-core/src/lib.rs', 'pub fn core() {}\n');
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-rules/Cargo.toml',
+        '[package]\nname = "lablife-rules"\n',
+      );
+      writeTmpFile(tmpRoot, 'crates/lablife-rules/src/lib.rs', 'pub fn rules() {}\n');
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-worker/Cargo.toml',
+        '[package]\nname = "lablife-worker"\n',
+      );
+      writeTmpFile(tmpRoot, 'crates/lablife-worker/build.rs', 'fn main() {}\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-worker/src/lib.rs', 'pub fn worker() {}\n');
+
+      // Missing hash files fail both targets
+      const missingViolations = checkWasmInputHashes(tmpRoot);
+      expect(missingViolations).toHaveLength(2);
+      expect(missingViolations.some((v) => v.includes(WASM_TARGETS.playtest.hashFileRel))).toBe(
         true,
       );
-      expect(violations.some((v) => v.includes('lablife-solo-ai') && v.includes('rayon'))).toBe(
-        true,
-      );
-      expect(
-        violations.some((v) => v.includes('lablife-solo-ai') && v.includes('openssl-sys')),
-      ).toBe(true);
-      expect(violations.some((v) => v.includes('lablife-jury') && v.includes('ring'))).toBe(true);
-      expect(violations.some((v) => v.includes('lablife-jury') && v.includes('chrono'))).toBe(true);
-      expect(violations.some((v) => v.includes('lablife-train'))).toBe(false);
+      expect(missingViolations.some((v) => v.includes(WASM_TARGETS.worker.hashFileRel))).toBe(true);
+
+      // Writing both hashes satisfies checkWasmInputHashes
+      const playtestHash = writeWasmInputHash(tmpRoot, 'playtest');
+      const workerHash = writeWasmInputHash(tmpRoot, 'worker');
+      expect(playtestHash).toBe(computeWasmInputHash(tmpRoot, 'playtest'));
+      expect(workerHash).toBe(computeWasmInputHash(tmpRoot, 'worker'));
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Unrelated crate edits do not invalidate either WASM target
+      writeTmpFile(tmpRoot, 'crates/lablife-solo/src/lib.rs', 'pub fn solo() {}\n');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Editing Playtest-only Rust source invalidates only Playtest
+      writeTmpFile(tmpRoot, 'crates/lablife-rules/src/lib.rs', 'pub fn rules() { /* v2 */ }\n');
+      const playtestStale = checkWasmInputHashes(tmpRoot);
+      expect(playtestStale).toHaveLength(1);
+      expect(playtestStale[0]).toContain(WASM_TARGETS.playtest.hashFileRel);
+      writeWasmInputHash(tmpRoot, 'playtest');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Editing Worker-embedded data file invalidates only Worker
+      writeTmpFile(tmpRoot, 'data/roles/base.json', '{"roles":["new"]}\n');
+      const workerStale = checkWasmInputHashes(tmpRoot);
+      expect(workerStale).toHaveLength(1);
+      expect(workerStale[0]).toContain(WASM_TARGETS.worker.hashFileRel);
+      writeWasmInputHash(tmpRoot, 'worker');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Editing shared lablife-core invalidates both targets
+      writeTmpFile(tmpRoot, 'crates/lablife-core/src/lib.rs', 'pub fn core() { /* v2 */ }\n');
+      expect(checkWasmInputHashes(tmpRoot)).toHaveLength(2);
     });
   });
 });

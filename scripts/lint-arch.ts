@@ -17,6 +17,7 @@ import {
   checkRustWorkspaceLints,
   checkRustWorkspacePublishDisabled,
 } from './lint-arch/rustPolicy';
+import { checkWasmInputHashes } from './wasm-hash';
 
 export { isExcludedWalkDir, parseCargoNormalDepsText };
 
@@ -60,6 +61,9 @@ function main() {
   // 10. Ban disallowed TS stack packages (zod, tailwindcss, sass, less) & preprocessor files
   violations.push(...checkDisallowedTsStack(repoRoot));
 
+  // 11. Committed WASM binary input-hash freshness (Playtest + Worker)
+  violations.push(...checkWasmInputHashes(repoRoot));
+
   if (violations.length > 0) {
     console.error(`lint:arch failed with ${String(violations.length)} violation(s):`);
     for (const v of violations) {
@@ -69,7 +73,7 @@ function main() {
   }
 
   console.log(
-    `lint:arch OK: checked Rust crate DAG & transitive isolation, ${String(fileSizeResult.checkedCount)} file-size ceilings, naming, paths, model manifest, Dockerfile parity, unsafe/workspace-lints/temp-dir policies, and TS stack policy.`,
+    `lint:arch OK: checked Rust crate DAG & transitive isolation, ${String(fileSizeResult.checkedCount)} file-size ceilings, naming, paths, model manifest, Dockerfile parity, unsafe/workspace-lints/temp-dir policies, TS stack policy, and WASM input hashes.`,
   );
 }
 
