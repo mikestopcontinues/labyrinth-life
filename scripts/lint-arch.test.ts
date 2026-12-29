@@ -451,6 +451,8 @@ describe('lint-arch WASM input-hash freshness', () => {
       );
       writeTmpFile(tmpRoot, 'crates/lablife-worker/build.rs', 'fn main() {}\n');
       writeTmpFile(tmpRoot, 'crates/lablife-worker/src/lib.rs', 'pub fn worker() {}\n');
+      writeTmpFile(tmpRoot, WASM_TARGETS.playtest.binaryFileRel, 'wasm-playtest-bytes');
+      writeTmpFile(tmpRoot, WASM_TARGETS.worker.binaryFileRel, 'wasm-worker-bytes');
 
       // Missing hash files fail both targets
       const missingViolations = checkWasmInputHashes(tmpRoot);

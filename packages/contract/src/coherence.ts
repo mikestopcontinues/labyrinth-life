@@ -378,7 +378,7 @@ export function computeCoupledSweepGridCounts(
             excludedIncoherentPairs += 1;
             continue;
           }
-          const crCount = isOpenMarket(mkt) ? input.creativity_mode.length : 1;
+          const crCount = isOpenMarket(mkt) ? Math.max(1, input.creativity_mode.length) : 1;
           hazardVoidPairs += crCount;
         }
       }

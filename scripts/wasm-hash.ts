@@ -9,6 +9,7 @@ type WasmTargetSpec = {
   readonly target: WasmTarget;
   readonly label: string;
   readonly hashFileRel: string;
+  readonly binaryFileRel: string;
   readonly buildCommand: string;
   readonly rootFiles: readonly string[];
   readonly crates: readonly string[];
@@ -19,6 +20,7 @@ export const WASM_TARGETS: Readonly<Record<WasmTarget, WasmTargetSpec>> = {
     target: 'playtest',
     label: 'Playtest',
     hashFileRel: 'packages/engine/dist-wasm/wasm-input-hash.txt',
+    binaryFileRel: 'packages/engine/dist-wasm/lablife_wasm_bg.wasm',
     buildCommand: 'pnpm wasm:build',
     rootFiles: ['Cargo.toml', 'Cargo.lock'],
     crates: ['lablife-nn', 'lablife-core', 'lablife-rules', 'lablife-ai', 'lablife-wasm'],
@@ -27,6 +29,7 @@ export const WASM_TARGETS: Readonly<Record<WasmTarget, WasmTargetSpec>> = {
     target: 'worker',
     label: 'Worker',
     hashFileRel: 'crates/lablife-worker/pkg/wasm-input-hash.txt',
+    binaryFileRel: 'crates/lablife-worker/pkg/lablife_worker_bg.wasm',
     buildCommand: 'pnpm worker:wasm:build',
     rootFiles: ['Cargo.toml', 'Cargo.lock', 'data/roles/base.json', 'data/models/manifest.toml'],
     crates: ['lablife-core', 'lablife-worker'],
@@ -113,7 +116,14 @@ export function checkWasmInputHashes(repoRoot: string): string[] {
   for (const target of ALL_TARGETS) {
     const spec = WASM_TARGETS[target];
     const absPath = path.join(repoRoot, spec.hashFileRel);
+    const binPath = path.join(repoRoot, spec.binaryFileRel);
     const expected = computeWasmInputHash(repoRoot, target);
+
+    if (!fs.existsSync(binPath) || fs.statSync(binPath).size === 0) {
+      violations.push(
+        `[wasm-freshness] Missing or empty ${spec.label} WASM binary "${spec.binaryFileRel}". Run \`${spec.buildCommand}\`.`,
+      );
+    }
 
     if (!fs.existsSync(absPath)) {
       violations.push(

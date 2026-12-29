@@ -36,9 +36,9 @@ allow = [
 ]
 # Note: `cfg_block@0.1.1` (Apache-2.0 header LICENSE, SHA-256
 # 408bbc4d10bdf74d8c9b74b64ea4910603257e24133da18edc4d16198e3b4010) is absent from the active
-# compiled graph (`cargo tree --workspace --target all`) and from Linux CI (`--exclude lablife-train`);
-# it only appears in raw `cargo metadata` via Burn 0.22.1's uncompiled weak-dep branch
-# (`burn-core` -> `burn-cpu?/std` -> `cubecl-environment/persistence` -> `turso_core`, cargo#10801).
+# default-feature workspace graph (`cargo tree --workspace --target all` and `cargo deny check`);
+# it only appears in raw `cargo metadata` when optional `metal-train` Burn 0.22.1 features are
+# enabled (`burn-core` -> `burn-cpu?/std` -> `cubecl-environment/persistence` -> `turso_core`).
 
 [bans]
 multiple-versions = "allow"
