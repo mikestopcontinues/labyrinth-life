@@ -136,9 +136,13 @@ fn native_metal_server_streaming_pool_smoke() {
     use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
     use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
-    let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    let net = if let Ok(bytes) = std::fs::read(&v12_path) {
+        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
+    } else {
+        FastNet::deterministic_random(2026)
+    };
     let server = GpuEvalServer::spawn(&net).expect("spawn server");
     let pool = server
         .spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
@@ -192,9 +196,13 @@ fn bench_native_metal_mcts_end_to_end() {
     use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
     use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
 
-    let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    let net = if let Ok(bytes) = std::fs::read(&v12_path) {
+        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
+    } else {
+        FastNet::deterministic_random(2026)
+    };
     let t_init = Instant::now();
     let server = GpuEvalServer::spawn(&net).expect("spawn server");
     eprintln!(

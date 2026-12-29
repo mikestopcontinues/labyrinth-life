@@ -1,12 +1,16 @@
 import {
+  applyCompactAxisOverrides,
+  CANONICAL_RULESET_DEFAULTS,
   RULESET_ENUM_VALUES,
   RULESET_NUMERIC_BOUNDS,
   validateRulesetCoherence,
+  type AxisId,
+  type PlaymatRimMode,
   type RulesetCoherenceResult,
   type RulesetCoherenceViolation,
 } from '@lablife/contract';
 import * as v from 'valibot';
-import { INFINITE_PLAYMAT_RADIUS, type PlaymatRimMode } from './hex';
+import { INFINITE_PLAYMAT_RADIUS } from './hex';
 import { POWER_NAMES, type RulesetConfig } from './types';
 
 const intRange = (bounds: { readonly min: number; readonly max: number }) =>
@@ -90,32 +94,12 @@ export const rulesetSchema = v.object({
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {
+  ...CANONICAL_RULESET_DEFAULTS,
   id: 'canonical',
   name: 'Canonical',
   description:
     'Updated canonical Labyrinth Life rules: score floor 0, non-repeating power chains, unlimited GREED, reshuffle discard then Sudden Death on exhaustion, deadlock = tie, replacement overflow, islands allowed.',
-  commandSteps: 5,
-  matchPoints: 2,
-  mismatchPoints: -1,
-  deadEndPenalty: -1,
-  allowNegativeScores: false,
-  initialHandSize: 5,
   targetPointsByPlayerCount: CANONICAL_TARGET_POINTS,
-  connectivityMode: 'touched-only',
-  reorientMustFlip: true,
-  powerChainMode: 'no-repeat-power',
-  maxChainDepth: null,
-  commandCanWinOnOtherTurn: true,
-  stealthScoring: 'all-entered',
-  stealthAllowRevisitCard: true,
-  deckExhaustionMode: 'reshuffle-then-sudden-death',
-  voidOnEmptyDeck: 'keep-goal',
-  greedChainLimit: null,
-  deadlockMode: 'draw-tie',
-  placementOverflowMode: 'replace-to-discard',
-  infinitePlaymat: false,
-  boardRadiusLimit: null,
-  disabledPowers: [],
 };
 
 const V8_TARGET_LADDER: Readonly<Record<number, number>> = {
@@ -126,102 +110,102 @@ const V8_TARGET_LADDER: Readonly<Record<number, number>> = {
   6: 15,
 };
 
-const V8_BASE_KIT: RulesetConfig = {
-  ...CANONICAL_RULESET,
-  matchPoints: 3,
-  mismatchPoints: 0,
-  deadEndPenalty: -1,
-  voidPoints: -1,
-  commandSteps: 5,
-  targetPointsByPlayerCount: V8_TARGET_LADDER,
-  turnOrderMode: 'choice-per-turn',
-  boardModifyScope: 'any-board',
-  voidBehavior: 'optional-swap',
-  hazardMoveMode: 'stop-on-hazard',
-  commandMode: 'canonical',
-};
+const withAxisPreset = (
+  base: RulesetConfig,
+  meta: {
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly targetPointsByPlayerCount?: Readonly<Record<number, number>>;
+  },
+  axes: Readonly<Partial<Record<AxisId, string>>>,
+  extra?: Partial<RulesetConfig>,
+): RulesetConfig => ({
+  ...base,
+  ...applyCompactAxisOverrides(base, axes),
+  ...extra,
+  id: meta.id,
+  name: meta.name,
+  description: meta.description,
+  targetPointsByPlayerCount: meta.targetPointsByPlayerCount ?? base.targetPointsByPlayerCount,
+});
 
-export const CANONICAL_ONLINE_RULESET: RulesetConfig = {
-  ...V8_BASE_KIT,
-  id: 'v8-kit1-double-crown',
-  name: 'Canonical (Kit 1 · Double-Crown)',
-  description:
-    'Present canonical Labyrinth Life rules: Choice-per-Turn, +3 match / 0 mismatch / −1 dead-end / −1 void, Optional Void Swap, Stop on Hazard, Luck Draw 3 Keep 3, Deviance → Sanctuary (7-card ring + inhabitants), Know-How Remove-Only, Command target picks forks, targets 24/20/18/16/15.',
-  devianceMode: 'sanctuary',
-  knowHowMode: 'remove-only',
-  sanctuaryMode: 'perimeter-and-inhabitants',
-  luckMode: 'draw3-keep3',
-};
+export const CANONICAL_ONLINE_RULESET: RulesetConfig = withAxisPreset(
+  CANONICAL_RULESET,
+  {
+    id: 'v8-kit1-double-crown',
+    name: 'Canonical (Kit 1 · Double-Crown)',
+    description:
+      'Present canonical Labyrinth Life rules: Choice-per-Turn, +3 match / 0 mismatch / −1 dead-end / −1 void, Optional Void Swap, Stop on Hazard, Luck Draw 3 Keep 3, Deviance → Sanctuary (7-card ring + inhabitants), Know-How Remove-Only, Command target picks forks, targets 24/20/18/16/15.',
+    targetPointsByPlayerCount: V8_TARGET_LADDER,
+  },
+  {
+    'turn-order': 'choice',
+    hazards: 'physical-only',
+    'void-rule': 'optional-swap',
+    'hazard-move': 'stop',
+    command: 'canon5',
+    'sanctuary-slot': 'deviance',
+    'sanctuary-mode': 'perim-inhab',
+    'know-how-override': 'remove-only',
+    luck: 'draw3-keep3',
+  },
+  { matchPoints: 3 },
+);
 
 export const RULESET_PRESETS: readonly RulesetConfig[] = [
   CANONICAL_ONLINE_RULESET,
-  {
-    ...V8_BASE_KIT,
-    id: 'v8-kit2-simpler-ring',
-    name: '★ Kit 2 · Simpler Ring (Choice · Physical 0/−1/−1 · Stop · Perim-Only)',
-    description:
-      'v8 #2 Open (Joint5 90.09 · AI 5P 86.35 · BGG 7.793) & #1 PM18 Play Mat (Joint 89.34 · 0.0% SD): Identical to Kit 1 except Deviance→Sanctuary protects only the 7-card perimeter (no inhabitant shielding from Charm/Command) — simpler ring-only bookkeeping.',
-    devianceMode: 'sanctuary',
-    knowHowMode: 'remove-only',
-    sanctuaryMode: 'perimeter-only',
-    luckMode: 'draw3-keep3',
-  },
-  {
-    ...V8_BASE_KIT,
-    id: 'v8-kit3-max-bgg-open',
-    name: '★ Kit 3 · Max BGG Open (Choice · Physical 0/−1/−1 · Stop · KH→Sanctuary)',
-    description:
-      'v8 Highest Open-Table BGG (Joint5 89.95 · AI 5P 85.47 · BGG 7.822 · Core 8.098 · Churn 1.02%): Identical to Kit 1 except Know-How→Sanctuary (Self+Perimeter) while keeping printed Deviance (Swap Cards). Best on Open Table (zero card-removal powers crowd bounded Play Mats).',
-    knowHowMode: 'sanctuary',
-    devianceMode: 'swap-cards',
-    sanctuaryMode: 'self-and-perimeter',
-    luckMode: 'draw3-keep3',
-  },
-  {
-    ...V8_BASE_KIT,
-    id: 'v8-kit4-purist-1edit',
-    name: '★ Kit 4 · 1-Edit Purist (Choice · Physical 0/−1/−1 · Stop · Printed Luck)',
-    description:
-      'v8 Minimal-Card-Edit Foil (Joint5 89.44 Open / 90.23 at 24/19/17/16/15 · PM9 min 83.49 · 0.0% SD everywhere): Identical to Kit 1 except Luck stays printed Replace Hand (strict 3-card cap) — only 1 power replacement across all 16 cards and zero Draw-3-Keep-3 sift downtime.',
-    devianceMode: 'sanctuary',
-    knowHowMode: 'remove-only',
-    sanctuaryMode: 'perimeter-and-inhabitants',
-    luckMode: 'discard-and-draw',
-  },
-  {
-    ...V8_BASE_KIT,
-    id: 'v8-kit1-playmat-pm9',
-    name: '★ Companion · Kit 1 on PM9 Play Mat (9 Alternating Rim Loops)',
-    description:
-      '37-hex Play Mat with 9 alternating rim U-turn loops + 15 open rim voids using 100% identical base rules & targets (24/20/18/16/15) to Kit 1 (v8 #1 Play Mat: Joint 89.56 · AI 84.74 · BGG 7.814 · 0.0% SD).',
-    infinitePlaymat: true,
-    playmatRimMode: 'half9-loops',
-    boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
-    placementOverflowMode: 'replace-to-discard',
-    devianceMode: 'sanctuary',
-    knowHowMode: 'remove-only',
-    sanctuaryMode: 'perimeter-and-inhabitants',
-    luckMode: 'draw3-keep3',
-  },
+  withAxisPreset(
+    CANONICAL_ONLINE_RULESET,
+    {
+      id: 'v8-kit2-simpler-ring',
+      name: '★ Kit 2 · Simpler Ring (Choice · Physical 0/−1/−1 · Stop · Perim-Only)',
+      description:
+        'v8 #2 Open (Joint5 90.09 · AI 5P 86.35 · BGG 7.793) & #1 PM18 Play Mat (Joint 89.34 · 0.0% SD): Identical to Kit 1 except Deviance→Sanctuary protects only the 7-card perimeter (no inhabitant shielding from Charm/Command) — simpler ring-only bookkeeping.',
+    },
+    { 'sanctuary-mode': 'perim-only' },
+  ),
+  withAxisPreset(
+    CANONICAL_ONLINE_RULESET,
+    {
+      id: 'v8-kit3-max-bgg-open',
+      name: '★ Kit 3 · Max BGG Open (Choice · Physical 0/−1/−1 · Stop · KH→Sanctuary)',
+      description:
+        'v8 Highest Open-Table BGG (Joint5 89.95 · AI 5P 85.47 · BGG 7.822 · Core 8.098 · Churn 1.02%): Identical to Kit 1 except Know-How→Sanctuary (Self+Perimeter) while keeping printed Deviance (Swap Cards). Best on Open Table (zero card-removal powers crowd bounded Play Mats).',
+    },
+    { 'sanctuary-slot': 'know-how', 'sanctuary-mode': 'self-and-perim' },
+  ),
+  withAxisPreset(
+    CANONICAL_ONLINE_RULESET,
+    {
+      id: 'v8-kit4-purist-1edit',
+      name: '★ Kit 4 · 1-Edit Purist (Choice · Physical 0/−1/−1 · Stop · Printed Luck)',
+      description:
+        'v8 Minimal-Card-Edit Foil (Joint5 89.44 Open / 90.23 at 24/19/17/16/15 · PM9 min 83.49 · 0.0% SD everywhere): Identical to Kit 1 except Luck stays printed Replace Hand (strict 3-card cap) — only 1 power replacement across all 16 cards and zero Draw-3-Keep-3 sift downtime.',
+    },
+    { luck: 'replace-hand' },
+  ),
+  withAxisPreset(
+    CANONICAL_ONLINE_RULESET,
+    {
+      id: 'v8-kit1-playmat-pm9',
+      name: '★ Companion · Kit 1 on PM9 Play Mat (9 Alternating Rim Loops)',
+      description:
+        '37-hex Play Mat with 9 alternating rim U-turn loops + 15 open rim voids using 100% identical base rules & targets (24/20/18/16/15) to Kit 1 (v8 #1 Play Mat: Joint 89.56 · AI 84.74 · BGG 7.814 · 0.0% SD).',
+    },
+    { board: 'pm9' },
+  ),
   CANONICAL_RULESET,
-  {
-    ...CANONICAL_RULESET,
-    id: 'infinite-playmat',
-    name: 'Infinite Play Mat (37 Hexes · 18 Loops)',
-    description:
-      '37-hex playmat with 18 smooth rim U-turn loops (6 bold power colors × 3), 6 open corner voids, and card replacement to discard.',
-    infinitePlaymat: true,
-    playmatRimMode: 'full18-loops',
-    boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
-    placementOverflowMode: 'replace-to-discard',
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'stealth-no-revisit',
-    name: 'Stealth: No Card Revisits',
-    description: 'Prevents crossing through the same card twice during a single STEALTH shortcut.',
-    stealthAllowRevisitCard: false,
-  },
+  withAxisPreset(
+    CANONICAL_RULESET,
+    {
+      id: 'infinite-playmat',
+      name: 'Infinite Play Mat (37 Hexes · 18 Loops)',
+      description:
+        '37-hex playmat with 18 smooth rim U-turn loops (6 bold power colors × 3), 6 open corner voids, and card replacement to discard.',
+    },
+    { board: 'pm18' },
+  ),
   {
     ...CANONICAL_RULESET,
     id: 'all-cards-connected',
@@ -239,54 +223,6 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
     targetPointsByPlayerCount: PDF_CLASSIC_TARGET_POINTS,
     deckExhaustionMode: 'sudden-death-or-armageddon',
     voidOnEmptyDeck: 'draw-discard',
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'nerf-command-3',
-    name: 'Command = 3 Steps',
-    description: 'Dials back COMMAND from 5 tiles to 3 tiles to test power parity.',
-    commandSteps: 3,
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'compact-replace',
-    name: 'Compact Table (Radius 2 Replace)',
-    description:
-      'Caps open maze radius to 2 hex rings (19 hexes) so card-replacement overflow triggers early.',
-    boardRadiusLimit: 2,
-    placementOverflowMode: 'replace-to-discard',
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'choice-turn-order',
-    name: 'Choice Per Turn (Move or Play First)',
-    description: 'Each turn, choose whether to Move-then-Play or Play-then-Move before acting.',
-    turnOrderMode: 'choice-per-turn',
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'adjacent-modify',
-    name: 'Adjacent-Only Board Modify',
-    description:
-      'Board-mutating powers (Logic, Brawn, Deviance, Know-How, Creativity) may only target cards adjacent to an explorer.',
-    boardModifyScope: 'adjacent-to-any-player',
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'avatar-abilities',
-    name: 'Avatar (1-Power Goal + 1-Time Ability)',
-    description:
-      'Goal cards score on their primary avatar power only, and each player gains a one-time Avatar active ability.',
-    avatarSinglePowerGoal: true,
-    avatarAbilityCharges: 1,
-  },
-  {
-    ...CANONICAL_RULESET,
-    id: 'sabotage-cooldown',
-    name: 'Sabotage Cooldown (1 Round)',
-    description:
-      'Players targeted by direct sabotage (Charm, Command) gain 1 round of sabotage protection.',
-    sabotageCooldownTurns: 1,
   },
 ];
 

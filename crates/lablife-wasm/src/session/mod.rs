@@ -1,5 +1,6 @@
 mod graph;
 
+use crate::error::{WasmError, WasmResult};
 use crate::wire::{
     WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
     core_state_to_wire, empty_cards_map, serialize_wire_state_with_cached_events,
@@ -41,7 +42,7 @@ fn make_init_event(player_count: usize, target_points: i16, ruleset_id: &str) ->
     }
 }
 
-fn cards_and_roles_from_wire(raw_deck: Vec<WireCardDef>) -> Result<DeckCardsAndRoles, String> {
+fn cards_and_roles_from_wire(raw_deck: Vec<WireCardDef>) -> WasmResult<DeckCardsAndRoles> {
     let (arr, by_id) = wire_deck_to_map_and_slice(raw_deck)?;
     let role_names: HashMap<u16, String> = by_id
         .values()
@@ -53,8 +54,8 @@ fn cards_and_roles_from_wire(raw_deck: Vec<WireCardDef>) -> Result<DeckCardsAndR
 fn cards_and_roles_from_canonical(
     seed: &str,
     cfg: DeckGenerationConfig,
-) -> Result<DeckCardsAndRoles, String> {
-    let (arr, _) = default_canonical_deck(seed, cfg)?;
+) -> WasmResult<DeckCardsAndRoles> {
+    let (arr, _) = default_canonical_deck(seed, cfg).map_err(WasmError::Deck)?;
     let mut by_id = BTreeMap::new();
     let mut role_names = HashMap::with_capacity(arr.len());
     for c in arr.iter() {
@@ -65,11 +66,11 @@ fn cards_and_roles_from_canonical(
     Ok((arr, by_id, role_names))
 }
 
-fn append_wire_event_to_json(buf: &mut String, ev: &WireGameEvent) -> Result<(), String> {
+fn append_wire_event_to_json(buf: &mut String, ev: &WireGameEvent) -> WasmResult<()> {
     if !buf.is_empty() {
         buf.push(',');
     }
-    let encoded = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+    let encoded = serde_json::to_string(ev)?;
     buf.push_str(&encoded);
     Ok(())
 }
@@ -77,7 +78,7 @@ fn append_wire_event_to_json(buf: &mut String, ev: &WireGameEvent) -> Result<(),
 fn build_wire_events_cache(
     init_event: &WireGameEvent,
     core_events: &[WireGameEvent],
-) -> Result<(Vec<WireGameEvent>, String), String> {
+) -> WasmResult<(Vec<WireGameEvent>, String)> {
     let mut wire_events = Vec::with_capacity(core_events.len() + 1);
     let mut wire_events_json = String::with_capacity((core_events.len() + 1) * 120);
     wire_events.push(init_event.clone());
@@ -92,7 +93,7 @@ fn build_wire_events_cache(
 }
 
 /// Pure-Rust builder backing `WasmGameSession::new` (shared with native host tests).
-pub fn create_session_from_request_json(request_json: &str) -> Result<GameSession, String> {
+pub fn create_session_from_request_json(request_json: &str) -> WasmResult<GameSession> {
     Ok(WasmGameSession::from_request_json_inner(request_json)?.inner)
 }
 
@@ -115,15 +116,14 @@ pub struct WasmGameSession {
 
 impl WasmGameSession {
     /// Pure-Rust constructor testable on native host targets without `JsValue`.
-    pub fn from_request_json_inner(request_json: &str) -> Result<Self, String> {
-        let req: CreateGameRequest =
-            serde_json::from_str(request_json).map_err(|e| e.to_string())?;
-        let seed = Seed::new(req.seed).map_err(str::to_owned)?;
+    pub fn from_request_json_inner(request_json: &str) -> WasmResult<Self> {
+        let req: CreateGameRequest = serde_json::from_str(request_json)?;
+        let seed = Seed::new(req.seed).map_err(WasmError::Seed)?;
         if !(2..=6).contains(&req.players.len()) {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "Player count must be between 2 and 6 (received {})",
                 req.players.len()
-            ));
+            )));
         }
         let player_meta: Vec<PlayerMeta> = req
             .players
@@ -148,8 +148,7 @@ impl WasmGameSession {
             req.ruleset.to_core(),
             Some(Arc::clone(&prebuilt_deck)),
             role_names.clone(),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         let (wire_events, wire_events_json) = build_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
@@ -170,27 +169,26 @@ impl WasmGameSession {
         replay_json: &str,
         players_json: Option<&str>,
         deck_json: Option<&str>,
-    ) -> Result<Self, String> {
+    ) -> WasmResult<Self> {
         if replay_json.len() > MAX_REPLAY_BYTES {
-            return Err(ReplayValidationError::PayloadTooLarge {
-                max_bytes: MAX_REPLAY_BYTES,
-                actual_bytes: replay_json.len(),
-            }
-            .to_string());
+            return Err(WasmError::ReplayValidation(
+                ReplayValidationError::PayloadTooLarge {
+                    max_bytes: MAX_REPLAY_BYTES,
+                    actual_bytes: replay_json.len(),
+                },
+            ));
         }
-        let replay: lablife_core::GameReplay<GameAction> =
-            serde_json::from_str(replay_json).map_err(|e| e.to_string())?;
-        replay.validate().map_err(|e| e.to_string())?;
+        let replay: lablife_core::GameReplay<GameAction> = serde_json::from_str(replay_json)?;
+        replay.validate()?;
 
         let player_meta: Vec<PlayerMeta> = if let Some(raw_players) = players_json {
-            let wire_players: Vec<WirePlayerConfig> =
-                serde_json::from_str(raw_players).map_err(|e| e.to_string())?;
+            let wire_players: Vec<WirePlayerConfig> = serde_json::from_str(raw_players)?;
             if wire_players.len() != usize::from(replay.player_count) {
-                return Err(format!(
+                return Err(WasmError::Validation(format!(
                     "Player metadata count ({}) does not match replay playerCount ({})",
                     wire_players.len(),
                     replay.player_count
-                ));
+                )));
             }
             wire_players
                 .into_iter()
@@ -209,8 +207,7 @@ impl WasmGameSession {
         };
 
         let (prebuilt_deck, cards_by_id, role_names) = if let Some(raw_deck) = deck_json {
-            let wire_cards: Vec<WireCardDef> =
-                serde_json::from_str(raw_deck).map_err(|e| e.to_string())?;
+            let wire_cards: Vec<WireCardDef> = serde_json::from_str(raw_deck)?;
             cards_and_roles_from_wire(wire_cards)?
         } else {
             cards_and_roles_from_canonical(replay.seed.as_str(), DeckGenerationConfig::default())?
@@ -234,10 +231,9 @@ impl WasmGameSession {
             core_ruleset,
             Some(Arc::clone(&prebuilt_deck)),
             role_names.clone(),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         for &action in &replay.actions {
-            inner.apply(action).map_err(|e| e.to_string())?;
+            inner.apply(action)?;
         }
 
         let (wire_events, wire_events_json) = build_wire_events_cache(&init_event, inner.events())?;
@@ -255,7 +251,7 @@ impl WasmGameSession {
         })
     }
 
-    fn push_core_events(&mut self, delta: &[WireGameEvent]) -> Result<(), String> {
+    fn push_core_events(&mut self, delta: &[WireGameEvent]) -> WasmResult<()> {
         for ev in delta {
             let mut shifted = ev.clone();
             shifted.seq += 1;
@@ -265,7 +261,7 @@ impl WasmGameSession {
         Ok(())
     }
 
-    fn sync_wire_events(&mut self) -> Result<(), String> {
+    fn sync_wire_events(&mut self) -> WasmResult<()> {
         let (wire_events, wire_events_json) =
             build_wire_events_cache(&self.init_event, self.inner.events())?;
         self.wire_events = wire_events;
@@ -310,7 +306,7 @@ impl WasmGameSession {
         extra_events: &[WireGameEvent],
         include_cards: bool,
         wrap_ok: bool,
-    ) -> Result<String, String> {
+    ) -> WasmResult<String> {
         let cards = if include_cards {
             &self.cards_by_id
         } else {
@@ -329,7 +325,7 @@ impl WasmGameSession {
         )
     }
 
-    pub fn state_json_inner(&self, include_cards: bool) -> Result<String, String> {
+    pub fn state_json_inner(&self, include_cards: bool) -> WasmResult<String> {
         self.serialize_state_for(self.inner.state(), &[], include_cards, false)
     }
 
@@ -337,25 +333,24 @@ impl WasmGameSession {
         &mut self,
         action_json: &str,
         include_cards: bool,
-    ) -> Result<String, String> {
+    ) -> WasmResult<String> {
         let wire_act: WireGameAction = match serde_json::from_str(action_json) {
             Ok(a) => a,
             Err(e) => return invalid_action_err_json(e.to_string()),
         };
         let core_act = match wire_act.to_core() {
             Ok(a) => a,
-            Err(e) => return invalid_action_err_json(e),
+            Err(e) => return invalid_action_err_json(e.to_string()),
         };
         match self.inner.apply(core_act) {
             Ok(delta) => {
                 self.push_core_events(&delta.events)?;
                 self.serialize_state_for(self.inner.state(), &[], include_cards, true)
             }
-            Err(e) => serde_json::to_string(&WireResult::<()>::Err {
+            Err(e) => Ok(serde_json::to_string(&WireResult::<()>::Err {
                 ok: false,
                 error: map_engine_error(e),
-            })
-            .map_err(|err| err.to_string()),
+            })?),
         }
     }
 
@@ -363,14 +358,14 @@ impl WasmGameSession {
         &self,
         action_json: &str,
         include_cards: bool,
-    ) -> Result<String, String> {
+    ) -> WasmResult<String> {
         let wire_act: WireGameAction = match serde_json::from_str(action_json) {
             Ok(a) => a,
             Err(e) => return invalid_action_err_json(e.to_string()),
         };
         let core_act = match wire_act.to_core() {
             Ok(a) => a,
-            Err(e) => return invalid_action_err_json(e),
+            Err(e) => return invalid_action_err_json(e.to_string()),
         };
         match apply_action(self.inner.state(), core_act) {
             Ok(next_core) => {
@@ -385,11 +380,10 @@ impl WasmGameSession {
                 );
                 self.serialize_state_for(&next_core, &delta, include_cards, true)
             }
-            Err(e) => serde_json::to_string(&WireResult::<()>::Err {
+            Err(e) => Ok(serde_json::to_string(&WireResult::<()>::Err {
                 ok: false,
                 error: map_engine_error(e),
-            })
-            .map_err(|err| err.to_string()),
+            })?),
         }
     }
 
@@ -397,11 +391,10 @@ impl WasmGameSession {
         &self,
         action_json: &str,
         max_actions: usize,
-    ) -> Result<String, String> {
-        let wire_act: WireGameAction =
-            serde_json::from_str(action_json).map_err(|e| e.to_string())?;
+    ) -> WasmResult<String> {
+        let wire_act: WireGameAction = serde_json::from_str(action_json)?;
         let core_act = wire_act.to_core()?;
-        let next_core = apply_action(self.inner.state(), core_act).map_err(|e| e.to_string())?;
+        let next_core = apply_action(self.inner.state(), core_act)?;
         let limit = if max_actions == 0 {
             usize::MAX
         } else {
@@ -411,19 +404,19 @@ impl WasmGameSession {
             .into_iter()
             .map(WireGameAction::from_core)
             .collect();
-        serde_json::to_string(&acts).map_err(|e| e.to_string())
+        Ok(serde_json::to_string(&acts)?)
     }
 
     pub fn rewind_to_inner(
         &mut self,
         action_count: usize,
         include_cards: bool,
-    ) -> Result<String, String> {
+    ) -> WasmResult<String> {
         let current_count = self.inner.action_log().len();
         if action_count > current_count {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "Cannot rewind to action_count {action_count}: session has only {current_count} recorded actions."
-            ));
+            )));
         }
         if action_count < current_count {
             let logical_names: Vec<String> =
@@ -435,10 +428,9 @@ impl WasmGameSession {
                 self.wire_ruleset.to_core(),
                 Some(Arc::clone(&self.prebuilt_deck)),
                 self.role_names.clone(),
-            )
-            .map_err(|e| e.to_string())?;
+            )?;
             for &act in &self.inner.action_log()[..action_count] {
-                rebuilt.apply(act).map_err(|e| e.to_string())?;
+                rebuilt.apply(act)?;
             }
             self.inner = rebuilt;
             self.sync_wire_events()?;
@@ -446,21 +438,20 @@ impl WasmGameSession {
         self.state_json_inner(include_cards)
     }
 
-    pub fn apply_action_inner(&mut self, action_json: &str) -> Result<String, String> {
-        let wire_act: WireGameAction =
-            serde_json::from_str(action_json).map_err(|e| e.to_string())?;
+    pub fn apply_action_inner(&mut self, action_json: &str) -> WasmResult<String> {
+        let wire_act: WireGameAction = serde_json::from_str(action_json)?;
         let core_act = wire_act.to_core()?;
-        let delta = self.inner.apply(core_act).map_err(|e| e.to_string())?;
+        let delta = self.inner.apply(core_act)?;
         self.push_core_events(&delta.events)?;
-        serde_json::to_string(&delta).map_err(|e| e.to_string())
+        Ok(serde_json::to_string(&delta)?)
     }
 
-    pub fn to_replay_json_inner(&self) -> Result<String, String> {
-        let replay = self.inner.to_replay().map_err(|e| e.to_string())?;
-        serde_json::to_string(&replay).map_err(|e| e.to_string())
+    pub fn to_replay_json_inner(&self) -> WasmResult<String> {
+        let replay = self.inner.to_replay()?;
+        Ok(serde_json::to_string(&replay)?)
     }
 
-    pub fn legal_actions_json_inner(&self, max_actions: usize) -> Result<String, String> {
+    pub fn legal_actions_json_inner(&self, max_actions: usize) -> WasmResult<String> {
         let limit = if max_actions == 0 {
             usize::MAX
         } else {
@@ -472,7 +463,35 @@ impl WasmGameSession {
             .into_iter()
             .map(WireGameAction::from_core)
             .collect();
-        serde_json::to_string(&acts).map_err(|e| e.to_string())
+        Ok(serde_json::to_string(&acts)?)
+    }
+
+    fn events_json_inner(&self) -> WasmResult<String> {
+        Ok(serde_json::to_string(self.inner.events())?)
+    }
+
+    fn validate_invariants_json_inner(&self) -> WasmResult<String> {
+        let violations = validate_invariants(self.inner.state());
+        Ok(serde_json::to_string(&violations)?)
+    }
+
+    fn choose_ai_action_json_inner(
+        &self,
+        difficulty: &str,
+        rng_seed: &str,
+        alphazero_sims: u32,
+        model_slot: Option<&str>,
+    ) -> WasmResult<String> {
+        let mut rng_state = hash_seed(rng_seed);
+        let slot = model_slot.unwrap_or(DEFAULT_MODEL_SLOT);
+        let act = choose_ai_action_checked(
+            self.inner.state(),
+            difficulty,
+            &mut rng_state,
+            alphazero_sims,
+            slot,
+        )?;
+        Ok(serde_json::to_string(&WireGameAction::from_core(act))?)
     }
 }
 
@@ -480,12 +499,11 @@ impl WasmGameSession {
 impl WasmGameSession {
     #[wasm_bindgen(constructor)]
     pub fn new(request_json: &str) -> Result<Self, JsValue> {
-        Self::from_request_json_inner(request_json).map_err(|e| JsValue::from_str(&e))
+        Self::from_request_json_inner(request_json).map_err(JsValue::from)
     }
 
     pub fn from_replay_json(replay_json: &str) -> Result<Self, JsValue> {
-        Self::from_replay_with_options_inner(replay_json, None, None)
-            .map_err(|e| JsValue::from_str(&e))
+        Self::from_replay_with_options_inner(replay_json, None, None).map_err(JsValue::from)
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -499,17 +517,15 @@ impl WasmGameSession {
             players_json.as_deref(),
             deck_json.as_deref(),
         )
-        .map_err(|e| JsValue::from_str(&e))
+        .map_err(JsValue::from)
     }
 
     pub fn state_json(&self, include_cards: bool) -> Result<String, JsValue> {
-        self.state_json_inner(include_cards)
-            .map_err(|e| JsValue::from_str(&e))
+        self.state_json_inner(include_cards).map_err(JsValue::from)
     }
 
     pub fn apply_action_json(&mut self, action_json: &str) -> Result<String, JsValue> {
-        self.apply_action_inner(action_json)
-            .map_err(|e| JsValue::from_str(&e))
+        self.apply_action_inner(action_json).map_err(JsValue::from)
     }
 
     pub fn apply_action_and_state_json(
@@ -518,7 +534,7 @@ impl WasmGameSession {
         include_cards: bool,
     ) -> Result<String, JsValue> {
         self.apply_action_and_state_inner(action_json, include_cards)
-            .map_err(|e| JsValue::from_str(&e))
+            .map_err(JsValue::from)
     }
 
     pub fn preview_action_json(
@@ -527,7 +543,7 @@ impl WasmGameSession {
         include_cards: bool,
     ) -> Result<String, JsValue> {
         self.preview_action_inner(action_json, include_cards)
-            .map_err(|e| JsValue::from_str(&e))
+            .map_err(JsValue::from)
     }
 
     pub fn preview_legal_actions_json(
@@ -536,7 +552,7 @@ impl WasmGameSession {
         max_actions: usize,
     ) -> Result<String, JsValue> {
         self.preview_legal_actions_inner(action_json, max_actions)
-            .map_err(|e| JsValue::from_str(&e))
+            .map_err(JsValue::from)
     }
 
     pub fn rewind_to(
@@ -545,7 +561,7 @@ impl WasmGameSession {
         include_cards: bool,
     ) -> Result<String, JsValue> {
         self.rewind_to_inner(action_count, include_cards)
-            .map_err(|e| JsValue::from_str(&e))
+            .map_err(JsValue::from)
     }
 
     pub fn action_count(&self) -> usize {
@@ -554,16 +570,15 @@ impl WasmGameSession {
 
     pub fn legal_actions_json(&self, max_actions: usize) -> Result<String, JsValue> {
         self.legal_actions_json_inner(max_actions)
-            .map_err(|e| JsValue::from_str(&e))
+            .map_err(JsValue::from)
     }
 
     pub fn events_json(&self) -> Result<String, JsValue> {
-        serde_json::to_string(self.inner.events()).map_err(|e| JsValue::from_str(&e.to_string()))
+        self.events_json_inner().map_err(JsValue::from)
     }
 
     pub fn to_replay_json(&self) -> Result<String, JsValue> {
-        self.to_replay_json_inner()
-            .map_err(|e| JsValue::from_str(&e))
+        self.to_replay_json_inner().map_err(JsValue::from)
     }
 
     pub fn is_game_over(&self) -> bool {
@@ -571,8 +586,7 @@ impl WasmGameSession {
     }
 
     pub fn validate_invariants_json(&self) -> Result<String, JsValue> {
-        let violations = validate_invariants(self.inner.state());
-        serde_json::to_string(&violations).map_err(|e| JsValue::from_str(&e.to_string()))
+        self.validate_invariants_json_inner().map_err(JsValue::from)
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -583,17 +597,12 @@ impl WasmGameSession {
         alphazero_sims: u32,
         model_slot: Option<String>,
     ) -> Result<String, JsValue> {
-        let mut rng_state = hash_seed(rng_seed);
-        let slot = model_slot.as_deref().unwrap_or(DEFAULT_MODEL_SLOT);
-        let act = choose_ai_action_checked(
-            self.inner.state(),
+        self.choose_ai_action_json_inner(
             difficulty,
-            &mut rng_state,
+            rng_seed,
             alphazero_sims,
-            slot,
+            model_slot.as_deref(),
         )
-        .map_err(JsValue::from_str)?;
-        serde_json::to_string(&WireGameAction::from_core(act))
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        .map_err(JsValue::from)
     }
 }

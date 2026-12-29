@@ -7,10 +7,14 @@ use lablife_rules::engine::{apply_action_mut, create_game};
 use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
 use std::time::Instant;
 
-fn load_v9_net() -> FastNet {
-    let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    FastNet::from_bytes(&bytes).expect("decode v11.laz")
+fn load_test_net() -> FastNet {
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    if let Ok(bytes) = std::fs::read(&v12_path) {
+        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
+    } else {
+        FastNet::deterministic_random(2026)
+    }
 }
 
 #[test]
@@ -100,7 +104,7 @@ fn pack_f32_to_f16_sat_padded_panics_when_dst_too_small() {
 
 #[test]
 fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
-    let net = load_v9_net();
+    let net = load_test_net();
     let t0 = Instant::now();
     let engine = MetalFastNetEngine::new(&net).expect("metal engine");
     eprintln!(

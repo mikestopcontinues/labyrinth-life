@@ -1,5 +1,13 @@
+import {
+  COMPACT_AXIS_SHORT_KEYS,
+  decodeCompactRulesetParams,
+  decodeRulesetUrlDiff,
+} from '@lablife/contract';
 import { describe, expect, it } from 'vitest';
-import { decodeRulesetOverridesParam } from '../../../../../packages/engine/src/rulesetCatalog';
+import {
+  CANONICAL_ONLINE_RULESET,
+  createRuleset,
+} from '../../../../../packages/engine/src/ruleset';
 import { buildPlaytestHref } from './playtestLink';
 import type { ConfigAxes } from './schemas';
 import { canonicalizeAxesForPriorityQueue } from './targetOverridesAxes';
@@ -34,15 +42,30 @@ const BASE_AXES: ConfigAxes = {
 
 function decodeHref(href: string) {
   const url = new URL(href);
-  const rulesParam = url.searchParams.get('rules') ?? undefined;
+  const axisParams: Record<string, string | undefined> = {};
+  for (const shortKey of COMPACT_AXIS_SHORT_KEYS) {
+    const val = url.searchParams.get(shortKey);
+    if (val !== null) axisParams[shortKey] = val;
+  }
+  const compact = decodeCompactRulesetParams(url.searchParams, 'kit1');
+  const diff = decodeRulesetUrlDiff(
+    { axisParams, extraParam: url.searchParams.get('rx') ?? undefined },
+    CANONICAL_ONLINE_RULESET,
+  );
+  const ruleset = createRuleset({
+    ...CANONICAL_ONLINE_RULESET,
+    ...diff.patch,
+  });
   return {
     url,
-    ...decodeRulesetOverridesParam(rulesParam),
+    compact,
+    ruleset,
+    invalidTokens: diff.invalidTokens,
   };
 }
 
-describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () => {
-  it('emits zero invalidTokens across all board, sanctuary, luck, command, and Wave-A/B options', () => {
+describe('buildPlaytestHref round-trip with @lablife/contract compact codec', () => {
+  it('emits compact 2-char query params with zero legacy rules param and zero invalidTokens across all axes', () => {
     const cases: readonly { readonly name: string; readonly patch: Partial<ConfigAxes> }[] = [
       { name: 'base Open + Know-How Sanctuary', patch: {} },
       {
@@ -107,13 +130,13 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     for (const c of cases) {
       const axes: ConfigAxes = { ...BASE_AXES, ...c.patch };
       const href = buildPlaytestHref(axes, [28, 22, 19, 17, 17], 'http://localhost:4173');
-      const { ruleset, invalidTokens } = decodeHref(href);
+      const { url, ruleset, invalidTokens } = decodeHref(href);
       expect(invalidTokens, `case "${c.name}" emitted invalid tokens`).toEqual([]);
+      expect(url.searchParams.get('rules')).toBeNull();
+      expect(url.searchParams.get('rx')).toBeNull();
 
-      // Verify zero duplicate keys in `rules` param
-      const keys = (new URL(href).searchParams.get('rules') ?? '')
-        .split(',')
-        .map((tok) => tok.split(':')[0]);
+      // Verify zero duplicate keys in query params
+      const keys = Array.from(url.searchParams.keys());
       expect(new Set(keys).size, `case "${c.name}" emitted duplicate keys`).toBe(keys.length);
 
       // Verify single-Sanctuary invariant (never accidental double-Sanctuary)
@@ -130,6 +153,7 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     const std = decodeHref(stdHref);
     expect(std.url.searchParams.get('players')).toBeNull();
     expect(std.url.searchParams.get('target')).toBe('22');
+    expect(std.compact.target).toBe(22);
     expect(std.ruleset.boardRadiusLimit).toBeNull();
     expect(std.ruleset.devianceMode).toBe('swap-cards');
     expect(std.ruleset.knowHowMode).toBe('sanctuary');
@@ -143,6 +167,8 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     expect(twin.invalidTokens).toEqual([]);
     expect(twin.url.searchParams.get('players')).toBe('2');
     expect(twin.url.searchParams.get('target')).toBe('28');
+    expect(twin.url.searchParams.get('mk')).toBe('open-2');
+    expect(twin.url.searchParams.get('tp')).toBe('twin-explorers-sum');
     expect(twin.ruleset.twoPlayerMode).toBe('twin-explorers-sum');
     expect(twin.ruleset.marketMode).toBe('open2');
   });

@@ -335,12 +335,7 @@ describe('custom Oxlint architecture & boundary plugins', () => {
       ]),
     ).toHaveLength(3);
 
-    // Server dir and tests are exempt
-    expect(
-      runRule(rule, '/repo/apps/playtest/src/server/deckApi.ts', [
-        ['ImportDeclaration', { source: { value: 'node:fs/promises' } }],
-      ]),
-    ).toEqual([]);
+    // Tests are exempt
     expect(
       runRule(rule, '/repo/apps/playtest/src/components/useHexBoardCamera.test.ts', [
         ['ImportDeclaration', { source: { value: 'node:path' } }],

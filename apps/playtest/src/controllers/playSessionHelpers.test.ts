@@ -113,7 +113,7 @@ describe('playSessionHelpers', () => {
         target: 14,
         speed: 'fast',
         goals: false,
-        playmat: true,
+        bd: 'pm9',
       },
       'seed-2',
     );
@@ -125,16 +125,13 @@ describe('playSessionHelpers', () => {
     expect(custom.configKey).not.toBe(canonical.configKey);
 
     // Incoherent ruleset (board-or-market without Open Market) falls back safeEngineRuleset to canonical
-    const incoherent = resolvePlaySessionConfig(
-      { rules: 'creativityMode:board-or-market' },
-      'seed-incoh',
-    );
+    const incoherent = resolvePlaySessionConfig({ cr: 'board-or-market' }, 'seed-incoh');
     expect(incoherent.policyViolations.length).toBeGreaterThan(0);
     expect(incoherent.ruleset.creativityMode).toBe('board-or-market');
     expect(incoherent.safeEngineRuleset).toBe(CANONICAL_ONLINE_RULESET);
 
     // Policy-blocked but coherent ruleset preserves ruleset as safeEngineRuleset while flagging violation
-    const blocked = resolvePlaySessionConfig({ rules: 'sabotageCooldownTurns:2' }, 'seed-blocked');
+    const blocked = resolvePlaySessionConfig({ rx: 'sabotageCooldownTurns:2' }, 'seed-blocked');
     expect(blocked.policyViolations.length).toBeGreaterThan(0);
     expect(blocked.safeEngineRuleset).toBe(blocked.ruleset);
   });

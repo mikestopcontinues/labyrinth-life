@@ -46,6 +46,7 @@ export type AiWorkerResponse =
       readonly type: 'warm-up-ready';
       readonly requestId: number;
       readonly hasAlphaZeroWeights: boolean;
+      readonly weightLoadError?: string | null;
     }
   | {
       readonly type: 'ai-action-result';
@@ -53,6 +54,7 @@ export type AiWorkerResponse =
       readonly action: GameAction;
       readonly elapsedMs: number;
       readonly hasAlphaZeroWeights: boolean;
+      readonly weightLoadError?: string | null;
     }
   | {
       readonly type: 'balance-progress';

@@ -26,12 +26,13 @@ import {
 } from './search';
 
 describe('playtest URL search schemas & helpers', () => {
-  test('parses valid /play URL params and falls back gracefully on invalid ones', () => {
+  test('parses valid compact /play URL params and falls back gracefully on invalid ones', () => {
     const valid = v.parse(playSearchSchema, {
       seed: '  deck-42  ',
-      kit: 'v8-kit3-max-bgg-open',
-      rules: 'optionalPower:true,commandSteps:3',
-      playmat: '1',
+      kit: 'kit3',
+      bd: 'pm9',
+      pu: 'optional',
+      cm: 'canon3',
       players: '4',
       ai: 'az-club',
       target: '18',
@@ -41,17 +42,19 @@ describe('playtest URL search schemas & helpers', () => {
 
     expect(valid).toEqual({
       seed: 'deck-42',
-      kit: 'v8-kit3-max-bgg-open',
-      rules: 'optionalPower:true,commandSteps:3',
-      playmat: true,
+      kit: 'kit3',
+      bd: 'pm9',
+      pu: 'optional',
+      cm: 'canon3',
       players: 4,
       ai: 'az-club',
-      seats: undefined,
-      names: undefined,
       target: 18,
       speed: 'fast',
       goals: false,
     });
+    expect(valid.rx).toBeUndefined();
+    expect(valid.seats).toBeUndefined();
+    expect(valid.names).toBeUndefined();
 
     const invalid = v.parse(playSearchSchema, {
       seed: '   ',
@@ -64,20 +67,18 @@ describe('playtest URL search schemas & helpers', () => {
 
     expect(invalid).toEqual({
       seed: undefined,
-      kit: undefined,
-      rules: undefined,
-      playmat: undefined,
       players: undefined,
       ai: undefined,
-      seats: undefined,
-      names: undefined,
       target: undefined,
       speed: undefined,
       goals: undefined,
     });
+    expect(invalid.kit).toBeUndefined();
+    expect(invalid.bd).toBeUndefined();
+    expect(invalid.rx).toBeUndefined();
   });
 
-  test('defaults to CANONICAL_ONLINE_RULESET and encodes clean Play Mat / custom rule URLs', () => {
+  test('defaults to CANONICAL_ONLINE_RULESET and encodes compact Play Mat & kit alias URLs', () => {
     expect(DEFAULT_RULESET.id).toBe(CANONICAL_ONLINE_RULESET.id);
 
     const players = buildPlayersForOpponentMode(3, 'standard');
@@ -91,19 +92,12 @@ describe('playtest URL search schemas & helpers', () => {
       speed: 'normal',
       goals: true,
     });
-    expect(canonicalQuery).toEqual({
-      seed: 'seed-1',
-      kit: undefined,
-      playmat: undefined,
-      rules: undefined,
-      players: undefined,
-      ai: undefined,
-      seats: undefined,
-      names: undefined,
-      target: undefined,
-      speed: undefined,
-      goals: undefined,
-    });
+    expect(canonicalQuery.seed).toBe('seed-1');
+    expect(canonicalQuery.kit).toBeUndefined();
+    expect(canonicalQuery.bd).toBeUndefined();
+    expect(canonicalQuery.rx).toBeUndefined();
+    expect(canonicalQuery.players).toBeUndefined();
+    expect(canonicalQuery.ai).toBeUndefined();
 
     const pmRuleset = createRuleset({
       ...DEFAULT_RULESET,
@@ -119,19 +113,36 @@ describe('playtest URL search schemas & helpers', () => {
       players,
       targetPoints: 20,
     });
-    expect(pmQuery.playmat).toBe(true);
-    expect(pmQuery.rules).toBeUndefined();
+    expect(pmQuery.bd).toBe('pm9');
+    expect(pmQuery.kit).toBeUndefined();
+    expect(pmQuery.rx).toBeUndefined();
 
     const resolvedPm = resolveRulesetFromSearch(v.parse(playSearchSchema, pmQuery));
     expect(resolvedPm.ruleset.infinitePlaymat).toBe(true);
     expect(resolvedPm.ruleset.playmatRimMode).toBe('half9-loops');
     expect(resolvedPm.policyValidation.ok).toBe(true);
+
+    // Compact kit alias (`kit3`) resolves identically to full preset ID (`v8-kit3-max-bgg-open`)
+    const kit3 = RULESET_PRESETS.find((r) => r.id === 'v8-kit3-max-bgg-open')!;
+    const kit3Query = serializePlaySearch({
+      seed: 'seed-k3',
+      ruleset: kit3,
+      basePreset: kit3,
+      players,
+      targetPoints: 20,
+    });
+    expect(kit3Query.kit).toBe('kit3');
+    const resolvedShort = resolveRulesetFromSearch(v.parse(playSearchSchema, { kit: 'kit3' }));
+    const resolvedFull = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, { kit: 'v8-kit3-max-bgg-open' }),
+    );
+    expect(resolvedShort.ruleset).toEqual(resolvedFull.ruleset);
   });
 
   test('flags gated-off online variations explicitly when decoded from a shared URL', () => {
     const parsed = v.parse(playSearchSchema, {
       seed: 'gated-url',
-      rules: 'sabotageCooldownTurns:2,placementOverflowMode:stack',
+      rx: 'sabotageCooldownTurns:2,placementOverflowMode:stack',
     });
     const resolved = resolveRulesetFromSearch(parsed);
     expect(resolved.policyValidation.ok).toBe(false);
@@ -238,19 +249,19 @@ describe('playtest URL search schemas & helpers', () => {
 
   test('flags incoherent shared URL rulesets via coherenceValidation and collectResolvedViolations', () => {
     const dualSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-1', rules: 'knowHowMode:sanctuary' }),
+      v.parse(playSearchSchema, { seed: 'bad-url-1', rx: 'knowHowMode:sanctuary' }),
     );
     expect(dualSanctuary.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(dualSanctuary).length).toBeGreaterThan(0);
 
     const luckSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-luck', rules: 'luckMode:sanctuary' }),
+      v.parse(playSearchSchema, { seed: 'bad-url-luck', rx: 'luckMode:sanctuary' }),
     );
     expect(luckSanctuary.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(luckSanctuary)[0]?.key).toBe('sanctuaryMode');
 
     const badCreativity = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-2', rules: 'creativityMode:board-or-market' }),
+      v.parse(playSearchSchema, { seed: 'bad-url-2', cr: 'board-or-market' }),
     );
     expect(badCreativity.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(badCreativity)[0]?.key).toBe('creativityMode');
@@ -258,7 +269,8 @@ describe('playtest URL search schemas & helpers', () => {
     const marketCrossroads = resolveRulesetFromSearch(
       v.parse(playSearchSchema, {
         seed: 'bad-url-3',
-        rules: 'marketMode:open2,goalSwapMode:crossroads3',
+        mk: 'open-2',
+        gs: 'crossroads3',
       }),
     );
     expect(marketCrossroads.coherenceValidation.ok).toBe(false);
@@ -267,11 +279,13 @@ describe('playtest URL search schemas & helpers', () => {
     const invalidOnly = resolveRulesetFromSearch(
       v.parse(playSearchSchema, {
         seed: 'bad-url-4',
-        rules: 'malformed-token,unknownKey:abc,optionalPower:maybe',
+        bd: 'bogus-board',
+        rx: 'malformed-token,unknownKey:abc,optionalPower:maybe',
       }),
     );
     expect(invalidOnly.ruleset).toEqual(DEFAULT_RULESET);
     expect(invalidOnly.invalidTokens).toEqual([
+      'bd=bogus-board',
       'malformed-token',
       'unknownKey:abc',
       'optionalPower:maybe',

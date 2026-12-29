@@ -17,7 +17,7 @@
       "project": ["src/**/*.{ts,tsx}"]
     },
     "apps/playtest": {
-      "entry": ["src/main.tsx", "src/server/devHandler.ts", "src/worker/aiWorker.ts"],
+      "entry": ["src/main.tsx", "src/worker/aiWorker.ts"],
       "project": ["src/**/*.{ts,tsx}", "e2e/**/*.ts"]
     },
     "apps/lllab": {

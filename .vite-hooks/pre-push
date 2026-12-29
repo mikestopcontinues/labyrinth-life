@@ -49,6 +49,8 @@ fi
 if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.toml$|Cargo\.toml$|Cargo\.lock$|clippy\.toml$|deny\.toml$)'; then
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
+  cargo clippy -p lablife-jury --no-default-features --all-targets -- -D warnings
+  cargo clippy -p lablife-wasm --features ts --all-targets -- -D warnings
   if [ "$(uname -s)" = "Darwin" ]; then
     cargo clippy -p lablife-train -p lablife-solo-train --features metal-train --all-targets -- -D warnings
   fi
@@ -70,7 +72,7 @@ if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.
     echo "warn: cargo-machete not installed; skipping unused dep check (cargo install cargo-machete --locked)" >&2
   fi
 
-  if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-core|lablife-codegen)/'; then
+  if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-core|lablife-codegen|lablife-wasm)/'; then
     pnpm codegen:check
   fi
 

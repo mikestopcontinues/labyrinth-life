@@ -1,3 +1,4 @@
+import { THEME_CATALOG } from '@lablife/contract';
 import { describe, expect, test } from 'vitest';
 import { chooseAiAction, createAiRng } from './ai';
 import {
@@ -8,17 +9,29 @@ import {
   getPowerSpecs,
 } from './deck';
 import { applyAction, createGame, validateStateInvariants } from './engine';
-import { BASE_ROLES, CANONICAL_THEME, getThemeBoldColors, resolveTheme } from './theme';
+import {
+  getBaseRoles,
+  getCanonicalTheme,
+  getThemeBoldColors,
+  oklchToHex,
+  resolveTheme,
+} from './theme';
 import { POWER_NAMES } from './types';
 
 describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
-  test('canonical theme loads 120 base roles, 16 OKLCH colors (8 bold + 8 pastel), and rules-owned copy', () => {
-    expect(BASE_ROLES).toHaveLength(120);
-    expect(CANONICAL_THEME.content.rolePool).toHaveLength(120);
+  test('canonical theme loads 120 base roles lazily, 16 OKLCH colors (8 bold + 8 pastel), and contract-owned copy without WASM', () => {
+    expect(getBaseRoles()).toHaveLength(120);
+    expect(getCanonicalTheme().content.rolePool).toHaveLength(120);
 
-    const boldColors = getThemeBoldColors(CANONICAL_THEME);
+    const boldColors = getThemeBoldColors();
     expect(boldColors).toHaveLength(8);
     expect(boldColors.every((c) => c.tone === 'bold')).toBe(true);
+    expect(getThemeBoldColors(getCanonicalTheme())).toHaveLength(8);
+
+    // Pure OKLCH->hex conversion matches THEME_CATALOG hexes closely without chroma-js
+    for (const meta of THEME_CATALOG.powers) {
+      expect(oklchToHex(meta.oklch)).toMatch(/^#[0-9a-f]{6}$/);
+    }
 
     const specs = getPowerSpecs();
     expect(Object.keys(specs)).toHaveLength(16);
@@ -27,6 +40,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
   });
 
   test('supports single-level theme inheritance, style overrides, copy overrides, and extend vs replace role pools', () => {
+    const canonicalTheme = getCanonicalTheme();
     const halloween = resolveTheme(
       {
         version: 1,
@@ -57,7 +71,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
           },
         },
       },
-      { parents: { canonical: CANONICAL_THEME } },
+      { parents: { canonical: canonicalTheme } },
     );
 
     expect(halloween.content.rolePool).toHaveLength(121);
@@ -65,7 +79,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
     // Unchanged colors and mono font inherit from canonical
     expect(halloween.style.colors.gusto?.name).toBe('aqua');
     expect(halloween.style.fonts.sans).toContain('Creepster');
-    expect(halloween.style.fonts.mono).toBe(CANONICAL_THEME.style.fonts.mono);
+    expect(halloween.style.fonts.mono).toBe(canonicalTheme.style.fonts.mono);
 
     const meta = getPowerMetaMap(halloween);
     expect(meta.greed.blurb).toBe('trick or treat');
@@ -85,7 +99,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
           },
         },
       },
-      { parents: { canonical: CANONICAL_THEME } },
+      { parents: { canonical: canonicalTheme } },
     );
     expect(replaced.content.rolePool).toHaveLength(1);
     expect(replaced.content.rolePool[0]?.id).toBe('only-1');
@@ -97,6 +111,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
   });
 
   test('split RNG streams keep identical tile loops when roles change, and 12-power subset plays cleanly', () => {
+    const canonicalTheme = getCanonicalTheme();
     const baseDeck = generateCanonicalDeck('split-rng-test');
     const extraRolesTheme = resolveTheme(
       {
@@ -107,7 +122,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
         content: {
           roles: {
             mode: 'extend',
-            pool: BASE_ROLES.map((r, i) => ({
+            pool: getBaseRoles().map((r, i) => ({
               id: `alt-${i}`,
               powers: r.powers,
               name: `alt ${r.name}`,
@@ -115,7 +130,7 @@ describe('data/ roles, two-layer themes, and injected DeckSpec', () => {
           },
         },
       },
-      { parents: { canonical: CANONICAL_THEME } },
+      { parents: { canonical: canonicalTheme } },
     );
     const altDeck = generateCanonicalDeck('split-rng-test', undefined, { theme: extraRolesTheme });
 

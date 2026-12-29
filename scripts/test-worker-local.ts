@@ -32,7 +32,7 @@ async function main() {
 
   const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lablife-worker-local-'));
   const fixtureFile = path.join(persistDir, 'model-fixture.bin');
-  const fixtureBytes = Buffer.from('LAZ4-LOCAL-R2-FIXTURE-BYTES');
+  const fixtureBytes = Buffer.from('LLNN-LOCAL-R2-FIXTURE-BYTES');
   fs.writeFileSync(fixtureFile, fixtureBytes);
 
   let devProc: ChildProcess | null = null;
@@ -52,22 +52,7 @@ async function main() {
       workerConfig,
     ]);
 
-    // 2. Seed local R2 bucket with mp.alphazero.active (mutable alias) and mp.alphazero.v12 (version-pinned immutable)
-    runWrangler([
-      'r2',
-      'object',
-      'put',
-      'lablife-models/apps/playtest/public/models/alphazero-generalist-v11.laz',
-      '--local',
-      '--persist-to',
-      persistDir,
-      '--file',
-      fixtureFile,
-      '--content-type',
-      'application/octet-stream',
-      '--config',
-      workerConfig,
-    ]);
+    // 2. Seed local R2 bucket with v12 LLNN weights (served by both mp.alphazero.active & mp.alphazero.v12)
     runWrangler([
       'r2',
       'object',

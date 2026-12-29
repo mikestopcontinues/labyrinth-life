@@ -4,6 +4,7 @@ use super::{
     WireRulesetConfig, coord_key, format_source_key, parse_source_key, validate_core_state,
     wire_board_to_core, wire_cards_to_slice,
 };
+use crate::error::{WasmError, WasmResult};
 use lablife_core::CardId;
 use lablife_rules::types::{
     GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapSource, HexCoord, LuckChainState,
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     SetupGoal {
@@ -44,6 +46,7 @@ pub enum WireGamePhase {
     SelectSwappedGoal {
         player_id: PlayerId,
         candidate_card_ids: Vec<CardId>,
+        #[cfg_attr(feature = "ts", ts(type = "\"crossroads\" | \"drawn\""))]
         source_kind: String,
         #[serde(rename = "move")]
         mv: WireActiveMoveContext,
@@ -59,8 +62,10 @@ pub enum WireGamePhase {
         is_greed_bonus: bool,
         greed_depth: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         luck_chain_sources: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         luck_chain_powers: Option<Vec<Power>>,
     },
     #[serde(rename_all = "camelCase")]
@@ -87,6 +92,7 @@ pub enum WireGamePhase {
         winner_ids: Vec<PlayerId>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         reason_kind: Option<WireGameOverReason>,
     },
 }
@@ -94,6 +100,7 @@ pub enum WireGamePhase {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireGameState {
     pub seed: String,
     pub rng_state: u32,
@@ -134,16 +141,20 @@ pub struct WireGameState {
     #[serde(default)]
     pub final_round_triggered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub paused_move: Option<WireActiveMoveContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub deferred_greed_depth: Option<u8>,
     pub phase: WireGamePhase,
+    #[cfg_attr(feature = "ts", ts(as = "Vec<super::WireGameEventTs>"))]
     pub events: Vec<WireGameEvent>,
 }
 
-pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
+pub fn wire_state_to_core(ws: &WireGameState) -> WasmResult<GameState> {
     let cards = wire_cards_to_slice(&ws.cards_by_id)?;
     let board = wire_board_to_core(&ws.board)?;
     let mut players = Vec::with_capacity(ws.players.len());
@@ -194,7 +205,9 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
                 "crossroads" => GoalSwapSource::Crossroads,
                 "drawn" => GoalSwapSource::Drawn(candidate_card_ids.clone()),
                 other => {
-                    return Err(format!("unknown select-swapped-goal sourceKind: {other}"));
+                    return Err(WasmError::Validation(format!(
+                        "unknown select-swapped-goal sourceKind: {other}"
+                    )));
                 }
             };
             GamePhase::SelectSwappedGoal {
@@ -235,9 +248,9 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
                     }))
                 }
                 (None, Some(ps)) if !ps.is_empty() => {
-                    return Err(
+                    return Err(WasmError::Validation(
                         "choose-power luckChainPowers provided without luckChainSources".to_owned(),
-                    );
+                    ));
                 }
                 (None, _) => None,
             };
@@ -275,7 +288,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             ..
         } => {
             let reason = reason_kind
-                .ok_or_else(|| "missing game-over reasonKind".to_owned())?
+                .ok_or_else(|| WasmError::Validation("missing game-over reasonKind".to_owned()))?
                 .to_core();
             GamePhase::GameOver {
                 winner_ids: winner_ids.clone(),

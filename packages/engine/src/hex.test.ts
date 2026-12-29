@@ -17,9 +17,8 @@ import {
   parseCoordKey,
   pixelToHex,
   worldToLocalEdge,
-  type PlaymatRimMode,
 } from './hex';
-import type { HexCoord } from './types';
+import type { HexCoord, PlaymatRimMode } from './types';
 
 describe('hex coordinate, edge, and pixel math', () => {
   test('round-trips coord keys, edge rotations, and opposite/cw/ccw transforms', () => {

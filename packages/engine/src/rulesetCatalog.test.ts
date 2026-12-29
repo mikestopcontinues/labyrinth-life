@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDeckGenerator, type DeckStore, type GeneratedDeck } from './deck';
-import { err, ok } from './result';
 import { INFINITE_PLAYMAT_RADIUS } from './hex';
+import { err, ok } from './result';
 import {
   CANONICAL_ONLINE_RULESET,
   CANONICAL_RULESET,
@@ -13,12 +13,9 @@ import {
   rulesetSchema,
   validateRulesetCoherence,
 } from './ruleset';
-import { createDefaultPlayers, runSimulation, runSingleGame } from './simulate';
 import {
   ALL_TUNABLE_RULESET_KEYS,
-  decodeRulesetOverridesParam,
   diffRulesetFromBase,
-  encodeRulesetOverridesParam,
   getEffectiveRulesetValue,
   getOptionDisabledReason,
   getVariationDisabledReason,
@@ -28,6 +25,7 @@ import {
   validateOnlineRuleset,
   type NonTunableRulesetKey,
 } from './rulesetCatalog';
+import { createDefaultPlayers, runSimulation, runSingleGame } from './simulate';
 
 const NON_TUNABLE_KEYS: ReadonlySet<string> = new Set<NonTunableRulesetKey>([
   'id',
@@ -50,7 +48,6 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     const res = validateOnlineRuleset(CANONICAL_ONLINE_RULESET);
     expect(res).toEqual({ ok: true });
     expect(diffRulesetFromBase(CANONICAL_ONLINE_RULESET)).toEqual([]);
-    expect(encodeRulesetOverridesParam(CANONICAL_ONLINE_RULESET)).toBeUndefined();
   });
 
   it('rejects disabled variations and disabled option values explicitly', () => {
@@ -74,48 +71,10 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     }
   });
 
-  it('round-trips arbitrary ruleset overrides cleanly through compact URL encoding', () => {
-    const customized = createRuleset({
-      ...CANONICAL_ONLINE_RULESET,
-      infinitePlaymat: true,
-      playmatRimMode: 'half9-loops',
-      optionalPower: true,
-      freshHexMode: 'once-per-turn',
-      goalSwapMode: 'crossroads3',
-      commandSteps: 3,
-      disabledPowers: ['charm', 'greed'],
-    });
-
-    const encoded = encodeRulesetOverridesParam(customized, CANONICAL_ONLINE_RULESET);
-    expect(encoded).toBeDefined();
-    expect(encoded).toContain('optionalPower:true');
-    expect(encoded).toContain('freshHexMode:once-per-turn');
-    expect(encoded).toContain('disabledPowers:charm+greed');
-
-    const decoded = decodeRulesetOverridesParam(encoded, CANONICAL_ONLINE_RULESET);
-    expect(decoded.invalidTokens).toEqual([]);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'optionalPower')).toBe(true);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'freshHexMode')).toBe('once-per-turn');
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'goalSwapMode')).toBe('crossroads3');
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'commandSteps')).toBe(3);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'disabledPowers')).toEqual(['charm', 'greed']);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'infinitePlaymat')).toBe(true);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'playmatRimMode')).toBe('half9-loops');
-  });
-
-  it('reports invalid override tokens without throwing and diffs cleanly against legacy canonical', () => {
-    const decoded = decodeRulesetOverridesParam(
-      'unknownKey:1,commandSteps:999,optionalPower:true',
-      CANONICAL_ONLINE_RULESET,
-    );
-    expect(decoded.invalidTokens).toEqual(['unknownKey:1', 'commandSteps:999']);
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'optionalPower')).toBe(true);
-
+  it('covers default value resolution, prototype option safety, and diffs against legacy canonical', () => {
     const legacyDiff = diffRulesetFromBase(CANONICAL_RULESET, CANONICAL_ONLINE_RULESET);
     expect(legacyDiff.length).toBeGreaterThan(0);
-  });
 
-  it('covers default value resolution and every override token parser branch', () => {
     const bare = createRuleset({
       id: 'bare',
       name: 'Bare',
@@ -128,49 +87,6 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     expect(getVariationDisabledReason('optionalPower')).toBeUndefined();
     expect(getOptionDisabledReason('sabotageCooldownTurns', 'anything')).toBeTruthy();
     expect(getOptionDisabledReason('optionalPower', 'true')).toBeUndefined();
-
-    const parsed = decodeRulesetOverridesParam(
-      'optionalPower:1,infinitePlaymat:0,boardRadiusLimit:null,boardRadiusLimit:3,commandSteps:3,disabledPowers:none,badToken,unknownKey:1,commandSteps:99,boardRadiusLimit:99,voidBehavior:bogus,disabledPowers:notapower,optionalPower:maybe',
-      CANONICAL_ONLINE_RULESET,
-    );
-    expect(parsed.ruleset.optionalPower).toBe(true);
-    expect(parsed.ruleset.infinitePlaymat).toBe(false);
-    expect(parsed.ruleset.boardRadiusLimit).toBe(3);
-    expect(parsed.ruleset.commandSteps).toBe(3);
-    expect(parsed.ruleset.disabledPowers).toEqual([]);
-    expect(parsed.invalidTokens).toEqual([
-      'badToken',
-      'unknownKey:1',
-      'commandSteps:99',
-      'boardRadiusLimit:99',
-      'voidBehavior:bogus',
-      'disabledPowers:notapower',
-      'optionalPower:maybe',
-    ]);
-
-    const empty = decodeRulesetOverridesParam('   ', CANONICAL_ONLINE_RULESET);
-    expect(empty.ruleset).toBe(CANONICAL_ONLINE_RULESET);
-    expect(empty.invalidTokens).toEqual([]);
-  });
-
-  it('rejects blank, hex, scientific, and non-decimal numeric URL tokens and prototype option keys', () => {
-    const strictInvalid = decodeRulesetOverridesParam(
-      'commandSteps:,commandSteps:0x10,commandSteps:1e1,commandSteps:+3,commandSteps:3.0,boardRadiusLimit:,boardRadiusLimit:0x2,boardRadiusLimit:1e0,mismatchPoints:-2',
-      CANONICAL_ONLINE_RULESET,
-    );
-    expect(strictInvalid.ruleset.commandSteps).toBe(CANONICAL_ONLINE_RULESET.commandSteps);
-    expect(strictInvalid.ruleset.boardRadiusLimit).toBe(CANONICAL_ONLINE_RULESET.boardRadiusLimit);
-    expect(strictInvalid.ruleset.mismatchPoints).toBe(-2);
-    expect(strictInvalid.invalidTokens).toEqual([
-      'commandSteps:',
-      'commandSteps:0x10',
-      'commandSteps:1e1',
-      'commandSteps:+3',
-      'commandSteps:3.0',
-      'boardRadiusLimit:',
-      'boardRadiusLimit:0x2',
-      'boardRadiusLimit:1e0',
-    ]);
 
     // Prototype keys on gate.disabledOptions must never masquerade as disabled options
     expect(getOptionDisabledReason('placementOverflowMode', 'toString')).toBeUndefined();

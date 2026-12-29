@@ -1,5 +1,11 @@
+import {
+  CANONICAL_POWER_META,
+  CANONICAL_SEAT_COLORS,
+  isPower,
+  THEME_CATALOG,
+} from '@lablife/contract';
 import { ensureWasmReady } from '#wasm-runtime';
-import { CANONICAL_THEME, oklchToHex, type ResolvedTheme, type RoleCandidate } from './theme';
+import { getCanonicalTheme, oklchToHex, type ResolvedTheme, type RoleCandidate } from './theme';
 import { POWER_NAMES, type CardDef, type PowerMeta, type PowerName, type PowerSpec } from './types';
 import { parseWasmJson } from './wasmJson';
 
@@ -78,90 +84,106 @@ export const resolveDeckConfig = (
   exitValue: overrides?.exitValue ?? DEFAULT_DECK_CONFIG.exitValue,
 });
 
-// Canonical rule copy (`blurb`, `description`) lives in `lablife-rules` (Rust).
-let cachedPowerSpecs: Readonly<Record<PowerName, PowerSpec>> | null = null;
-
-export const getPowerSpecs = (): Readonly<Record<PowerName, PowerSpec>> => {
-  if (!cachedPowerSpecs) {
-    const list = parseWasmJson<PowerSpec[]>(ensureWasmReady().wasm_get_power_specs());
-    const map: Partial<Record<PowerName, PowerSpec>> = {};
-    for (const spec of list) {
-      map[spec.id] = spec;
+const buildCanonicalPowerSpecs = (): Readonly<Record<PowerName, PowerSpec>> => {
+  const map: Partial<Record<PowerName, PowerSpec>> = {};
+  for (const meta of THEME_CATALOG.powers) {
+    if (isPower(meta.id)) {
+      map[meta.id] = { id: meta.id, blurb: meta.blurb, description: meta.description };
     }
-    cachedPowerSpecs = {
-      deviance: map.deviance!,
-      charm: map.charm!,
-      philosophy: map.philosophy!,
-      brawn: map.brawn!,
-      logic: map.logic!,
-      creativity: map.creativity!,
-      wit: map.wit!,
-      greed: map.greed!,
-      luck: map.luck!,
-      gusto: map.gusto!,
-      'know-how': map['know-how']!,
-      command: map.command!,
-      stealth: map.stealth!,
-      faith: map.faith!,
-      curiosity: map.curiosity!,
-      lust: map.lust!,
-    };
   }
-  return cachedPowerSpecs;
+  return {
+    deviance: map.deviance!,
+    charm: map.charm!,
+    philosophy: map.philosophy!,
+    brawn: map.brawn!,
+    logic: map.logic!,
+    creativity: map.creativity!,
+    wit: map.wit!,
+    greed: map.greed!,
+    luck: map.luck!,
+    gusto: map.gusto!,
+    'know-how': map['know-how']!,
+    command: map.command!,
+    stealth: map.stealth!,
+    faith: map.faith!,
+    curiosity: map.curiosity!,
+    lust: map.lust!,
+  };
 };
 
-const makePowerMetaEntry = (name: PowerName, theme: ResolvedTheme): PowerMeta => {
+// Canonical rule copy (`blurb`, `description`) generated from `lablife-core` into `THEME_CATALOG` (zero WASM required).
+const CANONICAL_POWER_SPECS: Readonly<Record<PowerName, PowerSpec>> = buildCanonicalPowerSpecs();
+
+export const getPowerSpecs = (): Readonly<Record<PowerName, PowerSpec>> => CANONICAL_POWER_SPECS;
+
+const makeCanonicalPowerMetaEntry = (name: PowerName): PowerMeta => {
+  const meta = CANONICAL_POWER_META[name]!;
+  return {
+    name,
+    colorName: meta.colorName,
+    oklch: meta.oklch,
+    hex: meta.hex,
+    tone: meta.tone,
+    blurb: meta.blurb,
+    description: meta.description,
+  };
+};
+
+const makeThemedPowerMetaEntry = (name: PowerName, theme: ResolvedTheme): PowerMeta => {
   const color = theme.style.colors[name];
   if (!color) {
     throw new Error(`Theme "${theme.id}" is missing style.colors entry for power "${name}".`);
   }
-  const hex = oklchToHex(color.oklch);
+  const spec = CANONICAL_POWER_SPECS[name];
   const override = theme.content.powerOverrides[name];
   return {
     name,
     colorName: color.name,
     oklch: color.oklch,
-    hex,
+    hex: oklchToHex(color.oklch),
     tone: color.tone,
-    get blurb(): string {
-      return override?.blurb ?? getPowerSpecs()[name].blurb;
-    },
-    get description(): string {
-      return override?.description ?? getPowerSpecs()[name].description;
-    },
+    blurb: override?.blurb ?? spec.blurb,
+    description: override?.description ?? spec.description,
   };
 };
 
-/**
- * Builds a complete `PowerMeta` map combining `lablife-rules` canonical rule copy
- * with a `ResolvedTheme`'s OKLCH colors and optional copy overrides.
- */
-export const getPowerMetaMap = (
-  theme: ResolvedTheme = CANONICAL_THEME,
+const buildPowerMetaRecord = (
+  entryFor: (name: PowerName) => PowerMeta,
 ): Readonly<Record<PowerName, PowerMeta>> => ({
-  deviance: makePowerMetaEntry('deviance', theme),
-  charm: makePowerMetaEntry('charm', theme),
-  philosophy: makePowerMetaEntry('philosophy', theme),
-  brawn: makePowerMetaEntry('brawn', theme),
-  logic: makePowerMetaEntry('logic', theme),
-  creativity: makePowerMetaEntry('creativity', theme),
-  wit: makePowerMetaEntry('wit', theme),
-  greed: makePowerMetaEntry('greed', theme),
-  luck: makePowerMetaEntry('luck', theme),
-  gusto: makePowerMetaEntry('gusto', theme),
-  'know-how': makePowerMetaEntry('know-how', theme),
-  command: makePowerMetaEntry('command', theme),
-  stealth: makePowerMetaEntry('stealth', theme),
-  faith: makePowerMetaEntry('faith', theme),
-  curiosity: makePowerMetaEntry('curiosity', theme),
-  lust: makePowerMetaEntry('lust', theme),
+  deviance: entryFor('deviance'),
+  charm: entryFor('charm'),
+  philosophy: entryFor('philosophy'),
+  brawn: entryFor('brawn'),
+  logic: entryFor('logic'),
+  creativity: entryFor('creativity'),
+  wit: entryFor('wit'),
+  greed: entryFor('greed'),
+  luck: entryFor('luck'),
+  gusto: entryFor('gusto'),
+  'know-how': entryFor('know-how'),
+  command: entryFor('command'),
+  stealth: entryFor('stealth'),
+  faith: entryFor('faith'),
+  curiosity: entryFor('curiosity'),
+  lust: entryFor('lust'),
 });
 
-export const POWER_META: Readonly<Record<PowerName, PowerMeta>> = getPowerMetaMap(CANONICAL_THEME);
+export const POWER_META: Readonly<Record<PowerName, PowerMeta>> = buildPowerMetaRecord(
+  makeCanonicalPowerMetaEntry,
+);
+
+/**
+ * Builds a complete `PowerMeta` map combining `@lablife/contract` canonical rule copy
+ * with a `ResolvedTheme`'s OKLCH colors and optional copy overrides.
+ */
+export const getPowerMetaMap = (theme?: ResolvedTheme): Readonly<Record<PowerName, PowerMeta>> => {
+  if (!theme) return POWER_META;
+  return buildPowerMetaRecord((name) => makeThemedPowerMetaEntry(name, theme));
+};
 
 export const POWER_META_LIST: readonly PowerMeta[] = POWER_NAMES.map((name) => POWER_META[name]);
 
-export const PLAYER_COLORS: readonly string[] = CANONICAL_THEME.style.playerColors;
+export const PLAYER_COLORS: readonly string[] = CANONICAL_SEAT_COLORS;
 
 const buildWireSpec = (spec: DeckSpec) => ({
   seed: spec.seed,
@@ -177,7 +199,7 @@ export const computeDeckSpecHash = (spec: Omit<DeckSpec, 'seed'>): string =>
   ensureWasmReady().wasm_compute_spec_hash(JSON.stringify(buildWireSpec({ ...spec, seed: '' })));
 
 /**
- * Generates a value-balanced deck via `lablife-deck` (Rust WASM) for any power set & role pool.
+ * Generates a value-balanced deck via `lablife-core` (Rust WASM) for any power set & role pool.
  */
 export const generateDeck = (spec: DeckSpec): GeneratedDeck => {
   const raw = ensureWasmReady().wasm_generate_deck(JSON.stringify(buildWireSpec(spec)));
@@ -195,7 +217,7 @@ export const createCanonicalDeckSpec = (
     readonly theme?: ResolvedTheme;
   },
 ): DeckSpec => {
-  const theme = options?.theme ?? CANONICAL_THEME;
+  const theme = options?.theme ?? getCanonicalTheme();
   return {
     seed,
     powers: options?.powers ?? POWER_NAMES,
@@ -205,7 +227,7 @@ export const createCanonicalDeckSpec = (
 };
 
 /**
- * Generates a value-balanced canonical Labyrinth Life deck via `lablife-deck` (Rust WASM).
+ * Generates a value-balanced canonical Labyrinth Life deck via `lablife-core` (Rust WASM).
  */
 export const generateCanonicalDeck = (
   seed: string,

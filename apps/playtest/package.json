@@ -7,17 +7,12 @@
     "dev": "vp dev --port 4173",
     "build": "vp build",
     "preview": "vp preview --port 4173",
-    "server": "tsx src/server/index.ts",
     "test": "vitest run",
     "type": "tsc --noEmit"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.13",
     "@lablife/contract": "workspace:*",
     "@lablife/engine": "workspace:*",
-    "@libsql/client": "0.15.0",
-    "hono": "5.0.4",
-    "tsx": "4.19.3",
     "valibot": "1.6.0"
   },
   "devDependencies": {

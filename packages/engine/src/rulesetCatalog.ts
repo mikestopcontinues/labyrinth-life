@@ -26,4 +26,3 @@ export {
   type RulesetDiffEntry,
   type VariationOnlineGate,
 } from './rulesetOnlinePolicy';
-export { decodeRulesetOverridesParam, encodeRulesetOverridesParam } from './rulesetUrlCodec';

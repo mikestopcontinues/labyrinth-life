@@ -1,19 +1,18 @@
 # Canonical Model & Runtime Artifact Manifest
 #
 # Single source of truth for active models, test fixtures, and checksums.
-# Phase 2 will migrate neural weights from LAZ4/SLZ2 into the unified self-describing
-# LLNN envelope and move binary blobs out of Git into content-addressed Cloudflare R2.
+# Neural weight binaries live outside Git and are delivered from Cloudflare R2 via `/api/models/*`.
 
 schema_version = 1
 
 [models."mp.alphazero.active"]
 pillar = "player"
 family = "mp-alphazero"
-format = "LAZ4"
+format = "LLNN"
 status = "active"
-path = "apps/playtest/public/models/alphazero-generalist-v11.laz"
-sha256 = "886962fc5fb6bea045d55399ed4d348aab7adba968d051648ab01f8eea0422be"
-notes = "Calibrated SWA FiLM 6x512 Gumbel-16 generalist shipped in Playtest."
+path = "checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn"
+sha256 = "c738935ec265155b99b1ef69c348777dbbe1dfef6bb9c08b9384c3751c8253e5"
+notes = "Calibrated 8-round SWA (R11-R18, 11,520 games) v12 FiLM 6x512 ACTION_DIM=128 generalist covering OpenMarket, Chapters, SideHustle, LastLap, MidStride, and TwinExplorers (local artifact / Cloudflare R2 delivery, not tracked in Git)."
 
 [models."mp.alphazero.v12"]
 pillar = "player"
@@ -22,7 +21,7 @@ format = "LLNN"
 status = "active"
 path = "checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn"
 sha256 = "c738935ec265155b99b1ef69c348777dbbe1dfef6bb9c08b9384c3751c8253e5"
-notes = "Calibrated 8-round SWA (R11-R18, 11,520 games) v12 FiLM 6x512 ACTION_DIM=128 generalist covering OpenMarket, Chapters, SideHustle, LastLap, MidStride, and TwinExplorers (local artifact, not tracked in Git)."
+notes = "Immutable version-pinned v12 FiLM 6x512 LLNN generalist (local artifact / Cloudflare R2 delivery, not tracked in Git)."
 
 [models."solo.alphazero.active"]
 pillar = "player"

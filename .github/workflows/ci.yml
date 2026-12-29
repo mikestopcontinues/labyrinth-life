@@ -55,8 +55,14 @@ jobs:
       - name: Format check (rustfmt)
         run: cargo fmt --all -- --check
 
-      - name: Clippy (all 16 workspace crates, CPU default)
+      - name: Clippy (all 17 workspace crates, CPU default)
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy (lablife-jury without default http feature)
+        run: cargo clippy -p lablife-jury --no-default-features --all-targets -- -D warnings
+
+      - name: Clippy (lablife-wasm with ts-rs codegen feature)
+        run: cargo clippy -p lablife-wasm --features ts --all-targets -- -D warnings
 
       - name: Clippy (lablife-wasm, wasm32 + simd128)
         env:
@@ -75,7 +81,7 @@ jobs:
       - name: Unused direct dependencies (cargo-machete)
         run: cargo machete
 
-      - name: Test workspace (release, all 16 crates)
+      - name: Test workspace (release, all 17 crates)
         run: cargo test --release --workspace
 
       - name: Verify @lablife/contract codegen parity
@@ -243,6 +249,9 @@ jobs:
       - name: Ensure Playwright Chromium and OS dependencies
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Build Playtest static SPA bundle
+        run: pnpm playtest:build
+
       - name: Build LLLab static SPA bundle
         run: pnpm lllab:build
 
@@ -252,6 +261,8 @@ jobs:
       - name: Run Playtest E2E suite
         env:
           CI: '1'
+          WRANGLER_HIDE_BANNER: 'true'
+          WRANGLER_SEND_METRICS: 'false'
         run: pnpm playtest:e2e --workers=2 --trace=retain-on-failure --output=test-results/playtest
 
       - name: Run LLLab E2E suite

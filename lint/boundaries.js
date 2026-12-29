@@ -30,10 +30,7 @@ const noClientServerImport = defineRule({
       filename.endsWith('.test.tsx') ||
       filename.endsWith('.mock.ts');
     const isLllabClient = filename.includes('/apps/lllab/src/') && !isTestFile;
-    const isPlaytestClient =
-      filename.includes('/apps/playtest/src/') &&
-      !filename.includes('/apps/playtest/src/server/') &&
-      !isTestFile;
+    const isPlaytestClient = filename.includes('/apps/playtest/src/') && !isTestFile;
     const isUiPackage = filename.includes('/packages/ui/src/') && !isTestFile;
 
     if (!isLllabClient && !isPlaytestClient && !isUiPackage) return {};
@@ -79,12 +76,7 @@ const noClientServerImport = defineRule({
           source === '../server' ||
           source.startsWith('../server/') ||
           source.includes('/server/') ||
-          source.endsWith('/server') ||
-          Boolean(
-            resolved &&
-            (resolved.includes('/apps/playtest/src/server/') ||
-              resolved.endsWith('/apps/playtest/src/server')),
-          );
+          source.endsWith('/server');
         if (isForbidden) {
           context.report({ node, messageId: 'forbidden', data: { source } });
         }

@@ -313,9 +313,13 @@ fn bench_gpu_mcts_end_to_end() {
     use lablife_train::gpu_eval::GpuEvalServer;
     use std::time::Instant;
 
-    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v11.laz";
-    let bytes = std::fs::read(laz_path).expect("read v11.laz");
-    let fast = FastNet::from_bytes(&bytes).expect("decode v11.laz");
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    let fast = if let Ok(bytes) = std::fs::read(&v12_path) {
+        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
+    } else {
+        FastNet::deterministic_random(2026)
+    };
 
     let t_warm = Instant::now();
     let server = GpuEvalServer::spawn_f32(&fast).expect("spawn f32 server");

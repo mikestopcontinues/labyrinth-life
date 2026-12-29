@@ -1,5 +1,7 @@
 mod action;
 mod state;
+#[cfg(feature = "ts")]
+mod ts_export;
 mod view;
 
 pub use crate::wire_validate::{
@@ -10,11 +12,14 @@ pub use crate::wire_validate::{
 pub use action::{WireExhaustionModeChoice, WireGameAction};
 pub use lablife_core::WireRulesetConfig;
 pub use state::{WireGamePhase, WireGameState, core_state_to_wire, wire_state_to_core};
+#[cfg(feature = "ts")]
+pub use ts_export::{WireGameEventTs, render_wasm_types_ts};
 pub use view::{
     WireGameStateView, core_state_to_wire_view, empty_cards_map,
     serialize_wire_state_with_cached_events,
 };
 
+use crate::error::{WasmError, WasmResult};
 use lablife_core::{CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop};
 use lablife_rules::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, CardDef, ExhaustionResume, ExplorerState, Facing,
@@ -27,6 +32,7 @@ pub type WireGameEvent = lablife_rules::GameEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireGameOverReason {
     TargetReached,
     SuddenDeathEnded,
@@ -58,26 +64,29 @@ pub fn coord_key(c: HexCoord) -> String {
     format!("{},{}", c.q, c.r)
 }
 
-pub fn parse_coord_key(key: &str) -> Result<HexCoord, String> {
+pub fn parse_coord_key(key: &str) -> WasmResult<HexCoord> {
     let mut parts = key.split(',');
     let q: i16 = parts
         .next()
-        .ok_or_else(|| format!("invalid coord key: {key}"))?
+        .ok_or_else(|| WasmError::InvalidCoord(format!("invalid coord key: {key}")))?
         .parse()
-        .map_err(|_| format!("invalid q in coord key: {key}"))?;
+        .map_err(|_| WasmError::InvalidCoord(format!("invalid q in coord key: {key}")))?;
     let r: i16 = parts
         .next()
-        .ok_or_else(|| format!("invalid coord key: {key}"))?
+        .ok_or_else(|| WasmError::InvalidCoord(format!("invalid coord key: {key}")))?
         .parse()
-        .map_err(|_| format!("invalid r in coord key: {key}"))?;
+        .map_err(|_| WasmError::InvalidCoord(format!("invalid r in coord key: {key}")))?;
     if parts.next().is_some() {
-        return Err(format!("invalid coord key (trailing segments): {key}"));
+        return Err(WasmError::InvalidCoord(format!(
+            "invalid coord key (trailing segments): {key}"
+        )));
     }
     Ok(HexCoord::new(q, r))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireDeckConfig {
     #[serde(default = "default_max_delta")]
     pub max_delta: f64,
@@ -115,12 +124,15 @@ impl From<&WireDeckConfig> for DeckGenerationConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireCardDef {
     pub id: CardId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub role_id: Option<String>,
     pub role_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub role_print_name: Option<String>,
     pub powers: [String; 2],
     pub tiles: TileLoop,
@@ -158,6 +170,7 @@ impl From<&CardDef> for WireCardDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireGeneratedDeck {
     pub seed: String,
     pub spec_hash: String,
@@ -165,11 +178,13 @@ pub struct WireGeneratedDeck {
     pub config: WireDeckConfig,
     pub cards: Vec<WireCardDef>,
     pub power_value_delta: f64,
+    #[cfg_attr(feature = "ts", ts(type = "\"generated\" | \"store\""))]
     pub source: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireTilePos {
     pub card_key: String,
     pub world_edge: EdgeIdx,
@@ -185,7 +200,7 @@ impl WireTilePos {
         }
     }
 
-    pub fn to_core(&self) -> Result<TilePos, String> {
+    pub fn to_core(&self) -> WasmResult<TilePos> {
         Ok(TilePos {
             coord: parse_coord_key(&self.card_key)?,
             world_edge: validate_world_edge(self.world_edge, "tilePos.worldEdge")?,
@@ -196,6 +211,7 @@ impl WireTilePos {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireExplorerState {
     pub pos: WireTilePos,
     pub facing: Facing,
@@ -209,7 +225,7 @@ impl WireExplorerState {
         }
     }
 
-    pub fn to_core(&self) -> Result<ExplorerState, String> {
+    pub fn to_core(&self) -> WasmResult<ExplorerState> {
         Ok(ExplorerState {
             pos: self.pos.to_core()?,
             facing: self.facing,
@@ -219,6 +235,7 @@ impl WireExplorerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WirePlacedCard {
     pub card_id: CardId,
     pub coord: HexCoord,
@@ -236,7 +253,7 @@ impl WirePlacedCard {
         }
     }
 
-    pub fn to_core(&self) -> Result<PlacedCard, String> {
+    pub fn to_core(&self) -> WasmResult<PlacedCard> {
         Ok(PlacedCard {
             card_id: validate_nonzero_card_id(self.card_id, "placedCard.cardId")?,
             coord: self.coord,
@@ -252,6 +269,7 @@ impl WirePlacedCard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WirePlayerConfig {
     pub name: String,
     pub control: String,
@@ -264,6 +282,7 @@ fn default_avatar_ability() -> AvatarAbility {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WirePlayerState {
     pub id: PlayerId,
     pub name: String,
@@ -283,6 +302,7 @@ pub struct WirePlayerState {
     #[serde(default)]
     pub sabotage_immune_until_turn: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub perimeter_shield_coord: Option<HexCoord>,
     #[serde(default)]
     pub perimeter_shield_until_turn: u32,
@@ -294,12 +314,14 @@ pub struct WirePlayerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireActiveMoveContext {
     pub target_player_id: PlayerId,
     pub controller_player_id: PlayerId,
     pub steps_remaining: u8,
     pub after_move: WireAfterMove,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub after_move_card_id: Option<CardId>,
     #[serde(default)]
     pub after_move_is_greed: bool,
@@ -309,6 +331,7 @@ pub struct WireActiveMoveContext {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireAfterMove {
     PlayCard,
     ChoosePower,
@@ -354,12 +377,14 @@ impl WireActiveMoveContext {
         }
     }
 
-    pub fn to_core(&self) -> Result<ActiveMoveContext, String> {
+    pub fn to_core(&self) -> WasmResult<ActiveMoveContext> {
         let after_move = match self.after_move {
             WireAfterMove::PlayCard => AfterMove::PlayCard,
             WireAfterMove::ChoosePower => {
                 let played_card_id = self.after_move_card_id.ok_or_else(|| {
-                    "missing afterMoveCardId for choose-power afterMove".to_owned()
+                    WasmError::Validation(
+                        "missing afterMoveCardId for choose-power afterMove".to_owned(),
+                    )
                 })?;
                 AfterMove::ChoosePower {
                     played_card_id: validate_nonzero_card_id(
@@ -398,32 +423,35 @@ pub(super) fn format_source_key(src: PowerSourceKey) -> String {
     }
 }
 
-pub(super) fn parse_source_key(s: &str) -> Result<PowerSourceKey, String> {
+pub(super) fn parse_source_key(s: &str) -> WasmResult<PowerSourceKey> {
     if let Some(rest) = s.strip_prefix("played:") {
-        Ok(PowerSourceKey::Played(
-            rest.parse().map_err(|_| format!("bad source {s}"))?,
-        ))
+        Ok(PowerSourceKey::Played(rest.parse().map_err(|_| {
+            WasmError::Validation(format!("bad source {s}"))
+        })?))
     } else if let Some(rest) = s.strip_prefix("faith:") {
-        Ok(PowerSourceKey::Faith(
-            rest.parse().map_err(|_| format!("bad source {s}"))?,
-        ))
+        Ok(PowerSourceKey::Faith(rest.parse().map_err(|_| {
+            WasmError::Validation(format!("bad source {s}"))
+        })?))
     } else if let Some(rest) = s.strip_prefix("wit:") {
         Ok(PowerSourceKey::Wit(parse_coord_key(rest)?))
     } else if let Some(rest) = s.strip_prefix("lust:") {
-        Ok(PowerSourceKey::Lust(
-            rest.parse().map_err(|_| format!("bad source {s}"))?,
-        ))
+        Ok(PowerSourceKey::Lust(rest.parse().map_err(|_| {
+            WasmError::Validation(format!("bad source {s}"))
+        })?))
     } else if let Some(rest) = s.strip_prefix("luck:") {
-        Ok(PowerSourceKey::Luck(
-            rest.parse().map_err(|_| format!("bad source {s}"))?,
-        ))
+        Ok(PowerSourceKey::Luck(rest.parse().map_err(|_| {
+            WasmError::Validation(format!("bad source {s}"))
+        })?))
     } else {
-        Err(format!("unknown power source key: {s}"))
+        Err(WasmError::Validation(format!(
+            "unknown power source key: {s}"
+        )))
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WirePendingPowerContext {
     pub power: Power,
     pub source_key: String,
@@ -453,7 +481,7 @@ impl WirePendingPowerContext {
         }
     }
 
-    pub fn to_core(&self) -> Result<PendingPowerContext, String> {
+    pub fn to_core(&self) -> WasmResult<PendingPowerContext> {
         let mut mask = 0u16;
         for &pw in &self.chain_powers {
             mask |= pw.bit();
@@ -474,6 +502,7 @@ impl WirePendingPowerContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireExhaustionResume {
     EndTurn,
     AfterPlayMove,
@@ -528,7 +557,7 @@ impl WireExhaustionResume {
         }
     }
 
-    pub fn to_core(&self) -> Result<ExhaustionResume, String> {
+    pub fn to_core(&self) -> WasmResult<ExhaustionResume> {
         Ok(match self {
             Self::EndTurn => ExhaustionResume::EndTurn,
             Self::AfterPlayMove => ExhaustionResume::AfterPlayMove,

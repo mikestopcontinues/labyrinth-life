@@ -15,6 +15,7 @@ import {
 export type AiWorkerHandlerDeps = {
   readonly ensureEngineReady: (needAlphaZeroWeights?: boolean) => Promise<void>;
   readonly hasWeights: () => boolean;
+  readonly getWeightLoadError?: () => string | null;
   readonly chooseAction: (
     replayJson: string,
     difficulty: AiDifficulty,
@@ -114,6 +115,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
           type: 'warm-up-ready',
           requestId: req.requestId,
           hasAlphaZeroWeights: deps.hasWeights(),
+          weightLoadError: deps.getWeightLoadError?.() ?? null,
         });
         return;
       }
@@ -132,6 +134,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
           action,
           elapsedMs,
           hasAlphaZeroWeights: deps.hasWeights(),
+          weightLoadError: deps.getWeightLoadError?.() ?? null,
         });
         return;
       }

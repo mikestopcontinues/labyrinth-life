@@ -182,7 +182,6 @@ export default defineConfig({
       {
         files: [
           'packages/engine/src/cli.ts',
-          'apps/playtest/src/server/index.ts',
           'scripts/**/*.ts',
           '**/*.test.ts',
           '**/*.test.tsx',

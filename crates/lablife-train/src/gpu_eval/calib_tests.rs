@@ -541,9 +541,13 @@ fn calibrate_phase_b_tier2_multipliers() {
         })
         .collect();
 
-    let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    let net = if let Ok(bytes) = std::fs::read(&v12_path) {
+        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
+    } else {
+        FastNet::deterministic_random(2026)
+    };
     let server = GpuEvalServer::spawn(&net).expect("spawn server");
 
     let mut crn_decks = HashMap::new();
