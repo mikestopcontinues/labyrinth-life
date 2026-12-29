@@ -649,6 +649,19 @@ fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
         ),
         "expected typed PayloadTooLarge error, got: {session_err:?}"
     );
+
+    let solo_err = lablife_wasm::WasmSoloSession::from_replay_json_inner(&huge_malformed)
+        .err()
+        .expect("oversized solo replay must fail before JSON parsing");
+    assert!(
+        matches!(
+            solo_err,
+            lablife_wasm::WasmError::ReplayValidation(
+                lablife_core::ReplayValidationError::PayloadTooLarge { .. }
+            )
+        ),
+        "expected typed PayloadTooLarge error, got: {solo_err:?}"
+    );
     assert!(
         session_err.to_string().contains("exceeds maximum size"),
         "expected size error before JSON parse, got: {session_err}"
@@ -1253,6 +1266,39 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
         // Unknown preset rejected cleanly.
         assert!(WasmSoloSession::from_preset_inner("bad", "unknown-preset").is_err());
     }
+
+    // apply_action_inner delta event seq matches state_json / events_json (shifted past game-start seq=1).
+    let mut seq_sess =
+        WasmSoloSession::from_preset_inner("solo-seq-parity", "the-other-you").expect("seq sess");
+    let first_hint = seq_sess
+        .choose_hint_action_json_inner("greedy", "seq-hint", 0, None)
+        .expect("greedy hint");
+    let delta: serde_json::Value = serde_json::from_str(
+        &seq_sess
+            .apply_action_inner(&first_hint)
+            .expect("apply_action_inner"),
+    )
+    .expect("parse delta");
+    let delta_events = delta["events"].as_array().expect("delta events array");
+    assert_ne!(delta_events.len(), 0);
+    let state_after: WireSoloState =
+        serde_json::from_str(&seq_sess.state_json_inner(false).expect("state after"))
+            .expect("parse state after");
+    let events_after: serde_json::Value =
+        serde_json::from_str(&seq_sess.events_json_inner().expect("events after"))
+            .expect("parse events after");
+    let state_tail: Vec<u32> = state_after.events[1..].iter().map(|e| e.seq).collect();
+    let delta_seqs: Vec<u32> = delta_events
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("u64 seq") as u32)
+        .collect();
+    let events_tail: Vec<u32> = events_after.as_array().expect("events array")[1..]
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("u64 seq") as u32)
+        .collect();
+    assert_eq!(delta_seqs, state_tail);
+    assert_eq!(delta_seqs, events_tail);
+    assert!(delta_seqs[0] > 1);
 
     // Solo model slot rejects corrupt bytes and validates LLNN round-trip cleanly.
     assert!(load_solo_model_slot_inner("test-solo", b"not-llnn").is_err());

@@ -98,8 +98,8 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             SOLO_PRESET_THE_OTHER_YOU,
             "Twin Sightline",
             "Guide two linked explorers to bank 4 goals each before the 30-card deck runs dry.",
-            "Lives",
-            4u8,
+            "Deck",
+            30u8,
             None,
         ),
         (

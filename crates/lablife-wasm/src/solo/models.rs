@@ -82,9 +82,9 @@ fn parse_solo_hint_mode(difficulty: &str) -> WasmResult<SoloHintMode> {
 
 /// Selects a validated legal hint/autoplay action for a live `SoloState`.
 ///
-/// When neural tiers (`"az"`, `"alphazero"`, `"pol"`) are requested and `slot` holds a loaded
-/// `SoloFastNet` (`LLNN`), runs `run_solo_gumbel_mcts_with_cache`; otherwise falls back cleanly
-/// to `Ismcts32` (or `Greedy` when `sims == 0`).
+/// When neural tiers (`"az"`, `"alphazero"`, `"pol"`, `"policy"`) are requested and `slot` holds
+/// a loaded `SoloFastNet` (`LLNN`), runs `run_solo_gumbel_mcts_with_cache`; otherwise falls back
+/// cleanly to `Greedy` for `"pol"`/`"policy"` and `Ismcts32` for `"az"`/`"alphazero"`.
 pub fn choose_solo_hint_action_checked(
     state: &SoloState,
     difficulty: &str,

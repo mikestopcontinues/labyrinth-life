@@ -65,8 +65,8 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     configLabel: 'v7-orbit/r2-o5-muse-zerodeath-53-burn2-d30',
     targetPoints: 16,
     deckSize: 30,
-    resourceLabel: 'Lives',
-    resourceCount: 4,
+    resourceLabel: 'Deck',
+    resourceCount: 30,
   },
   {
     id: 'patron-tour',
@@ -150,7 +150,7 @@ export class SoloSessionClient {
 
   private hydrateState(raw: WireSoloState, includedCards: boolean): WireSoloState {
     if (includedCards) {
-      this.cachedCardsById = raw.cardsById;
+      this.cachedCardsById = { ...raw.cardsById };
       return raw;
     }
     return { ...raw, cardsById: { ...this.cachedCardsById } };
@@ -196,7 +196,7 @@ export class SoloSessionClient {
   rewindTo(actionCount: number): Result<WireSoloState, WireEngineError> {
     const handle = this.getHandle();
     if (!handle.ok) return handle;
-    if (!Number.isInteger(actionCount) || actionCount < 0) {
+    if (!Number.isInteger(actionCount) || actionCount < 0 || actionCount > 0xffff_ffff) {
       return err({
         code: 'INVALID_ACTION',
         message: `Invalid rewind actionCount: ${String(actionCount)}`,

@@ -185,13 +185,18 @@ impl WasmSoloSession {
         let wire_act: WireSoloAction = serde_json::from_str(action_json)?;
         let core_act = wire_act.to_core()?;
         let delta = self.inner.apply(core_act)?;
-        for ev in &delta.events {
-            let mut shifted = WireSoloEvent::from(ev);
-            shifted.seq += 1;
-            self.wire_events.push(shifted);
-        }
+        let shifted_events: Vec<WireSoloEvent> = delta
+            .events
+            .iter()
+            .map(|ev| {
+                let mut shifted = WireSoloEvent::from(ev);
+                shifted.seq += 1;
+                shifted
+            })
+            .collect();
+        self.wire_events.extend(shifted_events.iter().cloned());
         Ok(serde_json::to_string(&WireSoloTurnDeltaWire {
-            events: delta.events.iter().map(WireSoloEvent::from).collect(),
+            events: shifted_events,
             is_game_over: delta.is_game_over,
         })?)
     }

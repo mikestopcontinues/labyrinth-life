@@ -127,6 +127,7 @@ describe('SoloSessionClient WASM bridge', () => {
     expect(created.ok).toBe(true);
     if (created.ok) {
       expect(created.value.chooseHintAction('bogus' as 'greedy').ok).toBe(false);
+      expect(created.value.rewindTo(2 ** 32).ok).toBe(false);
       created.value.dispose();
     }
 
