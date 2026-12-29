@@ -185,7 +185,7 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v12 via R2 
   expect(gatedSvgTexts).not.toContain('replace hand');
   expect(gatedSvgTexts).toContain('draw 3, keep 3');
 
-  // 2. Two AlphaZero v10 Novice agents complete setup & Turn 1+ with Kit 1 card-face overrides
+  // 2. Two AlphaZero v12 Novice agents complete setup & Turn 1+ with Kit 1 card-face overrides
   await page.goto('/play?seed=smoke-az-turn&players=2&seats=az-novice,az-novice&speed=fast');
   await page.getByRole('button', { name: 'Toggle history drawer' }).click();
   await expect(page.locator('ol li', { hasText: /^T[2-9]/ }).first()).toBeVisible({

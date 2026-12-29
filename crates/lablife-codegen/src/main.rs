@@ -337,6 +337,18 @@ fn find_unexpected_files(dir: &Path, expected: &BTreeSet<&str>) -> Result<Vec<St
     Ok(unexpected)
 }
 
+/// Sibling generated contract files owned by downstream crates (e.g., `lablife-wasm` `ts-rs`)
+/// and checked by `pnpm codegen:check`.
+const SIBLING_GENERATED_FILES: &[&str] = &["wasmTypes.ts"];
+
+fn expected_generated_filenames<'a>(outputs: &[(&'a str, &str)]) -> BTreeSet<&'a str> {
+    outputs
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(SIBLING_GENERATED_FILES.iter().copied())
+        .collect()
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
 
@@ -385,7 +397,16 @@ fn main() -> Result<()> {
     }
 
     if args.check {
-        let expected: BTreeSet<&str> = outputs.iter().map(|(name, _)| *name).collect();
+        for &sibling in SIBLING_GENERATED_FILES {
+            let sibling_path = args.out.join(sibling);
+            if !sibling_path.is_file() {
+                bail!(
+                    "missing sibling generated contract file {}. Run `pnpm codegen` to update.",
+                    sibling_path.display()
+                );
+            }
+        }
+        let expected = expected_generated_filenames(&outputs);
         let orphans = find_unexpected_files(&args.out, &expected)?;
         if !orphans.is_empty() {
             bail!(
@@ -395,8 +416,9 @@ fn main() -> Result<()> {
             );
         }
         println!(
-            "lablife-codegen --check OK: all {} contract artifacts match lablife-core.",
-            outputs.len()
+            "lablife-codegen --check OK: all {} lablife-core artifacts match (plus {} sibling file(s)).",
+            outputs.len(),
+            SIBLING_GENERATED_FILES.len()
         );
     } else {
         println!(
@@ -469,9 +491,11 @@ mod tests {
 
         let tmp = TestTempDir::new("lablife-codegen-orphan-test");
         std::fs::write(tmp.0.join("types.ts"), "").expect("write types.ts");
+        std::fs::write(tmp.0.join("wasmTypes.ts"), "").expect("write wasmTypes.ts");
         std::fs::write(tmp.0.join("stale.ts"), "").expect("write stale.ts");
 
-        let expected: BTreeSet<&str> = ["types.ts"].into_iter().collect();
+        let expected = expected_generated_filenames(&[("types.ts", "")]);
+        assert!(expected.contains("wasmTypes.ts"));
         let orphans = find_unexpected_files(&tmp.0, &expected).expect("scan orphans");
         assert_eq!(orphans, vec!["stale.ts".to_owned()]);
     }

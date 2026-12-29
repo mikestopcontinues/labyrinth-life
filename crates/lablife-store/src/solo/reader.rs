@@ -119,16 +119,12 @@ impl SoloSqliteReader {
         let mut counts_by_arch: HashMap<String, usize> = HashMap::new();
         let mut best_by_arch: HashMap<String, SoloWaveArchRow> = HashMap::new();
         for r in &score_rows {
-            let Ok(arch) = r.try_get::<String, _>("archetype") else {
-                continue;
-            };
+            let arch: String = r.try_get("archetype")?;
             *counts_by_arch.entry(arch.clone()).or_insert(0) += 1;
             if r.try_get::<i64, _>("is_control").unwrap_or(0) != 0 {
                 continue;
             }
-            let Ok(total) = r.try_get::<f64, _>("total") else {
-                continue;
-            };
+            let total: f64 = r.try_get("total")?;
             let replace = best_by_arch
                 .get(&arch)
                 .is_none_or(|prev| total > prev.total);
@@ -172,15 +168,9 @@ impl SoloSqliteReader {
             }
             qb.push(")");
             for er in qb.build().fetch_all(&mut *conn).await? {
-                let Ok(cid) = er.try_get::<String, _>("config_id") else {
-                    continue;
-                };
-                let Ok(agent_tier) = er.try_get::<String, _>("agent_tier") else {
-                    continue;
-                };
-                let Ok(win_rate) = er.try_get::<f64, _>("win_rate") else {
-                    continue;
-                };
+                let cid: String = er.try_get("config_id")?;
+                let agent_tier: String = er.try_get("agent_tier")?;
+                let win_rate: f64 = er.try_get("win_rate")?;
                 let mode_metrics_json = er
                     .try_get::<String, _>("mode_metrics_json")
                     .unwrap_or_else(|_| "{}".to_owned());

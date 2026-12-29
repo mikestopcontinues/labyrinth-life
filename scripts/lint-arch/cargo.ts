@@ -40,7 +40,16 @@ const ZERO_BURN_PIPELINE_CRATES = new Set([
 
 const ZERO_IO_CRATES = new Set(['lablife-lab']);
 
-const FORBIDDEN_IN_ZERO_IO_CRATES = new Set(['sqlx', 'tokio', 'reqwest', 'rustls', 'axum']);
+const FORBIDDEN_IN_ZERO_IO_CRATES = new Set([
+  'sqlx',
+  'tokio',
+  'reqwest',
+  'rustls',
+  'axum',
+  'tracing',
+  'jiff',
+  'anyhow',
+]);
 
 const ZERO_HTTP_CLIENT_CRATES = new Set(['lablife-store']);
 

@@ -721,4 +721,71 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     assert!(legacy_ds.ablations.is_empty());
     tx.commit().await.expect("commit");
     legacy_ro.close().await;
+
+    // Negative control 1: corrupt `solo_ablations` schema MUST fail loud rather than silently returning empty
+    let corrupt_ab_path = dir.join("solo-corrupt-ablations.sqlite");
+    let corrupt_ab_rw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&corrupt_ab_path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open corrupt ab");
+    for ddl in [
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+        "CREATE TABLE solo_evaluations (run_id TEXT, config_id TEXT, agent_tier TEXT, num_games INTEGER, win_rate REAL, avg_turns REAL, avg_progress_norm REAL, zero_exit_rate REAL, unique_coord_ratio REAL, charm_cmd_pick_rate REAL, charm_cmd_offer_rate REAL, sanctuary_use_rate REAL, clutch_rate REAL, walking_dead_frac REAL, avg_q_gap REAL, avg_max_no_progress REAL, min_power_pick_rate REAL, defeat_reasons_json TEXT, power_offered_json TEXT, power_picked_json TEXT, mode_metrics_json TEXT)",
+        "CREATE TABLE solo_ablations (run_id TEXT, bad_col TEXT)",
+    ] {
+        sqlx::query(ddl).execute(&corrupt_ab_rw).await.expect("ddl");
+    }
+    corrupt_ab_rw.close().await;
+    let corrupt_ab_ro = SoloSqliteReader::open_read_only(&corrupt_ab_path)
+        .await
+        .expect("open corrupt ab ro");
+    let mut tx = corrupt_ab_ro.pool().begin().await.expect("tx");
+    let corrupt_ab_err = SoloSqliteReader::read_dataset_snapshot(&mut tx).await;
+    assert!(
+        corrupt_ab_err.is_err(),
+        "corrupt solo_ablations schema must fail loud"
+    );
+    tx.rollback().await.expect("rollback");
+    corrupt_ab_ro.close().await;
+
+    // Negative control 2: missing `solo_evaluations` table MUST fail loud
+    let missing_eval_path = dir.join("solo-missing-evals.sqlite");
+    let missing_eval_rw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&missing_eval_path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open missing eval");
+    for ddl in [
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+    ] {
+        sqlx::query(ddl)
+            .execute(&missing_eval_rw)
+            .await
+            .expect("ddl");
+    }
+    missing_eval_rw.close().await;
+    let missing_eval_ro = SoloSqliteReader::open_read_only(&missing_eval_path)
+        .await
+        .expect("open missing eval ro");
+    let mut tx = missing_eval_ro.pool().begin().await.expect("tx");
+    let missing_eval_err = SoloSqliteReader::read_dataset_snapshot(&mut tx).await;
+    assert!(
+        missing_eval_err.is_err(),
+        "missing solo_evaluations table must fail loud"
+    );
+    tx.rollback().await.expect("rollback");
+    missing_eval_ro.close().await;
 }

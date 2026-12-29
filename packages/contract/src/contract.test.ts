@@ -361,6 +361,20 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     expect({ ...kit1Base, ...decoded23.patch }).toEqual(customized);
     expect(extractRulesetAxisValues(customized)['sanctuary-slot']).toBe('luck');
 
+    // Explicit `?ss=deviance&kh=default` matches Rust's `apply_axis_value` Deviance default (`remove-and-draw`)
+    const fromKhSanctuary: RulesetTunableDefaults = {
+      ...kit1Base,
+      devianceMode: 'swap-cards',
+      knowHowMode: 'sanctuary',
+    };
+    const decodedDevianceDefault = decodeRulesetUrlDiff(
+      { axisParams: { ss: 'deviance', kh: 'default' } },
+      fromKhSanctuary,
+    );
+    expect(decodedDevianceDefault.invalidTokens).toEqual([]);
+    expect(decodedDevianceDefault.patch.devianceMode).toBe('sanctuary');
+    expect(decodedDevianceDefault.patch.knowHowMode).toBe('remove-and-draw');
+
     // Residual low-level overrides outside the 23 axes round-trip losslessly via `extraParam`
     const withResiduals: RulesetTunableDefaults = {
       ...kit1Base,

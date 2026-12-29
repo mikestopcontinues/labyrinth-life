@@ -69,7 +69,7 @@ function buildDeterministicMpLlnnBytes(): Uint8Array {
 
   const out = new Uint8Array(totalBytes);
   const view = new DataView(out.buffer);
-  // Header: "LLNN", schema_version=1, family=MpAz(1), dims(64,288,128,512,64,128,6), encoder_hash
+  // Header: "LLNN", schema_version=1, family=MpAz(1), dims(64,384,128,512,64,128,6), encoder_hash
   out.set([0x4c, 0x4c, 0x4e, 0x4e], 0);
   view.setUint32(4, 1, true);
   view.setUint32(8, 1, true);

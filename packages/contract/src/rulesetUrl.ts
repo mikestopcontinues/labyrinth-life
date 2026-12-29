@@ -267,6 +267,14 @@ export function applyCompactAxisOverrides(
     if (axis.id === 'luck' && ss === 'luck') continue;
     if (axis.id === 'know-how-override' && ss === 'know-how') continue;
     if (axis.id === 'sanctuary-mode' && ss === 'none') continue;
+    if (axis.id === 'know-how-override' && canonical === 'default') {
+      const effectiveDeviance =
+        patch.devianceMode !== undefined
+          ? patch.devianceMode
+          : getEffectiveValue(base, 'devianceMode');
+      patch.knowHowMode = effectiveDeviance === 'sanctuary' ? 'remove-and-draw' : 'remove-only';
+      continue;
+    }
     applyAxisWirePatch(patch, axis.id, canonical);
   }
 
