@@ -82,13 +82,14 @@ function createMockHost(overrides: Partial<RoomWsHost> = {}): RoomWsHost {
     isRoomInitialized: () => true,
     getSnapshotOrNull: () => ({ roomId: 'test-room', actionSeq: 0 }),
     verifySeatTokenHash: () => true,
-    executeJoin: async () => ({
-      ok: true,
-      status: 200,
-      seatIndex: 0,
-      seatToken: 'seat-token-0',
-      snapshot: { roomId: 'test-room', seats: [{ seatIndex: 0 }], actionSeq: 0 },
-    }),
+    executeJoin: () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        seatIndex: 0,
+        seatToken: 'seat-token-0',
+        snapshot: { roomId: 'test-room', seats: [{ seatIndex: 0 }], actionSeq: 0 },
+      }),
     applyAuthorizedWsEvent: () => ({ ok: true, status: 200 }),
     ...overrides,
   };
@@ -395,7 +396,7 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
     const deferredJoin = createDeferred<RoomWsActionOutcome>();
 
     const host = createMockHost({
-      executeJoin: async () => await deferredJoin.promise,
+      executeJoin: () => deferredJoin.promise,
     });
 
     // Start first join (stalls at executeJoin with sock in pendingAuthSockets)
@@ -467,7 +468,7 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
     // Failed join (ok: false without error string) uses fallback error and cleans up pending
     const failSock = createMockWs();
     const failJoinHost = createMockHost({
-      executeJoin: async () => ({ ok: false, status: 409 }),
+      executeJoin: () => Promise.resolve({ ok: false, status: 409 }),
     });
     await dispatchRoomWsMessage(
       failSock.ws,
@@ -483,9 +484,7 @@ describe('worker/roomWs dispatchRoomWsMessage', () => {
     // Rejected executeJoin still releases pendingAuthSockets via finally!
     const throwingSock = createMockWs();
     const throwingHost = createMockHost({
-      executeJoin: async () => {
-        throw new Error('storage boom');
-      },
+      executeJoin: () => Promise.reject(new Error('storage boom')),
     });
     await expect(
       dispatchRoomWsMessage(

@@ -5,7 +5,7 @@ import styles from './Plate.module.css';
 
 export type PlateVariant = 'default' | 'soft' | 'danger';
 
-export interface PlateProps {
+interface PlateProps {
   id?: string;
   role?: JSX.AriaAttributes['role'];
   'aria-label'?: string;
@@ -33,7 +33,7 @@ export function Plate(props: PlateProps) {
   );
 }
 
-export interface PlateHeaderProps {
+interface PlateHeaderProps {
   number?: string;
   title: JSX.Element;
   controls?: JSX.Element;
@@ -64,7 +64,7 @@ export function PlateHeader(props: PlateHeaderProps) {
   );
 }
 
-export interface PlateBodyProps {
+interface PlateBodyProps {
   flush?: boolean;
   dense?: boolean;
   class?: string;
@@ -86,7 +86,7 @@ export function PlateBody(props: PlateBodyProps) {
   );
 }
 
-export interface PlateFooterProps {
+interface PlateFooterProps {
   class?: string;
   children: JSX.Element;
 }

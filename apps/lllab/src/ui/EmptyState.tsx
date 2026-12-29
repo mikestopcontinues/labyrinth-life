@@ -4,7 +4,7 @@ import { cx } from '~/lib/client/cx';
 import { Plate, type PlateVariant } from './Plate';
 import styles from './EmptyState.module.css';
 
-export interface EmptyStateProps {
+interface EmptyStateProps {
   icon?: JSX.Element;
   eyebrow?: string;
   title: JSX.Element;

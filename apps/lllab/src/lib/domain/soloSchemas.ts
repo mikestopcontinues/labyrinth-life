@@ -19,23 +19,6 @@ export const SoloDatasetKeySchema = v.picklist([
 ]);
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
-export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
-  'v7',
-  'wave55',
-  'wave5',
-  'wave45',
-  'wave4',
-  'v6',
-  'wave35',
-  'wave3',
-  'phase2',
-  'wave25',
-  'wave2',
-  'phase15',
-  'phase1',
-  'phase0',
-];
-
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
@@ -55,44 +38,9 @@ export const SOLO_DATASET_META: Readonly<
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
 
-/** Chronological wave progression for per-game Convergence charts. */
-export const SOLO_CONVERGENCE_WAVES: readonly {
-  readonly key: SoloDatasetKey;
-  readonly shortLabel: string;
-}[] = [
-  { key: 'phase1', shortLabel: 'P1' },
-  { key: 'phase15', shortLabel: 'P1.5' },
-  { key: 'wave2', shortLabel: 'W2' },
-  { key: 'wave25', shortLabel: 'W2.5' },
-  { key: 'phase2', shortLabel: 'v5 AZ' },
-  { key: 'wave3', shortLabel: 'W3' },
-  { key: 'wave35', shortLabel: 'W3.5' },
-  { key: 'v6', shortLabel: 'v6 AZ' },
-  { key: 'wave4', shortLabel: 'W4' },
-  { key: 'wave45', shortLabel: 'W4.5' },
-  { key: 'wave5', shortLabel: 'W5' },
-  { key: 'wave55', shortLabel: 'W5.5' },
-  { key: 'v7', shortLabel: 'v7 AZ' },
-];
-
-export const SOLO_ORACLE_TIERS = ['az_orc', 'orc128', 'orc384'] as const;
-
 export function isSoloOracleTier(tier: string): boolean {
   return tier === 'az_orc' || tier === 'orc128' || tier === 'orc384';
 }
-
-export const SOLO_TIER_ORDER = [
-  'rnd',
-  'grd',
-  'clb32',
-  'exp128',
-  'pol',
-  'az',
-  'orc128',
-  'orc384',
-  'az_orc',
-] as const;
-export type SoloTierKey = (typeof SOLO_TIER_ORDER)[number];
 
 export const SOLO_TIER_LABELS: Readonly<
   Record<string, { readonly short: string; readonly full: string }>
@@ -156,7 +104,7 @@ export const SOLO_PILLARS: readonly {
   { key: 'mn', short: 'MN', label: 'Meaningfulness', weightPct: 10 },
 ];
 
-export interface SoloRunMeta {
+interface SoloRunMeta {
   readonly runId: string;
   readonly startedAt: string;
   readonly gitSha: string;
@@ -189,12 +137,12 @@ export interface SoloTierEval {
   readonly modeMetrics: Readonly<Record<string, number>>;
 }
 
-export interface SoloAudienceCohortScore {
+interface SoloAudienceCohortScore {
   readonly score1To5: number;
   readonly actionApp: number;
 }
 
-export interface SoloAudienceWave2Overlay {
+interface SoloAudienceWave2Overlay {
   readonly unifiedSoloBgg: number;
   readonly unifiedCi80: readonly [number, number];
   readonly poll1PRecPlusPct: number;
@@ -226,7 +174,7 @@ export interface SoloAudienceModeOverlay {
   readonly wave2?: SoloAudienceWave2Overlay | null;
 }
 
-export interface SoloCqrV2FinalistRow {
+interface SoloCqrV2FinalistRow {
   readonly modePrefix: string;
   readonly engineLabel: string;
   readonly archetype: string;
@@ -242,7 +190,7 @@ export interface SoloCqrV2FinalistRow {
   readonly avatarLiftBgg: number;
 }
 
-export interface SoloBtTournamentRow {
+interface SoloBtTournamentRow {
   readonly code: string;
   readonly engineLabel: string;
   readonly archetype: string;
@@ -252,7 +200,7 @@ export interface SoloBtTournamentRow {
   readonly btShrinkageAvatarBgg: number;
 }
 
-export interface SoloPortfolioPackageRow {
+interface SoloPortfolioPackageRow {
   readonly packageId: string;
   readonly label: string;
   readonly modeCount: number;
@@ -297,7 +245,7 @@ export interface SoloCqrV2CalibrationSummary {
   readonly portfolioPackages: readonly SoloPortfolioPackageRow[];
 }
 
-export interface SoloScoreBreakdown {
+interface SoloScoreBreakdown {
   readonly total: number;
   readonly sk: number;
   readonly dr: number;
@@ -348,7 +296,7 @@ export interface SoloWavePoint {
   readonly victoryLapFrac: number | null;
 }
 
-export const SoloEvaluatedVariationSchema = v.object({
+const SoloEvaluatedVariationSchema = v.object({
   label: v.string(),
   wave: v.optional(v.string(), ''),
   status: v.optional(v.string(), 'tested'),
@@ -356,13 +304,13 @@ export const SoloEvaluatedVariationSchema = v.object({
   finding: v.string(),
 });
 
-export const SoloUpcomingVariationSchema = v.object({
+const SoloUpcomingVariationSchema = v.object({
   name: v.string(),
   hypothesis: v.string(),
   targetMetric: v.optional(v.string(), ''),
 });
 
-export const SoloRulesModeSchema = v.object({
+const SoloRulesModeSchema = v.object({
   archetype: v.string(),
   name: v.string(),
   tagline: v.optional(v.string(), ''),
@@ -379,7 +327,7 @@ export const SoloRulesModeSchema = v.object({
   upcomingWave3Variations: v.optional(v.array(SoloUpcomingVariationSchema), []),
 });
 
-export const SoloRulesReportSchema = v.object({
+const SoloRulesReportSchema = v.object({
   schemaVersion: v.string(),
   updatedAt: v.optional(v.string(), ''),
   title: v.optional(v.string(), '1P Solo Modes · Rules & Variations'),

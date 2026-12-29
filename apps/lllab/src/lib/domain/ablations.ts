@@ -1,13 +1,9 @@
 import * as v from 'valibot';
 import type { BadgeTone } from '~/ui';
 
-export const AblationExperimentKindSchema = v.picklist([
-  'paired-crn-ablation',
-  'cqr-counterfactual',
-]);
-export type AblationExperimentKind = v.InferOutput<typeof AblationExperimentKindSchema>;
+const AblationExperimentKindSchema = v.picklist(['paired-crn-ablation', 'cqr-counterfactual']);
 
-export const AblationIndexEntrySchema = v.object({
+const AblationIndexEntrySchema = v.object({
   id: v.string(),
   kind: AblationExperimentKindSchema,
   title: v.string(),
@@ -18,16 +14,15 @@ export const AblationIndexEntrySchema = v.object({
   totalGames: v.optional(v.number(), 0),
   headlineMetric: v.optional(v.string(), ''),
 });
-export type AblationIndexEntry = v.InferOutput<typeof AblationIndexEntrySchema>;
+type AblationIndexEntry = v.InferOutput<typeof AblationIndexEntrySchema>;
 
 export const AblationsIndexSchema = v.object({
   schemaVersion: v.number(),
   updatedAt: v.string(),
   experiments: v.array(AblationIndexEntrySchema),
 });
-export type AblationsIndex = v.InferOutput<typeof AblationsIndexSchema>;
 
-export const AblationVariantStatusSchema = v.picklist([
+const AblationVariantStatusSchema = v.picklist([
   'baseline',
   'winner',
   'tested',
@@ -40,18 +35,16 @@ export const AblationVariantStatusSchema = v.picklist([
 ]);
 export type AblationVariantStatus = v.InferOutput<typeof AblationVariantStatusSchema>;
 
-export const AblationVariantCategorySchema = v.picklist(['control', 'isolated', 'combo']);
-export type AblationVariantCategory = v.InferOutput<typeof AblationVariantCategorySchema>;
+const AblationVariantCategorySchema = v.picklist(['control', 'isolated', 'combo']);
 
-export const AblationPillarsSchema = v.object({
+const AblationPillarsSchema = v.object({
   skill: v.number(),
   arc: v.number(),
   fairness: v.number(),
   pacing: v.number(),
 });
-export type AblationPillars = v.InferOutput<typeof AblationPillarsSchema>;
 
-export const AblationMetricsSchema = v.object({
+const AblationMetricsSchema = v.object({
   expMinusClbRank: v.number(),
   maxSeatSkewPct: v.number(),
   minPowerHandPlayRatio: v.number(),
@@ -62,9 +55,8 @@ export const AblationMetricsSchema = v.object({
   endowmentLossPct: v.number(),
   avgTurns: v.number(),
 });
-export type AblationMetrics = v.InferOutput<typeof AblationMetricsSchema>;
 
-export const AblationPlayerCountRowSchema = v.object({
+const AblationPlayerCountRowSchema = v.object({
   players: v.number(),
   target: v.number(),
   pareto: v.number(),
@@ -79,7 +71,7 @@ export const AblationPlayerCountRowSchema = v.object({
 });
 export type AblationPlayerCountRow = v.InferOutput<typeof AblationPlayerCountRowSchema>;
 
-export const AblationVariantSchema = v.object({
+const AblationVariantSchema = v.object({
   id: v.string(),
   name: v.string(),
   board: v.string(),
@@ -100,7 +92,7 @@ export const AblationVariantSchema = v.object({
 });
 export type AblationVariant = v.InferOutput<typeof AblationVariantSchema>;
 
-export const PairedCrnAblationSchema = v.object({
+const PairedCrnAblationSchema = v.object({
   schemaVersion: v.number(),
   id: v.string(),
   kind: v.literal('paired-crn-ablation'),
@@ -122,7 +114,7 @@ export type PairedCrnAblation = v.InferOutput<typeof PairedCrnAblationSchema>;
 
 const IntervalTupleSchema = v.tuple([v.number(), v.number()]);
 
-export const CqrCounterfactualScenarioSchema = v.object({
+const CqrCounterfactualScenarioSchema = v.object({
   id: v.string(),
   name: v.string(),
   note: v.string(),
@@ -135,9 +127,8 @@ export const CqrCounterfactualScenarioSchema = v.object({
   cqr90: IntervalTupleSchema,
   bggNorm100: v.number(),
 });
-export type CqrCounterfactualScenario = v.InferOutput<typeof CqrCounterfactualScenarioSchema>;
 
-export const CqrCounterfactualSchema = v.object({
+const CqrCounterfactualSchema = v.object({
   schemaVersion: v.number(),
   id: v.string(),
   kind: v.literal('cqr-counterfactual'),
@@ -155,7 +146,7 @@ export const AblationExperimentSchema = v.variant('kind', [
   PairedCrnAblationSchema,
   CqrCounterfactualSchema,
 ]);
-export type AblationExperiment = v.InferOutput<typeof AblationExperimentSchema>;
+type AblationExperiment = v.InferOutput<typeof AblationExperimentSchema>;
 
 export interface AblationsPayload {
   readonly ready: boolean;

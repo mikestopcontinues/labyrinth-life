@@ -10,7 +10,7 @@ import {
 } from '@lablife/engine';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@lablife/ui', async () => await import('@lablife/contract'));
+vi.mock('@lablife/ui', () => import('@lablife/contract'));
 
 import { computeShieldVisuals } from '../shieldVisuals';
 import {

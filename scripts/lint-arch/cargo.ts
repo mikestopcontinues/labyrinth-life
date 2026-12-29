@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const PURE_WASM_CRATES = new Set([
+const PURE_WASM_CRATES = new Set([
   'lablife-nn',
   'lablife-core',
   'lablife-rules',
@@ -13,7 +13,7 @@ export const PURE_WASM_CRATES = new Set([
   'lablife-worker',
 ]);
 
-export const FORBIDDEN_IN_PURE_CRATES = new Set([
+const FORBIDDEN_IN_PURE_CRATES = new Set([
   'burn',
   'sqlx',
   'tokio',
@@ -28,7 +28,7 @@ export const FORBIDDEN_IN_PURE_CRATES = new Set([
   'lablife-codegen',
 ]);
 
-export const ZERO_BURN_PIPELINE_CRATES = new Set([
+const ZERO_BURN_PIPELINE_CRATES = new Set([
   'lablife-audience',
   'lablife-lab',
   'lablife-jury',
@@ -37,7 +37,7 @@ export const ZERO_BURN_PIPELINE_CRATES = new Set([
   'lablife-worker',
 ]);
 
-export const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
+const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
   'burn',
   'objc2',
   'objc2-metal',
@@ -47,7 +47,13 @@ export const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
   'lablife-codegen',
 ]);
 
-export const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
+const BURN_TRAINER_CRATES = new Set(['lablife-train', 'lablife-solo-train']);
+
+const FORBIDDEN_IN_NON_BURN_CRATES = new Set(['ring', 'openssl-sys', 'chrono']);
+
+const ZERO_RAYON_CRATES = new Set(['lablife-solo-ai']);
+
+const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-nn': new Set(),
   'lablife-core': new Set(),
   'lablife-rules': new Set(['lablife-core']),
@@ -83,7 +89,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function stripTomlComment(rawLine: string): string {
+export function stripTomlComment(rawLine: string): string {
   let inDouble = false;
   let inSingle = false;
   let escaped = false;
@@ -336,10 +342,120 @@ function tryLoadCargoMetadataDeps(repoRoot: string): Map<string, string[]> | nul
   }
 }
 
+export function parseCargoTreeTransitiveDeps(output: string): Map<string, Set<string>> {
+  const adj = new Map<string, Set<string>>();
+  const rootKeys = new Map<string, string>();
+  const stack: string[] = [];
+
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const match = /^(\d+)([A-Za-z0-9_-]+)\s+(v[^\s]+)/.exec(line);
+    if (!match?.[1] || !match[2] || !match[3]) continue;
+
+    const depth = Number(match[1]);
+    const crateName = match[2];
+    const nodeKey = `${crateName} ${match[3]}`;
+    if (!adj.has(nodeKey)) {
+      adj.set(nodeKey, new Set());
+    }
+
+    if (depth === 0) {
+      rootKeys.set(crateName, nodeKey);
+      stack.length = 0;
+      stack.push(nodeKey);
+    } else {
+      stack.length = depth;
+      const parent = stack[depth - 1];
+      if (parent) {
+        adj.get(parent)?.add(nodeKey);
+      }
+      stack[depth] = nodeKey;
+    }
+  }
+
+  const transitive = new Map<string, Set<string>>();
+  for (const [crateName, rootKey] of rootKeys) {
+    const visitedNodes = new Set<string>();
+    const depNames = new Set<string>();
+    const queue = [...(adj.get(rootKey) ?? [])];
+    while (queue.length > 0) {
+      const current = queue.pop();
+      if (!current || visitedNodes.has(current)) continue;
+      visitedNodes.add(current);
+      const depName = current.split(' ')[0];
+      if (depName) {
+        depNames.add(depName);
+      }
+      for (const next of adj.get(current) ?? []) {
+        if (!visitedNodes.has(next)) {
+          queue.push(next);
+        }
+      }
+    }
+    transitive.set(crateName, depNames);
+  }
+
+  return transitive;
+}
+
+export function computeTransitiveDeps(
+  directDeps: ReadonlyMap<string, readonly string[]>,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+
+  for (const [crateName, deps] of directDeps) {
+    const visited = new Set<string>();
+    const queue = [...deps];
+    while (queue.length > 0) {
+      const dep = queue.pop();
+      if (!dep || visited.has(dep)) continue;
+      visited.add(dep);
+      const nextDeps = directDeps.get(dep);
+      if (nextDeps) {
+        for (const next of nextDeps) {
+          if (!visited.has(next)) {
+            queue.push(next);
+          }
+        }
+      }
+    }
+    result.set(crateName, visited);
+  }
+
+  return result;
+}
+
+function tryLoadCargoTreeTransitiveDeps(
+  repoRoot: string,
+  excludedCrates: readonly string[],
+): Map<string, Set<string>> | null {
+  try {
+    const args = ['tree', '--offline', '--locked', '--workspace'];
+    for (const crate of excludedCrates) {
+      args.push('--exclude', crate);
+    }
+    args.push('--edges', 'normal', '--target', 'all', '--prefix', 'depth', '--format', '{p}');
+    const raw = execFileSync('cargo', args, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return parseCargoTreeTransitiveDeps(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function checkRustCrateDag(repoRoot: string): string[] {
   const violations: string[] = [];
-  const metadataDeps = tryLoadCargoMetadataDeps(repoRoot);
   const cratesDir = path.join(repoRoot, 'crates');
+  if (!fs.existsSync(cratesDir)) return violations;
+
+  const metadataDeps = tryLoadCargoMetadataDeps(repoRoot);
+  const crateEntries: { readonly name: string; readonly cargoToml: string }[] = [];
+  const directDepsMap = new Map<string, string[]>();
 
   for (const entry of fs.readdirSync(cratesDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -347,6 +463,20 @@ export function checkRustCrateDag(repoRoot: string): string[] {
     const cargoToml = path.join(cratesDir, crateName, 'Cargo.toml');
     if (!fs.existsSync(cargoToml)) continue;
 
+    crateEntries.push({ name: crateName, cargoToml });
+    const deps =
+      metadataDeps?.get(crateName) ?? parseCargoNormalDepsText(fs.readFileSync(cargoToml, 'utf8'));
+    directDepsMap.set(crateName, deps);
+  }
+
+  const excludedTrainers = crateEntries
+    .map((entry) => entry.name)
+    .filter((name) => BURN_TRAINER_CRATES.has(name));
+  const resolvedTransitive = tryLoadCargoTreeTransitiveDeps(repoRoot, excludedTrainers);
+  const fallbackTransitive = computeTransitiveDeps(directDepsMap);
+
+  for (const { name: crateName, cargoToml } of crateEntries) {
+    const relCargoToml = path.relative(repoRoot, cargoToml).replaceAll('\\', '/');
     const allowedInternal = ALLOWED_INTERNAL_DEPS[crateName];
     if (!allowedInternal) {
       violations.push(
@@ -354,22 +484,41 @@ export function checkRustCrateDag(repoRoot: string): string[] {
       );
     }
 
-    const deps =
-      metadataDeps?.get(crateName) ?? parseCargoNormalDepsText(fs.readFileSync(cargoToml, 'utf8'));
-    for (const dep of deps) {
+    const directDeps = directDepsMap.get(crateName) ?? [];
+    for (const dep of directDeps) {
+      if (allowedInternal && dep.startsWith('lablife-') && !allowedInternal.has(dep)) {
+        violations.push(
+          `[crate-dag] Crate "${crateName}" cannot depend on internal crate "${dep}" (allowed: ${[...allowedInternal].join(', ') || 'none'}).`,
+        );
+      }
+    }
+
+    const effectiveDeps = new Set<string>(directDeps);
+    for (const dep of resolvedTransitive?.get(crateName) ??
+      fallbackTransitive.get(crateName) ??
+      []) {
+      effectiveDeps.add(dep);
+    }
+
+    for (const dep of effectiveDeps) {
       if (PURE_WASM_CRATES.has(crateName) && FORBIDDEN_IN_PURE_CRATES.has(dep)) {
         violations.push(
-          `[crate-dag] Pure/WASM crate "${crateName}" must not depend on "${dep}" (${path.relative(repoRoot, cargoToml)}).`,
+          `[crate-dag] Pure/WASM crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
+        );
+      }
+      if (ZERO_RAYON_CRATES.has(crateName) && dep === 'rayon') {
+        violations.push(
+          `[crate-dag] Zero-Rayon crate "${crateName}" must not transitively depend on "rayon" (${relCargoToml}).`,
         );
       }
       if (ZERO_BURN_PIPELINE_CRATES.has(crateName) && FORBIDDEN_IN_PIPELINE_CRATES.has(dep)) {
         violations.push(
-          `[crate-dag] Zero-Burn pipeline crate "${crateName}" must not depend on "${dep}" (${path.relative(repoRoot, cargoToml)}).`,
+          `[crate-dag] Zero-Burn pipeline crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
         );
       }
-      if (allowedInternal && dep.startsWith('lablife-') && !allowedInternal.has(dep)) {
+      if (!BURN_TRAINER_CRATES.has(crateName) && FORBIDDEN_IN_NON_BURN_CRATES.has(dep)) {
         violations.push(
-          `[crate-dag] Crate "${crateName}" cannot depend on internal crate "${dep}" (allowed: ${[...allowedInternal].join(', ') || 'none'}).`,
+          `[crate-dag] Non-Burn crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
         );
       }
     }

@@ -13,7 +13,7 @@ import {
   type HumanRoleRatingsStore,
 } from './humanRoleRaterSchemas';
 
-export type { ConsensusMatrixItem, DeconfoundedCraftSummary };
+export type { ConsensusMatrixItem };
 
 const round2 = (x: number): number => Math.round(x * 100) / 100;
 const round4 = (x: number): number => Math.round(x * 10_000) / 10_000;
@@ -80,7 +80,7 @@ export interface HumanPpiCalibrationSummary {
  * Maps `modelComposite100` (`[0, 100]`) onto the equivalent `1..5` human liking scale (`[1.15, 4.85]`)
  * so `PPI++` residuals `Delta = y_human_aligned - y_hat_LLM` are directly interpretable in `1–5` units.
  */
-export function mapModelComposite100To1To5(composite100: number): number {
+function mapModelComposite100To1To5(composite100: number): number {
   return round4(clamp(1.15 + 3.7 * clamp((composite100 - 25) / 68, 0, 1), 1.0, 5.0));
 }
 

@@ -364,7 +364,7 @@ function PlayTabletop() {
   );
 }
 
-export function PlayPage() {
+function PlayPage() {
   const [engineReady, setEngineReady] = createSignal(wasmEngineInitialized);
   const [engineError, setEngineError] = createSignal<string | null>(null);
   const [retrySeq, setRetrySeq] = createSignal(0);

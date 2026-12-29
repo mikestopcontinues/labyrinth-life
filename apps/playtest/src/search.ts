@@ -22,7 +22,7 @@ import {
 } from '@lablife/engine';
 import * as v from 'valibot';
 
-export const AI_TIERS = [
+const AI_TIERS = [
   'easy',
   'medium',
   'hard',
@@ -34,9 +34,9 @@ export const AI_TIERS = [
   'az-oracle',
 ] as const satisfies readonly AiDifficulty[];
 
-export const PLAYER_CONTROLS = ['human', ...AI_TIERS] as const satisfies readonly PlayerControl[];
+const PLAYER_CONTROLS = ['human', ...AI_TIERS] as const satisfies readonly PlayerControl[];
 
-export const AI_SPEEDS = ['paused', 'slow', 'normal', 'fast'] as const;
+const AI_SPEEDS = ['paused', 'slow', 'normal', 'fast'] as const;
 export type AiSpeed = (typeof AI_SPEEDS)[number];
 
 export const OPPONENT_MODES = ['relaxed', 'standard', 'sharp', 'master', 'pass-and-play'] as const;
@@ -144,7 +144,7 @@ export type PlaySearch = v.InferOutput<typeof playSearchSchema>;
 
 export const DEFAULT_RULESET: RulesetConfig = CANONICAL_ONLINE_RULESET;
 
-export const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
+const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
   easy: 'Easy',
   medium: 'Med',
   hard: 'Hard',
@@ -158,7 +158,7 @@ export const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
 
 const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
 
-export const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
+const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
   if (!kitId) return DEFAULT_RULESET;
   return RULESET_PRESETS.find((r) => r.id === kitId) ?? DEFAULT_RULESET;
 };
@@ -239,7 +239,7 @@ export const resolveRulesetFromSearch = (
   };
 };
 
-export const parseSeatsParam = (raw?: string): readonly PlayerControl[] | null => {
+const parseSeatsParam = (raw?: string): readonly PlayerControl[] | null => {
   if (!raw) return null;
   const parts = raw
     .split(',')

@@ -75,7 +75,7 @@ const CURATED_PRESETS: readonly {
   },
 ];
 
-export function SettingsPage() {
+function SettingsPage() {
   const [search] = useSearchParams(paths.settings);
   const navigate = useNavigate();
 

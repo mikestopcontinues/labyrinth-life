@@ -65,27 +65,28 @@ function createFakeEnv() {
     wsRequests: [] as Request[],
   };
   const roomStub: FakeRoomStubHandlers = {
-    getSnapshot: async () => ({ ok: true, status: 200, snapshot: defaultSnapshot }),
-    initRoom: async (roomId, seed, maxPlayers) => ({
-      ok: true,
-      status: 201,
-      snapshot: { roomId, seed, maxPlayers, seats: [], actionSeq: 0 },
-    }),
-    listEvents: async (afterSeq, limit) => {
+    getSnapshot: () => Promise.resolve({ ok: true, status: 200, snapshot: defaultSnapshot }),
+    initRoom: (roomId, seed, maxPlayers) =>
+      Promise.resolve({
+        ok: true,
+        status: 201,
+        snapshot: { roomId, seed, maxPlayers, seats: [], actionSeq: 0 },
+      }),
+    listEvents: (afterSeq, limit) => {
       roomCalls.listEventsArgs.push([afterSeq, limit]);
-      return {
+      return Promise.resolve({
         ok: true,
         status: 200,
         bodyJson: '{"roomId":"room-alpha","actionSeq":0,"hasMore":false,"actions":[]}',
-      };
+      });
     },
-    applyEvent: async (eventJson, authHeader) => {
+    applyEvent: (eventJson, authHeader) => {
       roomCalls.applyEventArgs.push([eventJson, authHeader]);
-      return { ok: true, status: 200, snapshot: defaultSnapshot };
+      return Promise.resolve({ ok: true, status: 200, snapshot: defaultSnapshot });
     },
-    fetch: async (request) => {
+    fetch: (request) => {
       roomCalls.wsRequests.push(request);
-      return new Response('ws-delegated', { status: 200 });
+      return Promise.resolve(new Response('ws-delegated', { status: 200 }));
     },
   };
 
@@ -97,19 +98,21 @@ function createFakeEnv() {
           params = args;
           return stmt;
         },
-        async first<T = Record<string, unknown>>(): Promise<T | null> {
+        first<T = Record<string, unknown>>(): Promise<T | null> {
           if (sql.includes('FROM engine_deck WHERE seed = ? AND spec_hash = ?')) {
-            return (decks.get(`${String(params[0])}\0${String(params[1])}`) ?? null) as T | null;
+            return Promise.resolve(
+              (decks.get(`${String(params[0])}\0${String(params[1])}`) ?? null) as T | null,
+            );
           }
           if (sql.includes('FROM game_replay WHERE id = ?')) {
-            return (replays.get(String(params[0])) ?? null) as T | null;
+            return Promise.resolve((replays.get(String(params[0])) ?? null) as T | null);
           }
-          throw new Error(`Unexpected D1 first() SQL: ${sql}`);
+          return Promise.reject(new Error(`Unexpected D1 first() SQL: ${sql}`));
         },
-        async run() {
+        run() {
           if (sql.includes('INSERT OR IGNORE INTO engine_deck')) {
             const key = `${String(params[0])}\0${String(params[1])}`;
-            if (decks.has(key)) return { success: true, meta: { changes: 0 } };
+            if (decks.has(key)) return Promise.resolve({ success: true, meta: { changes: 0 } });
             decks.set(key, {
               seed: String(params[0]),
               spec_hash: String(params[1]),
@@ -121,21 +124,23 @@ function createFakeEnv() {
               cards_json: String(params[7]),
               created_at: String(params[8]),
             });
-            return { success: true, meta: { changes: 1 } };
+            return Promise.resolve({ success: true, meta: { changes: 1 } });
           }
           if (sql.includes('INSERT OR IGNORE INTO game_replay')) {
             const replayId = String(params[0]);
-            if (replays.has(replayId)) return { success: true, meta: { changes: 0 } };
+            if (replays.has(replayId)) {
+              return Promise.resolve({ success: true, meta: { changes: 0 } });
+            }
             replays.set(replayId, {
               id: replayId,
               replay_json: String(params[5]),
               created_at: String(params[6]),
             });
-            return { success: true, meta: { changes: 1 } };
+            return Promise.resolve({ success: true, meta: { changes: 1 } });
           }
-          throw new Error(`Unexpected D1 run() SQL: ${sql}`);
+          return Promise.reject(new Error(`Unexpected D1 run() SQL: ${sql}`));
         },
-        async all() {
+        all() {
           const results = [...decks.values()].toReversed().map((row) => ({
             seed: row.seed,
             specHash: row.spec_hash,
@@ -143,7 +148,7 @@ function createFakeEnv() {
             powerValueDelta: row.power_value_delta,
             createdAt: row.created_at,
           }));
-          return { results };
+          return Promise.resolve({ results });
         },
       };
       return stmt;
@@ -151,16 +156,16 @@ function createFakeEnv() {
   };
 
   const modelsBucket = {
-    head: async (key: string) => (r2Objects.has(key) ? { key } : null),
-    get: async (key: string) => {
+    head: (key: string) => Promise.resolve(r2Objects.has(key) ? { key } : null),
+    get: (key: string) => {
       const entry = r2Objects.get(key);
-      if (!entry) return null;
-      return {
+      if (!entry) return Promise.resolve(null);
+      return Promise.resolve({
         body: entry.bytes,
         writeHttpMetadata(headers: Headers) {
           if (entry.contentType) headers.set('Content-Type', entry.contentType);
         },
-      };
+      });
     },
   };
 
@@ -173,7 +178,7 @@ function createFakeEnv() {
         return roomStub;
       },
     } as unknown as Env['GAME_ROOM'],
-    ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
+    ASSETS: { fetch: () => Promise.resolve(new Response('asset')) } as unknown as Fetcher,
   } satisfies Env;
 
   return { env, decks, replays, r2Objects, roomStub, roomCalls };
@@ -498,7 +503,8 @@ describe('worker/routes /api/rooms/*', () => {
     expect(snapOk.status).toBe(200);
     expect(snapOk.headers.get('cache-control')).toBe('no-store');
 
-    roomStub.getSnapshot = async () => ({ ok: false, status: 404, error: 'Room not initialized' });
+    roomStub.getSnapshot = () =>
+      Promise.resolve({ ok: false, status: 404, error: 'Room not initialized' });
     const snapErr = await callRoute(env, '/api/rooms/room-alpha');
     expect(snapErr.status).toBe(404);
 
@@ -534,7 +540,8 @@ describe('worker/routes /api/rooms/*', () => {
     });
     expect(initOk.status).toBe(201);
 
-    roomStub.initRoom = async () => ({ ok: false, status: 409, error: 'Already exists' });
+    roomStub.initRoom = () =>
+      Promise.resolve({ ok: false, status: 409, error: 'Already exists' });
     expect(
       (
         await callRoute(env, '/api/rooms/room-alpha', {
@@ -554,7 +561,8 @@ describe('worker/routes /api/rooms/*', () => {
     expect(eventsOk.status).toBe(200);
     expect(roomCalls.listEventsArgs.at(-1)).toEqual([5, 25]);
 
-    roomStub.listEvents = async () => ({ ok: false, status: 404, error: 'Not initialized' });
+    roomStub.listEvents = () =>
+      Promise.resolve({ ok: false, status: 404, error: 'Not initialized' });
     expect((await callRoute(env, '/api/rooms/room-alpha/events')).status).toBe(404);
 
     // POST /api/rooms/:id/events (413, join response with seatToken, action snapshot, error)
@@ -567,19 +575,20 @@ describe('worker/routes /api/rooms/*', () => {
       ).status,
     ).toBe(413);
 
-    roomStub.applyEvent = async () => ({
-      ok: true,
-      status: 200,
-      snapshot: {
-        roomId: 'room-alpha',
-        seed: 's1',
-        maxPlayers: 3,
-        seats: [{ seatIndex: 0, playerName: 'Ada', connected: true }],
-        actionSeq: 0,
-      },
-      seatIndex: 0,
-      seatToken: 'tok-secret-123',
-    });
+    roomStub.applyEvent = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        snapshot: {
+          roomId: 'room-alpha',
+          seed: 's1',
+          maxPlayers: 3,
+          seats: [{ seatIndex: 0, playerName: 'Ada', connected: true }],
+          actionSeq: 0,
+        },
+        seatIndex: 0,
+        seatToken: 'tok-secret-123',
+      });
     const joinRes = await callRoute(env, '/api/rooms/room-alpha/events', {
       method: 'POST',
       body: JSON.stringify({ type: 'join', playerName: 'Ada' }),
@@ -590,11 +599,12 @@ describe('worker/routes /api/rooms/*', () => {
       seatToken: 'tok-secret-123',
     });
 
-    roomStub.applyEvent = async () => ({
-      ok: true,
-      status: 200,
-      snapshot: { roomId: 'room-alpha', seed: 's1', maxPlayers: 3, seats: [], actionSeq: 1 },
-    });
+    roomStub.applyEvent = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        snapshot: { roomId: 'room-alpha', seed: 's1', maxPlayers: 3, seats: [], actionSeq: 1 },
+      });
     const actRes = await callRoute(env, '/api/rooms/room-alpha/events', {
       method: 'POST',
       headers: { Authorization: 'Bearer tok-secret-123' },
@@ -603,7 +613,7 @@ describe('worker/routes /api/rooms/*', () => {
     expect(actRes.status).toBe(200);
     await expect(actRes.json()).resolves.toMatchObject({ actionSeq: 1 });
 
-    roomStub.applyEvent = async () => ({ ok: false, status: 403, error: 'Forbidden' });
+    roomStub.applyEvent = () => Promise.resolve({ ok: false, status: 403, error: 'Forbidden' });
     expect(
       (
         await callRoute(env, '/api/rooms/room-alpha/events', {

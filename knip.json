@@ -1,0 +1,29 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreBinaries": ["wasm-bindgen", "wasm-opt", "sqlite3"],
+  "ignoreUnresolved": ["./worker/worker-configuration.d.ts"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/migrate-data.ts"],
+      "project": ["scripts/**/*.ts", "lint/**/*.{js,ts}", "crates/lablife-worker/worker/**/*.ts"]
+    },
+    "packages/contract": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/engine": {
+      "entry": ["src/wasmBrowser.ts", "src/wasmNode.ts"],
+      "project": ["src/**/*.ts"]
+    },
+    "packages/ui": {
+      "project": ["src/**/*.{ts,tsx}"]
+    },
+    "apps/playtest": {
+      "entry": ["src/main.tsx", "src/server/devHandler.ts", "src/worker/aiWorker.ts"],
+      "project": ["src/**/*.{ts,tsx}", "e2e/**/*.ts"]
+    },
+    "apps/lllab": {
+      "entry": ["src/main.tsx"],
+      "project": ["src/**/*.{ts,tsx}", "e2e/**/*.ts"]
+    }
+  }
+}

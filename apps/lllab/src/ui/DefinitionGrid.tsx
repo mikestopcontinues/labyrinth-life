@@ -2,7 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './DefinitionGrid.module.css';
 
-export interface DefinitionGridProps {
+interface DefinitionGridProps {
   columns?: 2 | 3 | 4;
   class?: string;
   children: JSX.Element;
@@ -22,7 +22,7 @@ export function DefinitionGrid(props: DefinitionGridProps) {
   );
 }
 
-export interface DefinitionItemProps {
+interface DefinitionItemProps {
   label: string;
   class?: string;
   children: JSX.Element;

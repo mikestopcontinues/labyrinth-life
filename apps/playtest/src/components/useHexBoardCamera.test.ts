@@ -12,7 +12,7 @@ vi.mock('solid-js', async () => {
   return (await import(clientSolidUrl)) as typeof SolidJs;
 });
 
-vi.mock('@lablife/ui', async () => await import('@lablife/contract'));
+vi.mock('@lablife/ui', () => import('@lablife/contract'));
 
 import { createRoot, createSignal, flush } from 'solid-js';
 import type { StagedHexOverlay } from './StagedActionToolbar';

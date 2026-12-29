@@ -27,17 +27,22 @@ const runWeightLoad = (load: () => void): void => {
   }
 };
 
-export const initEngine = async (options?: {
+export const initEngine = (options?: {
   readonly alphazeroWeightsPath?: string;
   readonly alphazeroWeightsUrl?: string;
 }): Promise<void> => {
-  const mod = ensureWasmReady();
-  if (options?.alphazeroWeightsPath) {
-    const weightsPath = options.alphazeroWeightsPath;
-    runWeightLoad(() => {
-      const bytes = fs.readFileSync(weightsPath);
-      mod.wasm_load_alphazero_weights(new Uint8Array(bytes));
-    });
+  try {
+    const mod = ensureWasmReady();
+    if (options?.alphazeroWeightsPath) {
+      const weightsPath = options.alphazeroWeightsPath;
+      runWeightLoad(() => {
+        const bytes = fs.readFileSync(weightsPath);
+        mod.wasm_load_alphazero_weights(new Uint8Array(bytes));
+      });
+    }
+    return Promise.resolve();
+  } catch (err: unknown) {
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }
 };
 

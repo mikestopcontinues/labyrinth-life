@@ -11,7 +11,7 @@ import {
 } from '@lablife/engine';
 import * as v from 'valibot';
 
-export type StoredDeckListItem = {
+type StoredDeckListItem = {
   readonly seed: string;
   readonly specHash: string;
   readonly maxDelta: number;
@@ -19,14 +19,14 @@ export type StoredDeckListItem = {
   readonly createdAt: string;
 };
 
-export type StoredReplayRecord = {
+type StoredReplayRecord = {
   readonly id: string;
   readonly createdAt: string;
   readonly replay: Record<string, unknown>;
   readonly canonicalJson: string;
 };
 
-export type SaveReplayOutcome =
+type SaveReplayOutcome =
   | { readonly status: 'saved'; readonly record: StoredReplayRecord }
   | { readonly status: 'conflict' };
 

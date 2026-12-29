@@ -52,9 +52,11 @@ const highlightRingClass = (highlight: CardHighlight | null | undefined): string
       return styles.ringGoalMatch ?? '';
     case 'accent':
       return styles.ringAccent ?? '';
-    default:
+    case null:
+    case undefined:
       return '';
   }
+  return highlight satisfies never;
 };
 
 /**

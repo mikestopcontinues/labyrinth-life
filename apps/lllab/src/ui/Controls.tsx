@@ -3,7 +3,7 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './Controls.module.css';
 
-export interface SelectProps {
+interface SelectProps {
   id?: string;
   name?: string;
   value?: string;
@@ -32,47 +32,7 @@ export function Select(props: SelectProps) {
   );
 }
 
-export interface TextInputProps {
-  id?: string;
-  name?: string;
-  type?: 'text' | 'search' | 'number';
-  value?: string | number;
-  placeholder?: string;
-  min?: number | string;
-  max?: number | string;
-  step?: number | string;
-  disabled?: boolean;
-  title?: string;
-  'aria-label'?: string;
-  class?: string;
-  onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
-  onChange?: JSX.EventHandlerUnion<HTMLInputElement, Event>;
-  onKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>;
-}
-
-export function TextInput(props: TextInputProps) {
-  return (
-    <input
-      id={props.id}
-      name={props.name}
-      type={props.type ?? 'text'}
-      value={props.value}
-      placeholder={props.placeholder}
-      min={props.min}
-      max={props.max}
-      step={props.step}
-      disabled={props.disabled}
-      title={props.title}
-      aria-label={props['aria-label']}
-      class={cx(styles.input, props.class)}
-      onInput={props.onInput}
-      onChange={props.onChange}
-      onKeyDown={props.onKeyDown}
-    />
-  );
-}
-
-export interface FilterBarProps {
+interface FilterBarProps {
   'aria-label'?: string;
   meta?: JSX.Element;
   class?: string;
@@ -88,13 +48,13 @@ export function FilterBar(props: FilterBarProps) {
   );
 }
 
-export interface SegmentedOption<T extends string> {
+interface SegmentedOption<T extends string> {
   readonly value: T;
   readonly label: string;
   readonly title?: string;
 }
 
-export interface SegmentedControlProps<T extends string> {
+interface SegmentedControlProps<T extends string> {
   'aria-label': string;
   value: T;
   options: readonly SegmentedOption<T>[];

@@ -4,8 +4,6 @@ import { SplashPage } from './pages/SplashPage';
 import { ROUTE_PATHS } from './routes';
 import { playSearchSchema } from './search';
 
-export { paths } from './routes';
-
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const PlayPage = lazy(() => import('./pages/PlayPage'));
 

@@ -3,7 +3,7 @@ import type { JSX } from '@solidjs/web';
 import { cx } from '~/lib/client/cx';
 import styles from './PageShell.module.css';
 
-export interface PageShellProps {
+interface PageShellProps {
   class?: string;
   children: JSX.Element;
 }
@@ -12,7 +12,7 @@ export function PageShell(props: PageShellProps) {
   return <div class={cx(styles.shell, props.class)}>{props.children}</div>;
 }
 
-export interface PageHeaderProps {
+interface PageHeaderProps {
   title: JSX.Element;
   subtitle?: JSX.Element;
   actions?: JSX.Element;

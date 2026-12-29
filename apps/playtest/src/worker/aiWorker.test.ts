@@ -272,18 +272,19 @@ describe('playtest AI worker', () => {
   it('clears cached weightsReadyPromise on transient weight-fetch failure so next attempt succeeds', async () => {
     let loaded = false;
     let weightAttempts = 0;
-    const initWasm = vi.fn(async () => {});
-    const initAlphaZeroWeights = vi.fn(async () => {
+    const initWasm = vi.fn(() => Promise.resolve());
+    const initAlphaZeroWeights = vi.fn(() => {
       weightAttempts += 1;
       if (weightAttempts === 1) {
         // Simulates initEngine swallowing an HTTP 503/offline failure and resolving with !hasAlphaZeroWeights()
         loaded = false;
-        return;
+        return Promise.resolve();
       }
       if (weightAttempts === 2) {
-        throw new Error('transient network timeout');
+        return Promise.reject(new Error('transient network timeout'));
       }
       loaded = true;
+      return Promise.resolve();
     });
 
     const ensureEngineReady = createEngineReadiness({
@@ -319,11 +320,12 @@ describe('playtest AI worker', () => {
   it('recovers from initial WASM failure in createEngineReadiness and handles worker errors, warmUp, pre-aborted signals, and single-ruleset batches', async () => {
     let wasmAttempts = 0;
     const ensureReady = createEngineReadiness({
-      initWasm: async () => {
+      initWasm: () => {
         wasmAttempts += 1;
-        if (wasmAttempts === 1) throw new Error('wasm load failed');
+        if (wasmAttempts === 1) return Promise.reject(new Error('wasm load failed'));
+        return Promise.resolve();
       },
-      initAlphaZeroWeights: async () => {},
+      initAlphaZeroWeights: () => Promise.resolve(),
       hasAlphaZeroWeights: () => true,
     });
     await expect(ensureReady(false)).rejects.toThrow('wasm load failed');

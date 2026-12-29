@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+set -eu
+
+# 1. Format & lint staged web/TS/CSS/JSON files via Vite+
+pnpm exec vp staged
+
+# 2. Scan staged diff for accidentally committed secrets (when gitleaks is installed)
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --no-banner --redact
+fi
+
+# 3. Architectural guardrails (DAG, transitive isolation, 650-LOC ceiling, naming, paths, TS stack)
+pnpm lint:arch
+
+# 4. Conditional fast checks for staged formal specs and Rust files
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+
+if printf '%s\n' "$staged_files" | grep -Eq '^spec/.*\.(tla|cfg)$'; then
+  pnpm spec:check
+fi
+
+staged_rs="$(printf '%s\n' "$staged_files" | grep -E '^crates/.*\.rs$' || true)"
+if [ -n "$staged_rs" ]; then
+  printf '%s\n' "$staged_rs" | tr '\n' '\0' | xargs -0 rustfmt --edition 2024 --check
+fi

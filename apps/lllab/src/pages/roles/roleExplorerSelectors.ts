@@ -61,7 +61,7 @@ export function computeLiveScorePoint(
   };
 }
 
-export function resolveSnapshotPoint(
+function resolveSnapshotPoint(
   role: RoleItem,
   snapshot: Readonly<Record<string, BaselineScorePoint>> | null,
 ): BaselineScorePoint {

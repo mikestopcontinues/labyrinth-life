@@ -1,5 +1,3 @@
-export type CanonicalIconPresetId = 'LOCKED_CANONICAL' | 'MIKE_WORKING' | 'CUSTOM';
-
 export interface OverviewRoleTierCounts {
   readonly top_classic: number;
   readonly solid_keeper: number;

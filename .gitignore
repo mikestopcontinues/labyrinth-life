@@ -3,6 +3,10 @@ node_modules
 .*/
 !.github/
 !.github/**
+!.vite-hooks/
+!.vite-hooks/**
+.vite-hooks/_
+.vite-hooks/_/**
 drizzle
 sqlite.db
 .DS_Store

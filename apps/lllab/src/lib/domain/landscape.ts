@@ -47,7 +47,7 @@ function buildExcludedSignatures(vals: readonly string[]): string[] {
   return sigs;
 }
 
-export function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisKey): string {
+function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisKey): string {
   let out = '';
   for (let i = 0; i < AXIS_COUNT; i++) {
     const axisKey = EDITABLE_AXES[i]!.key;

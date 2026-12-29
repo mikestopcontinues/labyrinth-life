@@ -27,7 +27,7 @@ export type ChooseAiActionResult = {
   readonly hasAlphaZeroWeights: boolean;
 };
 
-export type BalanceBatchParams = {
+type BalanceBatchParams = {
   readonly games: number;
   readonly playerCount: number;
   readonly difficulty: AiDifficulty;
@@ -36,7 +36,7 @@ export type BalanceBatchParams = {
   readonly seedPrefix: string;
 };
 
-export type BalanceBatchResult = {
+type BalanceBatchResult = {
   readonly reportA: SimulationReport;
   readonly reportB: SimulationReport | null;
   readonly elapsedMs: number;

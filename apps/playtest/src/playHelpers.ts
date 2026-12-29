@@ -223,12 +223,12 @@ export const resolveCoherentRulePatch = (
 const EDITABLE_SELECTOR = 'input, select, textarea, [contenteditable=""], [contenteditable="true"]';
 const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="button"]';
 
-export const isEditableKeyTarget = (target: EventTarget | null): boolean =>
+const isEditableKeyTarget = (target: EventTarget | null): boolean =>
   typeof Element !== 'undefined' &&
   target instanceof Element &&
   Boolean(target.closest(EDITABLE_SELECTOR));
 
-export const isInteractiveKeyTarget = (target: EventTarget | null): boolean =>
+const isInteractiveKeyTarget = (target: EventTarget | null): boolean =>
   typeof Element !== 'undefined' &&
   target instanceof Element &&
   Boolean(target.closest(INTERACTIVE_SELECTOR));
