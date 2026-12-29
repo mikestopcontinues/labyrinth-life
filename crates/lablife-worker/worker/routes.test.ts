@@ -647,6 +647,48 @@ describe('worker/routes health, decks, models, and replays', () => {
         })
       ).status,
     ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({ funRating: 4.5, tensionRating: 3, clarityRating: 4 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({ funRating: '5', tensionRating: 3, clarityRating: 4 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            funRating: 4,
+            tensionRating: 3,
+            clarityRating: 4,
+            notes: 'a'.repeat(2001),
+          }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await callRoute(env, `/api/replays/${meta.id}/feedback`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            funRating: 4,
+            tensionRating: 3,
+            clarityRating: 4,
+            urlSearch: 'no-qmark',
+          }),
+        })
+      ).status,
+    ).toBe(400);
 
     // Create & retrieve feedback (200, no-store)
     const putRes = await callRoute(env, `/api/replays/${meta.id}/feedback`, {

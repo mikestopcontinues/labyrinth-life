@@ -309,9 +309,23 @@
     }
   }
 
+  @keyframes fadeOnly {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .seatChip.isThinking {
+      animation: none;
+      opacity: 0.78;
+    }
+
     .popoverCard {
-      animation-name: ll-fade-only;
+      animation-name: fadeOnly;
       animation-duration: 120ms;
     }
   }

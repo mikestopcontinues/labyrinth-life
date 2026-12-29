@@ -5,6 +5,7 @@ import {
   type RulesetConfig,
   type TunableRulesetKey,
 } from '@lablife/engine';
+import * as v from 'valibot';
 
 export type RuleDiffDisplayRow = {
   readonly key: TunableRulesetKey;
@@ -87,6 +88,19 @@ export const validatePlaytestFeedbackDraft = (draft: PlaytestFeedbackDraft): str
   return null;
 };
 
+const replayIdResponseSchema = v.object({
+  id: v.pipe(v.string(), v.trim(), v.minLength(1)),
+});
+
+const makeFeedbackResponseSchema = (expectedReplayId: string) =>
+  v.object({
+    replayId: v.literal(expectedReplayId),
+    updatedAt: v.pipe(v.string(), v.trim(), v.minLength(1)),
+  });
+
+const sanitizeFilenameSegment = (raw: string): string =>
+  raw.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'match';
+
 const triggerJsonDownload = (filename: string, payload: unknown): void => {
   const prettyJson = `${JSON.stringify(payload, null, 2)}\n`;
   const blob = new Blob([prettyJson], { type: 'application/json' });
@@ -102,7 +116,7 @@ const triggerJsonDownload = (filename: string, payload: unknown): void => {
  * Persists a canonical `GameReplay` to D1 (`POST /api/replays`) if not already saved,
  * then stores playtest ratings & notes in the additive `playtest_feedback` table
  * (`PUT /api/replays/:id/feedback`). Falls back to downloading a JSON bundle enriched
- * with `playtestFeedback` when offline or when the backend is unavailable.
+ * with `playtestFeedback` when offline or when the backend returns invalid/error responses.
  */
 export const saveReplayWithFeedback = async (params: {
   readonly seed: string;
@@ -131,7 +145,7 @@ export const saveReplayWithFeedback = async (params: {
     clarityRating: params.draft.clarityRating,
     notes: trimmedNotes,
     rulesetSummary: params.rulesetSummary.slice(0, 240),
-    urlSearch: params.urlSearch.slice(0, 1024),
+    urlSearch: params.urlSearch.startsWith('?') ? params.urlSearch.slice(0, 1024) : '',
   };
 
   let replayId = params.existingReplayId;
@@ -143,9 +157,10 @@ export const saveReplayWithFeedback = async (params: {
         body: canonicalJson,
       });
       if (replayRes.ok) {
-        const body: unknown = await replayRes.json();
-        if (body && typeof body === 'object' && 'id' in body && typeof body.id === 'string') {
-          replayId = body.id;
+        const rawBody: unknown = await replayRes.json();
+        const parsedReplay = v.safeParse(replayIdResponseSchema, rawBody);
+        if (parsedReplay.success) {
+          replayId = parsedReplay.output.id;
         }
       }
     }
@@ -157,24 +172,36 @@ export const saveReplayWithFeedback = async (params: {
         body: JSON.stringify(feedbackPayload),
       });
       if (fbRes.ok) {
-        return { ok: true, mode: 'server', replayId };
+        const rawFb: unknown = await fbRes.json();
+        const parsedFb = v.safeParse(makeFeedbackResponseSchema(replayId), rawFb);
+        if (parsedFb.success) {
+          return { ok: true, mode: 'server', replayId };
+        }
       }
     }
   } catch {
     // Fall back to offline enriched JSON export below.
   }
 
-  const parsedReplay: unknown = JSON.parse(canonicalJson);
-  const enriched =
-    parsedReplay && typeof parsedReplay === 'object' && !Array.isArray(parsedReplay)
-      ? {
-          ...parsedReplay,
-          playtestFeedback: {
-            ...feedbackPayload,
-            recordedAt: new Date().toISOString(),
-          },
-        }
-      : { replay: parsedReplay, playtestFeedback: feedbackPayload };
-  triggerJsonDownload(`lablife-playtest-${params.seed}.json`, enriched);
-  return { ok: true, mode: 'download', replayId };
+  try {
+    const parsedReplay: unknown = JSON.parse(canonicalJson);
+    const enriched =
+      parsedReplay && typeof parsedReplay === 'object' && !Array.isArray(parsedReplay)
+        ? {
+            ...parsedReplay,
+            playtestFeedback: {
+              ...feedbackPayload,
+              recordedAt: new Date().toISOString(),
+            },
+          }
+        : { replay: parsedReplay, playtestFeedback: feedbackPayload };
+    const safeSeed = sanitizeFilenameSegment(params.seed);
+    triggerJsonDownload(`lablife-playtest-${safeSeed}.json`, enriched);
+    return { ok: true, mode: 'download', replayId };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to export offline replay bundle.',
+    };
+  }
 };

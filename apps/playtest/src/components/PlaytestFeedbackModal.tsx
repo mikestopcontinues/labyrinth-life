@@ -1,6 +1,6 @@
 import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui';
 import { Check, X } from '@lucide/solid';
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   MAX_FEEDBACK_NOTES_CHARS,
   saveReplayWithFeedback,
@@ -40,6 +40,11 @@ export function PlaytestFeedbackModal(props: PlaytestFeedbackModalProps) {
   const [submitting, setSubmitting] = createSignal(false);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [savedStatus, setSavedStatus] = createSignal<string | null>(null);
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+  });
 
   const ratingFor = (key: RatingDimension['key']): number => {
     switch (key) {
@@ -87,17 +92,28 @@ export function PlaytestFeedbackModal(props: PlaytestFeedbackModalProps) {
       return;
     }
 
+    const submittedSeed = props.seed;
     setSubmitting(true);
     setErrorMsg(null);
-    const outcome = await saveReplayWithFeedback({
-      seed: props.seed,
-      existingReplayId: props.existingReplayId,
-      getReplayJson: props.getReplayJson,
-      draft,
-      rulesetSummary: props.activeRulesSummary,
-      urlSearch: typeof window !== 'undefined' ? window.location.search : '',
-    });
-    setSubmitting(false);
+    let outcome: Awaited<ReturnType<typeof saveReplayWithFeedback>>;
+    try {
+      outcome = await saveReplayWithFeedback({
+        seed: submittedSeed,
+        existingReplayId: props.existingReplayId,
+        getReplayJson: props.getReplayJson,
+        draft,
+        rulesetSummary: props.activeRulesSummary,
+        urlSearch: typeof window !== 'undefined' ? window.location.search : '',
+      });
+    } finally {
+      if (!disposed) {
+        setSubmitting(false);
+      }
+    }
+
+    if (disposed || props.seed !== submittedSeed) {
+      return;
+    }
 
     if (!outcome.ok) {
       setErrorMsg(outcome.error);
@@ -109,7 +125,7 @@ export function PlaytestFeedbackModal(props: PlaytestFeedbackModalProps) {
     if (outcome.mode === 'server') {
       setSavedStatus(`Saved feedback with replay ${outcome.replayId}.`);
     } else {
-      setSavedStatus(`Downloaded enriched replay JSON for ${props.seed}.`);
+      setSavedStatus(`Downloaded enriched replay JSON for ${submittedSeed}.`);
     }
   };
 

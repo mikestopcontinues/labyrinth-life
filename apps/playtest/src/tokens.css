@@ -102,18 +102,20 @@
     user-select: none;
   }
 
-  @keyframes ll-fade-only {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      transition-property: opacity, background-color, border-color, color, fill, stroke, filter;
+    }
+
+    button:active,
+    a:active {
+      transform: none !important;
     }
   }
 }

@@ -309,6 +309,14 @@ export async function runCoreApiChecks(args: {
   const missingFb = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`);
   assert.equal(missingFb.status, 404);
 
+  // Real D1 foreign-key guard returns 404 (never 500) for a nonexistent replay ID
+  const missingReplayPut = await fetch(`${baseUrl}/api/replays/rpl-0000000000000000/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ funRating: 4, tensionRating: 3, clarityRating: 4 }),
+  });
+  assert.equal(missingReplayPut.status, 404);
+
   const badFb = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -346,6 +354,29 @@ export async function runCoreApiChecks(args: {
   assert.equal(fbRecord.replayId, replayMeta.id);
   assert.equal(fbRecord.funRating, 5);
   assert.equal(fbRecord.notes, 'Super tight endgame loop.');
+
+  // Second PUT exercises real D1 ON CONFLICT(replay_id) DO UPDATE upsert
+  const fbUpsert = await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      funRating: 4,
+      tensionRating: 5,
+      clarityRating: 5,
+      notes: 'Updated after second look.',
+      rulesetSummary: 'Kit 1 · open2',
+      urlSearch: '?mk=open-2',
+    }),
+  });
+  assert.equal(fbUpsert.status, 200);
+  const fbUpsertedRecord = v.parse(
+    fbSchema,
+    await (await fetch(`${baseUrl}/api/replays/${replayMeta.id}/feedback`)).json(),
+  );
+  assert.equal(fbUpsertedRecord.funRating, 4);
+  assert.equal(fbUpsertedRecord.tensionRating, 5);
+  assert.equal(fbUpsertedRecord.clarityRating, 5);
+  assert.equal(fbUpsertedRecord.notes, 'Updated after second look.');
 
   // Immutable GET /api/replays/:id ETag stays unchanged after attaching feedback
   const replayStillImmutable = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`, {

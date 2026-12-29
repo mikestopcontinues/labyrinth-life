@@ -353,14 +353,23 @@
     }
   }
 
+  @keyframes fadeOnly {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .cardSnapPulse {
-      animation-name: ll-fade-only;
-      animation-duration: 220ms;
+      animation: none;
+      opacity: 0;
     }
 
     .onBoardActionPill {
-      animation-name: ll-fade-only;
+      animation-name: fadeOnly;
       animation-duration: 140ms;
     }
   }

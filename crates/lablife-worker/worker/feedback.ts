@@ -99,6 +99,9 @@ export function parsePlaytestFeedbackBody(rawBody: string): PlaytestFeedbackPars
     MAX_FEEDBACK_URL_SEARCH_LEN,
   );
   if (!urlSearch.ok) return urlSearch;
+  if (urlSearch.value.length > 0 && !urlSearch.value.startsWith('?')) {
+    return { ok: false, error: 'urlSearch must start with ?' };
+  }
 
   return {
     ok: true,

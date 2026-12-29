@@ -273,15 +273,23 @@
     }
   }
 
+  @keyframes fadeOnly {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .thinkingDot {
-      animation-name: ll-fade-only;
-      animation-duration: 1.4s;
-      animation-iteration-count: infinite;
+      animation: none;
+      opacity: 0.85;
     }
 
     .cardChoicePanel {
-      animation-name: ll-fade-only;
+      animation-name: fadeOnly;
       animation-duration: 140ms;
     }
   }

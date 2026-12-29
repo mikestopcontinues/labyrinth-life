@@ -72,7 +72,10 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'rpl-abc123' }), { status: 201 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ replayId: 'rpl-abc123' }), { status: 200 }),
+        new Response(
+          JSON.stringify({ replayId: 'rpl-abc123', updatedAt: '2026-12-29T18:00:00Z' }),
+          { status: 200 },
+        ),
       );
     vi.stubGlobal('fetch', fetchMock);
 
@@ -125,6 +128,67 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/replays/rpl-existing/feedback');
     expect(outcome).toEqual({ ok: true, mode: 'download', replayId: 'rpl-existing' });
     expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to sanitized offline download on invalid 200 response bodies and handles malformed replay JSON cleanly', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'rpl-abc' }), { status: 201 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ replayId: 'rpl-mismatch', updatedAt: '2026-12-29' }), {
+          status: 200,
+        }),
+      );
+    const createdAnchor = { href: '', download: '', click: vi.fn() };
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('URL', {
+      createObjectURL: () => 'blob:mock',
+      revokeObjectURL: vi.fn(),
+    });
+    vi.stubGlobal('document', {
+      createElement: () => createdAnchor,
+    });
+
+    const mismatchOutcome = await saveReplayWithFeedback({
+      seed: '../bad seed/??',
+      existingReplayId: null,
+      getReplayJson: () => '{"seed":"safe","actions":[]}',
+      draft: { funRating: 4, tensionRating: 4, clarityRating: 4, notes: 'Mismatch check' },
+      rulesetSummary: 'Canonical rules',
+      urlSearch: 'no-leading-qmark',
+    });
+    expect(mismatchOutcome).toEqual({ ok: true, mode: 'download', replayId: 'rpl-abc' });
+    expect(createdAnchor.download).toBe('lablife-playtest-bad_seed.json');
+    expect(createdAnchor.click).toHaveBeenCalledTimes(1);
+
+    // HTML 200 fallback on POST /api/replays also triggers safe offline export
+    fetchMock.mockResolvedValueOnce(
+      new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    const htmlOutcome = await saveReplayWithFeedback({
+      seed: 'html-fallback',
+      existingReplayId: null,
+      getReplayJson: () => '{"seed":"html-fallback","actions":[]}',
+      draft: { funRating: 4, tensionRating: 4, clarityRating: 4, notes: 'HTML check' },
+      rulesetSummary: 'Canonical rules',
+      urlSearch: '?seed=html-fallback',
+    });
+    expect(htmlOutcome).toEqual({ ok: true, mode: 'download', replayId: null });
+
+    // Malformed canonicalJson during offline export returns { ok: false, error } instead of throwing
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    const badJsonOutcome = await saveReplayWithFeedback({
+      seed: 'bad-json',
+      existingReplayId: null,
+      getReplayJson: () => '{not-json',
+      draft: { funRating: 3, tensionRating: 3, clarityRating: 3, notes: '' },
+      rulesetSummary: '',
+      urlSearch: '',
+    });
+    expect(badJsonOutcome.ok).toBe(false);
   });
 
   it('returns error when validation or replay serialization fails', async () => {

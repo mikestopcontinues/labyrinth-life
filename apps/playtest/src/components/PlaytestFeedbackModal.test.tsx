@@ -32,7 +32,13 @@ describe('PlaytestFeedbackModal', () => {
         new Response(JSON.stringify({ id: 'rpl-0011223344556677' }), { status: 201 }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ replayId: 'rpl-0011223344556677' }), { status: 200 }),
+        new Response(
+          JSON.stringify({
+            replayId: 'rpl-0011223344556677',
+            updatedAt: '2026-12-29T18:00:00Z',
+          }),
+          { status: 200 },
+        ),
       );
     vi.stubGlobal('fetch', fetchMock);
 
@@ -78,5 +84,55 @@ describe('PlaytestFeedbackModal', () => {
     expect(document.querySelector('[role="status"]')?.textContent).toContain(
       'Saved feedback with replay rpl-0011223344556677',
     );
+  });
+
+  it('ignores late save completions after unmount so stale callbacks never touch a new match', async () => {
+    window.scrollTo = vi.fn();
+    let resolveReplay!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveReplay = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onSavedReplayId = vi.fn();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const dispose = render(
+      () => (
+        <PlaytestFeedbackModal
+          open={true}
+          seed="old-seed"
+          activeRulesSummary="Canonical rules"
+          existingReplayId={null}
+          getReplayJson={() => '{"seed":"old-seed","actions":[]}'}
+          onSavedReplayId={onSavedReplayId}
+          onClose={vi.fn()}
+        />
+      ),
+      host,
+    );
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="Fun 4 out of 5"]')?.click();
+    document.querySelector<HTMLButtonElement>('button[aria-label="Tension 4 out of 5"]')?.click();
+    document.querySelector<HTMLButtonElement>('button[aria-label="Clarity 4 out of 5"]')?.click();
+    flush();
+
+    document
+      .querySelector<HTMLFormElement>('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    // Unmount modal before fetch resolves
+    dispose();
+    host.remove();
+
+    resolveReplay(new Response(JSON.stringify({ id: 'rpl-stale' }), { status: 201 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onSavedReplayId).not.toHaveBeenCalled();
   });
 });
