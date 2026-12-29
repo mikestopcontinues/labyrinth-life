@@ -31,6 +31,19 @@ function runRule(
   return reports;
 }
 
+function member(obj: string, ...props: readonly string[]): Record<string, unknown> {
+  let node: Record<string, unknown> = { type: 'Identifier', name: obj };
+  for (const prop of props) {
+    node = {
+      type: 'MemberExpression',
+      computed: false,
+      object: node,
+      property: { type: 'Identifier', name: prop },
+    };
+  }
+  return node;
+}
+
 describe('custom Oxlint architecture & boundary plugins', () => {
   test('labyrinth/no-throw-in-pure reports throw statements', () => {
     const rule = labyrinthPlugin.rules['no-throw-in-pure'] as unknown as RuleObject;
@@ -38,6 +51,129 @@ describe('custom Oxlint architecture & boundary plugins', () => {
       expect.objectContaining({ messageId: 'noThrow' }),
     ]);
     expect(runRule(rule, '/repo/packages/contract/src/axes.ts', [])).toEqual([]);
+  });
+
+  test('labyrinth/no-import-time-side-effects flags top-level calls and side-effectful initializers while allowing pure builders', () => {
+    const rule = labyrinthPlugin.rules['no-import-time-side-effects'] as unknown as RuleObject;
+
+    const exprCall = {
+      type: 'CallExpression',
+      callee: member('JSON', 'parse'),
+      arguments: [],
+    };
+
+    expect(
+      runRule(rule, '/repo/packages/engine/src/example.ts', [
+        // Imports for named valibot / node:fs checks
+        [
+          'ImportDeclaration',
+          {
+            source: { value: 'valibot' },
+            specifiers: [
+              {
+                type: 'ImportSpecifier',
+                imported: { type: 'Identifier', name: 'parse' },
+                local: { name: 'vParse' },
+              },
+            ],
+          },
+        ],
+        [
+          'ImportDeclaration',
+          {
+            source: { value: 'node:fs' },
+            specifiers: [
+              { type: 'ImportDefaultSpecifier', local: { name: 'fsMod' } },
+              {
+                type: 'ImportSpecifier',
+                imported: { type: 'Identifier', name: 'readFileSync' },
+                local: { name: 'readFileSync' },
+              },
+            ],
+          },
+        ],
+        // Top-level ExpressionStatement reported once even when its child CallExpression is visited
+        ['Program > ExpressionStatement', { expression: exprCall }],
+        ['CallExpression', exprCall],
+        // Top-level side-effectful initializers
+        ['CallExpression', { callee: member('JSON', 'parse') }],
+        ['CallExpression', { callee: member('globalThis', 'JSON', 'parse') }],
+        ['CallExpression', { callee: member('v', 'parse') }],
+        ['CallExpression', { callee: member('v', 'safeParse') }],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'vParse' } }],
+        ['CallExpression', { callee: member('fs', 'readFileSync') }],
+        ['CallExpression', { callee: member('fs', 'promises', 'readFile') }],
+        ['CallExpression', { callee: member('fsMod', 'existsSync') }],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'readFileSync' } }],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'fetch' } }],
+        ['NewExpression', { callee: { type: 'Identifier', name: 'Date' } }],
+        ['NewExpression', { callee: member('globalThis', 'Date') }],
+        ['CallExpression', { callee: member('Date', 'now') }],
+        ['CallExpression', { callee: member('Math', 'random') }],
+        ['CallExpression', { callee: member('document', 'querySelector') }],
+        ['CallExpression', { callee: member('document', 'body', 'appendChild') }],
+        ['CallExpression', { callee: member('window', 'matchMedia') }],
+        ['CallExpression', { callee: member('localStorage', 'getItem') }],
+        ['CallExpression', { callee: member('process', 'exit') }],
+        // Pure builders & factories at top level are allowed
+        ['CallExpression', { callee: member('v', 'object') }],
+        ['NewExpression', { callee: { type: 'Identifier', name: 'Set' } }],
+        ['NewExpression', { callee: { type: 'Identifier', name: 'Map' } }],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'createSignal' } }],
+        ['CallExpression', { callee: { type: 'Identifier', name: 'buildHelper' } }],
+        // Lazy calls inside functions / non-static class fields are allowed
+        ['ArrowFunctionExpression', {}],
+        ['CallExpression', { callee: member('JSON', 'parse') }],
+        ['CallExpression', { callee: member('v', 'parse') }],
+        ['NewExpression', { callee: { type: 'Identifier', name: 'Date' } }],
+        ['ArrowFunctionExpression:exit', {}],
+        ['PropertyDefinition', { static: false }],
+        ['NewExpression', { callee: { type: 'Identifier', name: 'Date' } }],
+        ['PropertyDefinition:exit', { static: false }],
+      ]),
+    ).toEqual([
+      expect.objectContaining({ messageId: 'sideEffect' }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'JSON.parse()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'JSON.parse()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'v.parse()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'v.safeParse()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'vParse()' } }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'fs.readFileSync()' },
+      }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'fs.promises.readFile()' },
+      }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'fsMod.existsSync()' },
+      }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'readFileSync()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'fetch()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'new Date()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'new Date()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'Date.now()' } }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'Math.random()' } }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'document.querySelector()' },
+      }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'document.body.appendChild()' },
+      }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'window.matchMedia()' },
+      }),
+      expect.objectContaining({
+        messageId: 'sideEffectInit',
+        data: { callee: 'localStorage.getItem()' },
+      }),
+      expect.objectContaining({ messageId: 'sideEffectInit', data: { callee: 'process.exit()' } }),
+    ]);
   });
 
   test('labyrinth/enforce-workspace-dag enforces acyclic app/package boundaries', () => {

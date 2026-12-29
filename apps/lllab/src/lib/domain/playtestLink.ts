@@ -1,6 +1,7 @@
 import {
   AXIS_OPTION_WIRE_PATCHES,
   resolveAxisOptionOrDefault,
+  resolveCoupledRulesetAxes,
   type SweepAxisKey,
 } from '@lablife/contract';
 import type { ConfigAxes } from './schemas';
@@ -35,17 +36,7 @@ export function buildPlaytestHref(
     DEFAULT_PLAYTEST_ORIGIN;
 
   const rules = new Map<string, string>();
-  const effMarket = resolveAxisOptionOrDefault('market_mode', axes.market_mode);
-  const rawGoalSwap =
-    axes.void_rule === 'optional-swap'
-      ? resolveAxisOptionOrDefault('goal_swap', axes.goal_swap)
-      : 'blind-top';
-  const effGoalSwap =
-    effMarket !== 'blind-deck' && rawGoalSwap === 'crossroads3' ? 'draw2-pick1' : rawGoalSwap;
-  const effCreativity =
-    effMarket !== 'blind-deck' && axes.creativity_mode === 'board-or-market'
-      ? 'board-or-market'
-      : 'board-only';
+  const coupled = resolveCoupledRulesetAxes(axes);
   const twoPlayerMode = resolveAxisOptionOrDefault('two_player_mode', axes.two_player_mode);
 
   applyAxisPatch(rules, 'board', axes.board);
@@ -53,30 +44,20 @@ export function buildPlaytestHref(
   applyAxisPatch(rules, 'power_use', resolveAxisOptionOrDefault('power_use', axes.power_use));
   applyAxisPatch(rules, 'hazards', axes.hazards);
   applyAxisPatch(rules, 'void_rule', axes.void_rule);
-  applyAxisPatch(rules, 'goal_swap', effGoalSwap);
+  applyAxisPatch(rules, 'goal_swap', coupled.goal_swap);
   applyAxisPatch(rules, 'fresh_hex', resolveAxisOptionOrDefault('fresh_hex', axes.fresh_hex));
   applyAxisPatch(rules, 'hazard_move', axes.hazard_move);
 
-  // Coupled Sanctuary × Luck × Know-How coherence (strict single-Sanctuary invariant)
-  const nonSanctuaryLuck = axes.luck === 'sanctuary' ? 'draw3-keep3' : axes.luck;
-  applyAxisPatch(rules, 'sanctuary_slot', axes.sanctuary_slot);
-  if (axes.sanctuary_slot !== 'luck') {
-    applyAxisPatch(rules, 'luck', nonSanctuaryLuck);
+  // Coupled Sanctuary × Luck × Know-How coherence via canonical @lablife/contract resolver
+  applyAxisPatch(rules, 'sanctuary_slot', coupled.sanctuary_slot);
+  if (coupled.sanctuary_slot !== 'luck') {
+    applyAxisPatch(rules, 'luck', coupled.luck);
   }
-  if (axes.sanctuary_slot !== 'know-how') {
-    const khVal =
-      axes.sanctuary_slot === 'deviance'
-        ? axes.know_how_override === 'remove-only'
-          ? 'remove-only'
-          : 'remove-and-draw'
-        : axes.know_how_override === 'remove-and-draw'
-          ? 'remove-and-draw'
-          : 'remove-only';
-    applyAxisPatch(rules, 'know_how_override', khVal);
+  if (coupled.know_how_override !== '') {
+    applyAxisPatch(rules, 'know_how_override', coupled.know_how_override);
   }
-  if (axes.sanctuary_slot !== 'none') {
-    const smVal = axes.sanctuary_mode === 'none' ? 'perim-only' : axes.sanctuary_mode;
-    applyAxisPatch(rules, 'sanctuary_mode', smVal);
+  if (coupled.sanctuary_slot !== 'none') {
+    applyAxisPatch(rules, 'sanctuary_mode', coupled.sanctuary_mode);
   }
 
   applyAxisPatch(rules, 'command', axes.command);
@@ -85,7 +66,7 @@ export function buildPlaytestHref(
     'deck_exhaustion',
     resolveAxisOptionOrDefault('deck_exhaustion', axes.deck_exhaustion),
   );
-  applyAxisPatch(rules, 'market_mode', effMarket);
+  applyAxisPatch(rules, 'market_mode', coupled.market_mode);
   applyAxisPatch(
     rules,
     'chapters_mode',
@@ -111,7 +92,7 @@ export function buildPlaytestHref(
     'mid_stride_play',
     resolveAxisOptionOrDefault('mid_stride_play', axes.mid_stride_play),
   );
-  applyAxisPatch(rules, 'creativity_mode', effCreativity);
+  applyAxisPatch(rules, 'creativity_mode', coupled.creativity_mode);
   applyAxisPatch(rules, 'faith_mode', resolveAxisOptionOrDefault('faith_mode', axes.faith_mode));
   applyAxisPatch(rules, 'two_player_mode', twoPlayerMode);
 

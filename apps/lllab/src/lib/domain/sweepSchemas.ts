@@ -27,8 +27,6 @@ const SWEEP_CREATIVITY_MODE_VALUES = SWEEP_AXIS_OPTION_VALUES.creativity_mode;
 const SWEEP_FAITH_MODE_VALUES = SWEEP_AXIS_OPTION_VALUES.faith_mode;
 const SWEEP_TWO_PLAYER_MODE_VALUES = SWEEP_AXIS_OPTION_VALUES.two_player_mode;
 
-export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set(['canonical', 'mismatch-only']);
-
 export const WARN_YELLOW_CONFIGS = 5_000;
 export const WARN_ORANGE_CONFIGS = 15_000;
 export const LAZY_SURROGATE_THRESHOLD = 30_000;

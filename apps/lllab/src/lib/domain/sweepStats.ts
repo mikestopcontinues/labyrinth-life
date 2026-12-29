@@ -1,3 +1,4 @@
+import { computeCoupledSweepGridCounts } from '@lablife/contract';
 import {
   LAZY_SURROGATE_THRESHOLD,
   resolveSweepChaptersMode,
@@ -18,7 +19,6 @@ import {
   TARGET_RANGE_MIN_BOUND,
   WARN_ORANGE_CONFIGS,
   WARN_YELLOW_CONFIGS,
-  ZERO_PT_VOID_HAZARDS,
   type SweepConfig,
 } from './sweepSchemas';
 
@@ -46,16 +46,6 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const { axes, constraints } = config;
   const errors: string[] = [];
 
-  const usesSanctuaryMode =
-    axes.sanctuary_slot.includes('know-how') ||
-    axes.sanctuary_slot.includes('luck') ||
-    axes.sanctuary_slot.includes('deviance');
-  const usesKnowHow =
-    axes.sanctuary_slot.includes('none') ||
-    axes.sanctuary_slot.includes('luck') ||
-    axes.sanctuary_slot.includes('deviance');
-  const usesGoalSwap = axes.void_rule.includes('optional-swap');
-
   const moveSteps = axes.move_steps ?? ['5'];
   const powerUse = axes.power_use ?? ['mandatory'];
   const freshHex = axes.fresh_hex ?? ['off'];
@@ -70,28 +60,38 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const faithMode = resolveSweepFaithMode(axes);
   const twoPlayerMode = resolveSweepTwoPlayerMode(axes);
 
+  const coupled = computeCoupledSweepGridCounts({
+    hazards: axes.hazards,
+    void_rule: axes.void_rule,
+    goal_swap: goalSwap,
+    market_mode: marketMode,
+    creativity_mode: creativityMode,
+    luck: axes.luck,
+    sanctuary_slot: axes.sanctuary_slot,
+    sanctuary_mode: axes.sanctuary_mode,
+    know_how_override: axes.know_how_override,
+    requireCoherent: constraints.requireCoherent,
+  });
+
   if (axes.board.length === 0) errors.push('Select at least 1 board.');
   if (axes.turn_order.length === 0) errors.push('Select at least 1 turn structure.');
   if (moveSteps.length === 0) errors.push('Select at least 1 move-steps value.');
   if (powerUse.length === 0) errors.push('Select at least 1 power-activation mode.');
   if (axes.hazards.length === 0) errors.push('Select at least 1 hazard profile.');
   if (axes.void_rule.length === 0) errors.push('Select at least 1 Void goal rule.');
-  if (usesGoalSwap && goalSwap.length === 0) {
+  if (coupled.usesGoalSwap && goalSwap.length === 0) {
     errors.push('Select at least 1 Void goal swap mode when Optional goal swap is enabled.');
   }
   if (freshHex.length === 0) errors.push('Select at least 1 Fresh-hex scoring mode.');
   if (axes.hazard_move.length === 0) errors.push('Select at least 1 hazard movement rule.');
-  const nonSancLucks = axes.luck.filter((l) => l !== 'sanctuary');
-  const usesLuck = axes.sanctuary_slot.some((s) => s !== 'luck');
-  const usesCreativityMode = marketMode.some((m) => m !== 'blind-deck');
-  if (usesLuck && nonSancLucks.length === 0) {
+  if (coupled.usesLuck && coupled.nonSanctuaryLuckCount === 0) {
     errors.push('Select at least 1 non-Sanctuary Luck rework.');
   }
   if (axes.sanctuary_slot.length === 0) errors.push('Select at least 1 Sanctuary slot.');
-  if (usesSanctuaryMode && axes.sanctuary_mode.length === 0) {
+  if (coupled.usesSanctuaryMode && axes.sanctuary_mode.length === 0) {
     errors.push('Select at least 1 Sanctuary scope when Sanctuary replaces a power.');
   }
-  if (usesKnowHow && axes.know_how_override.length === 0) {
+  if (coupled.usesKnowHow && axes.know_how_override.length === 0) {
     errors.push('Select at least 1 Know-How rule when Know-How remains in the deck.');
   }
   if (axes.command.length === 0) errors.push('Select at least 1 Command rule.');
@@ -120,57 +120,7 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     errors.push('Minimum point target must be less than or equal to maximum point target.');
   }
 
-  // Exact mirror of Rust `CartesianSpace::sk_combos` (coupled Luck × Sanctuary factor):
-  // - `luck` slot pairs exclusively with `luck=sanctuary` (count = sm × kh)
-  // - non-`luck` slots pair exclusively with `nonSancLucks`
-  let luckSanctuaryCombos = 0;
-  let sanctuaryComboCount = 0;
-  if (axes.sanctuary_slot.includes('none')) {
-    const kh = Math.max(1, axes.know_how_override.length);
-    sanctuaryComboCount += kh;
-    luckSanctuaryCombos += nonSancLucks.length * kh;
-  }
-  if (axes.sanctuary_slot.includes('know-how')) {
-    const sm = Math.max(1, axes.sanctuary_mode.length);
-    sanctuaryComboCount += sm;
-    luckSanctuaryCombos += nonSancLucks.length * sm;
-  }
-  if (axes.sanctuary_slot.includes('luck')) {
-    const smkh =
-      Math.max(1, axes.sanctuary_mode.length) * Math.max(1, axes.know_how_override.length);
-    sanctuaryComboCount += smkh;
-    luckSanctuaryCombos += smkh;
-  }
-  if (axes.sanctuary_slot.includes('deviance')) {
-    const smkh =
-      Math.max(1, axes.sanctuary_mode.length) * Math.max(1, axes.know_how_override.length);
-    sanctuaryComboCount += smkh;
-    luckSanctuaryCombos += nonSancLucks.length * smkh;
-  }
-
-  let hazardVoidPairs = 0;
-  let excludedIncoherentPairs = 0;
-  const effectiveGoalSwaps = goalSwap.length > 0 ? goalSwap : ['blind-top'];
-  for (const h of axes.hazards) {
-    for (const vr of axes.void_rule) {
-      const gsList = vr === 'optional-swap' ? effectiveGoalSwaps : ['blind-top'];
-      if (constraints.requireCoherent && vr === 'optional-swap' && ZERO_PT_VOID_HAZARDS.has(h)) {
-        excludedIncoherentPairs += gsList.length;
-        continue;
-      }
-      for (const gs of gsList) {
-        for (const mkt of marketMode) {
-          if (mkt !== 'blind-deck' && gs === 'crossroads3') {
-            excludedIncoherentPairs += 1;
-            continue;
-          }
-          const crCount = mkt === 'blind-deck' ? 1 : creativityMode.length;
-          hazardVoidPairs += crCount;
-        }
-      }
-    }
-  }
-  if (axes.hazards.length > 0 && axes.void_rule.length > 0 && hazardVoidPairs === 0) {
+  if (axes.hazards.length > 0 && axes.void_rule.length > 0 && coupled.hazardVoidPairs === 0) {
     errors.push(
       'All selected Hazard × Void × Market combinations are incoherent. Enable Auto-replace, Draw-2-pick-1, or Blind Deck.',
     );
@@ -179,9 +129,9 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const totalConfigs =
     axes.board.length *
     axes.turn_order.length *
-    hazardVoidPairs *
+    coupled.hazardVoidPairs *
     axes.hazard_move.length *
-    luckSanctuaryCombos *
+    coupled.luckSanctuaryCombos *
     axes.command.length *
     axes.deck_exhaustion.length *
     moveSteps.length *
@@ -209,14 +159,14 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   return {
     totalConfigs,
     totalCells,
-    sanctuaryComboCount,
-    hazardVoidPairs,
-    excludedIncoherentPairs,
-    usesSanctuaryMode,
-    usesKnowHow,
-    usesGoalSwap,
-    usesLuck,
-    usesCreativityMode,
+    sanctuaryComboCount: coupled.sanctuaryComboCount,
+    hazardVoidPairs: coupled.hazardVoidPairs,
+    excludedIncoherentPairs: coupled.excludedIncoherentPairs,
+    usesSanctuaryMode: coupled.usesSanctuaryMode,
+    usesKnowHow: coupled.usesKnowHow,
+    usesGoalSwap: coupled.usesGoalSwap,
+    usesLuck: coupled.usesLuck,
+    usesCreativityMode: coupled.usesCreativityMode,
     guardrail,
     validationErrors: errors,
   };

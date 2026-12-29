@@ -152,15 +152,25 @@ describe('targetOverridesAxes normalization & priority queue canonicalization', 
     expect(luckSlot.sanctuary_mode).toBe('self-and-perim');
     expect(luckSlot.know_how_override).toBe('remove-only');
 
-    // Non-luck sanctuary_slot with stale luck='sanctuary' coerces luck -> 'draw2-keep3'
+    // Non-luck sanctuary_slot with stale luck='sanctuary' coerces luck -> 'draw3-keep3' (Rust apply.rs canonical fallback)
     const nonLuckStaleSanctuary = canonicalizeAxesForPriorityQueue({
       ...BASE_AXES,
       sanctuary_slot: 'none',
       sanctuary_mode: 'perim-inhab',
       luck: 'sanctuary',
     });
-    expect(nonLuckStaleSanctuary.luck).toBe('draw2-keep3');
+    expect(nonLuckStaleSanctuary.luck).toBe('draw3-keep3');
     expect(nonLuckStaleSanctuary.sanctuary_mode).toBe('none');
+
+    // Active sanctuary_slot with stale sanctuary_mode='none' coerces sanctuary_mode -> 'perim-only'
+    const activeSlotNoneMode = canonicalizeAxesForPriorityQueue({
+      ...BASE_AXES,
+      sanctuary_slot: 'deviance',
+      sanctuary_mode: 'none',
+      luck: 'sanctuary',
+    });
+    expect(activeSlotNoneMode.luck).toBe('draw3-keep3');
+    expect(activeSlotNoneMode.sanctuary_mode).toBe('perim-only');
 
     // Semantic cell key always has 26 pipe-separated segments
     const key = semanticPriorityCellKey(marketCrossroads, 4, 18);

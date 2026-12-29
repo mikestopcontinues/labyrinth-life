@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeRulesetOverridesParam } from '../../../../../packages/engine/src/rulesetCatalog';
 import { buildPlaytestHref } from './playtestLink';
 import type { ConfigAxes } from './schemas';
+import { canonicalizeAxesForPriorityQueue } from './targetOverridesAxes';
 
 const BASE_AXES: ConfigAxes = {
   board: 'open',
@@ -187,5 +188,36 @@ describe('buildPlaytestHref round-trip with @lablife/engine rulesetCatalog', () 
     const coerced = decodeHref(coercedHref);
     expect(coerced.ruleset.devianceMode).toBe('sanctuary');
     expect(coerced.ruleset.luckMode).toBe('draw3-keep3');
+  });
+
+  it('agrees 100% with targetOverridesAxes when sanctuary_slot !== luck and luck === sanctuary', () => {
+    for (const slot of ['none', 'deviance', 'know-how'] as const) {
+      const stale: ConfigAxes = {
+        ...BASE_AXES,
+        sanctuary_slot: slot,
+        sanctuary_mode: 'none',
+        luck: 'sanctuary',
+        market_mode: 'open-3',
+        goal_swap: 'crossroads3',
+        creativity_mode: 'board-or-market',
+      };
+      const canon = canonicalizeAxesForPriorityQueue(stale);
+      const href = buildPlaytestHref(stale, null, 'http://localhost:4173');
+      const decoded = decodeHref(href);
+
+      expect(decoded.invalidTokens).toEqual([]);
+      expect(canon.luck).toBe('draw3-keep3');
+      expect(decoded.ruleset.luckMode).toBe('draw3-keep3');
+      expect(canon.goal_swap).toBe('draw2-pick1');
+      expect(decoded.ruleset.goalSwapMode).toBe('draw2-pick1');
+      expect(canon.creativity_mode).toBe('board-or-market');
+      expect(decoded.ruleset.creativityMode).toBe('board-or-market');
+      if (slot === 'none') {
+        expect(canon.sanctuary_mode).toBe('none');
+      } else {
+        expect(canon.sanctuary_mode).toBe('perim-only');
+        expect(decoded.ruleset.sanctuaryMode).toBe('perimeter-only');
+      }
+    }
   });
 });

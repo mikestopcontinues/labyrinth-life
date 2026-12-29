@@ -214,7 +214,6 @@ export default defineConfig({
       'crates/**',
       '!crates/lablife-worker/worker/**',
       'crates/lablife-worker/worker/worker-configuration.d.ts',
-      'lint/**',
       'packages/contract/src/generated/**',
     ],
   },

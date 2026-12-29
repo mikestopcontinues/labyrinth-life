@@ -40,28 +40,188 @@ const noThrowInPure = defineRule({
   },
 });
 
+const SIDE_EFFECT_MEMBER_ROOTS = new Set(['document', 'window', 'localStorage']);
+
+function unwrapExpression(node) {
+  let cur = node;
+  while (
+    cur &&
+    (cur.type === 'ChainExpression' ||
+      cur.type === 'ParenthesizedExpression' ||
+      cur.type === 'TSAsExpression' ||
+      cur.type === 'TSTypeAssertion' ||
+      cur.type === 'TSSatisfiesExpression' ||
+      cur.type === 'TSNonNullExpression')
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function getCalleeChain(rawNode) {
+  const parts = [];
+  let cur = unwrapExpression(rawNode);
+  while (cur?.type === 'MemberExpression') {
+    if (cur.computed || cur.property?.type !== 'Identifier') return null;
+    parts.push(cur.property.name);
+    cur = unwrapExpression(cur.object);
+  }
+  if (cur?.type !== 'Identifier') return null;
+  parts.push(cur.name);
+  parts.reverse();
+  if (parts[0] === 'globalThis' && parts.length > 1) {
+    parts.shift();
+  }
+  return parts;
+}
+
+function describeSideEffectCall(
+  node,
+  valibotNamespaces,
+  valibotParsers,
+  fsNamespaces,
+  fsFunctions,
+) {
+  const chain = getCalleeChain(node.callee);
+  if (!chain || chain.length === 0) return null;
+
+  if (chain.length === 1) {
+    const name = chain[0];
+    if (name === 'fetch') return 'fetch()';
+    if (valibotParsers.has(name)) return `${name}()`;
+    if (fsFunctions.has(name)) return `${name}()`;
+    return null;
+  }
+
+  const [root, second] = chain;
+  if (SIDE_EFFECT_MEMBER_ROOTS.has(root) || fsNamespaces.has(root)) {
+    return `${chain.join('.')}()`;
+  }
+  if (root === 'JSON' && second === 'parse') return 'JSON.parse()';
+  if (valibotNamespaces.has(root) && (second === 'parse' || second === 'safeParse')) {
+    return `${root}.${second}()`;
+  }
+  if (root === 'Date' && second === 'now') return 'Date.now()';
+  if (root === 'Math' && second === 'random') return 'Math.random()';
+  if (root === 'process' && second === 'exit') return 'process.exit()';
+  return null;
+}
+
+function describeSideEffectNew(node) {
+  const chain = getCalleeChain(node.callee);
+  if (chain?.length === 1 && chain[0] === 'Date') {
+    return 'new Date()';
+  }
+  return null;
+}
+
 const noImportTimeSideEffects = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow top-level call expressions in library modules to keep imports side-effect free.',
+        'Disallow top-level call expressions and side-effectful module-scope initializers in library modules to keep imports side-effect free.',
     },
     messages: {
       sideEffect:
         'Avoid import-time side effects in library modules; move executable entrypoints into CLI files.',
+      sideEffectInit:
+        'Avoid import-time side-effectful initializer "{{callee}}" at module scope; evaluate lazily inside a function.',
     },
   },
   create(context) {
+    let deferredDepth = 0;
+    const reportedNodes = new WeakSet();
+    const valibotNamespaces = new Set(['v']);
+    const valibotParsers = new Set();
+    const fsNamespaces = new Set(['fs']);
+    const fsFunctions = new Set();
+
     return {
+      ImportDeclaration(node) {
+        const source = extractStaticModuleSpecifier(node.source);
+        if (source === 'valibot') {
+          for (const spec of node.specifiers ?? []) {
+            if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.name) {
+              valibotNamespaces.add(spec.local.name);
+            } else if (
+              spec.type === 'ImportSpecifier' &&
+              spec.imported?.type === 'Identifier' &&
+              (spec.imported.name === 'parse' || spec.imported.name === 'safeParse') &&
+              spec.local?.name
+            ) {
+              valibotParsers.add(spec.local.name);
+            }
+          }
+        } else if (source === 'node:fs' || source === 'node:fs/promises') {
+          for (const spec of node.specifiers ?? []) {
+            if (
+              (spec.type === 'ImportNamespaceSpecifier' ||
+                spec.type === 'ImportDefaultSpecifier') &&
+              spec.local?.name
+            ) {
+              fsNamespaces.add(spec.local.name);
+            } else if (spec.type === 'ImportSpecifier' && spec.local?.name) {
+              fsFunctions.add(spec.local.name);
+            }
+          }
+        }
+      },
+      FunctionDeclaration() {
+        deferredDepth++;
+      },
+      'FunctionDeclaration:exit'() {
+        deferredDepth--;
+      },
+      FunctionExpression() {
+        deferredDepth++;
+      },
+      'FunctionExpression:exit'() {
+        deferredDepth--;
+      },
+      ArrowFunctionExpression() {
+        deferredDepth++;
+      },
+      'ArrowFunctionExpression:exit'() {
+        deferredDepth--;
+      },
+      PropertyDefinition(node) {
+        if (!node.static) deferredDepth++;
+      },
+      'PropertyDefinition:exit'(node) {
+        if (!node.static) deferredDepth--;
+      },
       'Program > ExpressionStatement'(node) {
-        if (
-          node.expression?.type === 'CallExpression' ||
-          (node.expression?.type === 'UnaryExpression' &&
-            node.expression.operator === 'void' &&
-            node.expression.argument?.type === 'CallExpression')
-        ) {
+        if (node.expression?.type === 'CallExpression') {
+          reportedNodes.add(node.expression);
           context.report({ node, messageId: 'sideEffect' });
+        } else if (
+          node.expression?.type === 'UnaryExpression' &&
+          node.expression.operator === 'void' &&
+          node.expression.argument?.type === 'CallExpression'
+        ) {
+          reportedNodes.add(node.expression.argument);
+          context.report({ node, messageId: 'sideEffect' });
+        }
+      },
+      CallExpression(node) {
+        if (deferredDepth > 0 || reportedNodes.has(node)) return;
+        const callee = describeSideEffectCall(
+          node,
+          valibotNamespaces,
+          valibotParsers,
+          fsNamespaces,
+          fsFunctions,
+        );
+        if (callee) {
+          context.report({ node, messageId: 'sideEffectInit', data: { callee } });
+        }
+      },
+      NewExpression(node) {
+        if (deferredDepth > 0 || reportedNodes.has(node)) return;
+        const callee = describeSideEffectNew(node);
+        if (callee) {
+          context.report({ node, messageId: 'sideEffectInit', data: { callee } });
         }
       },
     };

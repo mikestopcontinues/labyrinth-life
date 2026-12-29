@@ -12,6 +12,7 @@ sqlite.db
 .DS_Store
 temp.svg
 *.tsbuildinfo
+.env
 .env*.local
 build/
 dist/

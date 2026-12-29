@@ -1,10 +1,9 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreBinaries": ["wasm-bindgen", "wasm-opt", "sqlite3"],
+  "ignoreBinaries": ["wasm-bindgen", "wasm-opt"],
   "ignoreUnresolved": ["./worker/worker-configuration.d.ts"],
   "workspaces": {
     ".": {
-      "entry": ["scripts/migrate-data.ts"],
       "project": ["scripts/**/*.ts", "lint/**/*.{js,ts}", "crates/lablife-worker/worker/**/*.ts"]
     },
     "packages/contract": {
