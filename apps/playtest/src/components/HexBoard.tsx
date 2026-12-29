@@ -19,6 +19,7 @@ import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
 import { HexBoardExplorers } from './HexBoardExplorers';
+import { HexBoardSoloEntities, type SoloBoardEntities } from './HexBoardSoloEntities';
 import {
   computeBgGridKeys,
   computeExplorerGeometryMap,
@@ -55,6 +56,7 @@ export type HexBoardProps = {
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
   readonly stagedOverlay?: StagedHexOverlay | null;
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
+  readonly soloEntities?: SoloBoardEntities | null;
   readonly cardTitleOverrides?: Readonly<Record<string, string>>;
   readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
 };
@@ -376,13 +378,24 @@ export function HexBoard(props: HexBoardProps) {
                           />
                           <Show when={highlightKind()}>
                             {(hk) => (
-                              <path
-                                d={OUTER_HEX_PATH}
-                                transform="scale(0.955)"
-                                fill="none"
-                                pointer-events="none"
-                                class={`${styles.boardCardRing} ${cardHighlightClass(hk())}`}
-                              />
+                              <>
+                                <Show when={hk() === 'selected'}>
+                                  <path
+                                    d={OUTER_HEX_PATH}
+                                    transform="scale(0.955)"
+                                    fill="none"
+                                    pointer-events="none"
+                                    class={styles.boardCardRingHalo}
+                                  />
+                                </Show>
+                                <path
+                                  d={OUTER_HEX_PATH}
+                                  transform="scale(0.955)"
+                                  fill="none"
+                                  pointer-events="none"
+                                  class={`${styles.boardCardRing} ${cardHighlightClass(hk())}`}
+                                />
+                              </>
                             )}
                           </Show>
                           <path
@@ -493,6 +506,12 @@ export function HexBoard(props: HexBoardProps) {
                             d={OUTER_HEX_PATH}
                             transform="scale(0.955)"
                             fill="none"
+                            class={styles.boardCardRingHalo}
+                          />
+                          <path
+                            d={OUTER_HEX_PATH}
+                            transform="scale(0.955)"
+                            fill="none"
                             class={`${styles.boardCardRing} ${styles.boardCardRingSelected}`}
                           />
                         </g>
@@ -511,6 +530,13 @@ export function HexBoard(props: HexBoardProps) {
             tileHighlights={props.tileHighlights}
             selectedExplorerStart={props.selectedExplorerStart}
             shouldIgnoreClick={camera.didDrag}
+          />
+
+          {/* Mode-specific Solo tokens & sightline rays (when active) */}
+          <HexBoardSoloEntities
+            board={props.state.board}
+            cardsById={props.state.cardsById}
+            entities={props.soloEntities}
           />
 
           {/* Optically centered directional Explorer tokens & placement preview */}

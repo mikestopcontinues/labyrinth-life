@@ -1,12 +1,12 @@
 @layer components {
   .dockAnchor {
-    --card-w: clamp(280px, 23vw, 356px);
-    --fan-overlap: calc(var(--card-w) * -0.255);
+    --card-w: clamp(270px, 22.8vw, 356px);
+    --fan-overlap: calc(var(--card-w) * -1 * var(--crowd-overlap, 0.255));
     --fan-arc-step: 9px;
     --fan-rest-tuck: 45%;
     --fan-selected-tuck: 36%;
     --fan-elevated-tuck: 24%;
-    --part-dist: 108px;
+    --part-dist: calc(108px * var(--crowd-part-scale, 1));
     --expand-lift: -36px;
     --expand-scale: 1.12;
     position: fixed;
@@ -238,7 +238,7 @@
   }
 
   .inspectBadge {
-    pointer-events: auto;
+    pointer-events: none;
     position: absolute;
     inset-block-start: 7%;
     inset-inline-end: 21%;
@@ -271,6 +271,7 @@
   }
 
   .cardSlot.isExpanded .inspectBadge {
+    pointer-events: auto;
     opacity: 1;
   }
 
@@ -291,43 +292,57 @@
     }
   }
 
+  /* Narrow desktop (1025–1220px): keep outer fan cards clear of the floating Goal hex */
+  @media (max-width: 1220px) and (min-width: 1025px) {
+    .dockAnchor {
+      --card-w: clamp(220px, 20.5vw, 268px);
+      --part-dist: calc(68px * var(--crowd-part-scale, 1));
+    }
+
+    .goalHexShell,
+    .goalSvg {
+      inline-size: 104px;
+    }
+  }
+
   /* Tablet */
   @media (max-width: 1024px) {
     .dockAnchor {
-      --card-w: clamp(190px, 28vw, 248px);
-      --fan-overlap: calc(var(--card-w) * -0.285);
+      --card-w: clamp(180px, 26vw, 232px);
+      --fan-overlap: calc(var(--card-w) * -1 * max(0.285, var(--crowd-overlap, 0.285)));
       --fan-arc-step: 6px;
       --fan-rest-tuck: 42%;
       --fan-selected-tuck: 30%;
       --fan-elevated-tuck: 18%;
-      --part-dist: 70px;
-      --expand-lift: -16px;
+      --part-dist: calc(64px * var(--crowd-part-scale, 1));
+      --expand-lift: -22px;
       --expand-scale: 1.1;
     }
 
     .goalFloatWrap {
-      inset-block-end: calc(10px + var(--safe-bottom));
+      inset-block-start: calc(64px + var(--safe-top));
+      inset-block-end: auto;
       inset-inline-start: calc(12px + var(--safe-left));
     }
 
     .goalHexShell,
     .goalSvg {
-      inline-size: 92px;
+      inline-size: 86px;
     }
   }
 
   /* Phone */
   @media (max-width: 720px) {
     .dockAnchor {
-      --card-w: clamp(112px, 31.5vw, 134px);
-      --fan-overlap: calc(var(--card-w) * -0.275);
+      --card-w: clamp(102px, 29.5vw, 128px);
+      --fan-overlap: calc(var(--card-w) * -1 * max(0.275, var(--crowd-overlap, 0.275)));
       --fan-arc-step: 4px;
       --fan-rest-tuck: 32%;
       --fan-selected-tuck: 20%;
       --fan-elevated-tuck: 10%;
-      --part-dist: 34px;
+      --part-dist: calc(30px * var(--crowd-part-scale, 1));
       --expand-lift: -12px;
-      --expand-scale: 1.18;
+      --expand-scale: 1.16;
       padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right));
     }
 

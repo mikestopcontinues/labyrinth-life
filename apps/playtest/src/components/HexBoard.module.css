@@ -89,9 +89,16 @@
     vector-effect: non-scaling-stroke;
   }
 
+  .boardCardRingHalo {
+    stroke: oklch(1 0 0 / 92%);
+    stroke-width: 6.5px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
   .boardCardRingSelected {
-    stroke: var(--ink-primary);
-    stroke-width: 3.4px;
+    stroke: #154d66;
+    stroke-width: 3.6px;
   }
 
   .boardCardRingTarget {

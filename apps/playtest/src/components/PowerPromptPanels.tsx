@@ -44,6 +44,7 @@ export function CardChoiceOption(props: CardChoiceOptionProps) {
         />
       </button>
       <svg class={styles.cardChoiceHexFrame} viewBox="-106 -94 212 188" aria-hidden="true">
+        <path d={OUTER_HEX_PATH} class={styles.cardChoiceHexHalo} />
         <path d={OUTER_HEX_PATH} class={styles.cardChoiceHexRing} />
       </svg>
     </div>

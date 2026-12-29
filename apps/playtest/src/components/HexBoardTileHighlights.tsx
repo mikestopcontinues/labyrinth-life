@@ -56,8 +56,16 @@ export function HexBoardTileHighlights(props: HexBoardTileHighlightsProps) {
             props.selectedExplorerStart !== null &&
             tilePosEqual(props.selectedExplorerStart.pos, hl.pos);
 
-          const labelX = () => stone()?.cx ?? fallbackPt().x;
-          const labelY = () => stone()?.cy ?? fallbackPt().y;
+          const baseX = () => stone()?.cx ?? fallbackPt().x;
+          const baseY = () => stone()?.cy ?? fallbackPt().y;
+          const isOccupiedCue = () => hl.kind === 'dead-end' || hl.kind === 'void';
+          const badgeOffset = () => {
+            if (!isOccupiedCue()) return { dx: 0, dy: 0 };
+            const ang = ((stone()?.angleDeg ?? fallbackPt().angleDeg) * Math.PI) / 180;
+            return { dx: Math.cos(ang) * 16, dy: Math.sin(ang) * 16 };
+          };
+          const labelX = () => baseX() + badgeOffset().dx;
+          const labelY = () => baseY() + badgeOffset().dy;
 
           return (
             <g

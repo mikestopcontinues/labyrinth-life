@@ -30,16 +30,43 @@ const computeFanArcFactor = (idx: number, count: number): number => {
   return (idx - center) * (idx - center);
 };
 
+/**
+ * Tightens overlap ratio and caps parting offset cleanly for 6+ card hands
+ * (e.g. `trim-hand`) so outer cards stay in view without clipping or hitting Goal.
+ */
+const computeHandCrowdVars = (count: number) => {
+  if (count <= 5) {
+    return { overlapFactor: 0.255, partScale: 1 };
+  }
+  const extra = count - 5;
+  return {
+    overlapFactor: Math.min(0.37, 0.255 + extra * 0.045),
+    partScale: Math.max(0.58, 1 - extra * 0.16),
+  };
+};
+
 export function FloatingHandDock(props: FloatingHandDockProps) {
   const [hoveredCardId, setHoveredCardId] = createSignal<number | null>(null);
   const [focusedCardId, setFocusedCardId] = createSignal<number | null>(null);
   const [expandedCardId, setExpandedCardId] = createSignal<number | null>(null);
   let dockEl: HTMLDivElement | undefined;
 
+  const blurActiveInsideDock = () => {
+    if (
+      dockEl &&
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      dockEl.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+  };
+
   const collapseAll = () => {
     setExpandedCardId(null);
     setFocusedCardId(null);
     setHoveredCardId(null);
+    blurActiveInsideDock();
   };
 
   const onOutsidePointerDown = (e: PointerEvent) => {
@@ -89,18 +116,26 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
     return props.player.hand.indexOf(id);
   });
 
-  const handleCardClick = (cardId: number) => {
+  const crowdVars = createMemo(() => computeHandCrowdVars(props.player.hand.length));
+
+  const handleCardClick = (cardId: number, el: HTMLButtonElement) => {
     if (props.isReplayMode) {
       props.onInspectCard(cardId, `${props.player.name}'s hand (replay)`);
       return;
     }
     if (props.elevated) {
       props.onSelectHandCard(cardId);
+      el.blur();
       return;
     }
     const alreadySelected = props.selectedHandCardId === cardId;
     if (alreadySelected) {
-      setExpandedCardId((prev) => (prev === cardId ? null : cardId));
+      const next = expandedCardId() === cardId ? null : cardId;
+      setExpandedCardId(next);
+      if (next === null) {
+        setFocusedCardId(null);
+        el.blur();
+      }
       return;
     }
     setExpandedCardId(cardId);
@@ -113,10 +148,14 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
         dockEl = el;
       }}
       class={`${styles.dockAnchor}${props.elevated ? ` ${styles.isElevated}` : ''}${activeExpandedId() !== null ? ` ${styles.hasExpanded}` : ''}`}
+      style={{
+        '--crowd-overlap': String(crowdVars().overlapFactor),
+        '--crowd-part-scale': String(crowdVars().partScale),
+      }}
       aria-label={`${props.player.name}'s hand and goal`}
       onPointerLeave={() => setHoveredCardId(null)}
     >
-      {/* Pure hexagonal Goal card anchored quietly at bottom-left */}
+      {/* Pure hexagonal Goal card anchored cleanly clear of the fan */}
       <Show when={goalCard()}>
         {(goal) => (
           <div class={styles.goalFloatWrap}>
@@ -189,9 +228,12 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                     setHoveredCardId((prev) => (prev === cardId ? null : prev));
                   }
                 }}
-                onFocusIn={() => {
-                  setHoveredCardId(null);
-                  setFocusedCardId(cardId);
+                onFocusIn={(e) => {
+                  // Only pin expansion on keyboard focus-visible, never sticky mouse click focus
+                  if (e.target instanceof Element && e.target.matches(':focus-visible')) {
+                    setHoveredCardId(null);
+                    setFocusedCardId(cardId);
+                  }
                 }}
                 onFocusOut={() => {
                   setFocusedCardId((prev) => (prev === cardId ? null : prev));
@@ -203,7 +245,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                     class={styles.handCardBtn}
                     aria-label={`${roleLabel()} (${card().powers[0]}, ${card().powers[1]})`}
                     aria-pressed={isSelected() ? 'true' : 'false'}
-                    onClick={() => handleCardClick(cardId)}
+                    onClick={(e) => handleCardClick(cardId, e.currentTarget)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       props.onInspectCard(cardId, `${props.player.name}'s hand`);

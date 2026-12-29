@@ -1,0 +1,457 @@
+import {
+  CANONICAL_SEAT_COLORS,
+  THEME_CATALOG,
+  type WireCardDef,
+  type WireSoloAction,
+  type WireSoloState,
+} from '@lablife/contract';
+import {
+  CANONICAL_ONLINE_RULESET,
+  coordKey,
+  createRuleset,
+  SOLO_MODE_PRESETS,
+  type CoordKey,
+  type EdgeIdx,
+  type HexCoord,
+  type PlacedCard,
+  type PowerName,
+  type RulesetConfig,
+  type SoloPresetId,
+} from '@lablife/engine';
+import type {
+  SoloBoardEntities,
+  SoloEntityToken,
+  SoloSightlineBeam,
+} from '../components/HexBoardSoloEntities';
+import type { TileHighlight } from '../components/HexBoardTileHighlights';
+import { toEdgeIdx } from '../search';
+import type {
+  TableBoardViewState,
+  TableCardView,
+  TableHandPlayerView,
+  TableHistoryViewState,
+} from './tableSessionAdapter';
+
+const POWER_NAME_SET = new Set<string>(THEME_CATALOG.powers.map((p) => p.id));
+const isPowerName = (raw: string): raw is PowerName => POWER_NAME_SET.has(raw);
+const toPowerName = (raw: string): PowerName => (isPowerName(raw) ? raw : 'lust');
+
+const COORD_KEY_RE = /^(-?\d+),(-?\d+)$/;
+const parseSafeCoordKey = (raw: string): CoordKey => {
+  const m = COORD_KEY_RE.exec(raw);
+  if (!m) return '0,0';
+  return coordKey({ q: Number(m[1]), r: Number(m[2]) });
+};
+
+const normalizeCardsById = (
+  raw: Readonly<Record<string, WireCardDef>>,
+): Readonly<Record<number, TableCardView>> => {
+  const out: Record<number, TableCardView> = {};
+  for (const [k, def] of Object.entries(raw)) {
+    const id = Number(k);
+    out[id] = {
+      id: def.id,
+      powers: [toPowerName(def.powers[0]), toPowerName(def.powers[1])],
+      roleName: def.roleName,
+      rolePrintName: def.rolePrintName,
+      tiles: def.tiles,
+      roleSpin: def.roleSpin === 1 ? 1 : 0,
+    };
+  }
+  return out;
+};
+
+const normalizeBoard = (raw: WireSoloState['board']): Readonly<Record<CoordKey, PlacedCard>> => {
+  const out: Record<CoordKey, PlacedCard> = {};
+  for (const [k, p] of Object.entries(raw)) {
+    out[parseSafeCoordKey(k)] = {
+      cardId: p.cardId,
+      coord: p.coord,
+      rotation: toEdgeIdx(p.rotation),
+      underStack: p.underStack,
+    };
+  }
+  return out;
+};
+
+const SOLO_BASE_RULESET: RulesetConfig = createRuleset({
+  ...CANONICAL_ONLINE_RULESET,
+  id: 'solo-v7',
+  name: '1P Solo',
+});
+
+export const toSoloBoardViewState = (state: WireSoloState): TableBoardViewState => {
+  const cardsById = normalizeCardsById(state.cardsById);
+  const board = normalizeBoard(state.board);
+  const activeActor = state.phase.kind === 'move' && state.phase.actor.kind === 'partner' ? 1 : 0;
+
+  return {
+    board,
+    cardsById,
+    activePlayerIndex: activeActor,
+    turn: state.turn,
+    ruleset: SOLO_BASE_RULESET,
+    phase: { kind: state.phase.kind },
+    players: [
+      {
+        id: 0,
+        name: 'You',
+        color: CANONICAL_SEAT_COLORS[0]!,
+        explorer: {
+          pos: {
+            cardKey: parseSafeCoordKey(state.explorer.pos.cardKey),
+            worldEdge: toEdgeIdx(state.explorer.pos.worldEdge),
+            portal: state.explorer.pos.portal,
+          },
+          facing: state.explorer.facing,
+        },
+        perimeterShieldUntilTurn: 0,
+        perimeterProtectsInhabitants: false,
+        wardUntilTurn: 0,
+        sabotageImmuneUntilTurn: state.sanctuaryActive ? state.turn + 1 : 0,
+      },
+    ],
+  };
+};
+
+export const getPrimarySoloGoalId = (state: WireSoloState): number | null => {
+  const m = state.mode;
+  switch (m.archetype) {
+    case 'shadow-hunt':
+      return m.goals.find((id): id is number => id !== null) ?? null;
+    case 'usurpers-wake':
+      return m.slots.find((id): id is number => id !== null) ?? null;
+    case 'patron-tour':
+      return m.commissions.find((id): id is number => id !== null) ?? null;
+    case 'the-other-you':
+      return m.leadIsA ? (m.goalA ?? m.goalB ?? null) : (m.goalB ?? m.goalA ?? null);
+    default: {
+      const exhaustive: never = m;
+      return exhaustive;
+    }
+  }
+};
+
+export const toSoloHandPlayerView = (state: WireSoloState): TableHandPlayerView => ({
+  id: 0,
+  name: 'You',
+  hand: state.hand,
+  goalCardId: getPrimarySoloGoalId(state),
+});
+
+export const toSoloHistoryViewState = (state: WireSoloState): TableHistoryViewState => {
+  const preset = SOLO_MODE_PRESETS.find((p) => p.id === state.presetId);
+  return {
+    rulesetName: preset?.title ?? state.presetId,
+    turn: state.turn,
+    events: state.events.map((e) => ({
+      seq: e.seq,
+      turn: e.turn,
+      summary: e.summary,
+      fizzled: e.fizzled,
+    })),
+  };
+};
+
+export const buildSoloBoardEntities = (state: WireSoloState): SoloBoardEntities => {
+  const tokens: SoloEntityToken[] = [];
+  const beams: SoloSightlineBeam[] = [];
+  const m = state.mode;
+
+  if (m.archetype === 'shadow-hunt') {
+    m.hunters.forEach((h, idx) => {
+      tokens.push({
+        kind: 'hunter',
+        id: `hunter-${String(idx)}`,
+        pos: h.pos,
+        gazeEdge: h.gazeEdge,
+        stunned: h.stunned,
+      });
+      const placed = state.board[h.pos.pos.cardKey];
+      if (placed) {
+        beams.push({
+          id: `gaze-${String(idx)}`,
+          coord: placed.coord,
+          edge: h.gazeEdge,
+          color: '#7f1d1d',
+        });
+      }
+    });
+  } else if (m.archetype === 'usurpers-wake') {
+    if (m.rivalPawn) {
+      tokens.push({
+        kind: 'rival',
+        id: 'rival-0',
+        pos: m.rivalPawn,
+        spotlightEdge: m.rivalEdge,
+        stunned: m.rivalStunned,
+      });
+      const placed = state.board[m.rivalPawn.pos.cardKey];
+      if (placed) {
+        beams.push({
+          id: 'spotlight-0',
+          coord: placed.coord,
+          edge: m.rivalEdge,
+          color: '#b45309',
+        });
+      }
+    }
+  } else if (m.archetype === 'patron-tour') {
+    tokens.push({
+      kind: 'patron',
+      id: 'patron-0',
+      pos: m.patron,
+      sightlineEdge: m.patronEdge,
+    });
+    const placed = state.board[m.patron.pos.cardKey];
+    if (placed) {
+      beams.push({
+        id: 'patron-beam-0',
+        coord: placed.coord,
+        edge: m.patronEdge,
+        color: '#6d28d9',
+      });
+    }
+  } else {
+    tokens.push({
+      kind: 'partner',
+      id: 'partner-0',
+      pos: m.partner,
+      label: 'B',
+    });
+  }
+
+  return { tokens, beams };
+};
+
+export interface SoloHudChip {
+  readonly label: string;
+  readonly shortLabel?: string;
+  readonly value: string;
+  readonly tier: 'primary' | 'mode' | 'secondary';
+}
+
+export interface SoloOpenCard {
+  readonly id: number;
+  readonly tag: string;
+}
+
+export const buildSoloHudSummary = (
+  state: WireSoloState,
+): {
+  readonly title: string;
+  readonly chips: readonly SoloHudChip[];
+  readonly openCards: readonly SoloOpenCard[];
+} => {
+  const preset = SOLO_MODE_PRESETS.find((p) => p.id === state.presetId);
+  const title = preset?.title ?? state.presetId;
+  const chips: SoloHudChip[] = [
+    {
+      label: 'Score',
+      value: `${String(state.score)}/${String(state.targetPoints)}`,
+      tier: 'primary',
+    },
+    { label: 'Deck', shortLabel: 'D', value: String(state.drawPileCount), tier: 'secondary' },
+  ];
+  const openCards: SoloOpenCard[] = [];
+  const m = state.mode;
+
+  if (m.archetype === 'shadow-hunt') {
+    chips.push({ label: 'Torches', shortLabel: 'T', value: String(m.torches), tier: 'mode' });
+    chips.push({
+      label: 'Banked',
+      shortLabel: 'B',
+      value: String(m.bankedGoals.length),
+      tier: 'secondary',
+    });
+    m.goals.forEach((id, i) => {
+      if (id !== null) openCards.push({ id, tag: `Goal ${String(i + 1)}` });
+    });
+  } else if (m.archetype === 'usurpers-wake') {
+    chips.push({
+      label: 'Rival',
+      shortLabel: 'R',
+      value: `${String(m.rivalSteals)}/4`,
+      tier: 'mode',
+    });
+    m.slots.forEach((id, i) => {
+      if (id !== null) openCards.push({ id, tag: `Market ${String(i + 1)}` });
+    });
+  } else if (m.archetype === 'patron-tour') {
+    chips.push({
+      label: 'Banked',
+      shortLabel: 'B',
+      value: String(m.bankedCommissions.length),
+      tier: 'mode',
+    });
+    m.commissions.forEach((id, i) => {
+      if (id !== null) openCards.push({ id, tag: `Commission ${String(i + 1)}` });
+    });
+  } else {
+    chips.push({ label: 'Lives', shortLabel: 'L', value: String(m.lives), tier: 'mode' });
+    chips.push({
+      label: 'Banked',
+      shortLabel: 'B',
+      value: `${String(m.bankedA.length + m.bankedB.length)}/4`,
+      tier: 'secondary',
+    });
+    if (m.goalA !== undefined) openCards.push({ id: m.goalA, tag: 'Twin A Goal' });
+    if (m.goalB !== undefined) openCards.push({ id: m.goalB, tag: 'Twin B Goal' });
+  }
+
+  return { title, chips, openCards };
+};
+
+export const formatSoloOutcomeLabel = (state: WireSoloState): string => {
+  if (!state.outcome) return 'Game Over';
+  if (state.outcome.kind === 'victory') return 'Victory!';
+  const reasonMap: Readonly<Record<string, string>> = {
+    'deck-exhausted': 'Deck exhausted',
+    'clock-expired': 'Clock expired',
+    'out-of-lives': 'Out of lives',
+    'out-of-torches': 'Out of torches',
+    'hunter-capture': 'Captured by the Hunter',
+    'rival-beat-target': 'Auditor claimed 4 cards',
+    'maze-sealed': 'Maze sealed',
+    'step-budget-exceeded': 'Turn limit reached',
+  };
+  return `Defeat — ${reasonMap[state.outcome.reason] ?? state.outcome.reason}`;
+};
+
+export const computeSoloPlacementCoords = (
+  legal: readonly WireSoloAction[],
+  selectedHandCardId: number | null,
+  selectedBoardCoord: HexCoord | null,
+): {
+  readonly coords: readonly HexCoord[];
+  readonly validRotationsFor: (c: HexCoord) => readonly EdgeIdx[];
+} => {
+  const coordMap = new Map<CoordKey, HexCoord>();
+  const rotMap = new Map<CoordKey, EdgeIdx[]>();
+  const add = (c: HexCoord, rot: number) => {
+    const k = coordKey(c);
+    coordMap.set(k, c);
+    const list = rotMap.get(k) ?? [];
+    const e = toEdgeIdx(rot);
+    if (!list.includes(e)) list.push(e);
+    rotMap.set(k, list);
+  };
+
+  for (const a of legal) {
+    if (
+      a.type === 'play-card' &&
+      (selectedHandCardId === null || a.cardId === selectedHandCardId)
+    ) {
+      add(a.coord, a.rotation);
+    } else if (
+      a.type === 'power-brawn' &&
+      selectedBoardCoord !== null &&
+      a.from.q === selectedBoardCoord.q &&
+      a.from.r === selectedBoardCoord.r
+    ) {
+      add(a.to, a.rotation);
+    }
+  }
+  return {
+    coords: Array.from(coordMap.values()),
+    validRotationsFor: (c: HexCoord) => rotMap.get(coordKey(c)) ?? [],
+  };
+};
+
+export const computeSoloTargetableKeys = (
+  legal: readonly WireSoloAction[],
+  selectedBoardKey: CoordKey | null,
+  selectedHandCardId: number | null,
+): ReadonlySet<CoordKey> => {
+  const keys = new Set<CoordKey>();
+  for (const a of legal) {
+    if (a.type === 'power-logic' || a.type === 'power-know-how') keys.add(coordKey(a.coord));
+    else if (a.type === 'power-brawn') keys.add(coordKey(a.from));
+    else if (a.type === 'power-creativity') {
+      if (selectedHandCardId === null || a.handCardId === selectedHandCardId) {
+        keys.add(coordKey(a.target));
+      }
+    } else if (a.type === 'power-deviance') {
+      const ka = coordKey(a.coordA);
+      const kb = coordKey(a.coordB);
+      if (!selectedBoardKey) {
+        keys.add(ka);
+        keys.add(kb);
+      } else if (selectedBoardKey === ka) {
+        keys.add(kb);
+      } else if (selectedBoardKey === kb) {
+        keys.add(ka);
+      }
+    }
+  }
+  return keys;
+};
+
+export const computeSoloTileHighlights = (
+  state: WireSoloState,
+  legal: readonly WireSoloAction[],
+  onDispatch: (action: WireSoloAction) => void,
+): TileHighlight[] => {
+  const stepActs = legal.filter(
+    (a): a is Extract<WireSoloAction, { type: 'step-move' }> => a.type === 'step-move',
+  );
+  if (state.phase.kind === 'move' && stepActs.length > 0) {
+    const actor =
+      state.phase.actor.kind === 'partner' && state.mode.archetype === 'the-other-you'
+        ? state.mode.partner
+        : state.explorer;
+    const pos = {
+      cardKey: parseSafeCoordKey(actor.pos.cardKey),
+      worldEdge: toEdgeIdx(actor.pos.worldEdge),
+      portal: actor.pos.portal,
+    };
+    if (stepActs.length === 1) {
+      return [
+        {
+          pos,
+          kind: 'next-step',
+          label: '→',
+          onSelect: () => onDispatch(stepActs[0]!),
+        },
+      ];
+    }
+    return stepActs.map((act, idx) => ({
+      pos: {
+        cardKey: parseSafeCoordKey(actor.pos.cardKey),
+        worldEdge: toEdgeIdx(actor.pos.worldEdge),
+        portal: act.branch ?? actor.pos.portal,
+      },
+      kind: 'branch',
+      label: idx === 0 ? 'A' : 'B',
+      onSelect: () => onDispatch(act),
+    }));
+  }
+
+  const stealthActs = legal.filter(
+    (a): a is Extract<WireSoloAction, { type: 'power-stealth' }> => a.type === 'power-stealth',
+  );
+  if (stealthActs.length > 0) {
+    const seen = new Set<string>();
+    const out: TileHighlight[] = [];
+    for (const act of stealthActs) {
+      const k = `${act.dest.cardKey}:${String(act.dest.worldEdge)}:${act.dest.portal}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({
+        pos: {
+          cardKey: parseSafeCoordKey(act.dest.cardKey),
+          worldEdge: toEdgeIdx(act.dest.worldEdge),
+          portal: act.dest.portal,
+        },
+        kind: 'stealth',
+        onSelect: () => onDispatch(act),
+      });
+    }
+    return out;
+  }
+
+  return [];
+};
+
+export const isSoloPresetId = (value: string | undefined): value is SoloPresetId =>
+  SOLO_MODE_PRESETS.some((p) => p.id === value);

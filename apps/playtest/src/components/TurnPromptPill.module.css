@@ -1,18 +1,19 @@
 @layer components {
+  /* Open top-center bar on desktop — expanded 4x hand cards never cover or block controls */
   .promptStack {
     position: fixed;
-    inset-block-end: calc(206px + var(--safe-bottom));
-    inset-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
-    z-index: 28;
+    inset-block-start: calc(14px + var(--safe-top));
+    inset-block-end: auto;
+    inset-inline: calc(236px + var(--safe-left)) calc(246px + var(--safe-right));
+    z-index: 31;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
     pointer-events: none;
-    transition: inset-block-end 220ms var(--ease-out);
 
     &.isHandElevated {
-      inset-block-end: calc(268px + var(--safe-bottom));
+      inset-block-start: calc(14px + var(--safe-top));
     }
   }
 
@@ -261,15 +262,25 @@
     overflow: visible;
   }
 
-  .cardChoiceHexRing {
+  .cardChoiceHexHalo {
     fill: none;
-    stroke: var(--ink-primary);
-    stroke-width: 4;
+    stroke: oklch(1 0 0 / 92%);
+    stroke-width: 7.5;
     stroke-linejoin: round;
     opacity: 0;
     transition: opacity 140ms ease;
   }
 
+  .cardChoiceHexRing {
+    fill: none;
+    stroke: #154d66;
+    stroke-width: 4.2;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .cardChoiceHexWrap:focus-within .cardChoiceHexHalo,
   .cardChoiceHexWrap:focus-within .cardChoiceHexRing {
     opacity: 1;
   }
@@ -298,6 +309,7 @@
       filter: drop-shadow(0 10px 20px oklch(0.11 0.005 180 / 24%));
     }
 
+    .cardChoiceHexWrap:hover .cardChoiceHexHalo,
     .cardChoiceHexWrap:hover .cardChoiceHexRing {
       opacity: 1;
     }
@@ -313,22 +325,20 @@
   }
 
   @media (max-width: 1024px) {
-    .promptStack {
-      inset-block-end: calc(148px + var(--safe-bottom));
-
-      &.isHandElevated {
-        inset-block-end: calc(204px + var(--safe-bottom));
-      }
+    .promptStack,
+    .promptStack.isHandElevated {
+      inset-block-start: calc(64px + var(--safe-top));
+      inset-block-end: auto;
+      inset-inline: calc(108px + var(--safe-left)) calc(74px + var(--safe-right));
     }
   }
 
   @media (max-width: 720px) {
-    .promptStack {
-      inset-block-end: calc(114px + var(--safe-bottom));
-
-      &.isHandElevated {
-        inset-block-end: calc(152px + var(--safe-bottom));
-      }
+    .promptStack,
+    .promptStack.isHandElevated {
+      inset-block-start: auto;
+      inset-block-end: calc(122px + var(--safe-bottom));
+      inset-inline: calc(10px + var(--safe-left)) calc(10px + var(--safe-right));
     }
 
     .pill {
@@ -352,6 +362,14 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .promptStack {
+      transition: none;
+    }
+
+    .cardChoiceHexWrap {
+      transition-property: opacity, filter;
+    }
+
     .thinkingDot {
       animation: none;
       opacity: 0.85;

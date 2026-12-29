@@ -128,7 +128,12 @@ const optionalTrimmedString = (maxLength: number) =>
     undefined,
   );
 
+const PLAY_MODES = ['mp', 'solo'] as const;
+const SOLO_PRESET_IDS = ['shadow-hunt', 'usurpers-wake', 'the-other-you', 'patron-tour'] as const;
+
 export const playSearchSchema = v.object({
+  mode: v.fallback(v.optional(v.picklist(PLAY_MODES)), undefined),
+  solo: v.fallback(v.optional(v.picklist(SOLO_PRESET_IDS)), undefined),
   seed: optionalTrimmedString(128),
   kit: optionalTrimmedString(64),
   bd: optionalTrimmedString(48),
@@ -443,6 +448,8 @@ export const serializePlaySearch = (params: {
 };
 
 export const snapshotPlaySearch = (search: PlaySearch): PlaySearch => ({
+  mode: search.mode,
+  solo: search.solo,
   seed: search.seed,
   kit: search.kit,
   bd: search.bd,

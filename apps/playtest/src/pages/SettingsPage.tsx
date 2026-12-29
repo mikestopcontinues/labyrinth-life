@@ -12,12 +12,15 @@ import {
   validateRulesetCoherence,
   type PlayerConfig,
   type RulesetConfig,
+  type SoloPresetId,
   type TunableRulesetKey,
 } from '@lablife/engine';
 import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Play } from '@lucide/solid';
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { SoloModePicker } from '../components/SoloModePicker';
+import { isSoloPresetId } from '../controllers/soloAdapters';
 import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
 import {
@@ -96,6 +99,9 @@ function SettingsPage() {
   const [ruleset, setRuleset] = createSignal<RulesetConfig>(initial.ruleset);
   const [playerCount, setPlayerCount] = createSignal(initial.players.length);
   const [targetPoints, setTargetPoints] = createSignal(initial.target);
+  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>(
+    isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt',
+  );
   const [seed, setSeed] = createSignal(initial.seed);
   const [copied, setCopied] = createSignal(false);
   const [slots, setSlots] = createSignal<PlayerConfig[]>(
@@ -274,6 +280,31 @@ function SettingsPage() {
             </button>
           </div>
         </Show>
+
+        {/* 1P Solo Mode quick-launch */}
+        <section class={styles.section}>
+          <div class={styles.sectionHead}>
+            <h2>1P Solo Modes</h2>
+            <span>
+              Launch any of the 4 crowned solo variants using the seed above (deep-links via{' '}
+              <code>?mode=solo&amp;solo=&lt;id&gt;</code>).
+            </span>
+          </div>
+          <SoloModePicker value={soloPreset()} onChange={setSoloPreset} />
+          <div>
+            <a
+              href={paths.play({
+                mode: 'solo',
+                solo: soloPreset(),
+                seed: seed().trim() || rollSeed(),
+              })}
+              class={styles.secondaryBtn}
+            >
+              <Play size={14} />
+              <span>Start Solo Match</span>
+            </a>
+          </div>
+        </section>
 
         {/* Presets */}
         <section class={styles.section}>
