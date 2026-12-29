@@ -6,6 +6,7 @@ mod graph_bridge;
 pub mod models;
 pub mod replay;
 pub mod session;
+pub mod solo;
 pub mod wire;
 pub mod wire_validate;
 
@@ -14,6 +15,11 @@ pub use graph_bridge::*;
 pub use models::*;
 pub use replay::{wasm_wire_replay_to_canonical_json, wire_replay_to_canonical_json};
 pub use session::{WasmGameSession, create_session_from_request_json};
+pub use solo::{
+    DEFAULT_SOLO_MODEL_SLOT, WasmSoloSession, all_solo_preset_meta, build_solo_preset_config,
+    choose_solo_hint_action_checked, load_solo_model_slot_inner, wasm_has_solo_model_slot,
+    wasm_last_solo_weight_load_error, wasm_load_solo_model_slot, wasm_solo_mode_presets_json,
+};
 
 use crate::wire::{
     WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,

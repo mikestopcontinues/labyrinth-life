@@ -65,3 +65,20 @@ export const loadModelSlot = (slot: string, bytes: Uint8Array): void => {
 export const hasModelSlot = (slot: string): boolean => ensureWasmReady().wasm_has_model_slot(slot);
 
 export const lastWeightLoadError = (): string | null => weightLoadError;
+
+let soloWeightLoadError: string | null = null;
+
+export const loadSoloModelSlot = (slot: string, bytes: Uint8Array): void => {
+  try {
+    ensureWasmReady().wasm_load_solo_model_slot(slot, bytes);
+    soloWeightLoadError = null;
+  } catch (err: unknown) {
+    soloWeightLoadError = err instanceof Error ? err.message : String(err);
+    throw err;
+  }
+};
+
+export const hasSoloModelSlot = (slot: string): boolean =>
+  ensureWasmReady().wasm_has_solo_model_slot(slot);
+
+export const lastSoloWeightLoadError = (): string | null => soloWeightLoadError;

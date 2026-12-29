@@ -472,7 +472,22 @@ describe('lint-arch WASM input-hash freshness', () => {
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
       // Unrelated crate edits do not invalidate either WASM target
+      writeTmpFile(tmpRoot, 'crates/lablife-lab/src/lib.rs', 'pub fn lab() {}\n');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Editing Playtest-only solo crates invalidates only Playtest
       writeTmpFile(tmpRoot, 'crates/lablife-solo/src/lib.rs', 'pub fn solo() {}\n');
+      const soloStale = checkWasmInputHashes(tmpRoot);
+      expect(soloStale).toHaveLength(1);
+      expect(soloStale[0]).toContain(WASM_TARGETS.playtest.hashFileRel);
+      writeWasmInputHash(tmpRoot, 'playtest');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      writeTmpFile(tmpRoot, 'crates/lablife-solo-ai/src/lib.rs', 'pub fn solo_ai() {}\n');
+      const soloAiStale = checkWasmInputHashes(tmpRoot);
+      expect(soloAiStale).toHaveLength(1);
+      expect(soloAiStale[0]).toContain(WASM_TARGETS.playtest.hashFileRel);
+      writeWasmInputHash(tmpRoot, 'playtest');
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
       // Editing Playtest-only Rust source invalidates only Playtest
