@@ -387,7 +387,7 @@ pub(super) fn build_uncertainty_summary(
         cp_block_count: var.cp_gap_blocks.count,
         cp_gap_se: var.cp_gap_blocks.se(),
         ec_margin_mean: (var.ec_margin_blocks.count > 0)
-            .then(|| var.ec_margin_blocks.sum / (var.ec_margin_blocks.count as f64)),
+            .then_some(var.ec_margin_blocks.sum / (var.ec_margin_blocks.count as f64)),
         ec_margin_se: var.ec_margin_blocks.se(),
         ec_gap_margin_corr: block_pair_corr(
             &var.ec_gap_blocks,
@@ -395,7 +395,7 @@ pub(super) fn build_uncertainty_summary(
             var.ec_gap_margin_sum,
         ),
         cp_margin_mean: (var.cp_margin_blocks.count > 0)
-            .then(|| var.cp_margin_blocks.sum / (var.cp_margin_blocks.count as f64)),
+            .then_some(var.cp_margin_blocks.sum / (var.cp_margin_blocks.count as f64)),
         cp_margin_se: var.cp_margin_blocks.se(),
         cp_gap_margin_corr: block_pair_corr(
             &var.cp_gap_blocks,

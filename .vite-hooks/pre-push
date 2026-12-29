@@ -16,29 +16,63 @@ else
   changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD)"
 fi
 
-# Always run full web check and architectural guardrails
+# 1. Always run full web check and architectural guardrails (~1.2s)
 pnpm exec vp check
 pnpm lint:arch
 
+# 2. Workflow and formal spec checks when touched
+if printf '%s\n' "$changed_files" | grep -Eq '^\.github/workflows/.*\.ya?ml$'; then
+  if command -v actionlint >/dev/null 2>&1; then
+    actionlint
+  else
+    echo "warn: actionlint not installed; skipping workflow lint (brew install actionlint)" >&2
+  fi
+fi
+
+if printf '%s\n' "$changed_files" | grep -Eq '^spec/.*\.(tla|cfg)$'; then
+  pnpm spec:check
+fi
+
+# 3. Web / TypeScript tests (V8 coverage) and dead-code check when TS/web/config changed
 if printf '%s\n' "$changed_files" | grep -Eq '^(apps/|packages/|scripts/|lint/|crates/lablife-worker/worker/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|vite\.config\.ts$|knip\.json$|tsconfig.*\.json$)|\.(ts|tsx|js|jsx|mjs|cjs|css|json|jsonc)$'; then
   pnpm test
   pnpm knip
 fi
 
+# 4. Cloudflare Worker TypeScript & Wrangler generated-types parity when Worker changed
 if printf '%s\n' "$changed_files" | grep -Eq '^crates/lablife-worker/'; then
   pnpm worker:typecheck
+  pnpm worker:types:check
 fi
 
+# 5. Full Rust quality gate when Rust code, manifests, or policies changed
 if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.toml$|Cargo\.toml$|Cargo\.lock$|clippy\.toml$|deny\.toml$)'; then
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   if [ "$(uname -s)" = "Darwin" ]; then
     cargo clippy -p lablife-solo-train --features metal-train --all-targets -- -D warnings
   fi
+
+  if printf '%s\n' "$changed_files" | grep -Eq '^(crates/(lablife-nn|lablife-core|lablife-rules|lablife-solo|lablife-ai|lablife-solo-ai|lablife-wasm|lablife-worker)/|Cargo\.toml$|Cargo\.lock$|clippy\.toml$)'; then
+    RUSTFLAGS="-C target-feature=+simd128" cargo clippy -p lablife-wasm --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p lablife-solo-ai -p lablife-worker --target wasm32-unknown-unknown -- -D warnings
+  fi
+
+  if command -v cargo-deny >/dev/null 2>&1; then
+    cargo deny --exclude lablife-train check
+  else
+    echo "warn: cargo-deny not installed; skipping supply-chain check (brew install cargo-deny)" >&2
+  fi
+
+  if command -v cargo-machete >/dev/null 2>&1; then
+    cargo machete
+  else
+    echo "warn: cargo-machete not installed; skipping unused dep check (cargo install cargo-machete --locked)" >&2
+  fi
+
   if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-core|lablife-codegen)/'; then
     pnpm codegen:check
   fi
-  if printf '%s\n' "$changed_files" | grep -Eq '^crates/(lablife-nn|lablife-core|lablife-rules|lablife-solo|lablife-ai|lablife-solo-ai|lablife-wasm|lablife-worker)/'; then
-    cargo check --target wasm32-unknown-unknown -p lablife-wasm -p lablife-solo-ai -p lablife-worker
-  fi
+
+  cargo test --release --workspace --exclude lablife-train --quiet
 fi

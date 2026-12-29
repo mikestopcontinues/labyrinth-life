@@ -3,6 +3,7 @@ name = "lablife-train"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "lablife-az"
@@ -21,7 +22,6 @@ rayon = { workspace = true }
 clap = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true }
-sqlx = { workspace = true }
 jiff = { workspace = true }
 anyhow = { workspace = true }
 mimalloc = { workspace = true }

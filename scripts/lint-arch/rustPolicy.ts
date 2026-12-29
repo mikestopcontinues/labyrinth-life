@@ -75,6 +75,43 @@ export function hasWorkspaceLintsInheritance(cargoTomlText: string): boolean {
   return false;
 }
 
+export function hasPrivatePublishSetting(cargoTomlText: string): boolean {
+  let inPackageTable = false;
+
+  for (const rawLine of cargoTomlText.split('\n')) {
+    const line = stripTomlComment(rawLine).trim();
+    if (line.length === 0) continue;
+
+    if (line.startsWith('[')) {
+      inPackageTable = /^\[package\]$/.test(line);
+      continue;
+    }
+
+    if (inPackageTable && /^publish(?:\.workspace\s*=\s*true|\s*=\s*false)$/.test(line)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function checkRustWorkspacePublishDisabled(repoRoot: string): string[] {
+  const violations: string[] = [];
+
+  for (const { name, dir } of listCrateDirs(repoRoot)) {
+    const cargoToml = path.join(dir, 'Cargo.toml');
+    const content = fs.readFileSync(cargoToml, 'utf8');
+    if (!hasPrivatePublishSetting(content)) {
+      const rel = path.relative(repoRoot, cargoToml).replaceAll('\\', '/');
+      violations.push(
+        `[private-crate] Crate "${name}" (${rel}) must set \`publish.workspace = true\` or \`publish = false\` so cargo-deny allows internal path deps.`,
+      );
+    }
+  }
+
+  return violations;
+}
+
 export function checkRustWorkspaceLints(repoRoot: string): string[] {
   const violations: string[] = [];
 

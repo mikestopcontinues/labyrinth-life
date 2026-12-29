@@ -3,6 +3,7 @@ name = "lablife-wasm"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -15,6 +15,7 @@ import {
   checkRustForbidUnsafe,
   checkRustTempDirFormat,
   checkRustWorkspaceLints,
+  checkRustWorkspacePublishDisabled,
 } from './lint-arch/rustPolicy';
 
 export { isExcludedWalkDir, parseCargoNormalDepsText };
@@ -49,8 +50,9 @@ function main() {
   // 7. #![forbid(unsafe_code)] on every safe crate
   violations.push(...checkRustForbidUnsafe(repoRoot));
 
-  // 8. [lints] workspace = true on every workspace crate
+  // 8. [lints] workspace = true & publish = false on every workspace crate
   violations.push(...checkRustWorkspaceLints(repoRoot));
+  violations.push(...checkRustWorkspacePublishDisabled(repoRoot));
 
   // 9. Ban bare temp_dir().join(format!...) in Rust code & tests
   violations.push(...checkRustTempDirFormat(repoRoot, rustFiles));

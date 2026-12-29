@@ -21,7 +21,9 @@ import {
   checkRustForbidUnsafe,
   checkRustTempDirFormat,
   checkRustWorkspaceLints,
+  checkRustWorkspacePublishDisabled,
   findRustTempDirFormatViolations,
+  hasPrivatePublishSetting,
   hasWorkspaceLintsInheritance,
 } from './lint-arch/rustPolicy';
 
@@ -174,6 +176,31 @@ describe('lint-arch Rust policy guardrails', () => {
       );
 
       const violations = checkRustWorkspaceLints(tmpRoot);
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toContain('crates/lablife-rules/Cargo.toml');
+    });
+  });
+
+  test('checkRustWorkspacePublishDisabled enforces publish = false or publish.workspace = true', () => {
+    expect(hasPrivatePublishSetting('[package]\nname = "a"\npublish.workspace = true\n')).toBe(
+      true,
+    );
+    expect(hasPrivatePublishSetting('[package]\nname = "a"\npublish = false\n')).toBe(true);
+    expect(hasPrivatePublishSetting('[package]\nname = "a"\npublish = true\n')).toBe(false);
+    expect(hasPrivatePublishSetting('[package]\nname = "a"\n')).toBe(false);
+
+    withTempDir((tmpRoot) => {
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-core/Cargo.toml',
+        '[package]\nname = "lablife-core"\npublish.workspace = true\n',
+      );
+      writeTmpFile(
+        tmpRoot,
+        'crates/lablife-rules/Cargo.toml',
+        '[package]\nname = "lablife-rules"\n',
+      );
+      const violations = checkRustWorkspacePublishDisabled(tmpRoot);
       expect(violations).toHaveLength(1);
       expect(violations[0]).toContain('crates/lablife-rules/Cargo.toml');
     });
