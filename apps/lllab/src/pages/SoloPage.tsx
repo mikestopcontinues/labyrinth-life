@@ -6,6 +6,11 @@ import { getSoloQuery } from '~/lib/client/queries';
 import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
 import { SoloSharedBoxPlate } from '~/lib/components/SoloSharedBoxPlate';
 import {
+  SoloEvaluatedVariationsPlate,
+  SoloUpcomingVariationsPlate,
+} from '~/lib/components/SoloVariationsPlates';
+import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
+import {
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
@@ -20,6 +25,7 @@ import {
 } from '~/lib/domain/solo';
 import { paths } from '~/router';
 import {
+  buttonClassName,
   EmptyState,
   FilterBar,
   LinkButton,
@@ -30,6 +36,7 @@ import {
 } from '~/ui';
 import { SoloConfigDetailPlate } from './solo/SoloConfigDetailPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
+import { SoloDeepDiagnosticsPlate } from './solo/SoloDeepDiagnosticsPlate';
 
 export default function SoloPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo);
@@ -56,6 +63,11 @@ export default function SoloPage() {
       if (champ) return champ;
     }
     return champions()[0] ?? all[0] ?? null;
+  });
+
+  const soloPlayHref = createMemo(() => {
+    const sel = selectedConfig();
+    return sel ? buildSoloPlaytestHref(sel.archetype) : null;
   });
 
   const modeOptions = createMemo(() =>
@@ -182,6 +194,19 @@ export default function SoloPage() {
                 </For>
               </Select>
             </Show>
+            <Show when={soloPlayHref()}>
+              {(href) => (
+                <a
+                  class={buttonClassName('primary')}
+                  href={href()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open this solo mode in the interactive Playtest browser app"
+                >
+                  Play in Playtest
+                </a>
+              )}
+            </Show>
           </>
         }
       />
@@ -235,6 +260,7 @@ export default function SoloPage() {
             <SoloConfigsTablePlate
               mode="champions"
               distilled
+              showPlayAction
               title="Archetype Champions"
               configs={champions()}
               selectedConfigId={sel().configId}
@@ -258,6 +284,11 @@ export default function SoloPage() {
               control={selectedControl()}
               oracleTier={selectedOracleTier()}
               audience={selectedAudience()}
+            />
+
+            <SoloDeepDiagnosticsPlate
+              config={sel()}
+              audience={selectedAudience()}
               audienceStudyLabel={data().audienceStudyLabel}
               archetypeFinalistId={selectedArchetypeFinalistId()}
               ablations={selectedAblations()}
@@ -267,18 +298,22 @@ export default function SoloPage() {
 
             <Show when={selectedRulesMode()}>
               {(mode) => (
-                <SoloRulesModeCard
-                  mode={mode()}
-                  headerAction={
-                    <a
-                      href={paths.reports('solo-rules')}
-                      class="mono"
-                      style={{ 'font-size': '11px' }}
-                    >
-                      Full Report →
-                    </a>
-                  }
-                />
+                <>
+                  <SoloRulesModeCard
+                    mode={mode()}
+                    headerAction={
+                      <a
+                        href={paths.reports('solo-rules')}
+                        class="mono"
+                        style={{ 'font-size': '11px' }}
+                      >
+                        Full Report →
+                      </a>
+                    }
+                  />
+                  <SoloEvaluatedVariationsPlate id="solo-evaluated-variations" mode={mode()} />
+                  <SoloUpcomingVariationsPlate id="solo-upcoming-variations" mode={mode()} />
+                </>
               )}
             </Show>
           </>

@@ -133,8 +133,6 @@
   gap: 8px 12px;
   padding: 7px 10px;
   background: var(--accent-baseline-soft);
-  border: 1px solid var(--accent-baseline);
-  border-radius: var(--radius);
   font-size: 11.5px;
   color: var(--ink-primary);
 }
@@ -185,7 +183,8 @@
 .pillarsBar {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  border: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-soft);
 }
 
@@ -291,9 +290,8 @@
 
 .cqrBandCard {
   margin-top: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-soft);
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--border-subtle);
   display: grid;
   gap: 5px;
 }

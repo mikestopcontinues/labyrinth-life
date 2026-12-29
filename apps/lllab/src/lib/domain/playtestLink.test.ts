@@ -9,7 +9,7 @@ import {
   CANONICAL_ONLINE_RULESET,
   createRuleset,
 } from '../../../../../packages/engine/src/ruleset';
-import { buildPlaytestHref } from './playtestLink';
+import { buildPlaytestHref, buildSoloPlaytestHref } from './playtestLink';
 import type { ConfigAxes } from './schemas';
 
 const BASE_AXES: ConfigAxes = {
@@ -245,5 +245,43 @@ describe('buildPlaytestHref round-trip with @lablife/contract compact codec', ()
         expect(decoded.ruleset.sanctuaryMode).toBe('perimeter-only');
       }
     }
+  });
+});
+
+describe('buildSoloPlaytestHref', () => {
+  it('maps the 4 playable solo archetypes (kebab-case and PascalCase) to /play?mode=solo&solo=<preset>', () => {
+    expect(buildSoloPlaytestHref('shadow-hunt', 'http://localhost:4173')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+    );
+    expect(buildSoloPlaytestHref('ShadowHunt', 'http://localhost:4173/')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+    );
+    expect(buildSoloPlaytestHref('usurpers-wake', 'https://playtest.example')).toBe(
+      'https://playtest.example/play?mode=solo&solo=usurpers-wake',
+    );
+    expect(buildSoloPlaytestHref('UsurpersWake', 'https://playtest.example/')).toBe(
+      'https://playtest.example/play?mode=solo&solo=usurpers-wake',
+    );
+    expect(buildSoloPlaytestHref('the-other-you', 'http://localhost:4173')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=the-other-you',
+    );
+    expect(buildSoloPlaytestHref('TheOtherYou', 'http://localhost:4173')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=the-other-you',
+    );
+    expect(buildSoloPlaytestHref('patron-tour', 'http://localhost:4173')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=patron-tour',
+    );
+    expect(buildSoloPlaytestHref('PatronTour', 'http://localhost:4173')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=patron-tour',
+    );
+  });
+
+  it('returns null for legacy/non-playable archetypes and unknown strings', () => {
+    expect(buildSoloPlaytestHref('devils-arithmetic', 'http://localhost:4173')).toBeNull();
+    expect(buildSoloPlaytestHref('no-honor-among-thieves', 'http://localhost:4173')).toBeNull();
+    expect(buildSoloPlaytestHref('the-ferryman', 'http://localhost:4173')).toBeNull();
+    expect(buildSoloPlaytestHref('ouroboros-hex', 'http://localhost:4173')).toBeNull();
+    expect(buildSoloPlaytestHref('toString', 'http://localhost:4173')).toBeNull();
+    expect(buildSoloPlaytestHref('', 'http://localhost:4173')).toBeNull();
   });
 });

@@ -1,7 +1,8 @@
 .pillarsBar {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  border: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-soft);
 }
 
@@ -17,13 +18,6 @@
 
 .pillar:last-child {
   border-right: 0;
-}
-
-.detailGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr);
-  gap: 16px;
-  align-items: start;
 }
 
 .analyticsGrid {
@@ -61,7 +55,7 @@
   display: grid;
   place-items: center;
   height: 260px;
-  border: 1px dashed var(--border-subtle);
+  background: var(--surface-soft);
   color: var(--ink-muted);
   font-size: 12px;
 }
@@ -138,8 +132,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding: 4px 7px;
-  border: 1px solid var(--border-subtle);
+  padding: 5px 8px;
   border-radius: var(--radius);
   background: var(--surface-soft);
   font-size: 11px;
@@ -265,12 +258,37 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.ablationsBlock {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inlinePlayLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-select);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.inlinePlayLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .v3ExtrasGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   gap: 18px;
   align-items: start;
-  padding-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pkgSub {
@@ -285,7 +303,6 @@
 }
 
 @media (max-width: 1080px) {
-  .detailGrid,
   .analyticsGrid,
   .subMetricsGrid,
   .v3ExtrasGrid {

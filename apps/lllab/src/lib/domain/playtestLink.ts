@@ -8,6 +8,42 @@ import type { ConfigAxes } from './schemas';
 
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
 
+const PLAYABLE_SOLO_PRESETS: Readonly<Record<string, string>> = {
+  'shadow-hunt': 'shadow-hunt',
+  ShadowHunt: 'shadow-hunt',
+  'usurpers-wake': 'usurpers-wake',
+  UsurpersWake: 'usurpers-wake',
+  'the-other-you': 'the-other-you',
+  TheOtherYou: 'the-other-you',
+  'patron-tour': 'patron-tour',
+  PatronTour: 'patron-tour',
+};
+
+function resolvePlaytestBase(origin?: string): string {
+  const envUrl: unknown =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? import.meta.env.VITE_PLAYTEST_URL
+      : undefined;
+  const base =
+    origin ??
+    (typeof envUrl === 'string' && envUrl.length > 0 ? envUrl : undefined) ??
+    DEFAULT_PLAYTEST_ORIGIN;
+  return base.replace(/\/$/, '');
+}
+
+/**
+ * Builds a 1-click deep link into `apps/playtest` (`/play?mode=solo&solo=<presetId>`)
+ * for the 4 playable 1P solo modes. Returns `null` for non-playable/legacy historical modes.
+ */
+export function buildSoloPlaytestHref(archetype: string, origin?: string): string | null {
+  const presetId = Object.prototype.hasOwnProperty.call(PLAYABLE_SOLO_PRESETS, archetype)
+    ? PLAYABLE_SOLO_PRESETS[archetype]
+    : undefined;
+  if (!presetId) return null;
+  const params = new URLSearchParams({ mode: 'solo', solo: presetId });
+  return `${resolvePlaytestBase(origin)}/play?${params.toString()}`;
+}
+
 /**
  * Builds a compact deep link into `apps/playtest` (`/play`) using `@lablife/contract`'s
  * 2-char axis query codec (eliding `kit1` defaults) so Mike can immediately playtest any
@@ -18,14 +54,7 @@ export function buildPlaytestHref(
   activeTargets?: readonly number[] | null,
   origin?: string,
 ): string {
-  const envUrl: unknown =
-    typeof import.meta !== 'undefined' && import.meta.env
-      ? import.meta.env.VITE_PLAYTEST_URL
-      : undefined;
-  const base =
-    origin ??
-    (typeof envUrl === 'string' && envUrl.length > 0 ? envUrl : undefined) ??
-    DEFAULT_PLAYTEST_ORIGIN;
+  const baseClean = resolvePlaytestBase(origin);
 
   const coupled = resolveCoupledRulesetAxes(axes);
   const twoPlayerMode = resolveAxisOptionOrDefault('two_player_mode', axes.two_player_mode);
@@ -82,6 +111,5 @@ export function buildPlaytestHref(
   }
 
   const query = params.toString();
-  const baseClean = base.replace(/\/$/, '');
   return query.length > 0 ? `${baseClean}/play?${query}` : `${baseClean}/play`;
 }
