@@ -172,8 +172,10 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
 
     const worldW = Math.max(280, maxX - minX);
     const worldH = Math.max(260, maxY - minY);
-    const usableH = Math.max(240, rect.height - 150);
-    const pad = 0.84;
+    const bottomReserve = rect.width >= 1025 ? 260 : rect.width >= 721 ? 190 : 165;
+    const centerBiasY = rect.width >= 1025 ? 74 : rect.width >= 721 ? 48 : 34;
+    const usableH = Math.max(240, rect.height - bottomReserve);
+    const pad = 0.86;
     const nextZoom = Math.min(
       maxZoom,
       Math.max(0.22, Math.min((rect.width * pad) / worldW, (usableH * pad) / worldH)),
@@ -181,7 +183,7 @@ export function useHexBoardCamera(options: UseHexBoardCameraOptions) {
     const midX = (minX + maxX) / 2;
     const midY = (minY + maxY) / 2;
     setZoom(nextZoom);
-    setPan({ x: -midX * nextZoom, y: -midY * nextZoom - 22 });
+    setPan({ x: -midX * nextZoom, y: -midY * nextZoom - centerBiasY });
   };
 
   let lastCardCount = -1;

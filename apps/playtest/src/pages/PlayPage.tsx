@@ -269,6 +269,7 @@ function PlayTabletop() {
         selectedHandCardId={staging.selectedHandCardId()}
         selectedBoardKey1={staging.selectedBoardKey1()}
         selectedBoardKey2={staging.selectedBoardKey2()}
+        handElevated={isHandElevated()}
         titleOverrides={session.cardFaceOverrides().titleOverrides}
         blurbOverrides={session.cardFaceOverrides().blurbOverrides}
         onDispatch={(act) => {
