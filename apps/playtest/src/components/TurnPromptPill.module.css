@@ -4,7 +4,7 @@
     position: fixed;
     inset-block-start: calc(14px + var(--safe-top));
     inset-block-end: auto;
-    inset-inline: calc(236px + var(--safe-left)) calc(246px + var(--safe-right));
+    inset-inline: calc(330px + var(--safe-left)) calc(330px + var(--safe-right));
     z-index: 31;
     display: flex;
     flex-direction: column;
@@ -324,7 +324,7 @@
     }
   }
 
-  @media (max-width: 1024px) {
+  @media (max-width: 1240px) {
     .promptStack,
     .promptStack.isHandElevated {
       inset-block-start: calc(64px + var(--safe-top));

@@ -5,14 +5,17 @@ import {
   hasSoloModelSlot,
   loadSoloModelSlot,
   SoloSessionClient,
+  tilePosEqual,
   type CoordKey,
   type EdgeIdx,
+  type Facing,
   type HexCoord,
   type SoloPresetId,
+  type TilePos,
 } from '@lablife/engine';
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import * as v from 'valibot';
-import type { PlacementPreview, StagedHexOverlay } from '../components/HexBoard';
+import type { StagedHexOverlay } from '../components/HexBoard';
 import { toEdgeIdx } from '../search';
 import {
   buildSoloBoardEntities,
@@ -24,16 +27,21 @@ import {
   toSoloHandPlayerView,
   toSoloHistoryViewState,
 } from './soloAdapters';
+import {
+  computeSoloDeviancePairs,
+  findSoloDevianceMatch,
+  getSoloPhilosophySlots,
+} from './soloPowerHelpers';
+import {
+  computeSoloBoardCardRots,
+  computeSoloPlacementPreviews,
+  resolveSoloStagedOverlay,
+} from './soloStaging';
+import { cycleRotation } from './stagingHelpers';
 
 const modelsListSchema = v.object({
   models: v.optional(v.array(v.object({ id: v.optional(v.string()) }))),
 });
-
-const cycleRot = (valid: readonly EdgeIdx[], curr: EdgeIdx, delta: 1 | -1): EdgeIdx => {
-  if (valid.length === 0) return toEdgeIdx(curr + delta);
-  const idx = valid.indexOf(curr);
-  return valid[((idx === -1 ? 0 : idx + delta) + valid.length) % valid.length]!;
-};
 
 const tryLoadSoloModelBytes = async (): Promise<void> => {
   try {
@@ -52,6 +60,20 @@ const tryLoadSoloModelBytes = async (): Promise<void> => {
   }
 };
 
+const formatHintLabel = (act: WireSoloAction): string => {
+  if (act.type === 'play-card') {
+    return `Hint: play card #${String(act.cardId)} at (${String(act.coord.q)}, ${String(act.coord.r)})`;
+  }
+  if (act.type === 'step-move') {
+    return act.branch ? `Hint: take ${act.branch} branch` : 'Hint: step forward';
+  }
+  if (act.type === 'choose-power') return `Hint: use ${act.power}`;
+  if (act.type === 'choose-turn-order') {
+    return act.playFirst ? 'Hint: play a card first' : 'Hint: move first';
+  }
+  return `Hint: ${act.type}`;
+};
+
 export interface UseSoloSessionOptions {
   readonly presetId: () => SoloPresetId;
   readonly seed: () => string;
@@ -61,6 +83,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   let client: SoloSessionClient | null = null;
   let soloModelChecked = false;
   let disposed = false;
+  let hintReqSeq = 0;
 
   const [state, setState] = createSignal<WireSoloState | null>(null);
   const [legalActions, setLegalActions] = createSignal<readonly WireSoloAction[]>([]);
@@ -70,11 +93,16 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
 
   const [rawSelectedHandId, setSelectedHandId] = createSignal<number | null>(null);
+  const [rawPhilosophySlot, setPhilosophySlot] = createSignal<number | null>(null);
   const [selectedSlot, setSelectedSlot] = createSignal<HexCoord | null>(null);
   const [selectedRotation, setSelectedRotation] = createSignal<EdgeIdx>(0);
   const [selectedBoardKey1, setSelectedBoardKey1] = createSignal<CoordKey | null>(null);
   const [selectedBoardKey2, setSelectedBoardKey2] = createSignal<CoordKey | null>(null);
   const [rotation2, setRotation2] = createSignal<EdgeIdx>(0);
+  const [stealthDraft, setStealthDraft] = createSignal<{
+    readonly pos: TilePos;
+    readonly facing: Facing;
+  } | null>(null);
 
   const clearDrafts = () => {
     setSelectedSlot(null);
@@ -82,6 +110,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     setSelectedBoardKey1(null);
     setSelectedBoardKey2(null);
     setRotation2(0);
+    setStealthDraft(null);
     setErrorMsg(null);
   };
 
@@ -97,10 +126,13 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   };
 
   const boot = (presetId: SoloPresetId, seed: string) => {
+    hintReqSeq += 1;
+    setHintLoading(false);
     client?.dispose();
     client = null;
     clearDrafts();
     setSelectedHandId(null);
+    setPhilosophySlot(null);
     setHintLabel(null);
     setSavedReplayId(null);
     const created = SoloSessionClient.create(presetId, seed);
@@ -123,12 +155,15 @@ export function useSoloSession(options: UseSoloSessionOptions) {
 
   onCleanup(() => {
     disposed = true;
+    hintReqSeq += 1;
     client?.dispose();
     client = null;
   });
 
   const dispatch = (action: WireSoloAction): boolean => {
     if (!client) return false;
+    hintReqSeq += 1;
+    setHintLoading(false);
     setErrorMsg(null);
     setHintLabel(null);
     const res = client.applyAction(action);
@@ -137,6 +172,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       return false;
     }
     clearDrafts();
+    setPhilosophySlot(null);
     syncFromClient(client);
     return true;
   };
@@ -145,12 +181,15 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     if (!client) return;
     const count = client.actionCount();
     if (count <= 0) return;
+    hintReqSeq += 1;
+    setHintLoading(false);
     const res = client.rewindTo(count - 1);
     if (!res.ok) {
       setErrorMsg(res.error.message);
       return;
     }
     clearDrafts();
+    setPhilosophySlot(null);
     setHintLabel(null);
     syncFromClient(client);
   };
@@ -185,6 +224,9 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     if (!client || hintLoading()) return;
     const st = state();
     if (!st || st.phase.kind === 'game-over') return;
+    const reqId = (hintReqSeq += 1);
+    const activeClient = client;
+    const startActionCount = activeClient.actionCount();
     setHintLoading(true);
     setErrorMsg(null);
     try {
@@ -192,36 +234,30 @@ export function useSoloSession(options: UseSoloSessionOptions) {
         soloModelChecked = true;
         await tryLoadSoloModelBytes();
       }
-      if (disposed || !client) return;
+      if (
+        disposed ||
+        reqId !== hintReqSeq ||
+        client !== activeClient ||
+        activeClient.actionCount() !== startActionCount ||
+        state()?.phase.kind === 'game-over'
+      ) {
+        return;
+      }
       const useAz = hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
-      const res = client.chooseHintAction(
+      const res = activeClient.chooseHintAction(
         useAz ? 'az' : 'ismcts32',
-        `hint-${options.seed()}-${String(st.actionCount)}`,
+        `hint-${options.seed()}-${String(startActionCount)}`,
         useAz ? 16 : 32,
         DEFAULT_SOLO_MODEL_SLOT,
       );
+      if (disposed || reqId !== hintReqSeq || client !== activeClient) return;
       if (!res.ok) {
         setErrorMsg(res.error.message);
         return;
       }
-      const act = res.value;
-      setHintLabel(
-        act.type === 'play-card'
-          ? `Hint: play card #${String(act.cardId)} at (${String(act.coord.q)}, ${String(act.coord.r)})`
-          : act.type === 'step-move'
-            ? act.branch
-              ? `Hint: take ${act.branch} branch`
-              : 'Hint: step forward'
-            : act.type === 'choose-power'
-              ? `Hint: use ${act.power}`
-              : act.type === 'choose-turn-order'
-                ? act.playFirst
-                  ? 'Hint: play a card first'
-                  : 'Hint: move first'
-                : `Hint: ${act.type}`,
-      );
+      setHintLabel(formatHintLabel(res.value));
     } finally {
-      if (!disposed) setHintLoading(false);
+      if (!disposed && reqId === hintReqSeq) setHintLoading(false);
     }
   };
 
@@ -230,10 +266,23 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     if (!st) return null;
     const raw = rawSelectedHandId();
     if (raw !== null && st.hand.includes(raw)) return raw;
-    if (st.phase.kind === 'play-card' || st.phase.kind === 'choose-turn-order') {
+    if (
+      st.phase.kind === 'play-card' ||
+      st.phase.kind === 'choose-turn-order' ||
+      (st.phase.kind === 'resolve-power' &&
+        (st.phase.power === 'lust' || st.phase.power === 'creativity'))
+    ) {
       return st.hand[0] ?? null;
     }
     return null;
+  });
+
+  const philosophySlots = createMemo(() => getSoloPhilosophySlots(legalActions()));
+  const selectedPhilosophySlot = createMemo<number>(() => {
+    const slots = philosophySlots();
+    const raw = rawPhilosophySlot();
+    if (raw !== null && slots.includes(raw)) return raw;
+    return slots[0] ?? 0;
   });
 
   const selectedBoardCoord1 = createMemo<HexCoord | null>(() => {
@@ -244,6 +293,14 @@ export function useSoloSession(options: UseSoloSessionOptions) {
 
   const placementInfo = createMemo(() =>
     computeSoloPlacementCoords(legalActions(), selectedHandCardId(), selectedBoardCoord1()),
+  );
+
+  const deviancePairs = createMemo(() =>
+    computeSoloDeviancePairs(legalActions(), selectedBoardKey1(), selectedBoardKey2()),
+  );
+
+  const stagedBoardCardRots = createMemo(() =>
+    computeSoloBoardCardRots(state(), legalActions(), selectedBoardKey1(), selectedHandCardId()),
   );
 
   const targetableBoardKeys = createMemo(() =>
@@ -271,42 +328,34 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     return s;
   });
 
-  const placementPreviews = createMemo<readonly PlacementPreview[]>(() => {
-    const st = state();
-    if (!st) return [];
-    const slot = selectedSlot();
-    const handId = selectedHandCardId();
-    if (st.phase.kind === 'play-card' && slot && handId !== null) {
-      return [{ cardId: handId, coord: slot, rotation: selectedRotation() }];
-    }
-    if (st.phase.kind === 'resolve-power') {
-      const k1 = selectedBoardKey1();
-      const k2 = selectedBoardKey2();
-      const c1 = k1 ? st.board[k1] : undefined;
-      const c2 = k2 ? st.board[k2] : undefined;
-      if (st.phase.power === 'brawn' && c1 && slot) {
-        return [{ cardId: c1.cardId, coord: slot, rotation: selectedRotation() }];
-      }
-      if (st.phase.power === 'logic' && c1) {
-        return [{ cardId: c1.cardId, coord: c1.coord, rotation: selectedRotation() }];
-      }
-      if (st.phase.power === 'creativity' && c1 && handId !== null) {
-        return [{ cardId: handId, coord: c1.coord, rotation: selectedRotation() }];
-      }
-      if (st.phase.power === 'deviance' && c1 && c2) {
-        return [
-          { cardId: c2.cardId, coord: c1.coord, rotation: selectedRotation() },
-          { cardId: c1.cardId, coord: c2.coord, rotation: rotation2() },
-        ];
-      }
-    }
-    return [];
-  });
+  const placementPreviews = createMemo(() =>
+    computeSoloPlacementPreviews({
+      state: state(),
+      selectedSlot: selectedSlot(),
+      selectedHandCardId: selectedHandCardId(),
+      selectedBoardKey1: selectedBoardKey1(),
+      selectedBoardKey2: selectedBoardKey2(),
+      selectedRotation: selectedRotation(),
+      rotation2: rotation2(),
+      deviancePairs: deviancePairs(),
+    }),
+  );
 
   const handleSelectSlot = (coord: HexCoord) => {
     setSelectedSlot(coord);
     const rots = placementInfo().validRotationsFor(coord);
     if (rots.length > 0) setSelectedRotation(rots[0]!);
+  };
+
+  const handleSelectStealthDest = (pos: TilePos, facings: readonly Facing[]) => {
+    if (facings.length === 0) return;
+    const curr = stealthDraft();
+    if (curr && tilePosEqual(curr.pos, pos) && facings.length > 1) {
+      const idx = facings.indexOf(curr.facing);
+      setStealthDraft({ pos, facing: facings[(idx + 1) % facings.length]! });
+      return;
+    }
+    setStealthDraft({ pos, facing: facings.includes('out') ? 'out' : facings[0]! });
   };
 
   const handleSelectHandCard = (cardId: number) => {
@@ -316,23 +365,37 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       dispatch({ type: 'discard-luck-card', cardId });
       return;
     }
-    if (st.phase.kind === 'choose-swap-goal') {
-      const swap = legalActions().find(
-        (a): a is Extract<WireSoloAction, { type: 'choose-swap-goal' }> =>
-          a.type === 'choose-swap-goal' && a.swap && a.cardId === cardId,
-      );
-      if (swap) dispatch(swap);
-      return;
-    }
     if (st.phase.kind === 'resolve-power' && st.phase.power === 'philosophy') {
-      const phil = legalActions().find(
-        (a): a is Extract<WireSoloAction, { type: 'power-philosophy' }> =>
-          a.type === 'power-philosophy' && a.handCardId === cardId,
-      );
+      const prefSlot = selectedPhilosophySlot();
+      const phil =
+        legalActions().find(
+          (a): a is Extract<WireSoloAction, { type: 'power-philosophy' }> =>
+            a.type === 'power-philosophy' && a.handCardId === cardId && a.slot === prefSlot,
+        ) ??
+        legalActions().find(
+          (a): a is Extract<WireSoloAction, { type: 'power-philosophy' }> =>
+            a.type === 'power-philosophy' && a.handCardId === cardId,
+        );
       if (phil) dispatch(phil);
       return;
     }
     setSelectedHandId(cardId);
+    if (
+      st.phase.kind === 'resolve-power' &&
+      st.phase.power === 'creativity' &&
+      selectedBoardKey1()
+    ) {
+      const key = selectedBoardKey1()!;
+      const rots = legalActions()
+        .filter(
+          (a): a is Extract<WireSoloAction, { type: 'power-creativity' }> =>
+            a.type === 'power-creativity' && a.handCardId === cardId && coordKey(a.target) === key,
+        )
+        .map((a) => toEdgeIdx(a.rotation));
+      if (rots.length > 0) setSelectedRotation(rots[0]!);
+      else setSelectedBoardKey1(null);
+      return;
+    }
     setSelectedSlot(null);
   };
 
@@ -379,134 +442,64 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       if (!k1 || k1 === key) {
         setSelectedBoardKey1(key);
         setSelectedBoardKey2(null);
-      } else {
-        setSelectedBoardKey2(key);
-        const match = legalActions().find(
-          (a): a is Extract<WireSoloAction, { type: 'power-deviance' }> =>
-            a.type === 'power-deviance' &&
-            ((coordKey(a.coordA) === k1 && coordKey(a.coordB) === key) ||
-              (coordKey(a.coordA) === key && coordKey(a.coordB) === k1)),
-        );
-        if (match) {
-          const isA = coordKey(match.coordA) === k1;
-          setSelectedRotation(toEdgeIdx(isA ? match.rotationA : match.rotationB));
-          setRotation2(toEdgeIdx(isA ? match.rotationB : match.rotationA));
-        }
+        return;
       }
+      const match = findSoloDevianceMatch(legalActions(), k1, key);
+      if (!match) return;
+      const isA = coordKey(match.coordA) === k1;
+      setSelectedBoardKey2(key);
+      setSelectedRotation(toEdgeIdx(isA ? match.rotationA : match.rotationB));
+      setRotation2(toEdgeIdx(isA ? match.rotationB : match.rotationA));
     }
   };
 
-  const stagedOverlay = createMemo<StagedHexOverlay | null>(() => {
+  const rotateDraft = (delta: 1 | -1) => {
     const st = state();
-    if (!st) return null;
+    if (!st) return;
+    if (
+      st.phase.kind === 'resolve-power' &&
+      (st.phase.power === 'logic' || st.phase.power === 'creativity')
+    ) {
+      setSelectedRotation(cycleRotation(stagedBoardCardRots(), selectedRotation(), delta));
+      return;
+    }
     const slot = selectedSlot();
-    const handId = selectedHandCardId();
-    if (st.phase.kind === 'play-card' && slot && handId !== null) {
-      const rots = placementInfo().validRotationsFor(slot);
-      return {
-        kind: 'card',
-        coord: slot,
-        confirmLabel: 'Play Card',
-        canRotate: rots.length > 1,
-        onRotateLeft: () => setSelectedRotation(cycleRot(rots, selectedRotation(), -1)),
-        onRotateRight: () => setSelectedRotation(cycleRot(rots, selectedRotation(), 1)),
-        onConfirm: () =>
-          dispatch({
-            type: 'play-card',
-            cardId: handId,
-            coord: slot,
-            rotation: selectedRotation(),
-          }),
-        onCancel: clearDrafts,
-      };
+    if (slot) {
+      setSelectedRotation(
+        cycleRotation(placementInfo().validRotationsFor(slot), selectedRotation(), delta),
+      );
     }
-    if (st.phase.kind === 'resolve-power') {
-      const k1 = selectedBoardKey1();
-      const c1 = k1 ? st.board[k1] : undefined;
-      if (st.phase.power === 'brawn' && c1 && slot) {
-        const rots = placementInfo().validRotationsFor(slot);
-        return {
-          kind: 'card',
-          coord: slot,
-          confirmLabel: 'Move Card',
-          canRotate: rots.length > 1,
-          onRotateLeft: () => setSelectedRotation(cycleRot(rots, selectedRotation(), -1)),
-          onRotateRight: () => setSelectedRotation(cycleRot(rots, selectedRotation(), 1)),
-          onConfirm: () =>
-            dispatch({
-              type: 'power-brawn',
-              from: c1.coord,
-              to: slot,
-              rotation: selectedRotation(),
-            }),
-          onCancel: clearDrafts,
-        };
-      }
-      if (st.phase.power === 'logic' && c1) {
-        const rots = legalActions()
-          .filter(
-            (a): a is Extract<WireSoloAction, { type: 'power-logic' }> =>
-              a.type === 'power-logic' && coordKey(a.coord) === k1,
-          )
-          .map((a) => toEdgeIdx(a.rotation));
-        return {
-          kind: 'card',
-          coord: c1.coord,
-          confirmLabel: 'Rotate Card',
-          canRotate: rots.length > 1,
-          onRotateLeft: () => setSelectedRotation(cycleRot(rots, selectedRotation(), -1)),
-          onRotateRight: () => setSelectedRotation(cycleRot(rots, selectedRotation(), 1)),
-          onConfirm: () =>
-            dispatch({ type: 'power-logic', coord: c1.coord, rotation: selectedRotation() }),
-          onCancel: clearDrafts,
-        };
-      }
-      if (st.phase.power === 'creativity' && c1 && handId !== null) {
-        const rots = legalActions()
-          .filter(
-            (a): a is Extract<WireSoloAction, { type: 'power-creativity' }> =>
-              a.type === 'power-creativity' && coordKey(a.target) === k1 && a.handCardId === handId,
-          )
-          .map((a) => toEdgeIdx(a.rotation));
-        return {
-          kind: 'card',
-          coord: c1.coord,
-          confirmLabel: 'Exchange',
-          canRotate: rots.length > 1,
-          onRotateLeft: () => setSelectedRotation(cycleRot(rots, selectedRotation(), -1)),
-          onRotateRight: () => setSelectedRotation(cycleRot(rots, selectedRotation(), 1)),
-          onConfirm: () =>
-            dispatch({
-              type: 'power-creativity',
-              handCardId: handId,
-              target: c1.coord,
-              rotation: selectedRotation(),
-            }),
-          onCancel: clearDrafts,
-        };
-      }
-      const k2 = selectedBoardKey2();
-      const c2 = k2 ? st.board[k2] : undefined;
-      if (st.phase.power === 'deviance' && c1 && c2) {
-        return {
-          kind: 'deviance',
-          coord: c2.coord,
-          onRotateA: () => setSelectedRotation(toEdgeIdx(selectedRotation() + 1)),
-          onRotateB: () => setRotation2(toEdgeIdx(rotation2() + 1)),
-          onConfirm: () =>
-            dispatch({
-              type: 'power-deviance',
-              coordA: c1.coord,
-              coordB: c2.coord,
-              rotationA: selectedRotation(),
-              rotationB: rotation2(),
-            }),
-          onCancel: clearDrafts,
-        };
-      }
-    }
-    return null;
-  });
+  };
+
+  const stagedOverlay = createMemo<StagedHexOverlay | null>(() =>
+    resolveSoloStagedOverlay({
+      state: state(),
+      legalActions: legalActions(),
+      selectedSlot: selectedSlot(),
+      selectedHandCardId: selectedHandCardId(),
+      selectedBoardKey1: selectedBoardKey1(),
+      selectedBoardKey2: selectedBoardKey2(),
+      selectedRotation: selectedRotation(),
+      rotation2: rotation2(),
+      stealthDraft: stealthDraft(),
+      validSlotRotations: (c) => placementInfo().validRotationsFor(c),
+      stagedBoardCardRots: stagedBoardCardRots(),
+      deviancePairs: deviancePairs(),
+      setSelectedRotation,
+      setRotation2,
+      onSelectStealthDest: handleSelectStealthDest,
+      onDispatch: dispatch,
+      onCancel: clearDrafts,
+    }),
+  );
+
+  const hasRotatableDraft = () => {
+    const ov = stagedOverlay();
+    return ov?.kind === 'card' && ov.canRotate;
+  };
+  const confirmStagedDraft = () => {
+    stagedOverlay()?.onConfirm();
+  };
 
   const boardViewState = createMemo(() => {
     const st = state();
@@ -530,7 +523,9 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   });
   const tileHighlights = createMemo(() => {
     const st = state();
-    return st ? computeSoloTileHighlights(st, legalActions(), dispatch) : [];
+    return st
+      ? computeSoloTileHighlights(st, legalActions(), dispatch, handleSelectStealthDest)
+      : [];
   });
 
   return {
@@ -542,12 +537,19 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     savedReplayId,
     setSavedReplayId,
     selectedHandCardId,
+    philosophySlots,
+    selectedPhilosophySlot,
+    setPhilosophySlot,
+    stealthDraft,
     placementInfo,
     placementPreviews,
     targetableBoardKeys,
     selectedBoardKeys,
     dimmedBoardKeys,
     stagedOverlay,
+    hasRotatableDraft,
+    rotateDraft,
+    confirmStagedDraft,
     boardViewState,
     handView,
     historyView,

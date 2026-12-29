@@ -10,13 +10,16 @@ import {
   coordKey,
   createRuleset,
   SOLO_MODE_PRESETS,
+  stepExplorer,
   type CoordKey,
   type EdgeIdx,
+  type Facing,
   type HexCoord,
   type PlacedCard,
   type PowerName,
   type RulesetConfig,
   type SoloPresetId,
+  type TilePos,
 } from '@lablife/engine';
 import type {
   SoloBoardEntities,
@@ -25,6 +28,8 @@ import type {
 } from '../components/HexBoardSoloEntities';
 import type { TileHighlight } from '../components/HexBoardTileHighlights';
 import { toEdgeIdx } from '../search';
+import { collectUniqueStealthDests, resolveSoloActorExplorer } from './soloPowerHelpers';
+import { computeMoveStepHighlights } from './stagingHelpers';
 import type {
   TableBoardViewState,
   TableCardView,
@@ -49,11 +54,13 @@ const normalizeCardsById = (
   const out: Record<number, TableCardView> = {};
   for (const [k, def] of Object.entries(raw)) {
     const id = Number(k);
+    const rawPrint = def.rolePrintName ?? def.roleName;
+    const rolePrintName = rawPrint.includes('\n') ? rawPrint : rawPrint.replace('/', '\n');
     out[id] = {
       id: def.id,
       powers: [toPowerName(def.powers[0]), toPowerName(def.powers[1])],
       roleName: def.roleName,
-      rolePrintName: def.rolePrintName,
+      rolePrintName,
       tiles: def.tiles,
       roleSpin: def.roleSpin === 1 ? 1 : 0,
     };
@@ -213,11 +220,15 @@ export const buildSoloBoardEntities = (state: WireSoloState): SoloBoardEntities 
       });
     }
   } else {
+    const partnerActive =
+      (state.phase.kind === 'move' && state.phase.actor.kind === 'partner') ||
+      (state.phase.kind !== 'move' && !m.leadIsA);
     tokens.push({
       kind: 'partner',
       id: 'partner-0',
       pos: m.partner,
       label: 'B',
+      active: partnerActive,
     });
   }
 
@@ -228,6 +239,7 @@ export interface SoloHudChip {
   readonly label: string;
   readonly shortLabel?: string;
   readonly value: string;
+  readonly popoverValue?: string;
   readonly tier: 'primary' | 'mode' | 'secondary';
 }
 
@@ -287,12 +299,16 @@ export const buildSoloHudSummary = (
     m.commissions.forEach((id, i) => {
       if (id !== null) openCards.push({ id, tag: `Commission ${String(i + 1)}` });
     });
+    if (m.tastePersona !== undefined) {
+      openCards.push({ id: m.tastePersona, tag: 'Patron Taste' });
+    }
   } else {
     chips.push({ label: 'Lives', shortLabel: 'L', value: String(m.lives), tier: 'mode' });
     chips.push({
       label: 'Banked',
       shortLabel: 'B',
-      value: `${String(m.bankedA.length + m.bankedB.length)}/4`,
+      value: `${String(m.bankedA.length + m.bankedB.length)}/8`,
+      popoverValue: `A ${String(m.bankedA.length)}/4 · B ${String(m.bankedB.length)}/4`,
       tier: 'secondary',
     });
     if (m.goalA !== undefined) openCards.push({ id: m.goalA, tag: 'Twin A Goal' });
@@ -391,63 +407,65 @@ export const computeSoloTileHighlights = (
   state: WireSoloState,
   legal: readonly WireSoloAction[],
   onDispatch: (action: WireSoloAction) => void,
+  onSelectStealthDest?: (pos: TilePos, facings: readonly Facing[]) => void,
 ): TileHighlight[] => {
   const stepActs = legal.filter(
     (a): a is Extract<WireSoloAction, { type: 'step-move' }> => a.type === 'step-move',
   );
   if (state.phase.kind === 'move' && stepActs.length > 0) {
-    const actor =
-      state.phase.actor.kind === 'partner' && state.mode.archetype === 'the-other-you'
-        ? state.mode.partner
-        : state.explorer;
-    const pos = {
-      cardKey: parseSafeCoordKey(actor.pos.cardKey),
-      worldEdge: toEdgeIdx(actor.pos.worldEdge),
-      portal: actor.pos.portal,
+    const actorExp = resolveSoloActorExplorer(state, state.phase.actor);
+    if (!actorExp) return [];
+    const pos: TilePos = {
+      cardKey: parseSafeCoordKey(actorExp.pos.cardKey),
+      worldEdge: toEdgeIdx(actorExp.pos.worldEdge),
+      portal: actorExp.pos.portal,
     };
-    if (stepActs.length === 1) {
-      return [
-        {
-          pos,
-          kind: 'next-step',
-          label: '→',
-          onSelect: () => onDispatch(stepActs[0]!),
-        },
-      ];
+    const board = normalizeBoard(state.board);
+    const cardsById = normalizeCardsById(state.cardsById);
+    const step = stepExplorer(board, cardsById, { pos, facing: actorExp.facing }, null);
+    const dispatchBranch = (branch?: TilePos['portal']) => {
+      const matched =
+        branch !== undefined
+          ? (stepActs.find((a) => a.branch === branch) ?? stepActs[0])
+          : stepActs[0];
+      if (matched) onDispatch(matched);
+    };
+    if (step.kind === 'choice' && stepActs.length === 1 && stepActs[0]?.branch !== undefined) {
+      const forced = step.options.find((opt) => opt.branch === stepActs[0]!.branch);
+      if (forced) {
+        return [
+          {
+            pos: forced.next.pos,
+            kind: 'next-step',
+            label: '→',
+            onSelect: () => onDispatch(stepActs[0]!),
+          },
+        ];
+      }
     }
-    return stepActs.map((act, idx) => ({
-      pos: {
-        cardKey: parseSafeCoordKey(actor.pos.cardKey),
-        worldEdge: toEdgeIdx(actor.pos.worldEdge),
-        portal: act.branch ?? actor.pos.portal,
-      },
-      kind: 'branch',
-      label: idx === 0 ? 'A' : 'B',
-      onSelect: () => onDispatch(act),
-    }));
+    return computeMoveStepHighlights(step, pos, dispatchBranch);
   }
 
-  const stealthActs = legal.filter(
-    (a): a is Extract<WireSoloAction, { type: 'power-stealth' }> => a.type === 'power-stealth',
-  );
-  if (stealthActs.length > 0) {
-    const seen = new Set<string>();
-    const out: TileHighlight[] = [];
-    for (const act of stealthActs) {
-      const k = `${act.dest.cardKey}:${String(act.dest.worldEdge)}:${act.dest.portal}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push({
-        pos: {
-          cardKey: parseSafeCoordKey(act.dest.cardKey),
-          worldEdge: toEdgeIdx(act.dest.worldEdge),
-          portal: act.dest.portal,
-        },
-        kind: 'stealth',
-        onSelect: () => onDispatch(act),
-      });
-    }
-    return out;
+  const stealthDests = collectUniqueStealthDests(legal, parseSafeCoordKey);
+  if (stealthDests.length > 0) {
+    return stealthDests.map((dest) => ({
+      pos: dest.pos,
+      kind: 'stealth' as const,
+      onSelect: () => {
+        if (onSelectStealthDest) {
+          onSelectStealthDest(dest.pos, dest.facings);
+        } else {
+          const fallback = legal.find(
+            (a): a is Extract<WireSoloAction, { type: 'power-stealth' }> =>
+              a.type === 'power-stealth' &&
+              a.dest.cardKey === dest.pos.cardKey &&
+              toEdgeIdx(a.dest.worldEdge) === dest.pos.worldEdge &&
+              a.dest.portal === dest.pos.portal,
+          );
+          if (fallback) onDispatch(fallback);
+        }
+      },
+    }));
   }
 
   return [];

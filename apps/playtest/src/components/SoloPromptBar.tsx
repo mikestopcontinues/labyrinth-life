@@ -3,23 +3,38 @@ import type { WireSoloAction, WireSoloState } from '@lablife/contract';
 import { Lightbulb } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { formatSoloOutcomeLabel } from '../controllers/soloAdapters';
+import {
+  formatSoloCharmHunterDirLabel,
+  formatSoloCommandRivalPlaceLabel,
+  formatSoloPhilosophySlotLabel,
+  formatSoloTargetActorName,
+} from '../controllers/soloPowerHelpers';
+import type { TableCardView } from '../controllers/tableSessionAdapter';
+import { CardChoiceOption } from './PowerPromptPanels';
 import styles from './TurnPromptPill.module.css';
+
+const EMPTY_OVERRIDES: Readonly<Record<string, string>> = {};
 
 export type SoloPromptBarProps = {
   readonly state: WireSoloState;
+  readonly cardsById: Readonly<Record<number, TableCardView>>;
   readonly legalActions: readonly WireSoloAction[];
   readonly selectedHandCardId: number | null;
+  readonly philosophySlots: readonly number[];
+  readonly selectedPhilosophySlot: number;
+  readonly onSelectPhilosophySlot: (slot: number) => void;
   readonly errorMsg: string | null;
   readonly hintLabel: string | null;
   readonly hintLoading: boolean;
   readonly onDispatch: (action: WireSoloAction) => void;
   readonly onHint: () => void;
   readonly onRestart: () => void;
+  readonly onNewSeed: () => void;
   readonly onExportReplay: () => void;
   readonly onOpenFeedback: () => void;
 };
 
-const labelForAction = (a: WireSoloAction): string => {
+const labelForSoloAction = (state: WireSoloState, a: WireSoloAction): string => {
   switch (a.type) {
     case 'power-fizzle':
       return 'Continue';
@@ -38,17 +53,17 @@ const labelForAction = (a: WireSoloAction): string => {
     case 'power-lust':
       return a.power;
     case 'power-charm-pawn':
-      return `Charm ${a.target.kind} (${a.facing})`;
+      return `Charm ${formatSoloTargetActorName(state, a.target)} (${a.facing})`;
     case 'power-charm-hunter-dir':
-      return `Turn Hunter ${String(a.hunterIdx + 1)} → e${String(a.edge)}`;
+      return formatSoloCharmHunterDirLabel(state, a.hunterIdx, a.edge);
     case 'power-charm-rival-bounce':
       return 'Bounce Auditor';
     case 'power-command-pawn':
-      return `Command ${a.target.kind}`;
+      return `Command ${formatSoloTargetActorName(state, a.target)}`;
     case 'power-command-sprint':
       return 'Sprint';
     case 'power-command-rival-place':
-      return `Place Auditor Slot ${String(a.slot + 1)}`;
+      return formatSoloCommandRivalPlaceLabel(a.slot, a.swapOthers);
     case 'choose-lead':
     case 'choose-power':
     case 'choose-swap-goal':
@@ -70,6 +85,38 @@ const labelForAction = (a: WireSoloAction): string => {
   return a satisfies never;
 };
 
+const getTargetedPowerInstruction = (state: WireSoloState): string | null => {
+  if (state.phase.kind !== 'resolve-power') return null;
+  switch (state.phase.power) {
+    case 'brawn':
+      return '— pick a board card, then a + hex.';
+    case 'logic':
+      return '— tap a board card to rotate.';
+    case 'deviance':
+      return '— pick two board cards to swap.';
+    case 'know-how':
+      return '— tap an uninhabited board card to remove.';
+    case 'creativity':
+      return '— pick a hand card, then a board card.';
+    case 'stealth':
+      return '— tap a highlighted corridor tile.';
+    case 'philosophy':
+      return '— pick a card from your hand.';
+    case 'lust':
+      return '— pick a card in hand, then choose its power.';
+    case 'charm':
+    case 'command':
+    case 'curiosity':
+    case 'faith':
+    case 'greed':
+    case 'gusto':
+    case 'luck':
+    case 'wit':
+      return null;
+  }
+  return state.phase.power satisfies never;
+};
+
 export function SoloPromptBar(props: SoloPromptBarProps) {
   const stepActs = createMemo(() =>
     props.legalActions.filter(
@@ -89,6 +136,13 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
     props.legalActions.filter(
       (a): a is Extract<WireSoloAction, { type: 'choose-swap-goal' }> =>
         a.type === 'choose-swap-goal',
+    ),
+  );
+  const blindSwapAct = createMemo(() => swapActs().find((a) => a.swap && a.cardId === undefined));
+  const crossroadsSwapActs = createMemo(() =>
+    swapActs().filter(
+      (a): a is Extract<WireSoloAction, { type: 'choose-swap-goal' }> & { cardId: number } =>
+        a.swap && a.cardId !== undefined,
     ),
   );
   const simpleResolveActs = createMemo(() =>
@@ -131,6 +185,9 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
             </button>
             <button type="button" class={styles.pillBtn} onClick={props.onOpenFeedback}>
               Rate Match
+            </button>
+            <button type="button" class={styles.pillBtn} onClick={props.onNewSeed}>
+              New Seed
             </button>
             <button type="button" class={styles.pillPrimaryBtn} onClick={props.onRestart}>
               Play Again
@@ -266,8 +323,19 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
                 </button>
               )}
             </For>
-            <Show when={swapActs().some((a) => a.swap)}>
-              <span>or pick a card in hand.</span>
+            <Show when={blindSwapAct()}>
+              {(act) => (
+                <button
+                  type="button"
+                  class={styles.pillBtn}
+                  onClick={() => props.onDispatch(act())}
+                >
+                  Swap Goal
+                </button>
+              )}
+            </Show>
+            <Show when={crossroadsSwapActs().length > 0}>
+              <span>or pick a replacement below.</span>
             </Show>
           </Show>
 
@@ -283,17 +351,48 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
                 {props.state.phase.kind === 'resolve-power' ? props.state.phase.power : ''}
               </strong>
             </span>
-            <For each={simpleResolveActs().slice(0, 6)}>
-              {(act) => (
-                <button
-                  type="button"
-                  class={styles.pillPrimaryBtn}
-                  onClick={() => props.onDispatch(act)}
-                >
-                  {labelForAction(act)}
-                </button>
-              )}
-            </For>
+            <Show when={getTargetedPowerInstruction(props.state)}>
+              {(instr) => <span>{instr()}</span>}
+            </Show>
+            <Show
+              when={
+                props.state.phase.kind === 'resolve-power' &&
+                props.state.phase.power === 'philosophy' &&
+                props.philosophySlots.length > 1
+              }
+            >
+              <div class={styles.btnRow} role="group" aria-label="Target goal slot">
+                <For each={props.philosophySlots}>
+                  {(slot) => (
+                    <button
+                      type="button"
+                      class={
+                        props.selectedPhilosophySlot === slot
+                          ? styles.pillPrimaryBtn
+                          : styles.pillBtn
+                      }
+                      aria-pressed={props.selectedPhilosophySlot === slot ? 'true' : 'false'}
+                      onClick={() => props.onSelectPhilosophySlot(slot)}
+                    >
+                      {formatSoloPhilosophySlotLabel(props.state, slot)}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class={styles.btnRow}>
+              <For each={simpleResolveActs()}>
+                {(act) => (
+                  <button
+                    type="button"
+                    class={styles.pillPrimaryBtn}
+                    onClick={() => props.onDispatch(act)}
+                  >
+                    {labelForSoloAction(props.state, act)}
+                  </button>
+                )}
+              </For>
+            </div>
           </Show>
 
           <button
@@ -307,6 +406,38 @@ export function SoloPromptBar(props: SoloPromptBarProps) {
             <span>{props.hintLoading ? '…' : 'Hint'}</span>
           </button>
         </div>
+
+        <Show
+          when={props.state.phase.kind === 'choose-swap-goal' && crossroadsSwapActs().length > 0}
+        >
+          <div class={styles.cardChoicePanel} role="region" aria-label="Crossroads goal options">
+            <div class={styles.cardChoiceHeader}>
+              <strong>Choose a Replacement Goal</strong>
+              <span>Select one of the revealed cards, or keep your current Goal.</span>
+            </div>
+            <div class={styles.cardChoiceGrid}>
+              <For each={crossroadsSwapActs()}>
+                {(act) => {
+                  const card = () => props.cardsById[act.cardId];
+                  return (
+                    <Show when={card()}>
+                      {(c) => (
+                        <CardChoiceOption
+                          card={c()}
+                          clipId={`solo-crossroads-${String(act.cardId)}`}
+                          ariaLabel={`Swap goal to ${c().roleName}`}
+                          titleOverrides={EMPTY_OVERRIDES}
+                          blurbOverrides={EMPTY_OVERRIDES}
+                          onSelect={() => props.onDispatch(act)}
+                        />
+                      )}
+                    </Show>
+                  );
+                }}
+              </For>
+            </div>
+          </div>
+        </Show>
       </Show>
     </div>
   );

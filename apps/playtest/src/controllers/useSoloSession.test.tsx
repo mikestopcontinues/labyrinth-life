@@ -89,6 +89,30 @@ describe('useSoloSession', () => {
       flush();
       expect(api.errorMsg()).not.toBeNull();
 
+      // Exercise rotateDraft / hasRotatableDraft / confirmStagedDraft / philosophy slot setters
+      api.setPhilosophySlot(1);
+      expect(api.philosophySlots()).toEqual([]);
+      expect(api.selectedPhilosophySlot()).toBe(0);
+      expect(api.hasRotatableDraft()).toBe(false);
+      api.rotateDraft(1);
+      api.rotateDraft(-1);
+      api.confirmStagedDraft();
+      api.handleUndo();
+      api.handleSelectBoardCard('99,99');
+      const playSlot = api
+        .legalActions()
+        .find((a): a is Extract<WireSoloAction, { type: 'play-card' }> => a.type === 'play-card');
+      if (playSlot) {
+        api.handleSelectHandCard(playSlot.cardId);
+        flush();
+        api.handleSelectSlot(playSlot.coord);
+        flush();
+        api.rotateDraft(1);
+        api.rotateDraft(-1);
+        api.clearDrafts();
+        flush();
+      }
+
       // Advance a few deterministic legal steps to cover move/tileHighlights/choose-power branches
       for (let i = 0; i < 8; i++) {
         const st = api.state();
@@ -162,6 +186,42 @@ describe('useSoloSession', () => {
       await api.handleRequestHint();
       flush();
       expect(api.hintLabel()?.startsWith('Hint:')).toBe(true);
+    } finally {
+      disposeRoot?.();
+    }
+  });
+
+  it('aborts stale async handleRequestHint after restart and supports reverse-order deviance helper', async () => {
+    let resolveModels!: (res: Response) => void;
+    const pendingModels = new Promise<Response>((resolve) => {
+      resolveModels = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => pendingModels),
+    );
+    let disposeRoot: (() => void) | undefined;
+    try {
+      let api!: ReturnType<typeof useSoloSession>;
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        api = useSoloSession({
+          presetId: () => 'shadow-hunt',
+          seed: () => 'stale-hint-race',
+        });
+      });
+      flush();
+
+      const hintPromise = api.handleRequestHint();
+      flush();
+      expect(api.hintLoading()).toBe(true);
+      api.handleRestart();
+      flush();
+      expect(api.hintLoading()).toBe(false);
+      resolveModels(new Response(JSON.stringify({ models: [] }), { status: 200 }));
+      await hintPromise;
+      flush();
+      expect(api.hintLabel()).toBeNull();
     } finally {
       disposeRoot?.();
     }
@@ -294,6 +354,7 @@ describe('useSoloSession', () => {
                     }
                   }
                 } else if (st.phase.power === 'creativity') {
+                  expect(api.selectedHandCardId()).toBe(st.hand[0] ?? null);
                   const cr = acts.find(
                     (a): a is Extract<WireSoloAction, { type: 'power-creativity' }> =>
                       a.type === 'power-creativity',
@@ -314,24 +375,42 @@ describe('useSoloSession', () => {
                       continue;
                     }
                   }
+                } else if (st.phase.power === 'lust') {
+                  expect(api.selectedHandCardId()).toBe(st.hand[0] ?? null);
+                } else if (st.phase.power === 'stealth') {
+                  const hls = api.tileHighlights();
+                  if (hls[0]) {
+                    hls[0].onSelect();
+                    flush();
+                    const ov = api.stagedOverlay();
+                    if (ov?.kind === 'tile') {
+                      if (ov.canFlip) ov.onFlip();
+                      ov.onConfirm();
+                      flush();
+                      expect(api.errorMsg()).toBeNull();
+                      continue;
+                    }
+                  }
                 } else if (st.phase.power === 'deviance') {
                   const dv = acts.find(
                     (a): a is Extract<WireSoloAction, { type: 'power-deviance' }> =>
                       a.type === 'power-deviance',
                   );
                   if (dv) {
-                    api.handleSelectBoardCard(`${dv.coordA.q},${dv.coordA.r}`);
-                    flush();
+                    // Intentionally select in reverse order (coordB -> coordA) to verify canonicalization
                     api.handleSelectBoardCard(`${dv.coordB.q},${dv.coordB.r}`);
+                    flush();
+                    api.handleSelectBoardCard(`${dv.coordA.q},${dv.coordA.r}`);
                     flush();
                     expect(api.placementPreviews().length).toBe(2);
                     api.dimmedBoardKeys();
                     const ov = api.stagedOverlay();
                     if (ov?.kind === 'deviance') {
-                      ov.onRotateA();
-                      ov.onRotateB();
+                      expect(ov.canRotateA).toBe(false);
+                      expect(ov.canRotateB).toBe(false);
                       ov.onConfirm();
                       flush();
+                      expect(api.errorMsg()).toBeNull();
                       continue;
                     }
                   }

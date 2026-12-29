@@ -54,7 +54,7 @@ export function SoloHudStrip(props: SoloHudStripProps) {
               <For each={props.chips}>
                 {(chip) => (
                   <span class={styles.twinSummaryChip}>
-                    {chip.label} <strong>{chip.value}</strong>
+                    {chip.label} <strong>{chip.popoverValue ?? chip.value}</strong>
                   </span>
                 )}
               </For>

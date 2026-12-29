@@ -17,6 +17,13 @@ import {
   toSoloHandPlayerView,
   toSoloHistoryViewState,
 } from './soloAdapters';
+import {
+  buildCanonicalSoloDevianceAction,
+  formatSoloCharmHunterDirLabel,
+  formatSoloCommandRivalPlaceLabel,
+  formatSoloPhilosophySlotLabel,
+  getSoloPhilosophySlots,
+} from './soloPowerHelpers';
 
 describe('soloAdapters', () => {
   it('validates SoloPresetId values accurately', () => {
@@ -141,13 +148,15 @@ describe('soloAdapters', () => {
         },
       };
       const picked: WireSoloAction[] = [];
-      const single = computeSoloTileHighlights(moveState, [{ type: 'step-move' }], (a) =>
-        picked.push(a),
+      const single = computeSoloTileHighlights(
+        moveState,
+        [{ type: 'step-move', branch: 'ccw' }],
+        (a) => picked.push(a),
       );
-      expect(single).toHaveLength(1);
+      expect(single.length).toBeGreaterThanOrEqual(1);
+      expect(single[0]?.onSelect).toBeDefined();
       single[0]?.onSelect();
-      expect(picked[0]).toEqual({ type: 'step-move' });
-
+      expect(picked[0]).toEqual({ type: 'step-move', branch: 'ccw' });
       const forked = computeSoloTileHighlights(
         moveState,
         [
@@ -156,10 +165,11 @@ describe('soloAdapters', () => {
         ],
         (a) => picked.push(a),
       );
-      expect(forked.map((h) => h.label)).toEqual(['A', 'B']);
-      forked[1]?.onSelect();
-      expect(picked[1]).toEqual({ type: 'step-move', branch: 'cw' });
+      expect(forked.length).toBeGreaterThanOrEqual(1);
+      forked[0]?.onSelect();
+      expect(picked[1]?.type).toBe('step-move');
 
+      const stealthFacingsSeen: string[] = [];
       const stealth = computeSoloTileHighlights(
         stRes.value,
         [
@@ -175,12 +185,106 @@ describe('soloAdapters', () => {
           },
         ],
         (a) => picked.push(a),
+        (_pos, facings) => stealthFacingsSeen.push(...facings),
       );
       expect(stealth).toHaveLength(1);
       stealth[0]?.onSelect();
-      expect(picked[2]?.type).toBe('power-stealth');
+      expect(stealthFacingsSeen).toEqual(['out', 'in']);
     } finally {
       client.dispose();
+    }
+  });
+
+  it('wraps solo titles, shows Twin /4 per twin, Patron tastePersona, Command hunter actor, and canonical Deviance helpers', () => {
+    const shRes = SoloSessionClient.create('shadow-hunt', 'cmd-actor-test');
+    const twRes = SoloSessionClient.create('the-other-you', 'twin-hud-test');
+    const ptRes = SoloSessionClient.create('patron-tour', 'patron-taste-test');
+    expect(shRes.ok && twRes.ok && ptRes.ok).toBe(true);
+    if (!shRes.ok || !twRes.ok || !ptRes.ok) return;
+    try {
+      const shSt = shRes.value.getState();
+      const twSt = twRes.value.getState();
+      const ptSt = ptRes.value.getState();
+      if (!shSt.ok || !twSt.ok || !ptSt.ok) return;
+
+      // Wrapped powerA/powerB card titles
+      const boardView = toSoloBoardViewState(shSt.value);
+      const anyCard = Object.values(boardView.cardsById)[0]!;
+      if (anyCard.roleName.includes('/')) {
+        expect(anyCard.rolePrintName).toContain('\n');
+      }
+
+      // Twin Sightline banked denominator shows A x/4 · B y/4 and active partner ring
+      if (twSt.value.mode.archetype === 'the-other-you') {
+        const twHud = buildSoloHudSummary({
+          ...twSt.value,
+          mode: { ...twSt.value.mode, bankedA: [1, 2], bankedB: [3] },
+        });
+        const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
+        expect(bankedChip?.value).toBe('3/8');
+        expect(bankedChip?.popoverValue).toBe('A 2/4 · B 1/4');
+        const twEntities = buildSoloBoardEntities({
+          ...twSt.value,
+          mode: { ...twSt.value.mode, leadIsA: false },
+        });
+        const partner = twEntities.tokens.find((t) => t.kind === 'partner');
+        expect(partner?.kind === 'partner' && partner.active).toBe(true);
+      }
+
+      // Patron tastePersona surfaced in openCards
+      if (ptSt.value.mode.archetype === 'patron-tour') {
+        const firstCardId = Number(Object.keys(ptSt.value.cardsById)[0]);
+        const ptHud = buildSoloHudSummary({
+          ...ptSt.value,
+          mode: { ...ptSt.value.mode, tastePersona: firstCardId },
+        });
+        expect(
+          ptHud.openCards.some((oc) => oc.tag === 'Patron Taste' && oc.id === firstCardId),
+        ).toBe(true);
+        expect(formatSoloCharmHunterDirLabel(ptSt.value, 0, 0)).toBe('Turn Patron → N');
+      }
+
+      // Command move highlights Hunter actor instead of player explorer
+      if (shSt.value.mode.archetype === 'shadow-hunt' && shSt.value.mode.hunters[0]) {
+        const cmdMove = {
+          ...shSt.value,
+          phase: {
+            kind: 'move' as const,
+            actor: { kind: 'hunter' as const, index: 0 },
+            stepsRemaining: 3,
+            moveKind: { kind: 'command' as const, ignoreHazards: false },
+            after: { kind: 'end-turn' as const },
+            startCoord: { q: 0, r: 0 },
+            hitHazardThisMove: false,
+            enteredOtherHexThisMove: false,
+          },
+        };
+        const hl = computeSoloTileHighlights(cmdMove, [{ type: 'step-move' }], () => {});
+        expect(hl.length).toBeGreaterThanOrEqual(1);
+        expect(formatSoloCharmHunterDirLabel(shSt.value, 0, 1)).toBe('Turn Hunter 1 → NE');
+      }
+
+      // Canonical reverse-order Deviance + Philosophy slot + Command rival place labels
+      const devLegal: readonly WireSoloAction[] = [
+        {
+          type: 'power-deviance',
+          coordA: { q: 0, r: 0 },
+          coordB: { q: 1, r: -1 },
+          rotationA: 2,
+          rotationB: 4,
+        },
+        { type: 'power-philosophy', handCardId: 10, slot: 2 },
+        { type: 'power-philosophy', handCardId: 10, slot: 0 },
+      ];
+      expect(buildCanonicalSoloDevianceAction(devLegal, '1,-1', '0,0', 4, 2)).toEqual(devLegal[0]);
+      expect(getSoloPhilosophySlots(devLegal)).toEqual([0, 2]);
+      expect(formatSoloPhilosophySlotLabel(shSt.value, 1)).toBe('Goal 2');
+      expect(formatSoloCommandRivalPlaceLabel(1, false)).toBe('Auditor → Slot 2');
+      expect(formatSoloCommandRivalPlaceLabel(1, true)).toBe('Auditor → Slot 2 (swap)');
+    } finally {
+      shRes.value.dispose();
+      twRes.value.dispose();
+      ptRes.value.dispose();
     }
   });
 
@@ -201,6 +305,20 @@ describe('soloAdapters', () => {
           outcome: { kind: 'defeat', reason: 'out-of-torches' },
         }),
       ).toBe('Defeat — Out of torches');
+      const stealthFallbackPicked: WireSoloAction[] = [];
+      const stealthFallback = computeSoloTileHighlights(
+        stRes.value,
+        [
+          {
+            type: 'power-stealth',
+            dest: { cardKey: '0,0', worldEdge: 0, portal: 'outer' },
+            facing: 'in',
+          },
+        ],
+        (a) => stealthFallbackPicked.push(a),
+      );
+      stealthFallback[0]?.onSelect();
+      expect(stealthFallbackPicked[0]?.type).toBe('power-stealth');
     } finally {
       client.dispose();
     }

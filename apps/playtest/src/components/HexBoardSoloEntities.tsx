@@ -35,6 +35,7 @@ export type SoloEntityToken =
       readonly id: string;
       readonly pos: WireExplorerState;
       readonly label: string;
+      readonly active?: boolean;
     };
 
 export type SoloSightlineBeam = {
@@ -213,11 +214,21 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                       </Show>
 
                       <Show when={token.kind === 'partner'}>
+                        <Show when={token.kind === 'partner' && token.active}>
+                          <circle
+                            r="15.5"
+                            fill="none"
+                            stroke="#2d7dd2"
+                            stroke-width="1.9"
+                            stroke-dasharray="4 3"
+                            data-solo-partner-active="true"
+                          />
+                        </Show>
                         <circle
                           r="11.2"
                           fill="oklch(1 0 0 / 50%)"
                           stroke="#2d7dd2"
-                          stroke-width="1.9"
+                          stroke-width={token.kind === 'partner' && token.active ? '2.6' : '1.9'}
                         />
                         <g transform={`rotate(${p().angleDeg})`}>
                           <polygon

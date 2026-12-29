@@ -1,8 +1,11 @@
 import { CANONICAL_ONLINE_RULESET, SOLO_MODE_PRESETS, type SoloPresetId } from '@lablife/engine';
-import { createMemo, createSignal, Errored, lazy, Loading, Show } from 'solid-js';
+import { useNavigate } from '@solidjs/router';
+import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from 'solid-js';
+import { rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
 import { useSoloSession } from '../controllers/useSoloSession';
-import { paths } from '../router';
 import styles from '../pages/PlayPage.module.css';
+import { shouldIgnoreGlobalShortcut } from '../playHelpers';
+import { paths } from '../router';
 import { FloatingHandDock } from './FloatingHandDock';
 import { HexBoard } from './HexBoard';
 import { HistoryDrawer } from './HistoryDrawer';
@@ -22,6 +25,7 @@ export type SoloPlayTabletopProps = {
 };
 
 export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
+  const navigate = useNavigate();
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
@@ -35,6 +39,76 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
     seed: () => props.seed,
   });
 
+  const handleNewSeed = () => {
+    navigate(paths.play({ mode: 'solo', solo: props.presetId, seed: rollFreshSoloSeed() }));
+  };
+
+  const handleGlobalKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (inspectedCard() !== null) {
+        setInspectedCard(null);
+        return;
+      }
+      if (feedbackOpen()) {
+        setFeedbackOpen(false);
+        return;
+      }
+      if (showHowToPlay()) {
+        setShowHowToPlay(false);
+        return;
+      }
+      if (historyOpen()) {
+        setHistoryOpen(false);
+        return;
+      }
+      solo.clearDrafts();
+      return;
+    }
+
+    if (shouldIgnoreGlobalShortcut(e)) return;
+
+    if (
+      (e.key === 'h' || e.key === 'H') &&
+      inspectedCard() === null &&
+      !showHowToPlay() &&
+      !feedbackOpen()
+    ) {
+      e.preventDefault();
+      setHistoryOpen((prev) => !prev);
+      return;
+    }
+
+    if (showHowToPlay() || feedbackOpen() || inspectedCard() !== null) return;
+    const st = solo.state();
+    if (!st || st.phase.kind === 'game-over') return;
+
+    if (e.code === 'Space' && st.phase.kind === 'move') {
+      const steps = solo.legalActions().filter((a) => a.type === 'step-move');
+      if (steps.length === 1) {
+        e.preventDefault();
+        solo.dispatch(steps[0]!);
+      }
+      return;
+    }
+
+    const rotatable = solo.hasRotatableDraft();
+    if ((e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') && rotatable) {
+      e.preventDefault();
+      solo.rotateDraft(1);
+    } else if ((e.key === 'q' || e.key === 'Q') && rotatable) {
+      e.preventDefault();
+      solo.rotateDraft(-1);
+    } else if (e.key === 'Enter' && solo.stagedOverlay() !== null) {
+      e.preventDefault();
+      solo.confirmStagedDraft();
+    }
+  };
+
+  onSettled(() => {
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  });
+
   const presetMeta = createMemo(
     () => SOLO_MODE_PRESETS.find((p) => p.id === props.presetId) ?? SOLO_MODE_PRESETS[0]!,
   );
@@ -43,7 +117,6 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
     const ph = solo.state()?.phase;
     if (!ph) return false;
     return (
-      ph.kind === 'choose-swap-goal' ||
       ph.kind === 'choose-luck-discard' ||
       (ph.kind === 'resolve-power' && (ph.power === 'philosophy' || ph.power === 'lust'))
     );
@@ -88,7 +161,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
               })
             }
             tileHighlights={solo.tileHighlights()}
-            selectedExplorerStart={null}
+            selectedExplorerStart={solo.stealthDraft()}
             stagedOverlay={solo.stagedOverlay()}
             soloEntities={solo.soloEntities()}
           />
@@ -107,28 +180,31 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           canUndo={solo.state()!.actionCount > 0}
           historyOpen={historyOpen()}
           historyCount={solo.state()!.actionCount}
-          aiSpeed="paused"
-          highlightGoalMatches={false}
           settingsHref={paths.settings({ mode: 'solo', solo: props.presetId, seed: props.seed })}
           homeHref={paths()}
           activeRulesSummary={`${presetMeta().title} · 1P Solo`}
           onUndo={solo.handleUndo}
           onToggleHistory={() => setHistoryOpen((prev) => !prev)}
-          onChangeAiSpeed={() => {}}
-          onToggleHighlightGoals={() => {}}
+          onRestartSeed={solo.handleRestart}
+          onNewSeed={handleNewSeed}
           onOpenHowToPlay={() => setShowHowToPlay(true)}
         />
 
         <SoloPromptBar
           state={solo.state()!}
+          cardsById={solo.boardViewState()!.cardsById}
           legalActions={solo.legalActions()}
           selectedHandCardId={solo.selectedHandCardId()}
+          philosophySlots={solo.philosophySlots()}
+          selectedPhilosophySlot={solo.selectedPhilosophySlot()}
+          onSelectPhilosophySlot={(slot) => solo.setPhilosophySlot(slot)}
           errorMsg={solo.errorMsg()}
           hintLabel={solo.hintLabel()}
           hintLoading={solo.hintLoading()}
           onDispatch={solo.dispatch}
           onHint={() => void solo.handleRequestHint()}
           onRestart={solo.handleRestart}
+          onNewSeed={handleNewSeed}
           onExportReplay={solo.handleExportReplay}
           onOpenFeedback={() => setFeedbackOpen(true)}
         />
@@ -150,7 +226,6 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           state={solo.historyView()!}
           historyLength={solo.state()!.actionCount}
           replayIndex={null}
-          onSetReplayIndex={() => {}}
           onClose={() => setHistoryOpen(false)}
         />
 
