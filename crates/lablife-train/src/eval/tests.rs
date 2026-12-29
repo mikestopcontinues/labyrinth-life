@@ -461,7 +461,14 @@ impl<T: Unpin> core::future::Future for YieldOnceThen<T> {
     }
 }
 
-impl lablife_ai::mcts::AsyncLeafEvaluator for &YieldingCpuEvaluator<'_> {
+impl
+    lablife_ai::mcts::AsyncLeafEvaluator<
+        { lablife_ai::encoder::STATE_DIM },
+        { lablife_ai::encoder::ACTION_DIM },
+    > for &YieldingCpuEvaluator<'_>
+{
+    type Output = lablife_ai::mcts::EvalOutput;
+
     fn eval_batch<'a>(
         &'a self,
         states: &'a [[f32; lablife_ai::encoder::STATE_DIM]],
@@ -504,25 +511,23 @@ fn block_on_yielding<F: core::future::Future>(fut: F) -> F::Output {
 
 #[test]
 fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
-    use lablife_ai::mcts::MctsConfig;
+    use lablife_ai::mcts::{MctsConfig, SearchStrategy};
     use lablife_rules::types::{RulesetConfig, TwoPlayerMode};
 
     let net = lablife_ai::fast_net::FastNet::deterministic_random(1337);
-    let cfg = MctsConfig {
-        simulations: 4,
-        determinizations: 1,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature: 0.0,
-        use_gumbel: true,
-        gumbel_top_k: 8,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
-    };
+    let cfg = MctsConfig::from_strategy(
+        SearchStrategy::Gumbel {
+            simulations: 4,
+            determinizations: 1,
+            top_k: 8,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            temperature: 0.0,
+            gumbel_noise: false,
+            fast_argmax_clinch: false,
+        },
+        false,
+    );
 
     let mut twin_rs = RulesetConfig::canonical();
     twin_rs.two_player_mode = TwoPlayerMode::TwinExplorersMin;

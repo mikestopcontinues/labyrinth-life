@@ -2,7 +2,7 @@ use super::sync_runner::run_arena_match;
 use super::types::SeatAgent;
 use anyhow::{Context, Result, bail};
 use lablife_ai::fast_net::FastNet;
-use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
+use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy};
 use lablife_rules::types::{
     BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
     PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
@@ -146,21 +146,19 @@ pub fn run_balance_lab(
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
     let mk_az = |sims: usize, dets: usize, temp: f32| SeatAgent::AlphaZero {
         net,
-        cfg: MctsConfig {
-            simulations: sims,
-            determinizations: dets,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: temp,
-            use_gumbel: false,
-            gumbel_top_k: 16,
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: false,
-            fast_argmax_clinch: false,
-        },
+        cfg: MctsConfig::from_strategy(
+            SearchStrategy::Puct {
+                simulations: sims,
+                determinizations: dets,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature: temp,
+                prune_policy_target: false,
+            },
+            false,
+        ),
     };
     // Stage 1 (40 configs) uses high-budget MCTS; Stage 2 (384 full-factorial configs) uses crisp
     // calibrated MCTS so all 1,152 table runs complete cleanly in ~100 min with massive cross-cell power!

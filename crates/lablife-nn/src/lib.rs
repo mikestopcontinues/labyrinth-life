@@ -39,7 +39,12 @@ pub use linalg::{
     axpy_32, dot_f32, dot_f32_scalar, fast_gelu, fast_sigmoid, gelu_in_place, matvec, sgemm_batch,
     softmax_from_logits, softmax_in_place,
 };
-pub use search::{LeafCache, gumbel_sigma_scaled, sample_gumbel_from_unit};
+pub use search::{
+    AsyncLeafEvaluator, GumbelHalving, GumbelSigma, HalvingRounding, LeafCache,
+    gumbel_completed_q_policy, gumbel_phase_count, gumbel_phase_visits, gumbel_sigma_scaled,
+    gumbel_v_mix, poll_ready_once, sample_gumbel_from_unit, select_gumbel_root_index,
+    select_weighted_index,
+};
 pub use swa::average_slices;
 
 #[cfg(test)]

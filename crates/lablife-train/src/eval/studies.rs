@@ -6,7 +6,7 @@ use super::types::{
 use anyhow::{Context, Result};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
-use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
+use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy};
 use lablife_rules::types::{DeckExhaustionMode, RulesetConfig};
 use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
@@ -57,9 +57,9 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) -> Result<()> {
         println!(
             "{:<12} | {:>2}x{:<2} | {:>4.2} | {:>7.1}% | {:>7.1}% | {:>7.1}% | {:>7.0}",
             tier.label(),
-            cfg.simulations,
-            cfg.determinizations,
-            cfg.temperature,
+            cfg.simulations(),
+            cfg.determinizations(),
+            cfg.temperature(),
             re.win_rates[0] * 100.0,
             rm.win_rates[0] * 100.0,
             rh.win_rates[0] * 100.0,
@@ -194,20 +194,22 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
 
     // 1. Search-budget scaling (0 -> 768 total sims)
     println!("[1/5] Search-budget scaling (0..768 sims)...");
-    let mk_cfg = |simulations: usize, determinizations: usize, temperature: f32| MctsConfig {
-        simulations,
-        determinizations,
-        c_puct: 1.4,
-        fpu_reduction: 0.24,
-        dirichlet_alpha: 0.35,
-        dirichlet_eps: 0.0,
-        temperature,
-        use_gumbel: false,
-        gumbel_top_k: 16,
-        gumbel_noise: false,
-        prune_policy_target: false,
-        record_features: false,
-        fast_argmax_clinch: false,
+    let mk_cfg = |simulations: usize, determinizations: usize, temperature: f32| {
+        let strategy = if simulations == 0 {
+            SearchStrategy::Direct { temperature }
+        } else {
+            SearchStrategy::Puct {
+                simulations,
+                determinizations,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature,
+                prune_policy_target: false,
+            }
+        };
+        MctsConfig::from_strategy(strategy, false)
     };
     let budgets: Vec<(&str, MctsConfig)> = vec![
         ("0 (Policy T=1.0)", mk_cfg(0, 1, 1.0)),
@@ -237,7 +239,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         );
         search_scaling.push(SearchScalePoint {
             label: lbl.to_string(),
-            total_sims: cfg.simulations * cfg.determinizations,
+            total_sims: cfg.simulations() * cfg.determinizations(),
             vs_easy: re.win_rates[0],
             vs_med: rm.win_rates[0],
             vs_hard: rh.win_rates[0],

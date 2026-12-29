@@ -1,6 +1,6 @@
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
-use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
+use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy};
 use lablife_rules::types::Power;
 
 pub(super) const ANCHOR_EASY_ELO: f32 = 1220.0;
@@ -15,23 +15,35 @@ pub enum SeatAgent<'a> {
 
 impl<'a> SeatAgent<'a> {
     pub fn az_eval(net: &'a FastNet, sims: usize, determinizations: usize) -> Self {
-        Self::AlphaZero {
-            net,
-            cfg: MctsConfig {
+        let dets = determinizations.max(1);
+        let strategy = if sims == 0 {
+            SearchStrategy::Direct { temperature: 0.0 }
+        } else if sims >= 4 {
+            SearchStrategy::Gumbel {
                 simulations: sims,
-                determinizations: determinizations.max(1),
+                determinizations: dets,
+                top_k: 16,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                temperature: 0.0,
+                gumbel_noise: false,
+                fast_argmax_clinch: false,
+            }
+        } else {
+            SearchStrategy::Puct {
+                simulations: sims,
+                determinizations: dets,
                 c_puct: 1.4,
                 fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: sims >= 4,
-                gumbel_top_k: 16,
-                gumbel_noise: false,
                 prune_policy_target: false,
-                record_features: false,
-                fast_argmax_clinch: false,
-            },
+            }
+        };
+        Self::AlphaZero {
+            net,
+            cfg: MctsConfig::from_strategy(strategy, false),
         }
     }
 

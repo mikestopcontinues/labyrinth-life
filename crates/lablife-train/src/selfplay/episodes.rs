@@ -11,7 +11,8 @@ use lablife_ai::encoder::{
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{
-    MctsConfig, MctsSession, abs_to_ego, run_mcts_with_session_async, terminal_outcome,
+    MctsConfig, MctsSession, SearchStrategy, abs_to_ego, run_mcts_with_session_async,
+    terminal_outcome,
 };
 use lablife_core::{hash_seed, next_rng};
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
@@ -270,29 +271,35 @@ async fn play_one_self_play_game_gpu(
         } else {
             0.10
         };
-        let mcts_cfg = MctsConfig {
-            simulations: if is_full_search {
-                cfg.full_sims
-            } else {
-                cfg.fast_sims
-            },
-            determinizations: 1,
-            c_puct: 1.45,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: if is_full_search && !cfg.use_gumbel {
-                0.25
-            } else {
-                0.0
-            },
-            temperature,
-            use_gumbel: cfg.use_gumbel,
-            gumbel_top_k: if is_full_search { cfg.gumbel_top_k } else { 8 },
-            gumbel_noise: true,
-            prune_policy_target: is_full_search && !cfg.use_gumbel,
-            record_features: is_current_actor,
-            fast_argmax_clinch: false,
+        let simulations = if is_full_search {
+            cfg.full_sims
+        } else {
+            cfg.fast_sims
         };
+        let strategy = if cfg.use_gumbel {
+            SearchStrategy::Gumbel {
+                simulations,
+                determinizations: 1,
+                top_k: if is_full_search { cfg.gumbel_top_k } else { 8 },
+                c_puct: 1.45,
+                fpu_reduction: 0.24,
+                temperature,
+                gumbel_noise: true,
+                fast_argmax_clinch: false,
+            }
+        } else {
+            SearchStrategy::Puct {
+                simulations,
+                determinizations: 1,
+                c_puct: 1.45,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: if is_full_search { 0.25 } else { 0.0 },
+                temperature,
+                prune_policy_target: is_full_search,
+            }
+        };
+        let mcts_cfg = MctsConfig::from_strategy(strategy, is_current_actor);
         let active_eval = if let Some(ref opp) = opp_eval
             && !is_current_actor
         {

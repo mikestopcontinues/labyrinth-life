@@ -146,7 +146,7 @@ impl ArenaGameTracker {
                 .sum();
             self.entropy_sum += h / (sr.visit_policy.len() as f32).ln().max(1e-6);
             self.entropy_cnt += 1;
-            if cfg.simulations > 0 {
+            if cfg.simulations() > 0 {
                 self.kl_sum += sr.kl_policy_prior;
                 if sr.prior_top1_overthrown {
                     self.overthrow_sum += 1;

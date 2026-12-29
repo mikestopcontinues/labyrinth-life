@@ -13,14 +13,15 @@ pub use session::{
 pub use tree::hash_encoded_leaf_128;
 
 use crate::encoder::{
-    MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
+    ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
 };
 use crate::fast_net::FastNet;
-use config::{poll_ready_once, uniform_eval_output};
+use config::uniform_eval_output;
 use gumbel::{
-    add_dirichlet_noise, build_gumbel_root_policy, run_gumbel_halving_async,
+    GumbelRunParams, add_dirichlet_noise, build_gumbel_root_policy, run_gumbel_halving_async,
     select_index_from_weights,
 };
+use lablife_nn::poll_ready_once;
 use lablife_rules::engine::get_acting_player_index;
 use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapMode, PlayerId};
 use session::{CachedTree, MctsNode, actor_val_sum, ego_team_val, ego_to_abs};
@@ -29,7 +30,7 @@ use tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
 /// Runs one determinized tree (reusing `existing_tree` if present) and returns:
 /// `(visit_counts, q_sums, q_counts, updated_tree)`.
 #[allow(clippy::too_many_arguments)]
-async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
+async fn run_single_determinized_tree_async<E>(
     existing_tree: Option<CachedTree>,
     det_root: GameState,
     root_actor: PlayerId,
@@ -38,21 +39,31 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
     root_logits: &[f32],
     mut root_priors: Vec<f32>,
     eval: &E,
-    cfg: &MctsConfig,
+    strategy: SearchStrategy,
     rng_state: &mut u32,
     trans: &mut DecisionTransTable,
-) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree) {
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree)
+where
+    E: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>,
+{
     let n = det_root.players.len();
     let k = root_actions.len();
-    let applied_dirichlet = !cfg.use_gumbel && cfg.dirichlet_eps > 0.0;
-    if applied_dirichlet {
-        add_dirichlet_noise(
-            &mut root_priors,
-            cfg.dirichlet_alpha,
-            cfg.dirichlet_eps,
-            rng_state,
-        );
-    }
+    let (simulations, applied_dirichlet) = match strategy {
+        SearchStrategy::Direct { .. } => (0, false),
+        SearchStrategy::Puct {
+            simulations,
+            dirichlet_alpha,
+            dirichlet_eps,
+            ..
+        } => {
+            let apply = dirichlet_eps > 0.0;
+            if apply {
+                add_dirichlet_noise(&mut root_priors, dirichlet_alpha, dirichlet_eps, rng_state);
+            }
+            (simulations, apply)
+        }
+        SearchStrategy::Gumbel { simulations, .. } => (simulations, false),
+    };
 
     let mut reused_valid_sims = 0usize;
     let (mut nodes, root_idx) = if let Some(mut ct) = existing_tree {
@@ -78,7 +89,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         }
         (ct.nodes, ct.root_idx)
     } else {
-        let mut nodes: Vec<MctsNode> = Vec::with_capacity(cfg.simulations + 4);
+        let mut nodes: Vec<MctsNode> = Vec::with_capacity(simulations + 4);
         let mut root = MctsNode::new(det_root);
         root.actions = root_actions.to_vec();
         root.children = vec![None; k];
@@ -94,59 +105,86 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
     };
 
     let actor_u = root_actor as usize;
-    let can_fast_clinch = cfg.fast_argmax_clinch
-        && cfg.determinizations <= 1
-        && !cfg.gumbel_noise
-        && cfg.temperature <= 0.05;
-
-    if cfg.use_gumbel && k > 1 && cfg.simulations >= 4 {
-        run_gumbel_halving_async(
-            &mut nodes,
-            root_idx,
-            actor_u,
-            n,
-            ego_v,
-            root_logits,
-            can_fast_clinch,
-            eval,
-            cfg,
-            rng_state,
-            trans,
-        )
-        .await;
-    } else {
-        // Gentle Visit-Only Virtual-Loss Batched PUCT (B=4 for >=48 sims, B=2 for >=16 sims):
-        // preserves full tree depth and sharp policy targets while accelerating leaves!
-        let min_fresh_puct = (cfg.simulations / 4).max(4).min(cfg.simulations);
-        let target_puct_sims = cfg
-            .simulations
-            .saturating_sub(reused_valid_sims)
-            .max(min_fresh_puct);
-        let leaf_batch = if cfg.simulations >= 48 {
-            4usize
-        } else if cfg.simulations >= 16 {
-            2usize
-        } else {
-            1usize
-        };
-        let mut remaining = target_puct_sims;
-        while remaining > 0 {
-            let b = remaining.min(leaf_batch);
-            descend_and_eval_batch_async(
+    match strategy {
+        SearchStrategy::Gumbel {
+            simulations,
+            determinizations,
+            top_k,
+            c_puct,
+            fpu_reduction,
+            temperature,
+            gumbel_noise,
+            fast_argmax_clinch,
+        } if k > 1 && simulations >= 4 => {
+            let can_fast_clinch =
+                fast_argmax_clinch && determinizations <= 1 && !gumbel_noise && temperature <= 0.05;
+            run_gumbel_halving_async(
                 &mut nodes,
                 root_idx,
-                RootSlotPlan::Puct {
-                    root_actor: actor_u,
-                    count: b,
-                },
+                actor_u,
                 n,
+                ego_v,
+                root_logits,
+                GumbelRunParams {
+                    simulations,
+                    top_k,
+                    c_puct,
+                    fpu_reduction,
+                    gumbel_noise,
+                    can_fast_clinch,
+                },
                 eval,
-                cfg,
                 rng_state,
                 trans,
             )
             .await;
-            remaining -= b;
+        }
+        SearchStrategy::Direct { .. } => {}
+        SearchStrategy::Puct {
+            simulations,
+            c_puct,
+            fpu_reduction,
+            ..
+        }
+        | SearchStrategy::Gumbel {
+            simulations,
+            c_puct,
+            fpu_reduction,
+            ..
+        } => {
+            // Gentle Visit-Only Virtual-Loss Batched PUCT (B=4 for >=48 sims, B=2 for >=16 sims):
+            // preserves full tree depth and sharp policy targets while accelerating leaves!
+            let min_fresh_puct = (simulations / 4).max(4).min(simulations);
+            let target_puct_sims = simulations
+                .saturating_sub(reused_valid_sims)
+                .max(min_fresh_puct);
+            let leaf_batch = if simulations >= 48 {
+                4usize
+            } else if simulations >= 16 {
+                2usize
+            } else {
+                1usize
+            };
+            let mut remaining = target_puct_sims;
+            while remaining > 0 {
+                let b = remaining.min(leaf_batch);
+                descend_and_eval_batch_async(
+                    &mut nodes,
+                    root_idx,
+                    RootSlotPlan::Puct {
+                        root_actor: actor_u,
+                        count: b,
+                    },
+                    n,
+                    eval,
+                    c_puct,
+                    fpu_reduction,
+                    rng_state,
+                    trans,
+                )
+                .await;
+                remaining -= b;
+            }
         }
     }
 
@@ -182,15 +220,15 @@ fn build_puct_root_policy(
     agg_visits: &[f32],
     agg_q_sum: &[f32],
     agg_q_cnt: &[f32],
-    ego_v: &[f32; MAX_PLAYERS],
-    is_twin_root: bool,
-    cfg: &MctsConfig,
+    root_ego_v: f32,
+    prune_policy_target: bool,
+    temperature: f32,
     rng_state: &mut u32,
 ) -> (Vec<f32>, usize) {
     let k = agg_visits.len();
     let sum_v: f32 = agg_visits.iter().sum();
     let policy: Vec<f32> = if sum_v > 0.0 {
-        if cfg.prune_policy_target {
+        if prune_policy_target {
             // KataGo-style policy target pruning: strip low-Q exploration probes
             // and gently sharpen visit weights so the policy head learns a crisp prior
             // across K=40..64 actions without collapsing to one-hot.
@@ -205,7 +243,7 @@ fn build_puct_root_policy(
             let best_q = if agg_q_cnt[best_i] > 0.0 {
                 agg_q_sum[best_i] / agg_q_cnt[best_i]
             } else {
-                ego_team_val(is_twin_root, ego_v)
+                root_ego_v
             };
             let mut pruned = vec![0.0f32; k];
             let mut p_sum = 0.0f32;
@@ -240,21 +278,22 @@ fn build_puct_root_policy(
     } else {
         vec![1.0 / (k as f32); k]
     };
-    let chosen = select_index_from_weights(agg_visits, cfg.temperature, rng_state);
+    let chosen = select_index_from_weights(agg_visits, temperature, rng_state);
     (policy, chosen)
 }
 
+fn equal_root_value(n: usize) -> [f32; MAX_PLAYERS] {
+    let mut eq = [0.0f32; MAX_PLAYERS];
+    let count = n.clamp(1, MAX_PLAYERS);
+    eq[..count].fill(1.0 / (count as f32));
+    eq
+}
+
 fn empty_actions_result(root_state: &GameState, n: usize, root_actor: PlayerId) -> SearchResult {
-    let root_value = if let Some(abs) = terminal_outcome(root_state) {
-        abs_to_ego(&abs, root_actor, n)
-    } else {
-        let mut eq = [0.0f32; MAX_PLAYERS];
-        let count = n.clamp(1, MAX_PLAYERS);
-        for v in eq.iter_mut().take(count) {
-            *v = 1.0 / (count as f32);
-        }
-        eq
-    };
+    let root_value = terminal_outcome(root_state).map_or_else(
+        || equal_root_value(n),
+        |abs| abs_to_ego(&abs, root_actor, n),
+    );
     SearchResult {
         chosen_action: GameAction::PowerFizzle,
         state_feat: [0.0f32; STATE_DIM],
@@ -273,17 +312,12 @@ fn forced_single_action_result(
     n: usize,
     root_actor: PlayerId,
 ) -> SearchResult {
-    let mut eq = [0.0f32; MAX_PLAYERS];
-    let count = n.clamp(1, MAX_PLAYERS);
-    for v in eq.iter_mut().take(count) {
-        *v = 1.0 / (count as f32);
-    }
     SearchResult {
         chosen_action,
         state_feat: [0.0f32; STATE_DIM],
         action_feats: Vec::new(),
         visit_policy: vec![1.0],
-        root_value: eq,
+        root_value: equal_root_value(n),
         root_actor,
         kl_policy_prior: 0.0,
         prior_top1_overthrown: false,
@@ -292,15 +326,20 @@ fn forced_single_action_result(
 }
 
 /// Runs fair Information-Set Determinized Multiplayer MCTS asynchronously over any `AsyncLeafEvaluator`.
-pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
+pub async fn run_mcts_with_session_async<E>(
     root_state: &GameState,
     eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
     mut session: Option<&mut MctsSession>,
-) -> SearchResult {
+) -> SearchResult
+where
+    E: AsyncLeafEvaluator<STATE_DIM, ACTION_DIM, Output = EvalOutput>,
+{
     let n = root_state.players.len();
     let root_actor = get_acting_player_index(root_state).unwrap_or(root_state.active_player_index);
+    let total_sims = cfg.simulations();
+    let temperature = cfg.temperature();
 
     // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
     // automatically split the simulation budget across >= 8 independent determinizations so
@@ -317,7 +356,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 || ps.contains(&lablife_rules::types::Power::Greed)
         });
 
-    let cached_root_eval = if !cfg.record_features && !is_blind_root && cfg.simulations > 0 {
+    let cached_root_eval = if !cfg.record_features && !is_blind_root && total_sims > 0 {
         session
             .as_deref()
             .and_then(|sess| sess.peek_cached_root_eval(root_state, root_actor))
@@ -367,8 +406,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         };
 
     // Policy-Only fast mode (Novice difficulty: 0 tree simulations)
-    if cfg.simulations == 0 {
-        let chosen_idx = select_index_from_weights(&root_priors, cfg.temperature, rng_state);
+    if total_sims == 0 {
+        let chosen_idx = select_index_from_weights(&root_priors, temperature, rng_state);
         return SearchResult {
             chosen_action: root_actions[chosen_idx],
             state_feat: root_state_feat,
@@ -394,18 +433,14 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     };
 
     let k = root_actions.len();
-    let mut eff_cfg = *cfg;
-    let dets = if is_blind_root && cfg.simulations >= 16 && cfg.determinizations < 8 {
+    let base_dets = cfg.determinizations().max(1);
+    let eff_cfg = if is_blind_root && total_sims >= 16 && base_dets < 8 {
         let d = 8usize;
-        eff_cfg.determinizations = d;
-        eff_cfg.simulations = (cfg.simulations / d).max(2);
-        d
+        cfg.with_eval_budget(d, (total_sims / d).max(2))
     } else {
-        cfg.determinizations.max(1)
+        cfg.with_eval_budget(base_dets, total_sims)
     };
-    if dets > 1 {
-        eff_cfg.fast_argmax_clinch = false;
-    }
+    let dets = eff_cfg.determinizations();
     let mut agg_visits = vec![0.0f32; k];
     let mut agg_q_sum = vec![0.0f32; k];
     let mut agg_q_cnt = vec![0.0f32; k];
@@ -413,7 +448,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let mut new_trees = Vec::with_capacity(dets);
     let mut agg_root_abs_val = [0.0f32; MAX_PLAYERS];
     let mut agg_root_visits = 0.0f32;
-    let mut trans_table = DecisionTransTable::new((eff_cfg.simulations * dets * 2).max(256));
+    let mut trans_table = DecisionTransTable::new((eff_cfg.simulations() * dets * 2).max(256));
     for _ in 0..dets {
         let cached = reusable.pop();
         let det_root = if cached.is_some() {
@@ -430,7 +465,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             &root_logits,
             root_priors.clone(),
             eval,
-            &eff_cfg,
+            eff_cfg.strategy,
             rng_state,
             &mut trans_table,
         )
@@ -468,8 +503,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         }
     }
 
-    let (visit_policy, chosen_idx) = if cfg.use_gumbel {
-        build_gumbel_root_policy(
+    let (visit_policy, chosen_idx) = match cfg.strategy {
+        SearchStrategy::Gumbel { .. } => build_gumbel_root_policy(
             &agg_visits,
             &agg_q_sum,
             &agg_q_cnt,
@@ -478,19 +513,22 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             &ego_v,
             root_state.is_twin_explorers,
             n,
-            cfg.temperature,
+            temperature,
             rng_state,
-        )
-    } else {
-        build_puct_root_policy(
+        ),
+        SearchStrategy::Puct {
+            prune_policy_target,
+            ..
+        } => build_puct_root_policy(
             &agg_visits,
             &agg_q_sum,
             &agg_q_cnt,
-            &ego_v,
-            root_state.is_twin_explorers,
-            cfg,
+            ego_team_val(root_state.is_twin_explorers, &ego_v),
+            prune_policy_target,
+            temperature,
             rng_state,
-        )
+        ),
+        SearchStrategy::Direct { .. } => (root_priors.clone(), 0),
     };
 
     let mut prior_top = 0usize;
@@ -576,27 +614,4 @@ pub fn run_mcts(
     rng_state: &mut u32,
 ) -> SearchResult {
     run_mcts_with_session(root_state, net, cfg, rng_state, None)
-}
-
-#[cfg(test)]
-mod weight_selection_tests {
-    use super::select_index_from_weights;
-
-    #[test]
-    fn select_index_from_weights_guards_non_finite_and_large_counts() {
-        let mut rng = 99u32;
-        assert_eq!(
-            select_index_from_weights(&[f32::NAN, f32::NAN], 1.0, &mut rng),
-            0
-        );
-        assert_eq!(
-            select_index_from_weights(&[f32::INFINITY, f32::NEG_INFINITY], 1.0, &mut rng),
-            0
-        );
-        assert_eq!(
-            select_index_from_weights(&[0.0, 0.0, 0.0], 1.0, &mut rng),
-            0
-        );
-        assert_eq!(select_index_from_weights(&[1.0, 500.0], 0.06, &mut rng), 1);
-    }
 }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow};
 use lablife_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
-use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, run_mcts_with_session};
+use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy, run_mcts_with_session};
 use lablife_core::hash_seed;
 use lablife_rules::engine::{apply_action_mut, create_game};
 use lablife_rules::types::{BoardModifyScope, GamePhase, Power, RulesetConfig, TurnOrderMode};
@@ -83,21 +83,19 @@ pub fn run_perf_bench(net: &FastNet) -> Result<()> {
             t3b.elapsed().as_micros() as f64 / (((iters / 4).max(1) * 8) as f64);
 
         let t4 = Instant::now();
-        let cfg = MctsConfig {
-            simulations: 64,
-            determinizations: 1,
-            c_puct: 1.45,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: 0.0,
-            use_gumbel: false,
-            gumbel_top_k: 16,
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: false,
-            fast_argmax_clinch: false,
-        };
+        let cfg = MctsConfig::from_strategy(
+            SearchStrategy::Puct {
+                simulations: 64,
+                determinizations: 1,
+                c_puct: 1.45,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature: 0.0,
+                prune_policy_target: false,
+            },
+            false,
+        );
         let _ = run_mcts_with_session(&state, net, &cfg, &mut rng, None);
         let mcts64_ms = t4.elapsed().as_secs_f64() * 1000.0;
 
@@ -406,20 +404,33 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) -
             "\n--- Checkpoint: {name} (Raw Policy NormEnt={norm_ent:.3}, MaxP={max_p:.3}, |V-0.5|={v_spread:.3}) ---"
         );
 
-        let mk_cfg = |sims: usize, dets: usize, use_gumbel: bool, top_k: usize| MctsConfig {
-            simulations: sims,
-            determinizations: dets,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: 0.0,
-            use_gumbel,
-            gumbel_top_k: top_k,
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: false,
-            fast_argmax_clinch: false,
+        let mk_cfg = |sims: usize, dets: usize, use_gumbel: bool, top_k: usize| {
+            let strategy = if sims == 0 {
+                SearchStrategy::Direct { temperature: 0.0 }
+            } else if use_gumbel {
+                SearchStrategy::Gumbel {
+                    simulations: sims,
+                    determinizations: dets,
+                    top_k,
+                    c_puct: 1.4,
+                    fpu_reduction: 0.24,
+                    temperature: 0.0,
+                    gumbel_noise: false,
+                    fast_argmax_clinch: false,
+                }
+            } else {
+                SearchStrategy::Puct {
+                    simulations: sims,
+                    determinizations: dets,
+                    c_puct: 1.4,
+                    fpu_reduction: 0.24,
+                    dirichlet_alpha: 0.35,
+                    dirichlet_eps: 0.0,
+                    temperature: 0.0,
+                    prune_policy_target: false,
+                }
+            };
+            MctsConfig::from_strategy(strategy, false)
         };
 
         let modes: [(&str, MctsConfig); 5] = [
@@ -492,21 +503,19 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) -
     if checkpoints.len() >= 2 {
         let (n0, net0) = &checkpoints[0];
         let (n1, net1) = &checkpoints[checkpoints.len() - 1];
-        let cfg = MctsConfig {
-            simulations: 64,
-            determinizations: 2,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: 0.0,
-            use_gumbel: false,
-            gumbel_top_k: 16,
-            gumbel_noise: false,
-            prune_policy_target: false,
-            record_features: false,
-            fast_argmax_clinch: false,
-        };
+        let cfg = MctsConfig::from_strategy(
+            SearchStrategy::Puct {
+                simulations: 64,
+                determinizations: 2,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature: 0.0,
+                prune_policy_target: false,
+            },
+            false,
+        );
         let a0 = SeatAgent::AlphaZero { net: net0, cfg };
         let a1 = SeatAgent::AlphaZero { net: net1, cfg };
         let r = run_arena_match("dg-ckpt-h2h", &[a1, a0], 7, &canon, None, games)?;
