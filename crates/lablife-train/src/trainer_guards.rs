@@ -1,14 +1,48 @@
 //! Focused safety, checkpointing, and staging guards shared by `trainer`, `metal_eval`,
 //! and `gpu_eval`.
 
-use crate::model::LabyrinthNet;
-use anyhow::{Result, anyhow};
+#[cfg(feature = "metal-train")]
+use crate::model::{LabyrinthNet, LabyrinthNetConfig};
+use anyhow::{Context, Result, anyhow};
+#[cfg(feature = "metal-train")]
 use burn::module::Module;
 use lablife_ai::encoder::ACTION_DIM;
-pub use lablife_ai::fast_net::{F16_MAX_FINITE, f32_to_f16_sat};
-use lablife_ai::fast_net::{FastLayerNorm, FastLinear, FastNet};
+use lablife_ai::fast_net::FastNet;
+#[cfg(feature = "metal-train")]
 use lablife_lab::atomic_io::atomic_write_with_tmp;
+pub use lablife_nn::{F16_MAX_FINITE, f32_to_f16_sat};
+use lablife_nn::{FastLayerNorm, FastLinear};
 use std::path::Path;
+
+/// Loads a `FastNet` from an `.llnn`/`.laz` binary weight file (all builds) or a Burn `.bpk`
+/// checkpoint (`--features metal-train` only).
+pub fn load_fast_net_from_checkpoint(path: &Path) -> Result<FastNet> {
+    if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("laz" | "llnn")
+    ) {
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("read LLNN/LAZ checkpoint {}", path.display()))?;
+        return FastNet::from_bytes(&bytes)
+            .map_err(|e| anyhow!("parse LLNN/LAZ weights from {}: {e}", path.display()));
+    }
+    #[cfg(feature = "metal-train")]
+    {
+        let device = burn::prelude::Device::default();
+        let cfg = LabyrinthNetConfig::new();
+        let model = LabyrinthNet::new(&cfg, &device)
+            .try_load_file(path)
+            .map_err(|e| anyhow!("load Burn checkpoint {}: {e}", path.display()))?;
+        model.to_fast_net()
+    }
+    #[cfg(not(feature = "metal-train"))]
+    {
+        anyhow::bail!(
+            "loading Burn `.bpk` checkpoint `{}` requires `--features metal-train` (pass an exported `.llnn`/`.laz` file on CPU-only builds)",
+            path.display()
+        )
+    }
+}
 
 /// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
 /// bias scalar in a `FastLinear` layer is finite (delegates to canonical `lablife-nn` validator).
@@ -67,6 +101,7 @@ pub const fn compute_round_warmup_steps(
 /// Validates finite weights and atomically persists a Burn `.bpk` checkpoint via a unique
 /// sibling temp `.bpk` path (`save_file` -> `sync_all` -> `rename`), cleaning up the temp file
 /// on any failure so existing checkpoints (like `best.bpk`) can never be torn or poisoned.
+#[cfg(feature = "metal-train")]
 pub fn save_bpk_atomic(model: &LabyrinthNet, path: &Path) -> Result<()> {
     model.validate_finite().map_err(|e| {
         anyhow!(
@@ -109,9 +144,7 @@ pub fn pack_row_actions_and_zero_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LabyrinthNetConfig;
-    use burn::prelude::Device;
-    use lablife_ai::fast_net::f16_to_f32;
+    use lablife_nn::f16_to_f32;
 
     #[test]
     fn compute_round_warmup_steps_covers_init_and_resume_cases() {
@@ -187,8 +220,19 @@ mod tests {
         assert!(actions_empty.iter().all(|&v| v == 0.0));
     }
 
+    #[cfg(not(feature = "metal-train"))]
+    #[test]
+    fn load_fast_net_rejects_bpk_without_metal_train_feature() {
+        let err = load_fast_net_from_checkpoint(Path::new("nonexistent.bpk"))
+            .expect_err("bpk loading must fail without metal-train");
+        assert!(err.to_string().contains("--features metal-train"));
+    }
+
+    #[cfg(feature = "metal-train")]
     #[test]
     fn save_bpk_atomic_succeeds_cleanly_and_refuses_corrupt_weights_without_clobbering() {
+        use burn::prelude::Device;
+
         struct TestTempDir(std::path::PathBuf);
         impl TestTempDir {
             fn new(prefix: &str) -> Self {
@@ -235,7 +279,7 @@ mod tests {
 
         // Inject NaN into a res_block weight via FastNet round-trip and verify save_bpk_atomic
         // fails loudly WITHOUT touching or tearing the existing valid best.bpk!
-        let mut corrupt_fast = good_model.to_fast_net();
+        let mut corrupt_fast = good_model.to_fast_net().expect("to_fast_net");
         corrupt_fast.res_blocks[1].fc2.w_t[0] = f32::NAN;
         let corrupt_model =
             LabyrinthNet::new(&cfg, &device).load_from_fast_net(&corrupt_fast, &device);
@@ -246,7 +290,7 @@ mod tests {
             "unexpected error: {err}"
         );
         // Also reject finite f16-overflow weights (> 65504.0) before LLNN/LAZ4 export!
-        let mut overflow_fast = good_model.to_fast_net();
+        let mut overflow_fast = good_model.to_fast_net().expect("to_fast_net");
         overflow_fast.res_blocks[0].fc1.w_t[0] = 70_000.0;
         let overflow_err = validate_fast_net_finite(&overflow_fast)
             .expect_err("f16-overflow weight must be rejected before serialization");

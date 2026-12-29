@@ -1,10 +1,10 @@
 use super::GpuEvalServer;
 use crate::bayes_worker::dup_deal_len_for_players;
 use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async_ex};
-use crate::model::FastNet;
 use crate::rules_lab::{
-    V7Axes, az_mcts_cfg, az_mcts_cfg_skill_clinch, try_build_ruleset_from_axes,
+    RulesLabAxes, az_mcts_cfg, az_mcts_cfg_skill_clinch, try_build_ruleset_from_axes,
 };
+use lablife_ai::fast_net::FastNet;
 use lablife_core::DeckGenerationConfig;
 use lablife_lab::surrogate::{NUM_METRICS, score_cell_ai};
 use lablife_rules::types::{RulesetConfig, default_canonical_deck};
@@ -68,12 +68,12 @@ fn calibrate_phase_b_tier2_multipliers() {
         ruleset: RulesetConfig,
     }
 
-    let specs: Vec<(&'static str, usize, i16, V7Axes)> = vec![
+    let specs: Vec<(&'static str, usize, i16, RulesLabAxes)> = vec![
         (
             "open-ch-5s-opt-fh1-hj3-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -89,14 +89,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ptm-5s-opt-fh1-c3-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -112,14 +112,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fh1-hj3-3p",
             3,
             28,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -135,14 +135,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ptm-5s-opt-fhex-hj3-2p",
             2,
             34,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -158,14 +158,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "exclude-turn-start".into(),
                 goal_swap: "draw2-pick1".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-mand-fhoff-c3-4p",
             4,
             18,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -181,14 +181,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "off".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ptm-5s-mand-fh1-khso-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -204,14 +204,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "draw2-pick1".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fh1-all3-4p",
             4,
             20,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "all-three".into(),
@@ -227,14 +227,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fh1-devsp-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -250,14 +250,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-mf-5s-mand-fhoff-c5-4p",
             4,
             14,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "move-first".into(),
                 hazards: "all-three".into(),
@@ -273,14 +273,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "off".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fh1-hj3-6p",
             6,
             21,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -296,14 +296,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ptm-5s-opt-fh1-hj3-5p",
             5,
             22,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -319,14 +319,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "draw2-pick1".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fhex-pos3-3p",
             3,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -342,14 +342,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "exclude-turn-start".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm18-ch-5s-mand-fh1-hj3-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm18".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -365,14 +365,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm18-ptm-5s-opt-fh1-c3-3p",
             3,
             28,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm18".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -388,14 +388,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "draw2-pick1".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm18-ch-5s-mand-fhoff-all3-6p",
             6,
             16,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm18".into(),
                 turn_order: "choice".into(),
                 hazards: "all-three".into(),
@@ -411,14 +411,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "off".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm9-ch-5s-opt-fh1-hj3-4p",
             4,
             24,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm9".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -434,14 +434,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm9-ptm-5s-opt-fh1-khso-2p",
             2,
             34,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm9".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -457,14 +457,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "draw2-pick1".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "pm9-ch-5s-mand-fhex-pos5-5p",
             5,
             20,
-            V7Axes {
+            RulesLabAxes {
                 board: "pm9".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -480,14 +480,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "mandatory".into(),
                 fresh_hex: "exclude-turn-start".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ch-5s-opt-fh1-hj3-2p",
             2,
             36,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "choice".into(),
                 hazards: "physical-only".into(),
@@ -503,14 +503,14 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "once-per-turn".into(),
                 goal_swap: "crossroads3".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
         (
             "open-ptm-5s-opt-fhoff-c3-6p",
             6,
             18,
-            V7Axes {
+            RulesLabAxes {
                 board: "open".into(),
                 turn_order: "play-then-move".into(),
                 hazards: "physical-only".into(),
@@ -526,7 +526,7 @@ fn calibrate_phase_b_tier2_multipliers() {
                 power_use: "optional".into(),
                 fresh_hex: "off".into(),
                 goal_swap: "blind-top".into(),
-                ..V7Axes::default()
+                ..RulesLabAxes::default()
             },
         ),
     ];
@@ -544,7 +544,7 @@ fn calibrate_phase_b_tier2_multipliers() {
     let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
         .expect("read alphazero-generalist-v11.laz");
     let net = FastNet::from_bytes(&bytes).expect("decode v11.laz");
-    let server = GpuEvalServer::spawn(&net);
+    let server = GpuEvalServer::spawn(&net).expect("spawn server");
 
     let mut crn_decks = HashMap::new();
     for p in [2usize, 3, 4, 5, 6] {
@@ -570,25 +570,28 @@ fn calibrate_phase_b_tier2_multipliers() {
         agents: Vec<AsyncSeatAgent>,
     }
 
-    let pool = server.spawn_streaming_pool(10, 320, |job: CalJob, eval| async move {
-        let mut stats = play_single_arena_game_async_ex(
-            "cal",
-            &job.agents,
-            &eval,
-            job.target,
-            &job.ruleset,
-            None,
-            job.deck,
-            job.game_idx,
-            job.deal_override,
-            job.collect_full,
-        )
-        .await;
-        if job.is_6p_mix {
-            stats.permute_agents(&[0, 3, 1, 4, 2, 5]);
-        }
-        (job.ci, stats)
-    });
+    let pool = server
+        .spawn_streaming_pool(10, 320, |job: CalJob, eval| async move {
+            let mut stats = play_single_arena_game_async_ex(
+                "cal",
+                &job.agents,
+                &eval,
+                job.target,
+                &job.ruleset,
+                None,
+                job.deck,
+                job.game_idx,
+                job.deal_override,
+                job.collect_full,
+            )
+            .await
+            .expect("arena game");
+            if job.is_6p_mix {
+                stats.permute_agents(&[0, 3, 1, 4, 2, 5]);
+            }
+            (job.ci, stats)
+        })
+        .expect("spawn streaming pool");
 
     // --- PART 1: Sym calibration (12 games x 20 configs = 240 games per variant) ---
     let n_sym = 12usize;
@@ -634,7 +637,7 @@ fn calibrate_phase_b_tier2_multipliers() {
         }
         let st0 = server.stats();
         let t0 = Instant::now();
-        let res = pool.submit_batch(jobs).join();
+        let res = pool.submit_batch(jobs).join().expect("join batch");
         let sec = t0.elapsed().as_secs_f64();
         let leaves = server.stats().total_leaves - st0.total_leaves;
 
@@ -787,7 +790,7 @@ fn calibrate_phase_b_tier2_multipliers() {
         }
         let st0 = server.stats();
         let t0 = Instant::now();
-        let res = pool.submit_batch(jobs).join();
+        let res = pool.submit_batch(jobs).join().expect("join batch");
         let sec = t0.elapsed().as_secs_f64();
         let leaves = server.stats().total_leaves - st0.total_leaves;
 

@@ -1,8 +1,9 @@
 use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async_ex};
 use crate::gpu_eval::GpuEvalServer;
-use crate::model::FastNet;
 use crate::rules_lab::az_mcts_cfg;
 pub use crate::wave_b_diag::{WaveBDiagRow, run_wave_b_diagnostics};
+use anyhow::{Result, anyhow};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{
@@ -138,16 +139,21 @@ pub struct DualGateSliceReport {
 /// Runs the strict `v12` Dual Calibration Gate across every Wave-A/B mechanic slice:
 /// 1. `v12` (32 sims) vs. upgraded `Heuristic(Hard)` win rate >= 65%
 /// 2. Within-`v12` MCTS scaling strictly monotonic (`112 > 32 > 0`) + midgame Brier < 0.18.
-pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: bool) -> bool {
+pub fn run_dual_calibration_gate(
+    net: &FastNet,
+    games_per_slice: usize,
+    strict: bool,
+) -> Result<bool> {
     let slices = build_dual_gate_slices();
-    let server = GpuEvalServer::spawn(net);
+    let server = GpuEvalServer::spawn(net)?;
     let mut reports = Vec::with_capacity(slices.len());
     let mut all_ok = true;
 
     println!(
-        "=== v12 Dual Calibration Gate ({} slices x {} games/test on Metal GPU) ===",
+        "=== v12 Dual Calibration Gate ({} slices x {} games/test on {}) ===",
         slices.len(),
-        games_per_slice
+        games_per_slice,
+        server.backend_label(),
     );
 
     for sl in &slices {
@@ -156,16 +162,16 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             .map(|g| {
                 let seed = format!("crn-{p}p-g{g}");
                 default_canonical_deck(&seed, DeckGenerationConfig::default())
-                    .expect("deck")
-                    .0
+                    .map(|(deck, _)| deck)
+                    .map_err(|e| anyhow!("generate canonical CRN deck `{seed}`: {e}"))
             })
-            .collect();
+            .collect::<Result<_>>()?;
 
         // Gate 1: AZ(32) vs Heuristic(Hard)
         let mut hard_agents = vec![AsyncSeatAgent::Heuristic(AiDifficulty::Hard); p];
         hard_agents[0] = AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0));
         let hard_jobs: Vec<usize> = (0..games_per_slice).collect();
-        let hard_stats = server.run_jobs_batched(&hard_jobs, 8, 16, |&g, eval| {
+        let hard_stats_res = server.run_jobs_batched(&hard_jobs, 8, 16, |&g, eval| {
             let agents = hard_agents.clone();
             let rs = sl.ruleset.clone();
             let deck = Arc::clone(&decks[g]);
@@ -186,7 +192,8 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
                 )
                 .await
             }
-        });
+        })?;
+        let hard_stats: Vec<_> = hard_stats_res.into_iter().collect::<Result<_>>()?;
         let mut hard_acc = ArenaMatchAccumulator::new(p);
         for s in &hard_stats {
             hard_acc.push(s);
@@ -202,7 +209,7 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
             scale_agents[p - 1] = AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0));
         }
         let scale_jobs: Vec<usize> = (0..games_per_slice).collect();
-        let scale_stats = server.run_jobs_batched(&scale_jobs, 8, 16, |&g, eval| {
+        let scale_stats_res = server.run_jobs_batched(&scale_jobs, 8, 16, |&g, eval| {
             let agents = scale_agents.clone();
             let rs = sl.ruleset.clone();
             let deck = Arc::clone(&decks[g]);
@@ -223,7 +230,8 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
                 )
                 .await
             }
-        });
+        })?;
+        let scale_stats: Vec<_> = scale_stats_res.into_iter().collect::<Result<_>>()?;
         let mut scale_acc = ArenaMatchAccumulator::new(p);
         for s in &scale_stats {
             scale_acc.push(s);
@@ -247,7 +255,7 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
                 AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
             ];
             let jobs_0: Vec<usize> = (0..games_per_slice).collect();
-            let s0 = server.run_jobs_batched(&jobs_0, 8, 16, |&g, eval| {
+            let s0_res = server.run_jobs_batched(&jobs_0, 8, 16, |&g, eval| {
                 let agents = agents_0.clone();
                 let rs = sl.ruleset.clone();
                 let deck = Arc::clone(&decks[g]);
@@ -267,7 +275,8 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
                     )
                     .await
                 }
-            });
+            })?;
+            let s0: Vec<_> = s0_res.into_iter().collect::<Result<_>>()?;
             let mut acc0 = ArenaMatchAccumulator::new(2);
             for s in &s0 {
                 acc0.push(s);
@@ -327,5 +336,5 @@ pub fn run_dual_calibration_gate(net: &FastNet, games_per_slice: usize, strict: 
     if strict && !all_ok {
         eprintln!("[dual-gate] FAILED strict calibration gate.");
     }
-    all_ok
+    Ok(all_ok)
 }

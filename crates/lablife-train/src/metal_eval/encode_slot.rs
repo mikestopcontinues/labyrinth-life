@@ -3,6 +3,7 @@ use super::buffers::{
     set_params,
 };
 use super::engine_init::MetalFastNetEngine;
+use anyhow::{Result, anyhow};
 use lablife_ai::fast_net::{ACTION_HIDDEN_DIM, ATTN_HEADS, HIDDEN_DIM};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
@@ -218,15 +219,15 @@ impl MetalFastNetEngine {
         u_rules: usize,
         t_total: usize,
         tok_lens: Vec<usize>,
-    ) -> MetalInFlight {
+    ) -> Result<MetalInFlight> {
         autoreleasepool(|_| {
             let slot = &self.slots[slot_idx];
             let cmd_buf = self.queues[slot_idx]
                 .commandBuffer()
-                .expect("allocate Metal command buffer");
+                .ok_or_else(|| anyhow!("allocate Metal command buffer"))?;
             let enc = cmd_buf
                 .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
-                .expect("create Metal concurrent compute command encoder");
+                .ok_or_else(|| anyhow!("create Metal concurrent compute command encoder"))?;
 
             // Stage 1 (Concurrent): deduplicated rule_fc[U] || in_fc[B] || act_fc1[T]
             Self::dispatch_gemm(
@@ -491,7 +492,7 @@ impl MetalFastNetEngine {
             enc.endEncoding();
             cmd_buf.commit();
 
-            MetalInFlight {
+            Ok(MetalInFlight {
                 slot_idx,
                 b_count: b,
                 t_count: t_total,
@@ -499,7 +500,7 @@ impl MetalFastNetEngine {
                 cmd_buf,
                 slot_busy: Arc::clone(&self.slot_busy),
                 completed: false,
-            }
+            })
         })
     }
 }

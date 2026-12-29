@@ -4,15 +4,15 @@ use super::wal::{
 };
 use super::*;
 use crate::eval::ArenaMatchAccumulator;
-use crate::model::FastNet;
-use crate::rules_lab::{RawCellAccumulator, V7Axes};
+use crate::rules_lab::{RawCellAccumulator, RulesLabAxes};
+use lablife_ai::fast_net::FastNet;
 use std::collections::BTreeMap;
 
 fn sample_cell(id: &str, players: usize, target: i16, games: usize) -> BayesCellState {
     let mut cell = BayesCellState {
         id: id.to_owned(),
         label: id.to_owned(),
-        axes: V7Axes::default(),
+        axes: RulesLabAxes::default(),
         acc: RawCellAccumulator::new(id.to_owned(), players, target),
         var: CellVarStats::default(),
     };
@@ -80,7 +80,8 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
         sample_cell("cell-102", 4, 18, 12),
     );
     let mut keys_102 = vec!["cell-102|4p|t18".to_owned()];
-    commit_batch_to_wal(&mut live_state, &wal, 102, 12, 12_000, &mut keys_102);
+    commit_batch_to_wal(&mut live_state, &wal, 102, 12, 12_000, &mut keys_102)
+        .expect("commit batch 102");
     assert_eq!(live_state.last_wal_seq, 101);
     assert_eq!(live_state.last_batch_id, 102);
 
@@ -92,13 +93,14 @@ fn out_of_order_finish_batch_across_compaction_recovers_both_batches() {
         sample_cell("cell-101", 3, 16, 18),
     );
     let mut keys_101 = vec!["cell-101|3p|t16".to_owned()];
-    commit_batch_to_wal(&mut live_state, &wal, 101, 18, 18_000, &mut keys_101);
+    commit_batch_to_wal(&mut live_state, &wal, 101, 18, 18_000, &mut keys_101)
+        .expect("commit batch 101");
     assert_eq!(live_state.last_wal_seq, 102);
     assert_eq!(live_state.last_batch_id, 102);
 
     // Simulate process crash before next compaction and reload from sidecar + WAL:
     // BOTH batch 102 (in sidecar) AND batch 101 (in WAL) must be present!
-    let recovered = load_worker_state(&sidecar, &wal, true);
+    let recovered = load_worker_state(&sidecar, &wal, true).expect("recover state");
     assert_eq!(recovered.last_wal_seq, 102);
     assert_eq!(recovered.last_batch_id, 102);
     assert_eq!(recovered.total_games_run, 1030);
@@ -147,16 +149,18 @@ fn out_of_order_uncompacted_wal_entries_both_replay_cleanly() {
         sample_cell("cell-52", 2, 22, 10),
     );
     let mut keys_52 = vec!["cell-52|2p|t22".to_owned()];
-    commit_batch_to_wal(&mut live_state, &wal, 52, 10, 5_000, &mut keys_52);
+    commit_batch_to_wal(&mut live_state, &wal, 52, 10, 5_000, &mut keys_52)
+        .expect("commit batch 52");
 
     live_state.cells.insert(
         "cell-51|5p|t14".to_owned(),
         sample_cell("cell-51", 5, 14, 15),
     );
     let mut keys_51 = vec!["cell-51|5p|t14".to_owned()];
-    commit_batch_to_wal(&mut live_state, &wal, 51, 15, 7_500, &mut keys_51);
+    commit_batch_to_wal(&mut live_state, &wal, 51, 15, 7_500, &mut keys_51)
+        .expect("commit batch 51");
 
-    let recovered = load_worker_state(&sidecar, &wal, false);
+    let recovered = load_worker_state(&sidecar, &wal, false).expect("recover state");
     assert_eq!(recovered.last_wal_seq, 2);
     assert_eq!(recovered.last_batch_id, 52);
     assert_eq!(recovered.total_games_run, 525);
@@ -204,7 +208,7 @@ fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() 
     let mut fresh = BayesCellState {
         id: "cfg-2p-scout".to_owned(),
         label: "cfg-2p-scout".to_owned(),
-        axes: V7Axes {
+        axes: RulesLabAxes {
             board: "open".to_owned(),
             turn_order: "choice".to_owned(),
             hazards: "physical-only".to_owned(),
@@ -252,7 +256,7 @@ fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() 
     let legacy_str = serde_json::to_string(&legacy_state).expect("legacy json");
     std::fs::write(&sidecar, &legacy_str).expect("write legacy sidecar");
 
-    let loaded = load_worker_state(&sidecar, &wal, false);
+    let loaded = load_worker_state(&sidecar, &wal, false).expect("load legacy sidecar");
     let loaded_cell = loaded.cells.get("k1").expect("loaded cell");
     assert_eq!(loaded_cell.acc.sym.games, 3);
     assert!(loaded_cell.acc.ec.is_none());

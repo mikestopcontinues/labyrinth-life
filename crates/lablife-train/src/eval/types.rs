@@ -1,4 +1,4 @@
-use crate::model::FastNet;
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
 use lablife_rules::types::Power;

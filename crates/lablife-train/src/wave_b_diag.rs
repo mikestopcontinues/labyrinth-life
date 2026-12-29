@@ -1,7 +1,8 @@
 use crate::calibration_gate::base_v12_open_ruleset;
 use crate::gpu_eval::GpuEvalServer;
-use crate::model::FastNet;
 use crate::rules_lab::az_mcts_cfg;
+use anyhow::{Context, Result, anyhow};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{MctsSession, run_mcts_with_session_async};
 use lablife_core::{DeckGenerationConfig, hash_seed};
 use lablife_rules::engine::{
@@ -41,7 +42,11 @@ pub struct WaveBDiagRow {
 /// Runs paired-CRN Metal GPU diagnostics across Wave-B & Option-A variants, collecting all 6
 /// upgraded multiplayer diagnostics (agency per click, Crisis match spread, leader sabotage vs
 /// kingmaking, market draft/conveyor rates, Mid-Stride pause split, and full 16-power profile).
-pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path: &Path) {
+pub fn run_wave_b_diagnostics(
+    net: &FastNet,
+    games_per_variant: usize,
+    out_path: &Path,
+) -> Result<()> {
     let base = base_v12_open_ruleset();
     let mut variants: Vec<(&'static str, usize, i16, RulesetConfig)> = Vec::new();
 
@@ -90,7 +95,7 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
     twin_sum.market_mode = MarketMode::Open2;
     variants.push(("2P-TwinExplorers-Sum", 2, 30, twin_sum));
 
-    let server = GpuEvalServer::spawn(net);
+    let server = GpuEvalServer::spawn(net)?;
     let mut rows = Vec::with_capacity(variants.len());
 
     println!(
@@ -104,20 +109,21 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
             .map(|g| {
                 let seed = format!("crn-{p}p-g{g}");
                 default_canonical_deck(&seed, DeckGenerationConfig::default())
-                    .expect("deck")
-                    .0
+                    .map(|(deck, _)| deck)
+                    .map_err(|e| anyhow!("generate canonical CRN deck `{seed}`: {e}"))
             })
-            .collect();
+            .collect::<Result<_>>()?;
 
         let diag_jobs: Vec<usize> = (0..games_per_variant).collect();
-        let results = server.run_jobs_batched(&diag_jobs, 8, 16, |&g, eval| {
+        let results_res = server.run_jobs_batched(&diag_jobs, 8, 16, |&g, eval| {
             let rs_c = rs.clone();
             let deck = Arc::clone(&decks[g]);
             let p_c = *p;
             let t_c = *target;
             async move {
                 let seed = format!("crn-{p_c}p-g{g}");
-                let mut state = create_game(&seed, p_c, t_c, rs_c, Some(deck)).expect("game");
+                let mut state = create_game(&seed, p_c, t_c, rs_c, Some(deck))
+                    .map_err(|e| anyhow!("create wave-b diag game `{seed}`: {e}"))?;
                 let seat_n = state.players.len();
                 let mut rng = hash_seed(&format!("diag:{seed}:g{g}"));
                 let mut sessions: Vec<MctsSession> =
@@ -133,7 +139,9 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                     if matches!(state.phase, GamePhase::GameOver { .. }) {
                         break;
                     }
-                    let actor = get_acting_player_index(&state).expect("actor") as usize;
+                    let actor = get_acting_player_index(&state)
+                        .ok_or_else(|| anyhow!("missing acting player in wave-b diag"))?
+                        as usize;
                     let sr = run_mcts_with_session_async(
                         &state,
                         &eval,
@@ -187,7 +195,8 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                     }
 
                     let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
-                    apply_action_mut(&mut state, sr.chosen_action).expect("legal");
+                    apply_action_mut(&mut state, sr.chosen_action)
+                        .map_err(|e| anyhow!("wave-b diag action illegal: {e}"))?;
                     sessions[actor].advance_after_action_meta(prev_meta, sr.chosen_action, &state);
                     for (si, s) in sessions.iter_mut().enumerate() {
                         if si != actor {
@@ -205,15 +214,16 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
                     false
                 };
 
-                (
+                Ok((
                     state.turn,
                     decisions,
                     cum_entropy,
                     km_flipped,
                     state.telemetry,
-                )
+                ))
             }
-        });
+        })?;
+        let results: Vec<_> = results_res.into_iter().collect::<Result<_>>()?;
 
         let ng = results.len().max(1) as f32;
         let mut turns_sum = 0u64;
@@ -342,9 +352,10 @@ pub fn run_wave_b_diagnostics(net: &FastNet, games_per_variant: usize, out_path:
     }
 
     lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
-        .expect("write wave-b diag json");
+        .with_context(|| format!("write wave-b diag json {}", out_path.display()))?;
     println!(
         "Wrote Wave-B 6-metric diagnostics -> {}",
         out_path.display()
     );
+    Ok(())
 }

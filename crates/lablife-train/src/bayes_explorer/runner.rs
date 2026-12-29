@@ -11,7 +11,7 @@ use crate::explorer_publish::{
     PublishTracker, cell_match_counts, determine_publish_status, has_pending_priority_requests,
     load_priority_requests, prune_fulfilled_priority_requests,
 };
-use crate::trainer::load_fast_net_from_checkpoint;
+use crate::trainer_guards::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
 use lablife_audience::AvatarCohortDeck;
 use lablife_lab::spawn_shutdown_signal_listener;
@@ -189,7 +189,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     let mut engine: Option<BayesWorkerEngine> = None;
     if cfg.dry_run {
         if cfg.load_wal_in_dry_run && cfg.state_dir.exists() {
-            let (b_id, tg, tl, cells) = load_persisted_cells_readonly(&cfg.state_dir, cfg.wave);
+            let (b_id, tg, tl, cells) = load_persisted_cells_readonly(&cfg.state_dir, cfg.wave)?;
             live.iteration = b_id;
             live.total_games = tg;
             live.total_leaves = tl;
@@ -205,14 +205,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             eprintln!("[rust-bayes-explore] {}", live.last_batch_summary);
         }
     } else {
-        let net = load_fast_net_from_checkpoint(&cfg.checkpoint);
+        let net = load_fast_net_from_checkpoint(&cfg.checkpoint)?;
         let eng = BayesWorkerEngine::new(
             &net,
             &cfg.state_dir,
             cfg.wave,
             cfg.workers,
             cfg.fibers_per_bank,
-        );
+        )?;
         let ready = eng.ready_response();
         live.iteration = ready.batch_id;
         live.total_games = ready.total_games_run;

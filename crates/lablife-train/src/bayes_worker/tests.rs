@@ -6,7 +6,8 @@ use super::wal::{
 };
 use super::*;
 use crate::rules_lab::{
-    RawCellAccumulator, V7Axes, build_v7_lab_row, count_rules_weight, try_build_ruleset_from_axes,
+    RawCellAccumulator, RulesLabAxes, build_rules_lab_row, count_rules_weight,
+    try_build_ruleset_from_axes,
 };
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -202,12 +203,14 @@ fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
             leaves_run: 2500,
             updated_cells: Vec::new(),
         },
-    );
+    )
+    .expect("append wal entry");
 
     let sidecar_before = std::fs::read_to_string(&sidecar).expect("read sidecar");
     let wal_before = std::fs::read_to_string(&wal).expect("read wal");
 
-    let (batch_id, total_games, total_leaves, _) = load_persisted_cells_readonly(&dir, 9);
+    let (batch_id, total_games, total_leaves, _) =
+        load_persisted_cells_readonly(&dir, 9).expect("load persisted readonly");
     assert_eq!(batch_id, 2);
     assert_eq!(total_games, 35);
     assert_eq!(total_leaves, 3500);
@@ -282,7 +285,7 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
 
     // Verify cell_to_metrics uses `sym_games` (72) rather than `games_per_match` (120)
     // when subtracting null binomial seat SE under Phase 3 Neyman tapering!
-    let mut axes = V7Axes {
+    let mut axes = RulesLabAxes {
         board: "open".to_owned(),
         turn_order: "choice".to_owned(),
         hazards: "physical-only".to_owned(),
@@ -306,7 +309,7 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
     acc.sym.total_phys_wins = vec![25.0, 15.0, 16.0, 16.0];
     let mut r_sym = acc.sym.finalize();
     r_sym.games = 72;
-    let row = build_v7_lab_row(
+    let row = build_rules_lab_row(
         9, "test-ney", "test-ney", &axes, 4, 18, 120, r_sym, None, None, None,
     );
     let m_72 = cell_to_metrics(&row, 72, None);
@@ -326,7 +329,7 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
     let sidecar = dir.join("bayes-state.json");
     let wal = dir.join("bayes-wal.jsonl");
 
-    let axes_a = V7Axes {
+    let axes_a = RulesLabAxes {
         board: "open".to_owned(),
         turn_order: "choice".to_owned(),
         hazards: "physical-only".to_owned(),
@@ -384,7 +387,8 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
             leaves_run: 1200,
             updated_cells: vec![("legacy-b|4p|t18".to_owned(), cell_b)],
         },
-    );
+    )
+    .expect("append wal entry");
     // Simulate mid-write power loss: append a truncated trailing JSON line to the WAL!
     {
         let mut f = OpenOptions::new()
@@ -395,7 +399,7 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
             .expect("write torn tail");
     }
 
-    let recovered = load_worker_state(&sidecar, &wal, true);
+    let recovered = load_worker_state(&sidecar, &wal, true).expect("recover worker state");
     assert_eq!(recovered.last_batch_id, 2);
     assert_eq!(recovered.total_games_run, 20);
     assert_eq!(
@@ -414,7 +418,7 @@ fn legacy_sd_or_draw_backfill_prevents_partial_undercount_after_incremental_batc
     let mut cell = BayesCellState {
         id: "v10-legacy-sd".to_owned(),
         label: "legacy-sd".to_owned(),
-        axes: V7Axes::default(),
+        axes: RulesLabAxes::default(),
         acc: RawCellAccumulator::new("v10-legacy-sd".to_owned(), 4, 24),
         var: CellVarStats::default(),
     };

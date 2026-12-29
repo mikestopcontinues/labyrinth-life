@@ -1,7 +1,8 @@
 use super::sync_runner::run_arena_match;
 use super::types::SeatAgent;
-use crate::model::FastNet;
+use anyhow::{Context, Result, anyhow};
 use lablife_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, run_mcts_with_session};
 use lablife_core::hash_seed;
@@ -14,7 +15,7 @@ use std::time::Instant;
 /// Micro-profiles every component of MCTS (`get_candidate_actions`, `encode_state`,
 /// `encode_actions`, `FastNet::evaluate_with_logits`, and full `run_mcts` at 64/256 sims)
 /// on realistic mid-game 2P & 4P states so we can optimize throughput empirically before training!
-pub fn run_perf_bench(net: &FastNet) {
+pub fn run_perf_bench(net: &FastNet) -> Result<()> {
     println!("=== Labyrinth-AZ v4 Micro-Profiler & Throughput Benchmark ===");
     for n in [2usize, 4, 6] {
         let mut state = create_game(
@@ -24,7 +25,7 @@ pub fn run_perf_bench(net: &FastNet) {
             RulesetConfig::canonical(),
             None,
         )
-        .expect("valid bench game config");
+        .map_err(|e| anyhow!("create bench {n}P game: {e}"))?;
         let mut rng = 0xCAFE_BABEu32;
         // Advance ~35 actions into a rich mid-game PlayCard state
         for _ in 0..80 {
@@ -35,7 +36,7 @@ pub fn run_perf_bench(net: &FastNet) {
                 break;
             }
             let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
-            apply_action_mut(&mut state, act).expect("apply bench action");
+            apply_action_mut(&mut state, act).map_err(|e| anyhow!("apply bench action: {e}"))?;
         }
 
         let iters = 100usize;
@@ -114,6 +115,7 @@ pub fn run_perf_bench(net: &FastNet) {
             mcts64_ms
         );
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +136,11 @@ pub struct VariantFunRow {
 
 /// Strategy & Fun Variant Comparison Harness: compares Canonical vs Mike's new game-design
 /// variants across Skill Expressiveness, Comeback Tension, Decision Richness, and Pacing!
-pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path::Path) {
+pub fn run_variant_fun_harness(
+    net: &FastNet,
+    games: usize,
+    out_path: &std::path::Path,
+) -> Result<()> {
     type VariantSpec<'a> = (&'a str, &'a str, i16, RulesetConfig, Option<Vec<Power>>);
 
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
@@ -258,7 +264,7 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
                 rs,
                 sub.as_deref(),
                 games,
-            );
+            )?;
 
             let mut a_clb_vs_nov = vec![nov; p];
             a_clb_vs_nov[0] = clb;
@@ -269,7 +275,7 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
                 rs,
                 sub.as_deref(),
                 games,
-            );
+            )?;
 
             let a_sym = vec![exp; p];
             let r_sym = run_arena_match(
@@ -279,7 +285,7 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
                 rs,
                 sub.as_deref(),
                 games,
-            );
+            )?;
 
             let total_p: f32 = r_sym.power_usage_totals.iter().sum::<u64>() as f32;
             let active_p = r_sym
@@ -333,16 +339,18 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
         }
     }
 
-    atomic_write_json(out_path, &rows, true).expect("write variants json");
+    atomic_write_json(out_path, &rows, true)
+        .with_context(|| format!("write variants json {}", out_path.display()))?;
     println!(
         "Saved Strategy & Fun variant report -> {}",
         out_path.display()
     );
+    Ok(())
 }
 
 /// Measures raw network policy sharpness (normalized entropy, max prior prob) and mid-game value
 /// calibration (`|V - 0.5|`) in `< 50ms` so training logs catch policy stagnation or value overfitting immediately!
-pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
+pub fn measure_network_health(net: &FastNet) -> Result<(f32, f32, f32)> {
     let canon = RulesetConfig::canonical();
     let mut ent_sum = 0.0f32;
     let mut maxp_sum = 0.0f32;
@@ -350,7 +358,7 @@ pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
     let mut cnt = 0usize;
     for g in 0..32usize {
         let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None)
-            .expect("valid diag game config");
+            .map_err(|e| anyhow!("create diag game {g}: {e}"))?;
         let mut rng = hash_seed(&format!("diag-r-{g}"));
         for _ in 0..160 {
             if matches!(st.phase, GamePhase::GameOver { .. }) {
@@ -377,23 +385,23 @@ pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
                 }
             }
             let a = choose_ai_action(&st, AiDifficulty::Medium, &mut rng);
-            apply_action_mut(&mut st, a).expect("apply diag action");
+            apply_action_mut(&mut st, a).map_err(|e| anyhow!("apply diag action: {e}"))?;
         }
     }
     let d = cnt.max(1) as f32;
-    (ent_sum / d, maxp_sum / d, v_std_sum / d)
+    Ok((ent_sum / d, maxp_sum / d, v_std_sum / d))
 }
 
 /// Fast A/B search & network diagnostic: isolates raw policy quality, Gumbel vs FPU-PUCT
 /// search scaling (`64x2` and `240x2`), and head-to-head checkpoint progression!
-pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
+pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) -> Result<()> {
     let canon = RulesetConfig::canonical();
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
 
     println!("=== Search & Network Diagnostic ({games}g/match) ===");
     for (name, net) in checkpoints {
-        let (norm_ent, max_p, v_spread) = measure_network_health(net);
+        let (norm_ent, max_p, v_spread) = measure_network_health(net)?;
         println!(
             "\n--- Checkpoint: {name} (Raw Policy NormEnt={norm_ent:.3}, MaxP={max_p:.3}, |V-0.5|={v_spread:.3}) ---"
         );
@@ -431,7 +439,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
                 &canon,
                 None,
                 games,
-            );
+            )?;
             let r4h = run_arena_match(
                 &format!("dg-{name}-{mlabel}-4h"),
                 &[az, hard, hard, hard],
@@ -439,7 +447,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
                 &canon,
                 None,
                 games,
-            );
+            )?;
             let r2m = run_arena_match(
                 &format!("dg-{name}-{mlabel}-2m"),
                 &[az, med],
@@ -447,7 +455,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
                 &canon,
                 None,
                 games,
-            );
+            )?;
             println!(
                 "  {:<18} | 2P vs Med {:>5.1}% | 2P vs Hard {:>5.1}% | 4P vs 3xHard {:>5.1}% (fair 25%)",
                 mlabel,
@@ -473,7 +481,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             &canon,
             None,
             games,
-        );
+        )?;
         println!(
             "  H2H 64x2: FPU-PUCT vs Gumbel-16 = {:>5.1}% vs {:>5.1}%",
             h2h.win_rates[0] * 100.0,
@@ -501,11 +509,12 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
         };
         let a0 = SeatAgent::AlphaZero { net: net0, cfg };
         let a1 = SeatAgent::AlphaZero { net: net1, cfg };
-        let r = run_arena_match("dg-ckpt-h2h", &[a1, a0], 7, &canon, None, games);
+        let r = run_arena_match("dg-ckpt-h2h", &[a1, a0], 7, &canon, None, games)?;
         println!(
             "\n=== Checkpoint H2H (FPU-PUCT 64x2): {n1} vs {n0} = {:>5.1}% vs {:>5.1}% ===",
             r.win_rates[0] * 100.0,
             r.win_rates[1] * 100.0,
         );
     }
+    Ok(())
 }

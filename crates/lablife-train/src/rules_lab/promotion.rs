@@ -1,7 +1,7 @@
-use super::{V7Axes, V7LabRow};
+use super::{RulesLabAxes, RulesLabRow};
 
 pub(super) fn effective_cell_games(
-    ax: &V7Axes,
+    ax: &RulesLabAxes,
     games: usize,
     incoherent_games: Option<usize>,
 ) -> usize {
@@ -11,7 +11,7 @@ pub(super) fn effective_cell_games(
     }
 }
 
-pub(super) fn is_coherent_void(ax: &V7Axes) -> bool {
+pub(super) fn is_coherent_void(ax: &RulesLabAxes) -> bool {
     !(ax.void_rule == "optional-swap"
         && matches!(ax.hazards.as_str(), "canonical" | "mismatch-only"))
 }
@@ -20,16 +20,16 @@ pub(super) fn is_coherent_void(ax: &V7Axes) -> bool {
 /// or Wave 3 (`8`: `4 Choice + 2 Play-Move-Power + 2 Move-First`), excluding empirically incoherent
 /// `0-pt Void + Optional-Swap` configs. If a stratum has fewer eligible configs than its quota,
 /// remaining slots spill over to the highest-ranked remaining eligible configs globally.
-pub(super) fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
+pub(super) fn select_promoted_axes(prev_rows: &[RulesLabRow], wave: u8) -> Vec<RulesLabAxes> {
     #[derive(Clone)]
     struct Candidate {
         id: String,
         eligible: bool,
         promo_score: f32,
-        axes: V7Axes,
+        axes: RulesLabAxes,
     }
 
-    let mut by_id: std::collections::BTreeMap<String, Vec<&V7LabRow>> =
+    let mut by_id: std::collections::BTreeMap<String, Vec<&RulesLabRow>> =
         std::collections::BTreeMap::new();
     for r in prev_rows {
         if r.axes.board == "open" {
@@ -88,7 +88,7 @@ pub(super) fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Ax
 
     let mut picked_ids = std::collections::HashSet::new();
     let mut picked_spatial = std::collections::HashSet::new();
-    let mut selected: Vec<V7Axes> = Vec::with_capacity(keep_k);
+    let mut selected: Vec<RulesLabAxes> = Vec::with_capacity(keep_k);
 
     // 1) Fill each turn-order stratum quota from eligible coherent candidates.
     //    In Wave 3, deduplicate by core spatial mechanics `(turn_order, hazards, void_rule, hazard_move)`

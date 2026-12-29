@@ -7,7 +7,7 @@ use config::{RoundMetricsRecord, TrainingState, append_metrics_jsonl, load_leagu
 use gpu_step::{run_gpu_train_epoch, train_step};
 
 use crate::eval::{evaluate_round_suite, measure_network_health};
-use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
+use crate::model::{LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
     SelfPlayConfig, TrainingSample, load_replay_shards, run_expert_warmstart_batch,
     run_self_play_batch, save_replay_slice,
@@ -15,10 +15,12 @@ use crate::selfplay::{
 use crate::trainer_guards::{
     compute_round_warmup_steps, validate_fast_net_finite, validate_losses_finite,
 };
+use anyhow::{Context, Result, anyhow, bail};
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
 use burn::optim::AdamWConfig;
 use burn::prelude::*;
+use lablife_ai::fast_net::FastNet;
 use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -26,8 +28,9 @@ use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::time::Instant;
 
-pub fn run_training(cfg: &TrainConfig) {
-    std::fs::create_dir_all(&cfg.checkpoint_dir).expect("create checkpoint dir");
+pub fn run_training(cfg: &TrainConfig) -> Result<()> {
+    std::fs::create_dir_all(&cfg.checkpoint_dir)
+        .with_context(|| format!("create checkpoint dir {}", cfg.checkpoint_dir.display()))?;
 
     let state_path = cfg.checkpoint_dir.join("state.json");
     let replay_path = cfg.checkpoint_dir.join("replay.bin");
@@ -55,17 +58,19 @@ pub fn run_training(cfg: &TrainConfig) {
 
     let resumed = cfg.resume && state_path.exists();
     let start_round = if resumed {
-        let raw = std::fs::read_to_string(&state_path).expect("read state.json");
-        tr_state = serde_json::from_str(&raw).expect("parse state.json");
+        let raw = std::fs::read_to_string(&state_path)
+            .with_context(|| format!("read {}", state_path.display()))?;
+        tr_state = serde_json::from_str(&raw)
+            .with_context(|| format!("parse {}", state_path.display()))?;
         let latest_ckpt = cfg
             .checkpoint_dir
             .join(format!("round-{:02}.bpk", tr_state.completed_round));
-        assert!(
-            latest_ckpt.exists(),
-            "Resume requested but {} not found",
-            latest_ckpt.display()
-        );
-        model = model.load_file(&latest_ckpt);
+        if !latest_ckpt.exists() {
+            bail!("Resume requested but {} not found", latest_ckpt.display());
+        }
+        model = model
+            .try_load_file(&latest_ckpt)
+            .map_err(|e| anyhow!("load resume checkpoint {}: {e}", latest_ckpt.display()))?;
         match load_replay_shards(
             &cfg.checkpoint_dir,
             &replay_path,
@@ -107,11 +112,12 @@ pub fn run_training(cfg: &TrainConfig) {
                     })
                 })
             });
-        assert!(
-            !has_existing_run,
-            "Refusing to start a fresh training run in non-empty {} (found state.json or replay-r*.lrb). Pass --resume or choose a fresh --checkpoint-dir.",
-            cfg.checkpoint_dir.display()
-        );
+        if has_existing_run {
+            bail!(
+                "Refusing to start a fresh training run in non-empty {} (found state.json or replay-r*.lrb). Pass --resume or choose a fresh --checkpoint-dir.",
+                cfg.checkpoint_dir.display()
+            );
+        }
         // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
             if matches!(
@@ -122,25 +128,34 @@ pub fn run_training(cfg: &TrainConfig) {
                     "Warm-starting Round 00 Burn weights directly from {} (preserving all trained FiLM + widened action features)...",
                     init_path.display()
                 );
-                let bytes = std::fs::read(init_path).expect("read init LLNN/LAZ checkpoint");
-                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LLNN/LAZ weights");
+                let bytes = std::fs::read(init_path).with_context(|| {
+                    format!("read init LLNN/LAZ checkpoint {}", init_path.display())
+                })?;
+                let init_fast = FastNet::from_bytes(&bytes).map_err(|e| {
+                    anyhow!(
+                        "parse init LLNN/LAZ weights from {}: {e}",
+                        init_path.display()
+                    )
+                })?;
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
                     "Initializing Round 00 weights from {} (fresh replay buffer)...",
                     init_path.display()
                 );
-                model = model.load_file(init_path);
+                model = model
+                    .try_load_file(init_path)
+                    .map_err(|e| anyhow!("load init checkpoint {}: {e}", init_path.display()))?;
             }
         }
         let r0_path = cfg.checkpoint_dir.join("round-00.bpk");
-        save_checkpoint(&model, &r0_path);
+        save_checkpoint(&model, &r0_path)?;
 
         // Optional supervised warm-start (default 0 = pure emergent Tabula Rasa)
         let mut rng_ws = StdRng::seed_from_u64(42);
         if cfg.warmstart_games > 0 {
             let ws_t0 = Instant::now();
-            let ws = run_expert_warmstart_batch(cfg.warmstart_games, 0.35, 0.35);
+            let ws = run_expert_warmstart_batch(cfg.warmstart_games, 0.35, 0.35)?;
             for s in ws.samples {
                 if replay.len() >= cfg.replay_capacity {
                     replay.pop_front();
@@ -161,9 +176,9 @@ pub fn run_training(cfg: &TrainConfig) {
                     &mut rng_ws,
                 );
                 validate_losses_finite(step + 1, vl, pl, al)
-                    .unwrap_or_else(|e| panic!("warmstart aborted: {e}"));
+                    .map_err(|e| anyhow!("warmstart aborted: {e}"))?;
             }
-            save_checkpoint(&model, &r0_path);
+            save_checkpoint(&model, &r0_path)?;
             println!(
                 "Round 00 SL Warm-Start complete in {:.1}s ({} games)",
                 ws_t0.elapsed().as_secs_f32(),
@@ -173,16 +188,18 @@ pub fn run_training(cfg: &TrainConfig) {
 
         // Evaluate Round 00 baseline so the Elo curve starts from true Round 0!
         let eval_t0 = Instant::now();
-        let r0_fast = model.to_fast_net();
-        let r0_eval = evaluate_round_suite(&r0_fast, None, cfg.eval_sims, cfg.eval_games);
+        let r0_fast = model.to_fast_net()?;
+        let r0_eval = evaluate_round_suite(&r0_fast, None, cfg.eval_sims, cfg.eval_games)?;
         let eval_sec = eval_t0.elapsed().as_secs_f32();
         tr_state.best_round = 0;
         tr_state.best_combined_elo = r0_eval.combined_elo;
-        save_checkpoint(&model, &best_bpk);
+        save_checkpoint(&model, &best_bpk)?;
         validate_fast_net_finite(&r0_fast)
-            .unwrap_or_else(|e| panic!("Refusing to write non-finite best.laz: {e}"));
-        atomic_write_bytes(&best_laz, &r0_fast.to_bytes()).expect("write best.laz");
-        atomic_write_json(&state_path, &tr_state, true).expect("write state.json");
+            .map_err(|e| anyhow!("Refusing to write non-finite best.laz: {e}"))?;
+        atomic_write_bytes(&best_laz, &r0_fast.to_bytes())
+            .with_context(|| format!("write {}", best_laz.display()))?;
+        atomic_write_json(&state_path, &tr_state, true)
+            .with_context(|| format!("write {}", state_path.display()))?;
 
         append_metrics_jsonl(
             &metrics_path,
@@ -205,7 +222,7 @@ pub fn run_training(cfg: &TrainConfig) {
                 is_new_best: true,
                 eval: r0_eval.clone(),
             },
-        );
+        )?;
 
         println!(
             "Round 00 (Warm-start baseline) | Eval {:>4.1}s | Canon {:>4.0} (2P H:{:>3.0}% 4P H:{:>3.0}% 5P H:{:>3.0}%) | v11 OOD {:>4.0} (Op2:{:>3.0}% Pos2:{:>3.0}% PM9-3:{:>3.0}% MM4:{:>3.0}% PM18-3:{:>3.0}% A3-5:{:>3.0}% Dev6:{:>3.0}%) | Comb {:>4.0} [BEST]",
@@ -274,15 +291,15 @@ pub fn run_training(cfg: &TrainConfig) {
         };
 
         let league = if round >= 2 {
-            load_league_checkpoints(&cfg.checkpoint_dir, round - 1, round)
+            load_league_checkpoints(&cfg.checkpoint_dir, round - 1, round)?
         } else {
             Vec::new()
         };
 
         // 1. Parallel Rayon Self-Play
         let sp_t0 = Instant::now();
-        let fast_net = model.to_fast_net();
-        let sp = run_self_play_batch(&fast_net, &league, round, &sp_cfg);
+        let fast_net = model.to_fast_net()?;
+        let sp = run_self_play_batch(&fast_net, &league, round, &sp_cfg)?;
         let sp_sec = sp_t0.elapsed().as_secs_f32();
         let new_samples = sp.samples.len();
 
@@ -366,34 +383,36 @@ pub fn run_training(cfg: &TrainConfig) {
             round == 1 && cfg.init_checkpoint.is_some(),
             &device,
             &mut rng,
-        );
+        )?;
         validate_losses_finite(steps_run, avg_vl, avg_pl, avg_al)
-            .unwrap_or_else(|e| panic!("Round {round:02} aborted before checkpoint save: {e}"));
+            .map_err(|e| anyhow!("Round {round:02} aborted before checkpoint save: {e}"))?;
         let gpu_sec = tr_t0.elapsed().as_secs_f32();
 
         // Save round checkpoint immediately (crash-safe resumability; replay shard already persisted!)
         let round_ckpt = cfg.checkpoint_dir.join(format!("round-{round:02}.bpk"));
-        save_checkpoint(&model, &round_ckpt);
+        save_checkpoint(&model, &round_ckpt)?;
 
         // 3. Export round LAZ4 immediately (for staged Gen-1 playtesting / early-abort screening) & evaluate
         let eval_t0 = Instant::now();
-        let new_fast = model.to_fast_net();
+        let new_fast = model.to_fast_net()?;
         validate_fast_net_finite(&new_fast)
-            .unwrap_or_else(|e| panic!("Refusing to export non-finite round-{round:02}.laz: {e}"));
+            .map_err(|e| anyhow!("Refusing to export non-finite round-{round:02}.laz: {e}"))?;
         let round_laz_bytes = new_fast.to_bytes();
         let round_laz = cfg.checkpoint_dir.join(format!("round-{round:02}.laz"));
-        atomic_write_bytes(&round_laz, &round_laz_bytes).expect("write round LAZ4");
+        atomic_write_bytes(&round_laz, &round_laz_bytes)
+            .with_context(|| format!("write {}", round_laz.display()))?;
         if round == 2 {
             let gen1_laz = cfg.checkpoint_dir.join("gen1.laz");
-            atomic_write_bytes(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
+            atomic_write_bytes(&gen1_laz, &round_laz_bytes)
+                .with_context(|| format!("write {}", gen1_laz.display()))?;
             println!(
                 "  >>> Exported Staged Gen-1 model -> {}",
                 gen1_laz.display()
             );
         }
-        let (norm_ent, _max_p, v_spread) = measure_network_health(&new_fast);
+        let (norm_ent, _max_p, v_spread) = measure_network_health(&new_fast)?;
         let prev_best_net = if best_bpk.exists() {
-            Some(load_fast_net_from_checkpoint(&best_bpk))
+            Some(load_fast_net_from_checkpoint(&best_bpk)?)
         } else {
             None
         };
@@ -402,7 +421,7 @@ pub fn run_training(cfg: &TrainConfig) {
             prev_best_net.as_ref(),
             cfg.eval_sims,
             cfg.eval_games,
-        );
+        )?;
         let eval_sec = eval_t0.elapsed().as_secs_f32();
 
         let elo_gain = eval.combined_elo - tr_state.best_combined_elo;
@@ -410,8 +429,9 @@ pub fn run_training(cfg: &TrainConfig) {
         if is_new_best {
             tr_state.best_round = round;
             tr_state.best_combined_elo = eval.combined_elo;
-            save_checkpoint(&model, &best_bpk);
-            atomic_write_bytes(&best_laz, &round_laz_bytes).expect("write best.laz");
+            save_checkpoint(&model, &best_bpk)?;
+            atomic_write_bytes(&best_laz, &round_laz_bytes)
+                .with_context(|| format!("write {}", best_laz.display()))?;
         }
         if elo_gain >= cfg.plateau_min_gain_elo {
             tr_state.plateau_streak = 0;
@@ -419,7 +439,8 @@ pub fn run_training(cfg: &TrainConfig) {
             tr_state.plateau_streak += 1;
         }
         tr_state.completed_round = round;
-        atomic_write_json(&state_path, &tr_state, true).expect("write state.json");
+        atomic_write_json(&state_path, &tr_state, true)
+            .with_context(|| format!("write {}", state_path.display()))?;
 
         append_metrics_jsonl(
             &metrics_path,
@@ -442,7 +463,7 @@ pub fn run_training(cfg: &TrainConfig) {
                 is_new_best,
                 eval: eval.clone(),
             },
-        );
+        )?;
 
         let best_tag = if is_new_best { " [NEW BEST]" } else { "" };
         let prev_str = eval
@@ -501,4 +522,5 @@ pub fn run_training(cfg: &TrainConfig) {
             break;
         }
     }
+    Ok(())
 }

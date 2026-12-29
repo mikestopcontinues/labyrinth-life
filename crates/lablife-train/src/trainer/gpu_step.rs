@@ -1,6 +1,7 @@
 use crate::model::LabyrinthNet;
 use crate::selfplay::TrainingSample;
 use crate::trainer_guards::validate_losses_finite;
+use anyhow::{Context, Result, anyhow};
 use burn::optim::{GradientsParams, ModuleOptimizer};
 use burn::prelude::*;
 use lablife_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
@@ -124,9 +125,9 @@ pub(super) fn run_gpu_train_epoch(
     ramp_aux: bool,
     device: &Device,
     rng: &mut StdRng,
-) -> (f32, f32, f32) {
+) -> Result<(f32, f32, f32)> {
     if steps_run == 0 || replay.is_empty() || batch_size == 0 {
-        return (0.0, 0.0, 0.0);
+        return Ok((0.0, 0.0, 0.0));
     }
     let mut small_indices = Vec::with_capacity(replay.len());
     let mut large_indices = Vec::with_capacity(replay.len() / 2);
@@ -140,9 +141,9 @@ pub(super) fn run_gpu_train_epoch(
 
     let seed_prefetch: u64 = rng.random();
 
-    let (v_sum, p_sum, a_sum) = std::thread::scope(|scope| {
-        // Channel created INSIDE `thread::scope` so if `train_step_packed` ever panics, `rx` drops
-        // before `scope` joins the prefetch worker, unblocking `tx.send()` immediately (no deadlock!).
+    let (v_sum, p_sum, a_sum) = std::thread::scope(|scope| -> Result<(f32, f32, f32)> {
+        // Channel created INSIDE `thread::scope` so if `train_step_packed` ever exits early, `rx`
+        // drops before `scope` joins the prefetch worker, unblocking `tx.send()` immediately.
         let (tx, rx) = std::sync::mpsc::sync_channel::<PackedBatch>(2);
         let small_ref = &small_indices;
         let large_ref = &large_indices;
@@ -165,7 +166,7 @@ pub(super) fn run_gpu_train_epoch(
         let mut a_acc: Option<Tensor<1>> = None;
 
         for step_idx in 0..steps_run {
-            let batch = rx.recv().expect("prefetch batch");
+            let batch = rx.recv().context("receive prefetched training batch")?;
             let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
                 lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
             } else {
@@ -201,17 +202,17 @@ pub(super) fn run_gpu_train_epoch(
                 let dp = p_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
                 let da = a_acc.take().map_or(0.0, |t| t.into_scalar::<f32>());
                 validate_losses_finite(step_idx + 1, dv, dp, da)
-                    .unwrap_or_else(|e| panic!("GPU training aborted: {e}"));
+                    .map_err(|e| anyhow!("GPU training aborted: {e}"))?;
                 v_loss_sum += dv;
                 p_loss_sum += dp;
                 aux_loss_sum += da;
             }
         }
-        (v_loss_sum, p_loss_sum, aux_loss_sum)
-    });
+        Ok((v_loss_sum, p_loss_sum, aux_loss_sum))
+    })?;
 
     let d = steps_run as f32;
-    (v_sum / d, p_sum / d, a_sum / d)
+    Ok((v_sum / d, p_sum / d, a_sum / d))
 }
 
 fn train_step_packed(

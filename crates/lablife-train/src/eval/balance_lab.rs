@@ -1,6 +1,7 @@
 use super::sync_runner::run_arena_match;
 use super::types::SeatAgent;
-use crate::model::FastNet;
+use anyhow::{Context, Result, bail};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
 use lablife_lab::atomic_io::atomic_write_json;
 use lablife_rules::types::{
@@ -121,18 +122,18 @@ struct LabConfig {
     axes: LabAxes,
 }
 
-fn parse_sanctuary_mode(s: &str) -> SanctuaryMode {
+fn parse_sanctuary_mode(s: &str) -> Result<SanctuaryMode> {
     match s {
-        "self-or-perimeter" => SanctuaryMode::SelfOrPerimeter,
-        "self-and-perimeter" => SanctuaryMode::SelfAndPerimeter,
-        "perimeter-and-inhabitants" => SanctuaryMode::PerimeterAndInhabitants,
-        "self-only" => SanctuaryMode::SelfOnly,
-        "perimeter-only" => SanctuaryMode::PerimeterOnly,
-        other => panic!("Unknown sanctuary_mode: {other}"),
+        "self-or-perimeter" => Ok(SanctuaryMode::SelfOrPerimeter),
+        "self-and-perimeter" => Ok(SanctuaryMode::SelfAndPerimeter),
+        "perimeter-and-inhabitants" => Ok(SanctuaryMode::PerimeterAndInhabitants),
+        "self-only" => Ok(SanctuaryMode::SelfOnly),
+        "perimeter-only" => Ok(SanctuaryMode::PerimeterOnly),
+        other => bail!("Unknown sanctuary_mode: {other}"),
     }
 }
 
-/// v6 Balance Exploration Lab:
+/// Balance Exploration Lab:
 /// - `--stage 1`: Complete 5-Variant Sanctuary Lab (5 Sanctuary modes × 2 slots × 2 turn orders × 2 boards = 40 configs × {2P, 4P, 6P})
 /// - `--stage 2`: TRUE 100% Full-Factorial Matrix (2 `TurnOrder` × 2 Scope × 4 Hazards × 2 Void × 2 `HazardMove` × 3 `PowerPkg` × 2 Boards = 384 configs × {2P, 4P, 6P})
 pub fn run_balance_lab(
@@ -141,7 +142,7 @@ pub fn run_balance_lab(
     games: usize,
     sanctuary_mode_str: &str,
     out_path: &std::path::Path,
-) {
+) -> Result<()> {
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
     let mk_az = |sims: usize, dets: usize, temp: f32| SeatAgent::AlphaZero {
         net,
@@ -257,7 +258,7 @@ pub fn run_balance_lab(
     }
 
     if stage_filter == 2 {
-        let smode = parse_sanctuary_mode(sanctuary_mode_str);
+        let smode = parse_sanctuary_mode(sanctuary_mode_str)?;
         // TRUE 100% FULL FACTORIAL: 2 × 2 × 4 × 2 × 2 × 3 × 2 = 384 exact configs!
         for &(to_id, to_lbl, is_choice) in &[
             ("move-first", "Move-First", false),
@@ -387,7 +388,8 @@ pub fn run_balance_lab(
         configs.len()
     );
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create balance-lab parent");
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create balance-lab output dir {}", parent.display()))?;
     }
     let mut rows = Vec::with_capacity(total_runs);
 
@@ -402,7 +404,7 @@ pub fn run_balance_lab(
                 &cfg.ruleset,
                 None,
                 games,
-            );
+            )?;
 
             let mut a_cn = vec![nov; p];
             a_cn[0] = clb;
@@ -413,7 +415,7 @@ pub fn run_balance_lab(
                 &cfg.ruleset,
                 None,
                 games,
-            );
+            )?;
 
             let a_sym = vec![clb; p];
             let r_sym = run_arena_match(
@@ -423,7 +425,7 @@ pub fn run_balance_lab(
                 &cfg.ruleset,
                 None,
                 games,
-            );
+            )?;
 
             let total_p: f32 = r_sym.power_usage_totals.iter().sum::<u64>() as f32;
             let active_p = r_sym
@@ -527,11 +529,13 @@ pub fn run_balance_lab(
             });
         }
         if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
-            atomic_write_json(out_path, &rows, false).expect("flush balance-lab json");
+            atomic_write_json(out_path, &rows, false)
+                .with_context(|| format!("flush balance-lab json {}", out_path.display()))?;
         }
     }
     println!(
-        "Saved v6 Balance Exploration Lab JSON -> {}",
+        "Saved Balance Exploration Lab JSON -> {}",
         out_path.display()
     );
+    Ok(())
 }

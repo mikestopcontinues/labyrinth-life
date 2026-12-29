@@ -1,6 +1,7 @@
 use super::tracker::{ArenaGameInit, MAX_ARENA_STEPS, init_arena_game};
 use super::types::{AsyncSeatAgent, SingleGameStats};
 use crate::eval_dispatch::ArenaModelEvaluator;
+use anyhow::{Result, anyhow};
 use lablife_ai::heuristic::choose_ai_action;
 use lablife_ai::mcts::run_mcts_with_session_async;
 use lablife_rules::engine::get_acting_player_index;
@@ -16,7 +17,7 @@ pub async fn play_single_arena_game_async<E: ArenaModelEvaluator>(
     ruleset: &RulesetConfig,
     power_subset: Option<&[Power]>,
     g: usize,
-) -> SingleGameStats {
+) -> Result<SingleGameStats> {
     play_single_arena_game_async_ex(
         label,
         agents,
@@ -44,7 +45,7 @@ pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
     g: usize,
     deal_idx_override: Option<usize>,
     collect_full_telemetry: bool,
-) -> SingleGameStats {
+) -> Result<SingleGameStats> {
     let n = agents.len();
     let ArenaGameInit {
         mut state,
@@ -61,11 +62,13 @@ pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
         g,
         deal_idx_override,
         collect_full_telemetry,
-    );
+    )?;
 
     let mut steps = 0usize;
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < MAX_ARENA_STEPS {
-        let actor = get_acting_player_index(&state).expect("acting player") as usize;
+        let actor = get_acting_player_index(&state)
+            .ok_or_else(|| anyhow!("missing acting player in active async arena phase"))?
+            as usize;
         let (team, orig_agent_idx) = tracker.team_and_agent(&state, actor);
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
@@ -95,9 +98,9 @@ pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
                 sr.chosen_action
             }
         };
-        tracker.apply_step(&mut state, &mut sessions, actor, action);
+        tracker.apply_step(&mut state, &mut sessions, actor, action)?;
         steps += 1;
     }
 
-    tracker.finalize(&state)
+    Ok(tracker.finalize(&state))
 }

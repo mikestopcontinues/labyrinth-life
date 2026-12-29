@@ -9,27 +9,38 @@ publish.workspace = true
 name = "lablife-az"
 path = "src/main.rs"
 
+[features]
+default = []
+metal-train = [
+    "dep:burn",
+    "dep:rand",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-metal",
+]
+
 [dependencies]
 lablife-core = { path = "../lablife-core" }
+lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-ai = { path = "../lablife-ai" }
 lablife-audience = { path = "../lablife-audience" }
 lablife-lab = { path = "../lablife-lab" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-burn = { workspace = true }
+burn = { workspace = true, optional = true }
 rayon = { workspace = true }
 clap = { workspace = true }
-rand = { workspace = true }
+rand = { workspace = true, optional = true }
 tokio = { workspace = true }
 jiff = { workspace = true }
 anyhow = { workspace = true }
 mimalloc = { workspace = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-objc2 = { workspace = true }
-objc2-foundation = { workspace = true }
-objc2-metal = { workspace = true }
+objc2 = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true }
+objc2-metal = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

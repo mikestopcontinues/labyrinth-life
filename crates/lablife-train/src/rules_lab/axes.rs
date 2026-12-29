@@ -1,6 +1,7 @@
-use super::V7Axes;
+use super::RulesLabAxes;
 use crate::eval::SeatAgent;
-use crate::model::FastNet;
+use anyhow::{Result, anyhow};
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::MctsConfig;
 use lablife_rules::types::{RulesetConfig, TurnOrderMode};
 
@@ -35,10 +36,10 @@ pub(super) fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> Seat
     }
 }
 
-pub(super) struct V7Spec {
+pub(super) struct RulesLabSpec {
     pub(super) id: String,
     pub(super) label: String,
-    pub(super) axes: V7Axes,
+    pub(super) axes: RulesLabAxes,
     pub(super) ruleset: RulesetConfig,
     pub(super) targets_by_p: [i16; 7], // indexed by player count 2..=6
 }
@@ -66,28 +67,25 @@ pub(super) fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 
             ("choice", _) => 2,
             _ => 0,
         };
-        let base_t =
-            (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj).clamp(7, 18);
+        let base_t = (crate::selfplay::rules_lab_target_points(p, turn_order, mp, de, vp)
+            + vel_adj)
+            .clamp(7, 18);
         *slot = (base_t + target_offset).clamp(7, max_t);
     }
     out
 }
 
-pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig, String> {
+pub(crate) fn try_build_ruleset_from_axes(axes: &RulesLabAxes) -> Result<RulesetConfig, String> {
     lablife_audience::try_build_ruleset_from_axes(axes).map_err(|e| e.to_string())
 }
 
-pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
-    try_build_ruleset_from_axes(axes).unwrap_or_else(|e| panic!("{e}"))
-}
-
-pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
+pub(crate) fn count_rules_weight(a: &RulesLabAxes) -> u8 {
     lablife_audience::count_rules_weight(a)
 }
 
-pub(super) fn make_spec(axes: V7Axes) -> V7Spec {
+pub(super) fn make_spec(axes: RulesLabAxes) -> Result<RulesLabSpec> {
     let targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards, axes.target_offset);
-    let ruleset = build_ruleset_from_axes(&axes);
+    let ruleset = try_build_ruleset_from_axes(&axes).map_err(|e| anyhow!(e))?;
     let mut id = format!(
         "{}-{}-{}-{}-{}-{}-{}-{}-{}",
         axes.board,
@@ -136,11 +134,11 @@ pub(super) fn make_spec(axes: V7Axes) -> V7Spec {
             let _ = write!(label, " · T{:+}", axes.target_offset);
         }
     }
-    V7Spec {
+    Ok(RulesLabSpec {
         id,
         label,
         axes,
         ruleset,
         targets_by_p,
-    }
+    })
 }

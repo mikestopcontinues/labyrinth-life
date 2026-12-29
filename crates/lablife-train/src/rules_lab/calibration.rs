@@ -1,6 +1,7 @@
 use super::axes::az_det;
 use crate::eval::{SeatAgent, run_arena_match};
-use crate::model::FastNet;
+use anyhow::Result;
+use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use lablife_rules::types::{
@@ -8,9 +9,9 @@ use lablife_rules::types::{
     PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 
-/// Per-axis Evaluator Calibration Gate: verifies `AlphaZero` v7 (`Club 48 sims Gumbel-16, T=0`) beats debiased
-/// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error (`< 0.18`) across EVERY active v7 slice.
-pub fn run_v7_calibration(net: &FastNet, games: usize) {
+/// Per-axis Evaluator Calibration Gate: verifies `AlphaZero` (`Club 48 sims Gumbel-16, T=0`) beats debiased
+/// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error (`< 0.18`) across EVERY active rules-lab slice.
+pub fn run_rules_lab_calibration(net: &FastNet, games: usize) -> Result<()> {
     let az32 = az_det(net, 48, 1, 0.0);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
 
@@ -110,12 +111,12 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
     ];
 
     println!(
-        "=== AlphaZero v7 Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ==="
+        "=== AlphaZero Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ==="
     );
     let mut pass_cnt = 0usize;
     for (name, tgt, rs) in &slices {
-        let r_vs_h = run_arena_match("cal-h", &[az32, hard], *tgt, rs, None, games);
-        let r_sym = run_arena_match("cal-s", &[az32, az32], *tgt, rs, None, games);
+        let r_vs_h = run_arena_match("cal-h", &[az32, hard], *tgt, rs, None, games)?;
+        let r_sym = run_arena_match("cal-s", &[az32, az32], *tgt, rs, None, games)?;
         let wr = r_vs_h.win_rates[0] * 100.0;
         let ok = wr >= 65.0;
         if ok {
@@ -136,4 +137,5 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
         "Calibration Gate: {pass_cnt}/{} slices >= 65% vs debiased Hard",
         slices.len()
     );
+    Ok(())
 }

@@ -10,7 +10,7 @@ use super::types::{
 };
 use crate::bayes_worker::{CellOutput, CellUncertaintySummary, block_size_for_players};
 use crate::explorer_publish::PriorityRequest;
-use crate::rules_lab::{RawCellAccumulator, build_v7_lab_row};
+use crate::rules_lab::{RawCellAccumulator, build_rules_lab_row};
 use lablife_lab::spawn_shutdown_signal_listener;
 use lablife_lab::surrogate::{
     AiCellScore, BoardId, CartesianSpace, NUM_METRICS, PLAYERS, SweepAxesConfig, SweepConfig,
@@ -163,7 +163,7 @@ fn build_batch_from_plan_respects_block_alignment_non_overlap_and_scout_gate() {
     let sk_inflight = semantic_cell_key(&ax1, 4, 18);
 
     let dummy_acc = RawCellAccumulator::new("cfg0".to_owned(), 4, 18);
-    let dummy_row = build_v7_lab_row(
+    let dummy_row = build_rules_lab_row(
         10,
         "cfg0",
         "cfg0",

@@ -1,5 +1,5 @@
-use super::axes::V7Spec;
-use super::{V7Axes, V7LabRow};
+use super::axes::RulesLabSpec;
+use super::{RulesLabAxes, RulesLabRow};
 use std::collections::{HashMap, HashSet};
 
 fn rpp_gate_for_players(players: usize) -> f32 {
@@ -15,7 +15,7 @@ fn rpp_gate_for_players(players: usize) -> f32 {
 /// Calibrated BGG-Audience alignment proxy (`r = 0.90` overall, `r = 0.80` inside Choice+Physical-Only
 /// vs `telemetryBridge.ts` `bggNorm100`) used alongside AI Pareto during ASHA pruning so high-BGG /
 /// low-loss-aversion Pareto frontier configs are never dropped early.
-fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
+fn bgg_proxy_score(arr: &[RulesLabRow], a: &RulesLabAxes) -> f32 {
     let n = arr.len().max(1) as f32;
     let mean_loss = arr
         .iter()
@@ -24,7 +24,7 @@ fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
         / n;
     let mean_sd = arr
         .iter()
-        .map(V7LabRow::effective_sd_or_draw_rate)
+        .map(RulesLabRow::effective_sd_or_draw_rate)
         .sum::<f32>()
         / n;
     let mean_vl = arr.iter().map(|r| r.void_rate_when_goal_live).sum::<f32>() / n;
@@ -75,8 +75,8 @@ fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
 
 pub(super) fn select_asha_survivors(
     active_indices: &[usize],
-    specs: &[V7Spec],
-    rows_by_spec: &HashMap<usize, Vec<V7LabRow>>,
+    specs: &[RulesLabSpec],
+    rows_by_spec: &HashMap<usize, Vec<RulesLabRow>>,
     rung_n: usize,
     keep_k: usize,
 ) -> Vec<usize> {

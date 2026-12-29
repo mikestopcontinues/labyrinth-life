@@ -2,8 +2,8 @@ use super::spec::TrainingSample;
 use lablife_ai::encoder::{
     ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, STATE_DIM,
 };
-use lablife_ai::fast_net::{BinaryCursor, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16};
 use lablife_lab::atomic_io::atomic_write_bytes;
+use lablife_nn::{BinaryCursor, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;

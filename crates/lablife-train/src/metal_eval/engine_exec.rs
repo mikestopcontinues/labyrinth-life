@@ -4,6 +4,7 @@ use super::engine_init::MetalFastNetEngine;
 use super::pack::{
     ACT_K_PAD, METAL_MAX_B, METAL_MAX_T, RULE_K_PAD, STATE_K_PAD, pack_f32_to_f16_sat_padded,
 };
+use anyhow::{Result, bail};
 use lablife_ai::encoder::{MAX_CANDIDATE_ACTIONS, MAX_PLAYERS};
 use objc2::rc::autoreleasepool;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer};
@@ -18,7 +19,7 @@ impl MetalFastNetEngine {
         &self,
         slot_idx: usize,
         slices: &[MetalF16SlabSlice<'_>],
-    ) -> MetalInFlight {
+    ) -> Result<MetalInFlight> {
         assert!(slot_idx < 2, "invalid Metal slot_idx {slot_idx}");
         let mut b = 0usize;
         let mut total_tokens = 0usize;
@@ -123,13 +124,21 @@ impl MetalFastNetEngine {
             debug_assert_eq!(t_cur, total_tokens);
         }
 
-        self.encode_and_commit_slot(slot_idx, b, u_rules, total_tokens, tok_lens)
+        let res = self.encode_and_commit_slot(slot_idx, b, u_rules, total_tokens, tok_lens);
+        if res.is_err() {
+            self.slot_busy[slot_idx].store(false, Ordering::Release);
+        }
+        res
     }
 
     /// Packs `f32` `items` into `slots[slot_idx]` via NEON saturating FP16 conversion and commits
     /// ONE asynchronous concurrent Metal command buffer using the exact same GPU graph as
     /// `submit_slot_f16_slabs`.
-    pub fn submit_slot(&self, slot_idx: usize, items: &[MetalLeafInput<'_>]) -> MetalInFlight {
+    pub fn submit_slot(
+        &self,
+        slot_idx: usize,
+        items: &[MetalLeafInput<'_>],
+    ) -> Result<MetalInFlight> {
         assert!(slot_idx < 2, "invalid Metal slot_idx {slot_idx}");
         let b = items.len();
         assert!(b > 0 && b <= METAL_MAX_B, "Metal batch B={b} out of bounds");
@@ -196,7 +205,11 @@ impl MetalFastNetEngine {
             u_rules = dedup.u_count;
         }
 
-        self.encode_and_commit_slot(slot_idx, b, u_rules, t_total, tok_lens)
+        let res = self.encode_and_commit_slot(slot_idx, b, u_rules, t_total, tok_lens);
+        if res.is_err() {
+            self.slot_busy[slot_idx].store(false, Ordering::Release);
+        }
+        res
     }
 
     /// Waits for `in_flight` and invokes `on_ready(v_probs_f32, logits_f32, tok_lens)` directly on
@@ -206,7 +219,7 @@ impl MetalFastNetEngine {
         &self,
         mut in_flight: MetalInFlight,
         on_ready: impl FnOnce(&[f32], &[f32], &[usize]) -> R,
-    ) -> R {
+    ) -> Result<R> {
         assert!(
             Arc::ptr_eq(&self.slot_busy, &in_flight.slot_busy),
             "MetalInFlight belongs to a different MetalFastNetEngine instance"
@@ -221,7 +234,7 @@ impl MetalFastNetEngine {
             if let Some(err) = err_opt {
                 in_flight.completed = true;
                 self.slot_busy[slot_idx].store(false, Ordering::Release);
-                panic!("Metal FP16 command buffer failed: {err:?}");
+                bail!("Metal FP16 command buffer failed: {err:?}");
             }
 
             let slot = &self.slots[slot_idx];
@@ -241,14 +254,13 @@ impl MetalFastNetEngine {
             };
             in_flight.completed = true;
             self.slot_busy[slot_idx].store(false, Ordering::Release);
-            res
+            Ok(res)
         })
     }
 
     /// Waits for `in_flight` and reads zero-fragmentation flat unified-memory outputs (`1` `Vec<f32>`
     /// bulk copy instead of `B` per-leaf heap allocations on the Metal server thread!).
-    #[must_use]
-    pub fn finish_slot_flat(&self, in_flight: MetalInFlight) -> MetalFlatOutputs {
+    pub fn finish_slot_flat(&self, in_flight: MetalInFlight) -> Result<MetalFlatOutputs> {
         self.finish_slot_with_slices(in_flight, |v_slice, l_slice, tok_lens_usize| {
             let b_count = tok_lens_usize.len();
             let mut v_probs = Vec::with_capacity(b_count);
@@ -269,9 +281,11 @@ impl MetalFastNetEngine {
 
     /// Waits for `in_flight` to finish on GPU and reads zero-copy `f32` outputs from unified memory.
     /// Consumes `MetalInFlight` by value to enforce single-completion ownership of the slot!
-    #[must_use]
-    pub fn finish_slot(&self, in_flight: MetalInFlight) -> Vec<([f32; MAX_PLAYERS], Vec<f32>)> {
-        let flat = self.finish_slot_flat(in_flight);
+    pub fn finish_slot(
+        &self,
+        in_flight: MetalInFlight,
+    ) -> Result<Vec<([f32; MAX_PLAYERS], Vec<f32>)>> {
+        let flat = self.finish_slot_flat(in_flight)?;
         let mut out = Vec::with_capacity(flat.v_probs.len());
         let mut offset = 0usize;
         for (vp, k_u16) in flat.v_probs.into_iter().zip(flat.tok_lens) {
@@ -285,14 +299,16 @@ impl MetalFastNetEngine {
             };
             out.push((vp, logits));
         }
-        out
+        Ok(out)
     }
 
     /// Synchronous batch helper that automatically chunks arbitrary inputs by `(METAL_MAX_B, METAL_MAX_T)`.
-    #[must_use]
-    pub fn eval_batch(&self, items: &[MetalLeafInput<'_>]) -> Vec<([f32; MAX_PLAYERS], Vec<f32>)> {
+    pub fn eval_batch(
+        &self,
+        items: &[MetalLeafInput<'_>],
+    ) -> Result<Vec<([f32; MAX_PLAYERS], Vec<f32>)>> {
         if items.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out = Vec::with_capacity(items.len());
         let mut pos = 0usize;
@@ -307,10 +323,10 @@ impl MetalFastNetEngine {
                 tok += k;
                 end += 1;
             }
-            let inflight = self.submit_slot(0, &items[pos..end]);
-            out.extend(self.finish_slot(inflight));
+            let inflight = self.submit_slot(0, &items[pos..end])?;
+            out.extend(self.finish_slot(inflight)?);
             pos = end;
         }
-        out
+        Ok(out)
     }
 }

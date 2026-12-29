@@ -98,13 +98,14 @@ impl F16SlabQueue {
             b_acc += take;
             t_acc += t_take;
             if end == slab_len {
-                let full = self.slabs.pop_front().expect("front slab present");
-                out.push(DispatchedSlabSlice {
-                    sub_id: full.sub_id,
-                    start,
-                    end,
-                    slab: full.slab,
-                });
+                if let Some(full) = self.slabs.pop_front() {
+                    out.push(DispatchedSlabSlice {
+                        sub_id: full.sub_id,
+                        start,
+                        end,
+                        slab: full.slab,
+                    });
+                }
             } else {
                 let sub_id = front.sub_id;
                 let slab = Rc::clone(&front.slab);

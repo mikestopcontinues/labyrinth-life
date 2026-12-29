@@ -1,3 +1,5 @@
+#![cfg(feature = "metal-train")]
+
 use burn::prelude::*;
 use lablife_ai::encoder::{
     ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state, get_candidate_actions,
@@ -15,7 +17,7 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     println!("Testing Burn 0.22.1 device: {device:?}");
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device);
-    let fast = model.to_fast_net();
+    let fast = model.to_fast_net().expect("to_fast_net");
 
     let mut r_var = RulesetConfig::canonical();
     r_var.match_points = 3;
@@ -177,8 +179,8 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     let device = Device::default();
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device);
-    let fast = model.to_fast_net();
-    let server = GpuEvalServer::spawn_f32(&fast);
+    let fast = model.to_fast_net().expect("to_fast_net");
+    let server = GpuEvalServer::spawn_f32(&fast).expect("spawn f32 server");
 
     // Build states across K=2, K=12, K=64 (hitting all 3 K-buckets: 4, 16, 64!)
     let mut rng = hash_seed("gpu-parity-rng");
@@ -209,7 +211,9 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     // 1. Check < 1e-4 parity vs CPU FastNet across all K buckets
     for (idx, ((sf, np), af)) in states_vec.iter().zip(actions_vec.iter()).enumerate() {
         let (fv, fl, fp) = fast.evaluate_with_logits(sf, af, *np);
-        let gpu_out = server.eval_batch_blocking(&[*sf], &[af.as_slice()], *np);
+        let gpu_out = server
+            .eval_batch_blocking(&[*sf], &[af.as_slice()], *np)
+            .expect("eval_batch_blocking");
         let (gv, gl, gp) = &gpu_out[0];
         for p in 0..MAX_PLAYERS {
             let d = (fv[p] - gv[p]).abs();
@@ -234,10 +238,14 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     // 2. Check cross-B_pad invariance: B=1 (padded to 32) vs B=300 (padded to 512) on row 0!
     let (sf0, np0) = states_vec.last().expect("non-empty states");
     let af0 = actions_vec.last().expect("non-empty actions");
-    let small = server.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
+    let small = server
+        .eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0)
+        .expect("small eval");
     let big_states = vec![*sf0; 300];
     let big_acts = vec![af0.as_slice(); 300];
-    let big = server.eval_batch_blocking(&big_states, &big_acts, *np0);
+    let big = server
+        .eval_batch_blocking(&big_states, &big_acts, *np0)
+        .expect("big eval");
     for p in 0..MAX_PLAYERS {
         assert!(
             (small[0].0[p] - big[0].0[p]).abs() < 1e-5,
@@ -256,9 +264,13 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     }
 
     // 3. Verify optional FP16 GpuEvalServer::spawn_f16 cross-B_pad invariance and FP16 accuracy bounds
-    let server_f16 = GpuEvalServer::spawn_f16(&fast);
-    let small16 = server_f16.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
-    let big16 = server_f16.eval_batch_blocking(&big_states, &big_acts, *np0);
+    let server_f16 = GpuEvalServer::spawn_f16(&fast).expect("spawn f16 server");
+    let small16 = server_f16
+        .eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0)
+        .expect("small16 eval");
+    let big16 = server_f16
+        .eval_batch_blocking(&big_states, &big_acts, *np0)
+        .expect("big16 eval");
     let (fv0, _, fp0) = fast.evaluate_with_logits(sf0, af0, *np0);
     for p in 0..MAX_PLAYERS {
         assert!(small16[0].0[p].is_finite() && big16[0].0[p].is_finite());
@@ -306,7 +318,7 @@ fn bench_gpu_mcts_end_to_end() {
     let fast = FastNet::from_bytes(&bytes).expect("decode v11.laz");
 
     let t_warm = Instant::now();
-    let server = GpuEvalServer::spawn_f32(&fast);
+    let server = GpuEvalServer::spawn_f32(&fast).expect("spawn f32 server");
     println!(
         "GpuEvalServer 15-shape warmup (fusion+autotune): {:.2}s",
         t_warm.elapsed().as_secs_f64()
@@ -356,34 +368,37 @@ fn bench_gpu_mcts_end_to_end() {
 
     server.reset_stats();
     let t0 = Instant::now();
-    let turn_counts = server.run_jobs_batched(&jobs, 8, 160, |&(np, g), eval| {
-        let rs_c = rs.clone();
-        let deck_c = std::sync::Arc::clone(&deck);
-        async move {
-            let mut state = create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c))
-                .expect("valid config");
-            let mut rng = hash_seed(&format!("gpu-e2e-rng-{np}-{g}"));
-            let mut sessions: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
-            let mut steps = 0u32;
-            while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 400 {
-                let actor = lablife_rules::engine::get_acting_player_index(&state)
-                    .expect("acting player") as usize;
-                let res = run_mcts_with_session_async(
-                    &state,
-                    &eval,
-                    &cfg,
-                    &mut rng,
-                    Some(&mut sessions[actor]),
-                )
-                .await;
-                let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
-                apply_action_mut(&mut state, res.chosen_action).expect("apply action");
-                sessions[actor].advance_after_action_meta(prev_meta, res.chosen_action, &state);
-                steps += 1;
+    let turn_counts = server
+        .run_jobs_batched(&jobs, 8, 160, |&(np, g), eval| {
+            let rs_c = rs.clone();
+            let deck_c = std::sync::Arc::clone(&deck);
+            async move {
+                let mut state =
+                    create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c))
+                        .expect("valid config");
+                let mut rng = hash_seed(&format!("gpu-e2e-rng-{np}-{g}"));
+                let mut sessions: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
+                let mut steps = 0u32;
+                while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 400 {
+                    let actor = lablife_rules::engine::get_acting_player_index(&state)
+                        .expect("acting player") as usize;
+                    let res = run_mcts_with_session_async(
+                        &state,
+                        &eval,
+                        &cfg,
+                        &mut rng,
+                        Some(&mut sessions[actor]),
+                    )
+                    .await;
+                    let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
+                    apply_action_mut(&mut state, res.chosen_action).expect("apply action");
+                    sessions[actor].advance_after_action_meta(prev_meta, res.chosen_action, &state);
+                    steps += 1;
+                }
+                state.turn
             }
-            state.turn
-        }
-    });
+        })
+        .expect("run_jobs_batched");
     let wall_s = t0.elapsed().as_secs_f64();
     let st = server.stats();
     let gpu_s = st.total_gpu_us as f64 / 1e6;
@@ -418,7 +433,9 @@ fn bench_gpu_shapes_raw() {
     use std::time::Instant;
     let device = Device::default();
     let cfg = LabyrinthNetConfig::new();
-    let base_fast = LabyrinthNet::new(&cfg, &device).to_fast_net();
+    let base_fast = LabyrinthNet::new(&cfg, &device)
+        .to_fast_net()
+        .expect("to_fast_net");
     let model = LabyrinthNet::new(&cfg, &device).load_from_fast_net_dtype(
         &base_fast,
         &device,

@@ -8,6 +8,7 @@ use super::slab_queue::{
     SlabRoute,
 };
 use crate::metal_eval::{MetalF16SlabSlice, MetalFastNetEngine, MetalFlatOutputs, MetalInFlight};
+use anyhow::Result;
 use lablife_ai::encoder::MAX_PLAYERS;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -88,11 +89,11 @@ fn submit_metal_batch(
     batch: Vec<DispatchedSlabSlice>,
     subs: &mut [Option<ActiveSubmission>],
     metrics: &SharedMetrics,
-) -> PendingMetalBatch {
+) -> Result<PendingMetalBatch> {
     let t_pack = Instant::now();
     let slices: Vec<MetalF16SlabSlice<'_>> =
         batch.iter().map(|s| s.slab.slice(s.start, s.end)).collect();
-    let inflight = engine.submit_slot_f16_slabs(slot_idx, &slices);
+    let inflight = engine.submit_slot_f16_slabs(slot_idx, &slices)?;
     let mut b_len = 0usize;
     let routes: Vec<SlabRoute> = batch
         .iter()
@@ -121,13 +122,13 @@ fn submit_metal_batch(
     metrics
         .total_pack_us
         .fetch_add(t_pack.elapsed().as_micros() as u64, Ordering::Relaxed);
-    PendingMetalBatch {
+    Ok(PendingMetalBatch {
         model_id,
         slot_idx,
         b_len,
         inflight,
         routes,
-    }
+    })
 }
 
 fn finish_metal_batch(
@@ -136,7 +137,7 @@ fn finish_metal_batch(
     subs: &mut [Option<ActiveSubmission>],
     free_ids: &mut Vec<usize>,
     metrics: &SharedMetrics,
-) {
+) -> Result<()> {
     // Measure pure blocking GPU wait + direct unified-memory route slicing (zero intermediate Vec copy!)
     let t_wait = Instant::now();
     let b_len = pending.b_len as u64;
@@ -156,40 +157,41 @@ fn finish_metal_batch(
                 }
                 let route_t_end = t_off + route_tokens;
 
-                let is_whole_submission = {
-                    let slot = subs[route.sub_id].as_ref().expect("active submission");
+                let is_whole_submission = subs[route.sub_id].as_ref().is_some_and(|slot| {
                     route.start == 0
                         && route.count == slot.remaining
                         && slot.results.len() == route.count
-                };
+                });
 
                 if is_whole_submission {
-                    let done = subs[route.sub_id].take().expect("active submission");
-                    free_ids.push(route.sub_id);
-                    if let Some(reply_tx) = done.reply_tx {
-                        let mut v_probs = Vec::with_capacity(route.count);
-                        for bi in b_off..route_b_end {
-                            let mut vp = [0.0f32; MAX_PLAYERS];
-                            vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
-                            v_probs.push(vp);
+                    if let Some(done) = subs[route.sub_id].take() {
+                        free_ids.push(route.sub_id);
+                        if let Some(reply_tx) = done.reply_tx {
+                            let mut v_probs = Vec::with_capacity(route.count);
+                            for bi in b_off..route_b_end {
+                                let mut vp = [0.0f32; MAX_PLAYERS];
+                                vp.copy_from_slice(
+                                    &v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS],
+                                );
+                                v_probs.push(vp);
+                            }
+                            let sub_tok_lens: Vec<u16> = tok_lens[b_off..route_b_end]
+                                .iter()
+                                .map(|&k| k as u16)
+                                .collect();
+                            let sub_flat = MetalFlatOutputs {
+                                v_probs,
+                                logits_flat: l_slice[t_off..route_t_end].to_vec(),
+                                tok_lens: sub_tok_lens,
+                            };
+                            let _ = reply_tx.send(WorkerReply {
+                                tag: done.tag,
+                                payload: ReplyPayload::Flat(sub_flat),
+                                recycled_slab: done.recycled_slab,
+                            });
                         }
-                        let sub_tok_lens: Vec<u16> = tok_lens[b_off..route_b_end]
-                            .iter()
-                            .map(|&k| k as u16)
-                            .collect();
-                        let sub_flat = MetalFlatOutputs {
-                            v_probs,
-                            logits_flat: l_slice[t_off..route_t_end].to_vec(),
-                            tok_lens: sub_tok_lens,
-                        };
-                        let _ = reply_tx.send(WorkerReply {
-                            tag: done.tag,
-                            payload: ReplyPayload::Flat(sub_flat),
-                            recycled_slab: done.recycled_slab,
-                        });
                     }
-                } else {
-                    let slot = subs[route.sub_id].as_mut().expect("active submission");
+                } else if let Some(slot) = subs[route.sub_id].as_mut() {
                     let mut cur_t = t_off;
                     for (local_i, cell) in slot.results[route.start..route.start + route.count]
                         .iter_mut()
@@ -210,14 +212,14 @@ fn finish_metal_batch(
                     }
                     debug_assert_eq!(cur_t, route_t_end);
                     slot.remaining -= route.count;
-                    if slot.remaining == 0 {
-                        let done = subs[route.sub_id].take().expect("active submission");
+                    if slot.remaining == 0
+                        && let Some(done) = subs[route.sub_id].take()
+                    {
                         free_ids.push(route.sub_id);
-                        let done_outputs: Vec<RawEvalOutput> = done
-                            .results
-                            .into_iter()
-                            .map(|r| r.expect("filled result"))
-                            .collect();
+                        let expected_len = done.results.len();
+                        let done_outputs: Vec<RawEvalOutput> =
+                            done.results.into_iter().flatten().collect();
+                        debug_assert_eq!(done_outputs.len(), expected_len);
                         if let Some(reply_tx) = done.reply_tx {
                             let _ = reply_tx.send(WorkerReply {
                                 tag: done.tag,
@@ -233,7 +235,7 @@ fn finish_metal_batch(
             debug_assert_eq!(b_off, tok_lens.len());
             debug_assert_eq!(t_off, l_slice.len());
             (gpu_us, l_slice.len() as u64, kb_counts)
-        });
+        })?;
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
     metrics
         .total_tokens
@@ -243,6 +245,7 @@ fn finish_metal_batch(
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
     metrics.k_bucket_leaves[0].fetch_add(kb_counts[0], Ordering::Relaxed);
     metrics.k_bucket_leaves[1].fetch_add(kb_counts[1], Ordering::Relaxed);
+    Ok(())
 }
 
 pub(super) fn native_metal_server_loop_multi(
@@ -314,13 +317,16 @@ pub(super) fn native_metal_server_loop_multi(
 
         if total_queued(&queues) == 0 {
             if let Some(prev) = in_flight.take() {
-                finish_metal_batch(
+                if let Err(err) = finish_metal_batch(
                     &engines[prev.model_id],
                     prev,
                     &mut subs,
                     &mut free_ids,
                     metrics,
-                );
+                ) {
+                    eprintln!("[metal-eval] ERROR finishing batch: {err:#}");
+                    break;
+                }
                 continue;
             }
             if shutting_down {
@@ -373,30 +379,47 @@ pub(super) fn native_metal_server_loop_multi(
                 };
                 next_slot_by_model[next_m] = 1 - next_slot;
                 let batch = queues[next_m].pop_batch();
-                let next_pending = submit_metal_batch(
+                let next_pending = match submit_metal_batch(
                     &engines[next_m],
                     next_m,
                     next_slot,
                     batch,
                     &mut subs,
                     metrics,
-                );
-                finish_metal_batch(
+                ) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        eprintln!("[metal-eval] ERROR submitting batch: {err:#}");
+                        let _ = finish_metal_batch(
+                            &engines[prev.model_id],
+                            prev,
+                            &mut subs,
+                            &mut free_ids,
+                            metrics,
+                        );
+                        break;
+                    }
+                };
+                if let Err(err) = finish_metal_batch(
                     &engines[prev.model_id],
                     prev,
                     &mut subs,
                     &mut free_ids,
                     metrics,
-                );
+                ) {
+                    eprintln!("[metal-eval] ERROR finishing batch: {err:#}");
+                    break;
+                }
                 in_flight = Some(next_pending);
-            } else {
-                finish_metal_batch(
-                    &engines[prev.model_id],
-                    prev,
-                    &mut subs,
-                    &mut free_ids,
-                    metrics,
-                );
+            } else if let Err(err) = finish_metal_batch(
+                &engines[prev.model_id],
+                prev,
+                &mut subs,
+                &mut free_ids,
+                metrics,
+            ) {
+                eprintln!("[metal-eval] ERROR finishing batch: {err:#}");
+                break;
             }
             continue;
         }
@@ -447,24 +470,25 @@ pub(super) fn native_metal_server_loop_multi(
             let slot = next_slot_by_model[m_idx];
             next_slot_by_model[m_idx] = 1 - slot;
             let batch = queues[m_idx].pop_batch();
-            in_flight = Some(submit_metal_batch(
-                &engines[m_idx],
-                m_idx,
-                slot,
-                batch,
-                &mut subs,
-                metrics,
-            ));
+            match submit_metal_batch(&engines[m_idx], m_idx, slot, batch, &mut subs, metrics) {
+                Ok(pending) => in_flight = Some(pending),
+                Err(err) => {
+                    eprintln!("[metal-eval] ERROR submitting batch: {err:#}");
+                    break;
+                }
+            }
         }
     }
 
-    if let Some(prev) = in_flight.take() {
-        finish_metal_batch(
+    if let Some(prev) = in_flight.take()
+        && let Err(err) = finish_metal_batch(
             &engines[prev.model_id],
             prev,
             &mut subs,
             &mut free_ids,
             metrics,
-        );
+        )
+    {
+        eprintln!("[metal-eval] ERROR draining in-flight batch: {err:#}");
     }
 }
