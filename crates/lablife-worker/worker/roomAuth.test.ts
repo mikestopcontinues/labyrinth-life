@@ -257,6 +257,8 @@ describe('worker/roomAuth header, attachment, and frame parsers', () => {
     expect(isAllowedOrigin('http://localhost:4173', devUrl)).toBe(true);
     expect(isAllowedOrigin('http://[::1]:4173', devUrl)).toBe(true);
     expect(isAllowedOrigin('https://evil.example', devUrl)).toBe(false);
+    expect(isAllowedOrigin('https://user:pass@labyrinth.life', new URL('https://labyrinth.life/api/rooms/r1/ws'))).toBe(false);
+    expect(isAllowedOrigin('http://user@127.0.0.1:8787', devUrl)).toBe(false);
   });
 
   test('parseIncomingRoomFrame classifies join, seat events, ws-auth, ws-auth-invite, and invalid payloads', () => {

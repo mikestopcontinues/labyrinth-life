@@ -205,7 +205,7 @@ pub fn compute_player_target_posterior(
     let mut mean_target = 0.0f64;
     for i in 0..m {
         let p = f64::from(counts[i]) / draws_f;
-        prob_by_target.insert(targets[i].to_string(), p);
+        *prob_by_target.entry(targets[i].to_string()).or_insert(0.0) += p;
         mean_target += (targets[i] as f64) * p;
         if p > mode_prob + 1e-9
             || ((p - mode_prob).abs() <= 1e-9

@@ -444,6 +444,8 @@ describe('lint-arch WASM input-hash freshness', () => {
         '[package]\nname = "lablife-rules"\n',
       );
       writeTmpFile(tmpRoot, 'crates/lablife-rules/src/lib.rs', 'pub fn rules() {}\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-ai/Cargo.toml', '[package]\nname = "lablife-ai"\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-ai/src/lib.rs', 'pub fn ai() {}\n');
       writeTmpFile(
         tmpRoot,
         'crates/lablife-worker/Cargo.toml',
@@ -474,11 +476,19 @@ describe('lint-arch WASM input-hash freshness', () => {
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
       // Editing Playtest-only Rust source invalidates only Playtest
-      writeTmpFile(tmpRoot, 'crates/lablife-rules/src/lib.rs', 'pub fn rules() { /* v2 */ }\n');
+      writeTmpFile(tmpRoot, 'crates/lablife-ai/src/lib.rs', 'pub fn ai() { /* v2 */ }\n');
       const playtestStale = checkWasmInputHashes(tmpRoot);
       expect(playtestStale).toHaveLength(1);
       expect(playtestStale[0]).toContain(WASM_TARGETS.playtest.hashFileRel);
       writeWasmInputHash(tmpRoot, 'playtest');
+      expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
+
+      // Editing shared lablife-rules invalidates both Playtest and Worker targets
+      writeTmpFile(tmpRoot, 'crates/lablife-rules/src/lib.rs', 'pub fn rules() { /* v2 */ }\n');
+      const rulesStale = checkWasmInputHashes(tmpRoot);
+      expect(rulesStale).toHaveLength(2);
+      writeWasmInputHash(tmpRoot, 'playtest');
+      writeWasmInputHash(tmpRoot, 'worker');
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
       // Editing Worker-embedded data file invalidates only Worker

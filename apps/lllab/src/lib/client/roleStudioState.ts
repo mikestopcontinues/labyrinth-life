@@ -371,6 +371,7 @@ export function useRoleStudioWorkingSet(
     () => ({
       hasRoles: roles().length > 0,
       hasEdits: hasRoleEdits(),
+      writersRoomMtime: data()?.writersRoomMtime ?? null,
       co: chosenOption(),
       cf: chosenFlatName(),
       cp: customPrint(),

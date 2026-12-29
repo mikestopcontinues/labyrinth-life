@@ -197,8 +197,14 @@ function parseExactOrigin(raw: string): URL | null {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (parsed.origin === 'null') return null;
-    // Reject Origins carrying paths, queries, or fragments (RFC 6454 serialized origins have none).
-    if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') {
+    // Reject Origins carrying userinfo, paths, queries, or fragments (RFC 6454 serialized origins have none).
+    if (
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
       return null;
     }
     if (trimmed.endsWith('/')) return null;
