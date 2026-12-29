@@ -50,14 +50,8 @@ external-default-features = "allow"
 
 deny = [
   { crate = "openssl-sys", reason = "Use pure-Rust rustls with aws-lc-rs (X25519MLKEM768) instead of OpenSSL." },
-  { crate = "ring", wrappers = [
-    "rustls",
-    "rustls-webpki",
-  ], reason = "Use hybrid post-quantum aws-lc-rs (X25519MLKEM768) only; active `cargo tree` has zero `ring`, and rustls/rustls-webpki wrappers strictly cover Burn 0.22.1 uncompiled weak-dep metadata leakage (cargo#10801)." },
-  { crate = "chrono", wrappers = [
-    "turso_core",
-    "turso_ext",
-  ], reason = "Use `jiff` for date/time; active `cargo tree` has zero `chrono`, and turso_* wrappers strictly cover Burn 0.22.1 uncompiled weak-dep metadata leakage (cargo#10801)." },
+  { crate = "ring", reason = "Use hybrid post-quantum aws-lc-rs (X25519MLKEM768) only; non-Burn crates must remain free of ring." },
+  { crate = "chrono", reason = "Use `jiff` for date/time; non-Burn crates must remain free of chrono." },
 ]
 
 [sources]

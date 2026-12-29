@@ -1,8 +1,8 @@
-//! Subprocess command resolution, typed `JobStatus`, RAII `TempFileGuard`, argument preparation,
+//! Subprocess command resolution, typed `JobStatus`, RAII `TempJobDir`, argument preparation,
 //! subprocess execution with cancellation/progress polling, and row projection for `RoleJobManager`.
 
 use crate::config::{LabdConfig, read_json_with_stat, write_json_atomic};
-use crate::error::LabdResult;
+use crate::error::{LabdError, LabdResult};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -146,12 +146,32 @@ impl JobStatus {
     }
 }
 
-/// RAII guard removing a temporary file automatically on drop across every exit path.
-pub(crate) struct TempFileGuard(PathBuf);
+/// RAII guard owning an exclusive temporary directory removed automatically on drop.
+pub(crate) struct TempJobDir(PathBuf);
 
-impl TempFileGuard {
-    pub(crate) const fn new(path: PathBuf) -> Self {
-        Self(path)
+impl TempJobDir {
+    pub(crate) fn create(prefix: &str) -> LabdResult<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}-{pid}-{nanos}-{seq}");
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(LabdError::Io {
+                        path: path.display().to_string(),
+                        source,
+                    });
+                }
+            }
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -159,17 +179,17 @@ impl TempFileGuard {
     }
 }
 
-impl Drop for TempFileGuard {
+impl Drop for TempJobDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// Prepared `lablife-jury` CLI arguments plus RAII guards for any temporary request/status files.
+/// Prepared `lablife-jury` CLI arguments plus an RAII guard for any temporary job directory.
 pub(crate) struct PreparedJuryCommand {
     pub sub_args: Vec<String>,
-    pub _req_tmp: Option<TempFileGuard>,
-    pub status_tmp: Option<TempFileGuard>,
+    pub _job_dir: Option<TempJobDir>,
+    pub status_path: Option<PathBuf>,
 }
 
 /// Outcome of executing one `lablife-jury` subprocess with cancellation & progress polling.
@@ -287,14 +307,14 @@ pub(crate) fn prepare_jury_args(
                 card.to_owned(),
                 format!("--text={text}"),
             ],
-            _req_tmp: None,
-            status_tmp: None,
+            _job_dir: None,
+            status_path: None,
         });
     }
 
-    let tmp_dir = std::env::temp_dir();
-    let req_path = tmp_dir.join(format!("lablife-gen-req-{job_id}.json"));
-    let status_path = tmp_dir.join(format!("lablife-gen-status-{job_id}.json"));
+    let job_dir = TempJobDir::create("lablife-gen-job")?;
+    let req_path = job_dir.path().join("request.json");
+    let status_path = job_dir.path().join("status.json");
     let req_body = json!({
         "jobId": job_id,
         "cardIds": payload.get("cardIds").cloned().unwrap_or_else(|| json!([])),
@@ -313,8 +333,8 @@ pub(crate) fn prepare_jury_args(
             "--status".to_owned(),
             status_path.display().to_string(),
         ],
-        _req_tmp: Some(TempFileGuard::new(req_path)),
-        status_tmp: Some(TempFileGuard::new(status_path)),
+        _job_dir: Some(job_dir),
+        status_path: Some(status_path),
     })
 }
 
@@ -363,7 +383,7 @@ pub(crate) async fn run_jury_subprocess(
     let stdout_task = child.stdout.take().map(spawn_pipe_reader);
     let stderr_task = child.stderr.take().map(spawn_pipe_reader);
 
-    let status_path = prepared.status_tmp.as_ref().map(TempFileGuard::path);
+    let status_path = prepared.status_path.as_deref();
     let mut status_poll = tokio::time::interval(Duration::from_millis(400));
     status_poll.tick().await;
     let deadline_at = tokio::time::Instant::now() + timeout;
@@ -555,39 +575,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn resolve_jury_command_fails_fast_without_cargo_fallback_when_prebuilt_binary_missing() {
-        struct TestTempDir(PathBuf);
-        impl TestTempDir {
-            fn new(prefix: &str) -> Self {
-                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let base = std::env::temp_dir();
-                let pid = std::process::id();
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos());
-                loop {
-                    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let name = format!("{prefix}-{pid}-{nanos}-{seq}");
-                    let path = base.join(name);
-                    match std::fs::create_dir(&path) {
-                        Ok(()) => return Self(path),
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                        Err(err) => panic!("mkdir {}: {err}", path.display()),
-                    }
-                }
-            }
-        }
-        impl Drop for TestTempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let tmp = TestTempDir::new("lablife-jury-res");
+        let tmp = TempJobDir::create("lablife-jury-res").unwrap();
         let cfg = LabdConfig {
-            data_dir: tmp.0.clone(),
-            audience_dir: tmp.0.join("audience"),
-            solo_dir: tmp.0.clone(),
-            repo_root: tmp.0.clone(),
+            data_dir: tmp.path().to_path_buf(),
+            audience_dir: tmp.path().join("audience"),
+            solo_dir: tmp.path().to_path_buf(),
+            repo_root: tmp.path().to_path_buf(),
             static_dir: None,
         };
         let args = vec!["eval-role".to_owned()];
@@ -603,7 +596,7 @@ mod tests {
                 .unwrap_err();
         assert!(missing_env.contains("LABLIFE_JURY_BIN"));
 
-        let dbg_bin = tmp.0.join("target/debug/lablife-jury");
+        let dbg_bin = tmp.path().join("target/debug/lablife-jury");
         std::fs::create_dir_all(dbg_bin.parent().unwrap()).unwrap();
         std::fs::write(&dbg_bin, b"stub").unwrap();
         let (resolved, resolved_args) = resolve_jury_command_with_env(&cfg, None, &args).unwrap();

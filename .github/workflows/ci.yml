@@ -18,7 +18,7 @@ env:
 
 jobs:
   rust-check:
-    name: Rust Clippy, Tests & Codegen
+    name: Rust Clippy, Tests, Arch & Codegen
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -28,6 +28,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+          cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -41,6 +42,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-machete
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Warm Cargo registry for offline transitive dependency audit
+        run: cargo fetch --locked
+
+      - name: Architectural guardrails & Rust transitive isolation (lint:arch)
+        run: pnpm lint:arch
 
       - name: Format check (rustfmt)
         run: cargo fmt --all -- --check
@@ -105,7 +115,7 @@ jobs:
         run: actionlint
 
   web-check:
-    name: Web Lint, Arch, Specs, Unit Tests & Builds
+    name: Web Lint, Specs, Unit Tests & Builds
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -123,8 +133,10 @@ jobs:
       - name: Check TLA+ formal specifications
         run: pnpm spec:check
 
-      - name: Run workspace check (fmt, lint, typecheck, arch, knip, unit tests & V8 coverage)
-        run: pnpm check
+      # Architectural guardrails (`pnpm lint:arch`) run in `rust-check` with a warm Cargo registry
+      # so `cargo tree --offline --locked` is strictly enforced under CI=true.
+      - name: Run web check (fmt, lint, typecheck, knip, unit tests & V8 coverage)
+        run: pnpm exec vp check && pnpm knip && pnpm test
 
       - name: Build Playtest SPA
         run: pnpm playtest:build
@@ -163,13 +175,17 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+
       - name: Build Playtest WASM & verify JS/TS binding freshness
         run: |
           pnpm wasm:build
           git diff --exit-code \
             packages/engine/dist-wasm/lablife_wasm.js \
             packages/engine/dist-wasm/lablife_wasm.d.ts \
-            packages/engine/dist-wasm/lablife_wasm_bg.wasm.d.ts
+            packages/engine/dist-wasm/lablife_wasm_bg.wasm.d.ts \
+            packages/engine/dist-wasm/wasm-input-hash.txt
 
       - name: Build Playtest assets, Worker WASM & verify JS/TS binding freshness
         run: |
@@ -177,7 +193,8 @@ jobs:
           git diff --exit-code \
             crates/lablife-worker/pkg/lablife_worker.js \
             crates/lablife-worker/pkg/lablife_worker.d.ts \
-            crates/lablife-worker/pkg/lablife_worker_bg.wasm.d.ts
+            crates/lablife-worker/pkg/lablife_worker_bg.wasm.d.ts \
+            crates/lablife-worker/pkg/wasm-input-hash.txt
 
       - name: Verify generated Wrangler worker types
         run: pnpm worker:types:check
