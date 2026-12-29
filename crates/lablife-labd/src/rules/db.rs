@@ -2,9 +2,9 @@
 //! `surrogate_models`, and materialized config details) delegating all SQL to
 //! `lablife_store::mp::SweepSqliteReader` against an open `SqliteConnection` (`BEGIN DEFERRED`).
 
+use super::model::{JointConfigDetailRecord, TargetCurvePoint};
 use crate::cache::{CachedSqlitePool, LabdCache, SqliteWalStamp, SurrogateCacheKey};
 use crate::error::LabdResult;
-use crate::rules_model::{JointConfigDetailRecord, TargetCurvePoint};
 use anyhow::Result;
 use lablife_lab::surrogate::{FeaturePlanSpec, RidgeFit};
 use lablife_lab::{LoadedSurrogateModel, OnDemandSurrogateEngine};

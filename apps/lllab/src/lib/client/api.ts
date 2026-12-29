@@ -1,34 +1,103 @@
-import type { RoleCalibrationStudiesProps } from '~/lib/components/RoleCalibrationStudies';
-import type { AblationsPayload } from '~/lib/domain/ablations';
+import * as v from 'valibot';
+import { AblationsPayloadSchema, type AblationsPayload } from '~/lib/domain/ablations';
+import {
+  DynamicPageResponseSchema,
+  EnqueueEvaluateCustomRoleResponseSchema,
+  EnqueueGenerateRoleIdeasResponseSchema,
+  HumanRoleRaterBundleSchema,
+  IconCandidatesForPowerSchema,
+  IconStudioPayloadSchema,
+  LoadedSweepDataSchema,
+  OverviewPayloadSchema,
+  PriorityBatchResponseSchema,
+  PrioritySingleResponseSchema,
+  RecordHumanRoleRatingResponseSchema,
+  RoleStudioPayloadSchema,
+  RulesCalibrationPayloadSchema,
+  SaveRoleBrowserStateResponseSchema,
+  SaveSweepConfigResponseSchema,
+  UndoHumanRoleRatingResponseSchema,
+  type IconCandidate,
+  type IconStudioPayload,
+  type LoadedSweepData,
+  type OverviewPayload,
+  type RoleStudioPayload,
+  type RulesCalibrationPayload,
+} from '~/lib/domain/apiSchemas';
 import type {
   CalibrationPoolDocument,
+  HumanPpiCalibrationSummary,
   HumanRoleRatingEntry,
   HumanRoleRatingsStore,
 } from '~/lib/domain/humanRoleRater';
-import type {
-  EvaluateCustomRoleJob,
-  EvaluateCustomRolePayload,
-  GenerateRoleIdeasJob,
-  RoleJob,
-  RoleJobsSnapshot,
+import {
+  RoleJobSchema,
+  RoleJobsSnapshotSchema,
+  type EvaluateCustomRoleJob,
+  type EvaluateCustomRolePayload,
+  type GenerateRoleIdeasJob,
+  type RoleJob,
+  type RoleJobsSnapshot,
 } from '~/lib/domain/jobs';
-import type {
-  BayesianRun,
-  ConfigAxes,
-  DatasetEpoch,
-  DynamicPageSpec,
-  JointConfigDetail,
-  JointRecord,
-  LoopsFile,
-  ManifestDataset,
-  ManifestPage,
-  PriorityRequest,
+import { RoleDeckHealthSchema, type RoleDeckHealthPayload } from '~/lib/domain/roleHealth';
+import {
+  AppliedTargetOverridesSchema,
+  JointConfigDetailSchema,
+  LoopsPayloadSchema,
+  PriorityRequestSchema,
+  ResolvedManifestSchema,
+  RulesPayloadSchema,
+  TunerNeighborhoodPayloadSchema,
+  type AppliedTargetOverrides,
+  type ConfigAxes,
+  type DatasetEpoch,
+  type DynamicPageSpec,
+  type JointConfigDetail,
+  type LoopsPayload,
+  type PriorityRequest,
+  type ResolvedManifest,
+  type RulesPayload,
+  type TunerNeighborhoodPayload,
 } from '~/lib/domain/schemas';
-import type { SoloDatasetKey, SoloDatasetPayload, SoloRulesReport } from '~/lib/domain/solo';
-import type { SweepConfig, SweepStatus } from '~/lib/domain/sweep';
-import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
+import {
+  SoloDatasetPayloadSchema,
+  SoloRulesReportSchema,
+  type SoloDatasetKey,
+  type SoloDatasetPayload,
+  type SoloRulesReport,
+} from '~/lib/domain/soloSchemas';
+import type { SweepConfig } from '~/lib/domain/sweep';
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+export type {
+  IconStudioPayload,
+  LoadedSweepData,
+  LoopsPayload,
+  OverviewPayload,
+  ResolvedManifest,
+  RoleStudioPayload,
+  RulesCalibrationPayload,
+  RulesPayload,
+  TunerNeighborhoodPayload,
+};
+
+function formatSchemaIssue(
+  url: string,
+  issues: readonly [v.BaseIssue<unknown>, ...v.BaseIssue<unknown>[]],
+): string {
+  const first = issues[0];
+  const issuePath = first.path
+    ?.map((seg) => String(seg.key))
+    .filter((seg) => seg.length > 0)
+    .join('.');
+  const location = issuePath ? ` at ${issuePath}` : '';
+  return `Invalid API response from ${url}${location}: ${first.message}`;
+}
+
+async function apiJson<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
+  url: string,
+  schema: TSchema,
+  init?: RequestInit,
+): Promise<v.InferOutput<TSchema>> {
   const headers = new Headers(init?.headers);
   headers.set('Accept', 'application/json');
   if (init?.body !== undefined && !headers.has('Content-Type')) {
@@ -56,79 +125,11 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(msg);
   }
   const data: unknown = await res.json();
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- trusted local lablife-labd HTTP boundary
-  return data as T;
-}
-
-export interface ResolvedManifest {
-  readonly dataDir: string;
-  readonly fingerprint: string;
-  readonly screens: ScreenFingerprints;
-  readonly updatedAt: string | null;
-  readonly datasets: readonly (ManifestDataset & {
-    readonly size: number | null;
-    readonly mtimeIso: string | null;
-  })[];
-  readonly pages: readonly ManifestPage[];
-  readonly hasManifestFile: boolean;
-}
-
-export interface RulesPayload {
-  readonly ready: boolean;
-  readonly epoch: DatasetEpoch;
-  readonly availableEpochs: readonly DatasetEpoch[];
-  readonly bayesianRun: BayesianRun | null;
-  readonly model: string | null;
-  readonly sourceFile: string | null;
-  readonly records: readonly JointRecord[];
-  readonly topPeakKey: string | null;
-  readonly initialDetails: Readonly<Record<string, JointConfigDetail>>;
-  readonly activeSweepConfig: SweepConfig | null;
-  readonly generatedAt: string | null;
-  readonly snapshotVersion?: string | null;
-}
-
-interface CqrCalibrationSummary {
-  readonly corpusSize: number;
-  readonly transferCatalogSize: number;
-  readonly standaloneCompetitiveCount: number;
-  readonly reviewsCount: number;
-  readonly ratingsDemeaned: number;
-  readonly cvPearsonR: number;
-  readonly cvRSquared: number;
-  readonly oofCoverage80Pct: number;
-  readonly oofCoverage90Pct: number;
-  readonly reviewBetas: {
-    readonly apDowntime: number;
-    readonly chaosRandom: number;
-    readonly ruleClutter: number;
-    readonly flatToothless: number;
-    readonly takeThatMean: number;
-    readonly visualPraise: number;
-    readonly agencyCombo: number;
-    readonly goodChaosFun: number;
-  };
-}
-
-export interface RulesCalibrationPayload {
-  readonly modelName: string | null;
-  readonly generatedAt: string | null;
-  readonly cqrCalibrationSummary: CqrCalibrationSummary | null;
-  readonly rulesCalibration: {
-    readonly corpusSummary: Record<string, unknown> | null;
-    readonly groupedCvBenchmarks: readonly Record<string, unknown>[];
-    readonly conformalCoverageAudit: readonly Record<string, unknown>[];
-    readonly rankStability: Record<string, unknown> | null;
-    readonly cohorts: readonly Record<string, unknown>[];
-    readonly coalitionWeights: Record<string, unknown> | null;
-    readonly bggEmpiricalCorpus: Record<string, unknown> | null;
-  };
-}
-
-export interface TunerNeighborhoodPayload {
-  readonly records: readonly JointRecord[];
-  readonly details: Readonly<Record<string, JointConfigDetail>>;
-  readonly synthesizedKeys: readonly string[];
+  const parsed = v.safeParse(schema, data);
+  if (!parsed.success) {
+    throw new Error(formatSchemaIssue(url, parsed.issues));
+  }
+  return parsed.output;
 }
 
 export interface EnqueuePriorityInput {
@@ -138,118 +139,36 @@ export interface EnqueuePriorityInput {
   readonly minGames?: number;
 }
 
-export interface LoopsPayload {
-  readonly loops: LoopsFile | null;
-  readonly loopsMtime: string | null;
-  readonly datasets: readonly (ManifestDataset & {
-    readonly size: number | null;
-    readonly mtimeIso: string | null;
-    readonly sizeLabel: string;
-  })[];
-  readonly dataDir: string;
+export interface RoleHealthRequestInput {
+  readonly chosenOption: Readonly<Record<string, number>>;
+  readonly chosenFlatName: Readonly<Record<string, string>>;
+  readonly customPrint: Readonly<Record<string, string>>;
 }
 
-export interface OverviewPayload {
-  readonly ruleset: {
-    readonly ready: boolean;
-    readonly epoch: DatasetEpoch;
-    readonly model: string | null;
-    readonly generatedAt: string | null;
-    readonly snapshotVersion?: string | null;
-    readonly bayesianRun: BayesianRun | null;
-    readonly defaultKey: string | null;
-    readonly candidates: readonly JointRecord[];
-    readonly initialDetails: Readonly<Record<string, JointConfigDetail>>;
-  };
-  readonly sweep: {
-    readonly config: SweepConfig;
-    readonly status: SweepStatus | null;
-    readonly pendingPriorityCount: number;
-  };
-  readonly audience: {
-    readonly roles: {
-      readonly totalCards: number;
-      readonly meanScore: number | null;
-      readonly tierCounts: Readonly<Record<string, number>> | null;
-      readonly workingBaselineObjective: number | null;
-      readonly backupEditedCount: number;
-      readonly backupCustomCount: number;
-      readonly backupQueuedCount: number;
-      readonly backupSavedAt: string | null;
-    };
-    readonly icons: {
-      readonly totalCandidates: number | null;
-      readonly mikeWorkingSelection: unknown;
-      readonly rankedSets: unknown;
-      readonly setReferenced: readonly Record<string, unknown>[];
-    } | null;
-  };
-  readonly rater: {
-    readonly poolSize: number;
-    readonly totalRatings: number;
-    readonly ratersCount: number;
-    readonly updatedAt: string | null;
-  };
-  readonly reports: {
-    readonly rulesCount: number;
-    readonly audienceCount: number;
-  };
-}
-
-export interface RoleStudioPayload {
-  readonly audit: Record<string, unknown> | null;
-  readonly auditSource: 'drop' | 'sims-worktree' | 'missing';
-  readonly writersRoom: Record<string, unknown> | null;
-  readonly writersRoomMtime: string | null;
-  readonly setGradient: Record<string, unknown> | null;
-  readonly workingBaselineAudit: Record<string, unknown> | null;
-  readonly roleStudies: RoleCalibrationStudiesProps['roleStudies'];
-}
-
-export interface IconStudioPayload {
-  readonly permutations: {
-    readonly generatedAt: unknown;
-    readonly totalCandidates: unknown;
-    readonly candidatesPerPower: unknown;
-    readonly mikeWorkingSelection: unknown;
-    readonly rankedSets: unknown;
-    readonly loadedPowers: readonly string[];
-    readonly candidates: readonly Record<string, unknown>[];
-  } | null;
-  readonly permutationsMtime: string | null;
-  readonly iconStudies: {
-    readonly iconAudit: Record<string, unknown> | null;
-    readonly legibilityAudit: Record<string, unknown> | null;
-  };
-}
-
-export interface LoadedSweepData {
-  readonly config: SweepConfig;
-  readonly configExists: boolean;
-  readonly configMtimeIso: string | null;
-  readonly status: SweepStatus | null;
-  readonly statusMtimeIso: string | null;
-  readonly dataDir: string;
-}
+const ConfigDetailsRecordSchema = v.record(v.string(), JointConfigDetailSchema);
+const PriorityRequestListSchema = v.array(PriorityRequestSchema);
+const NullableRoleJobSchema = v.nullable(RoleJobSchema);
+const NullableRoleDeckHealthSchema = v.nullable(RoleDeckHealthSchema);
+const NullableSoloRulesReportSchema = v.nullable(SoloRulesReportSchema);
 
 export function fetchManifest(): Promise<ResolvedManifest> {
-  return apiJson('/api/manifest');
+  return apiJson('/api/manifest', ResolvedManifestSchema);
 }
 
 export function fetchRulesData(epoch: DatasetEpoch | null = null): Promise<RulesPayload> {
   const qs = epoch ? `?epoch=${encodeURIComponent(epoch)}` : '';
-  return apiJson(`/api/rules${qs}`);
+  return apiJson(`/api/rules${qs}`, RulesPayloadSchema);
 }
 
 export function fetchRulesCalibrationData(): Promise<RulesCalibrationPayload> {
-  return apiJson('/api/rules/calibration');
+  return apiJson('/api/rules/calibration', RulesCalibrationPayloadSchema);
 }
 
 export function fetchConfigDetails(
   keys: readonly string[],
   _epoch: DatasetEpoch | null = null,
 ): Promise<Record<string, JointConfigDetail>> {
-  return apiJson('/api/rules/details', {
+  return apiJson('/api/rules/details', ConfigDetailsRecordSchema, {
     method: 'POST',
     body: JSON.stringify({ keys }),
   });
@@ -259,14 +178,24 @@ export function fetchTunerNeighborhood(
   focusKeys: readonly string[],
   _epoch: DatasetEpoch | null = null,
 ): Promise<TunerNeighborhoodPayload> {
-  return apiJson('/api/rules/tuner', {
+  return apiJson('/api/rules/tuner', TunerNeighborhoodPayloadSchema, {
     method: 'POST',
     body: JSON.stringify({ focusKeys }),
   });
 }
 
+export function evaluateTargetOverrides(
+  key: string,
+  overrides: Readonly<Record<string, number>>,
+): Promise<AppliedTargetOverrides> {
+  return apiJson('/api/rules/target-overrides', AppliedTargetOverridesSchema, {
+    method: 'POST',
+    body: JSON.stringify({ key, overrides }),
+  });
+}
+
 export function fetchPriorityRequests(): Promise<readonly PriorityRequest[]> {
-  return apiJson('/api/priority');
+  return apiJson('/api/priority', PriorityRequestListSchema);
 }
 
 export function submitPriorityTargetRequest(input: EnqueuePriorityInput): Promise<{
@@ -274,7 +203,7 @@ export function submitPriorityTargetRequest(input: EnqueuePriorityInput): Promis
   readonly deduplicated: boolean;
   readonly pendingCount: number;
 }> {
-  return apiJson('/api/priority', {
+  return apiJson('/api/priority', PrioritySingleResponseSchema, {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -286,36 +215,47 @@ export function submitPriorityTargetRequests(inputs: readonly EnqueuePriorityInp
   readonly deduplicatedCount: number;
   readonly pendingCount: number;
 }> {
-  return apiJson('/api/priority/batch', {
+  return apiJson('/api/priority/batch', PriorityBatchResponseSchema, {
     method: 'POST',
     body: JSON.stringify(inputs),
   });
 }
 
 export function fetchLoopsData(): Promise<LoopsPayload> {
-  return apiJson('/api/loops');
+  return apiJson('/api/loops', LoopsPayloadSchema);
 }
 
 export function fetchOverviewData(): Promise<OverviewPayload> {
-  return apiJson('/api/overview');
+  return apiJson('/api/overview', OverviewPayloadSchema);
 }
 
 export function fetchRoleStudioData(): Promise<RoleStudioPayload> {
-  return apiJson('/api/roles/studio');
+  return apiJson('/api/roles/studio', RoleStudioPayloadSchema);
+}
+
+export function evaluateRoleDeckHealth(
+  input: RoleHealthRequestInput,
+): Promise<RoleDeckHealthPayload | null> {
+  return apiJson('/api/roles/health', NullableRoleDeckHealthSchema, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }
 
 export function fetchHumanRoleRaterData(): Promise<{
   readonly pool: CalibrationPoolDocument | null;
   readonly store: HumanRoleRatingsStore;
+  readonly summary: HumanPpiCalibrationSummary;
 }> {
-  return apiJson('/api/roles/rater');
+  return apiJson('/api/roles/rater', HumanRoleRaterBundleSchema);
 }
 
 export function recordHumanRoleRating(input: unknown): Promise<{
   readonly store: HumanRoleRatingsStore;
   readonly entry: HumanRoleRatingEntry;
+  readonly summary: HumanPpiCalibrationSummary;
 }> {
-  return apiJson('/api/roles/rater', {
+  return apiJson('/api/roles/rater', RecordHumanRoleRatingResponseSchema, {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -323,8 +263,9 @@ export function recordHumanRoleRating(input: unknown): Promise<{
 
 export function undoHumanRoleRating(input: unknown): Promise<{
   readonly store: HumanRoleRatingsStore;
+  readonly summary: HumanPpiCalibrationSummary;
 }> {
-  return apiJson('/api/roles/rater', {
+  return apiJson('/api/roles/rater', UndoHumanRoleRatingResponseSchema, {
     method: 'DELETE',
     body: JSON.stringify(input),
   });
@@ -334,22 +275,25 @@ export function fetchIconStudioData(
   initialPower: string | null = null,
 ): Promise<IconStudioPayload> {
   const qs = initialPower ? `?power=${encodeURIComponent(initialPower)}` : '';
-  return apiJson(`/api/icons/studio${qs}`);
+  return apiJson(`/api/icons/studio${qs}`, IconStudioPayloadSchema);
 }
 
 export function fetchIconCandidatesForPower(power: string): Promise<{
   readonly power: string;
-  readonly candidates: readonly Record<string, unknown>[];
+  readonly candidates: readonly IconCandidate[];
 }> {
-  return apiJson(`/api/icons/candidates/${encodeURIComponent(power)}`);
+  return apiJson(
+    `/api/icons/candidates/${encodeURIComponent(power)}`,
+    IconCandidatesForPowerSchema,
+  );
 }
 
 export function fetchDynamicPage(slug: string): Promise<{ readonly spec: DynamicPageSpec | null }> {
-  return apiJson(`/api/pages/${encodeURIComponent(slug)}`);
+  return apiJson(`/api/pages/${encodeURIComponent(slug)}`, DynamicPageResponseSchema);
 }
 
 export function fetchSweepData(): Promise<LoadedSweepData> {
-  return apiJson('/api/sweep');
+  return apiJson('/api/sweep', LoadedSweepDataSchema);
 }
 
 export function saveSweepConfig(config: unknown): Promise<{
@@ -357,7 +301,7 @@ export function saveSweepConfig(config: unknown): Promise<{
   readonly config: SweepConfig;
   readonly totalConfigs: number;
 }> {
-  return apiJson('/api/sweep', {
+  return apiJson('/api/sweep', SaveSweepConfigResponseSchema, {
     method: 'POST',
     body: JSON.stringify(config),
   });
@@ -366,21 +310,24 @@ export function saveSweepConfig(config: unknown): Promise<{
 export function saveRoleExplorerBrowserState(
   payload: unknown,
 ): Promise<{ ok: true; skippedEmpty?: boolean; skippedClobber?: boolean; path?: string }> {
-  return apiJson('/api/roles/browser-state', {
+  return apiJson('/api/roles/browser-state', SaveRoleBrowserStateResponseSchema, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
 export function listRoleJobs(limit = 40): Promise<RoleJobsSnapshot> {
-  return apiJson(`/api/roles/jobs?limit=${encodeURIComponent(String(limit))}`);
+  return apiJson(
+    `/api/roles/jobs?limit=${encodeURIComponent(String(limit))}`,
+    RoleJobsSnapshotSchema,
+  );
 }
 
 export function enqueueEvaluateCustomRole(input: EvaluateCustomRolePayload): Promise<{
   readonly job: EvaluateCustomRoleJob;
   readonly deduplicated: boolean;
 }> {
-  return apiJson('/api/roles/jobs/eval', {
+  return apiJson('/api/roles/jobs/eval', EnqueueEvaluateCustomRoleResponseSchema, {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -394,27 +341,27 @@ export function enqueueGenerateRoleIdeas(input: {
   readonly job: GenerateRoleIdeasJob;
   readonly deduplicated: boolean;
 }> {
-  return apiJson('/api/roles/jobs/generate', {
+  return apiJson('/api/roles/jobs/generate', EnqueueGenerateRoleIdeasResponseSchema, {
     method: 'POST',
     body: JSON.stringify(input),
   });
 }
 
 export function cancelRoleJob(jobId: string): Promise<RoleJob | null> {
-  return apiJson(`/api/roles/jobs/${encodeURIComponent(jobId)}/cancel`, {
+  return apiJson(`/api/roles/jobs/${encodeURIComponent(jobId)}/cancel`, NullableRoleJobSchema, {
     method: 'POST',
   });
 }
 
 export function fetchSoloData(dataset: SoloDatasetKey | null = null): Promise<SoloDatasetPayload> {
   const qs = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
-  return apiJson(`/api/solo${qs}`);
+  return apiJson(`/api/solo${qs}`, SoloDatasetPayloadSchema);
 }
 
 export function fetchSoloRulesReport(): Promise<SoloRulesReport | null> {
-  return apiJson('/api/solo/rules-report');
+  return apiJson('/api/solo/rules-report', NullableSoloRulesReportSchema);
 }
 
 export function fetchAblationsData(): Promise<AblationsPayload> {
-  return apiJson('/api/ablations');
+  return apiJson('/api/ablations', AblationsPayloadSchema);
 }

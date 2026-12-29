@@ -1,58 +1,13 @@
 import { createMemo, For, Show } from 'solid-js';
-import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import type { RoleStudies } from '~/lib/domain/apiSchemas';
 import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
 import styles from './RoleCalibrationStudies.module.css';
 
-interface FatigueRegimeRow {
-  readonly regimeId: string;
-  readonly label: string;
-  readonly tableWeightedGame1Bgg10: number;
-  readonly tableWeightedGame5Bgg10: number;
-  readonly fatigueSlopeGame5MinusGame1: number;
-  readonly tableGame5BounceProb: number;
-  readonly tableGame5EvergreenProb: number;
-}
-
-interface PublishedGameRow {
-  readonly name: string;
-  readonly actualBayesBgg10: number;
-  readonly fullObjLogoPred: number;
-  readonly deckObjective100: number;
-}
-
-interface DoseResponseRow {
-  readonly spreadId: string;
-  readonly designNote: string;
-  readonly tableWeightedBgg10: number;
-  readonly tableBounceProb: number;
-}
-
 export interface RoleCalibrationStudiesProps {
-  readonly roleStudies: {
-    readonly externalBacktest: {
-      readonly corpusSummary: Record<string, unknown> | null;
-      readonly logoAblationComparison: Record<string, unknown> | null;
-      readonly externalConstructValidityTests: Record<string, unknown> | null;
-      readonly perGameLogoResults: readonly Record<string, unknown>[];
-    } | null;
-    readonly longitudinalFatigue: {
-      readonly campaignDesign: Record<string, unknown> | null;
-      readonly rankedRegimesByGame5Bgg10: readonly Record<string, unknown>[];
-    } | null;
-    readonly cardRanking: {
-      readonly splitHygieneAudit: Record<string, unknown> | null;
-      readonly ablationLadderLoco: Record<string, unknown> | null;
-      readonly perCriticPointwiseVsTournamentPairwisePct: Record<string, unknown> | null;
-    } | null;
-    readonly categoryCalibration: {
-      readonly backtestAndSycophancyAudit: Record<string, unknown> | null;
-      readonly reliability: Record<string, unknown> | undefined;
-      readonly slyMischievousCrnDoseResponse: readonly Record<string, unknown>[];
-    } | null;
-  };
+  readonly roleStudies: RoleStudies;
 }
 
-function asNum(v: unknown): number | null {
+function asNum(v: number | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
@@ -68,7 +23,7 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
     return defs
       .map(([key, label]) => {
         const rec = cmp[key];
-        if (!isRecord(rec)) return null;
+        if (!rec) return null;
         return {
           key,
           label,
@@ -82,11 +37,9 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
   });
 
   const partialCorrs = createMemo(() => {
-    const tests = props.roleStudies.externalBacktest?.externalConstructValidityTests;
     const partial =
-      tests && isRecord(tests.partialCorrelationWithMechanicsResidualizedBggRating)
-        ? tests.partialCorrelationWithMechanicsResidualizedBggRating
-        : null;
+      props.roleStudies.externalBacktest?.externalConstructValidityTests
+        ?.partialCorrelationWithMechanicsResidualizedBggRating ?? null;
     return {
       rawWit: asNum(partial?.rawPointwiseWitOnly_r),
       fullObj: asNum(partial?.fullCalibratedDeckObjective_r),
@@ -94,23 +47,19 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
   });
 
   const samplePublishedGames = createMemo(() => {
-    const all = parseRecordArray<PublishedGameRow>(
-      props.roleStudies.externalBacktest?.perGameLogoResults,
-    );
+    const all = props.roleStudies.externalBacktest?.perGameLogoResults ?? [];
     const sorted = all.toSorted((a, b) => b.actualBayesBgg10 - a.actualBayesBgg10);
     if (sorted.length <= 8) return sorted;
     return [...sorted.slice(0, 4), ...sorted.slice(-4)];
   });
 
-  const fatigueRows = createMemo(() =>
-    parseRecordArray<FatigueRegimeRow>(
-      props.roleStudies.longitudinalFatigue?.rankedRegimesByGame5Bgg10,
-    ),
+  const fatigueRows = createMemo(
+    () => props.roleStudies.longitudinalFatigue?.rankedRegimesByGame5Bgg10 ?? [],
   );
 
   const criticLiftRows = createMemo(() => {
     const raw = props.roleStudies.cardRanking?.perCriticPointwiseVsTournamentPairwisePct;
-    if (!raw || !isRecord(raw.pointwise1To10) || !isRecord(raw.plackettLuceTournament)) return [];
+    if (!raw?.pointwise1To10 || !raw.plackettLuceTournament) return [];
     const pw = raw.pointwise1To10;
     const pl = raw.plackettLuceTournament;
     return (['astra', 'fable', 'carbon', 'grok'] as const).map((critic) => {
@@ -136,7 +85,7 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
     return defs
       .map(([key, label]) => {
         const rec = ladder[key];
-        if (!isRecord(rec)) return null;
+        if (!rec) return null;
         return {
           key,
           label,
@@ -151,10 +100,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
   const sycophancy = () =>
     props.roleStudies.categoryCalibration?.backtestAndSycophancyAudit ?? null;
   const reliability = () => props.roleStudies.categoryCalibration?.reliability ?? null;
-  const doseRows = createMemo(() =>
-    parseRecordArray<DoseResponseRow>(
-      props.roleStudies.categoryCalibration?.slyMischievousCrnDoseResponse,
-    ),
+  const doseRows = createMemo(
+    () => props.roleStudies.categoryCalibration?.slyMischievousCrnDoseResponse ?? [],
   );
 
   const hasAny = () =>

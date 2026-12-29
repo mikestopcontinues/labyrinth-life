@@ -13,52 +13,17 @@ import {
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 
-export type { CategoryCredibleBand };
+import type {
+  DeckHealthAudit,
+  DeckHealthBottomRow,
+  DeckHealthBreakdown,
+  DeckHealthNonHumanRow,
+} from '~/lib/domain/apiSchemas';
+
+export type { DeckHealthBottomRow, DeckHealthBreakdown, DeckHealthNonHumanRow };
 import { POWER_HUES } from '~/lib/domain/ruleset';
 import { Badge, DataTable, Plate, PlateHeader, PowerSwatch, TableScroll } from '~/ui';
 import styles from './DeckHealthView.module.css';
-
-export interface DeckHealthBreakdown {
-  totalObjective100: number;
-  meanContextualUtility100: number;
-  klPenaltyTotal: number;
-  klByAxis: Record<string, number>;
-  collisionPenaltyTotal: number;
-  duplicateStems?: { stem: string; count: number }[];
-  empiricalDistributions?: Record<string, Record<string, number>>;
-}
-
-export interface DeckHealthNonHumanRow {
-  cardId: string;
-  powers: [string, string];
-  flatName: string;
-  ontology: string;
-  agency10: number;
-  workingSetFit100: number;
-  workingWeakestRank: number;
-}
-
-export interface DeckHealthBottomRow {
-  weakestRank: number;
-  cardId: string;
-  powers: [string, string];
-  flatName: string;
-  ontology?: string;
-  setFit100: number;
-  topIdeas?: { flatName: string; score: number }[];
-}
-
-export interface DeckHealthAudit {
-  studyId?: string;
-  priors?: Record<string, Record<string, number>>;
-  priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
-  canonicalObjectiveBefore?: DeckHealthBreakdown;
-  workingBaselineObjective?: DeckHealthBreakdown;
-  objectiveLiftPts?: number;
-  modifiedCards?: readonly unknown[];
-  sentientMythicAndNonHumanRolesInBaseline?: DeckHealthNonHumanRow[];
-  bottom15Overall?: DeckHealthBottomRow[];
-}
 
 export interface DeckHealthViewProps {
   audit: DeckHealthAudit | null;

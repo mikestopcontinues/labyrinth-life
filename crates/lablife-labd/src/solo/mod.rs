@@ -1,6 +1,10 @@
 //! Solo (1P) SQLite dataset discovery (`solo-*.sqlite`), cross-wave convergence orchestration,
 //! rules report loader, and liveSync fingerprinting.
 
+pub mod overlay;
+mod overlay_types;
+mod queries;
+
 use crate::cache::{
     FileStamp, LabdCache, SoloResponseCacheKey, SqliteWalStamp, read_json_value_blocking,
     stat_file, stat_sqlite_wal,
@@ -9,9 +13,9 @@ use crate::config::{
     LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
 };
 use crate::error::{LabdError, LabdResult};
-use crate::solo_overlay::{load_solo_audience_overlay_cached, solo_calibration_candidate_paths};
-use crate::solo_queries::{load_single_wave_convergence_raw, load_solo_dataset_db_snap};
 use axum::body::Bytes;
+use overlay::{load_solo_audience_overlay_cached, solo_calibration_candidate_paths};
+use queries::{load_single_wave_convergence_raw, load_solo_dataset_db_snap};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -56,7 +60,7 @@ const SOLO_CONVERGENCE_WAVES: &[(&str, &str)] = &[
     ("v7", "v7 AZ"),
 ];
 
-pub use crate::solo_overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
+pub use overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 
 type FoundSoloDb = (
     &'static str,

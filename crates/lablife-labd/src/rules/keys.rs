@@ -1,8 +1,8 @@
 //! Centralized config-key delegation (`lablife_lab::surrogate`), Pareto frontier computation,
 //! and bounded UI summary stratification over typed `JointSummaryRecord` values.
 
+use super::model::JointSummaryRecord;
 use crate::cache::{FileStamp, RulesSnapshotKey};
-use crate::rules_model::JointSummaryRecord;
 pub use lablife_lab::surrogate::{
     enumerate_active_one_edit_keys, format_opt_config_key, parse_config_key_axes,
 };

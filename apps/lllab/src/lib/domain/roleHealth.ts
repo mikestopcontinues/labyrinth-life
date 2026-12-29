@@ -1,19 +1,5 @@
 import * as v from 'valibot';
 import { nullRecord, ownLookup } from './narrow';
-import {
-  computeLiveRepeatedStems,
-  extractRoleContentStems,
-  LORE_STEM_ALLOWANCE,
-  type LiveRepeatedStemsResult,
-  type RepeatedStemEntry,
-} from './roleHealthStems';
-
-export {
-  computeLiveRepeatedStems,
-  extractRoleContentStems,
-  type LiveRepeatedStemsResult,
-  type RepeatedStemEntry,
-};
 
 export const ROLE_DIMENSIONS = [
   'ontology',
@@ -81,16 +67,17 @@ export function normalizeOntologySlug(slug?: string): string | undefined {
   return LEGACY_NONHUMAN_ONTOLOGIES.has(slug) ? MYTHIC_CREATURE_OR_ODDITY : slug;
 }
 
-export interface CategoryCredibleBand {
-  readonly target: number;
-  readonly low95: number;
-  readonly high95: number;
-  readonly cards120Target?: number;
-  readonly cards120Band?: readonly [number, number];
-}
+export const CategoryCredibleBandSchema = v.object({
+  target: v.number(),
+  low95: v.number(),
+  high95: v.number(),
+  cards120Target: v.optional(v.number()),
+  cards120Band: v.optional(v.tuple([v.number(), v.number()])),
+});
+export type CategoryCredibleBand = v.InferOutput<typeof CategoryCredibleBandSchema>;
 
 /**
- * Normalizes a dimension's 95% credible-band map, merging any legacy non-human
+ * Normalizes a dimension's 95% credible-band map for bar display, merging legacy non-human
  * ontology keys under `mythic_creature_or_oddity` and clamping bounds to `[0, 1]`.
  */
 export function normalizeCredibleBandMap(
@@ -170,90 +157,52 @@ export function humanCategory(slug: string): string {
   return ownLookup(CATEGORY_LABELS, normalized) ?? normalized.replaceAll('_', ' ');
 }
 
-export interface LiveDimensionDistributions {
-  readonly shares: Readonly<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
-  readonly counts: Readonly<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
-}
+const RepeatedStemSchema = v.object({
+  stem: v.string(),
+  count: v.number(),
+  cardIds: v.array(v.string()),
+});
+export type RepeatedStemEntry = v.InferOutput<typeof RepeatedStemSchema>;
 
-type SoftSharesByDimension = Partial<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
+const DimensionNumberMapSchema = v.object({
+  ontology: v.record(v.string(), v.number()),
+  worldLayer: v.record(v.string(), v.number()),
+  register: v.record(v.string(), v.number()),
+  comedicDevice: v.record(v.string(), v.number()),
+  humanDomain: v.record(v.string(), v.number()),
+});
 
-export interface LiveDimensionCardInput extends Partial<Record<RoleDimensionKey, string>> {
-  readonly softShares?: SoftSharesByDimension;
-}
+const RoleDimensionDistributionsSchema = v.object({
+  shares: DimensionNumberMapSchema,
+  counts: DimensionNumberMapSchema,
+});
+export type LiveDimensionDistributions = v.InferOutput<typeof RoleDimensionDistributionsSchema>;
+
+const RoleDeckObjectiveSchema = v.object({
+  totalObjective100: v.number(),
+  meanContextualUtility100: v.number(),
+  klPenaltyTotal: v.number(),
+  klByAxis: v.record(v.string(), v.number()),
+  collisionPenaltyTotal: v.number(),
+});
+
+export const RoleDeckHealthSchema = v.object({
+  objective: RoleDeckObjectiveSchema,
+  distributions: RoleDimensionDistributionsSchema,
+  repeatedStems: v.array(RepeatedStemSchema),
+  cardIdsByStem: v.record(v.string(), v.array(v.string())),
+  activeTiersByCardId: v.record(v.string(), v.string()),
+  modifiedCount: v.number(),
+});
+export type RoleDeckHealthPayload = v.InferOutput<typeof RoleDeckHealthSchema>;
 
 /**
  * Formats fractional card-equivalent counts cleanly (integers without `.0`,
- * non-integers to 1 decimal place so floating-point tails like `10.899999999999999`
- * never surface in UI strings).
+ * non-integers to 1 decimal place so floating-point tails never surface in UI strings).
  */
 export function formatCardCount(count: number): string {
   const rounded = Math.round(count * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-}
-
-/**
- * Computes exact live card-equivalent counts and shares across the 5 variety dimensions
- * using Selective Gated `70/30` + 4-critic `softShares` when present (falling back to
- * hard single-tag tallies when `softShares` is omitted or empty for a dimension).
- */
-export function computeLiveDimensionDistributions(
-  cards: readonly LiveDimensionCardInput[],
-): LiveDimensionDistributions {
-  const total = cards.length;
-  const counts: Record<RoleDimensionKey, Record<string, number>> = {
-    ontology: nullRecord<number>(),
-    worldLayer: nullRecord<number>(),
-    register: nullRecord<number>(),
-    comedicDevice: nullRecord<number>(),
-    humanDomain: nullRecord<number>(),
-  };
-  const shares: Record<RoleDimensionKey, Record<string, number>> = {
-    ontology: nullRecord<number>(),
-    worldLayer: nullRecord<number>(),
-    register: nullRecord<number>(),
-    comedicDevice: nullRecord<number>(),
-    humanDomain: nullRecord<number>(),
-  };
-
-  for (const card of cards) {
-    for (const dim of ROLE_DIMENSIONS) {
-      const soft = card.softShares?.[dim];
-      let usedSoft = false;
-      if (soft) {
-        let weightSum = 0;
-        const positiveEntries: [string, number][] = [];
-        for (const [k, rawW] of Object.entries(soft)) {
-          if (typeof rawW === 'number' && Number.isFinite(rawW) && rawW > 0) {
-            const normKey = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
-            positiveEntries.push([normKey, rawW]);
-            weightSum += rawW;
-          }
-        }
-        if (weightSum > 0) {
-          for (const [key, w] of positiveEntries) {
-            counts[dim][key] = (ownLookup(counts[dim], key) ?? 0) + w / weightSum;
-          }
-          usedSoft = true;
-        }
-      }
-      if (!usedSoft) {
-        const raw = card[dim];
-        const val = dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
-        if (!val) continue;
-        counts[dim][val] = (ownLookup(counts[dim], val) ?? 0) + 1;
-      }
-    }
-  }
-
-  if (total > 0) {
-    for (const dim of ROLE_DIMENSIONS) {
-      for (const [cat, c] of Object.entries(counts[dim])) {
-        shares[dim][cat] = c / total;
-      }
-    }
-  }
-
-  return { shares, counts };
 }
 
 export interface RankedRoleOptionLike {
@@ -265,9 +214,8 @@ export interface RankedRoleOptionLike {
 }
 
 /**
- * Keeps up to `maxCount` (default 12) highest-ranked suggestions while
- * guaranteeing the card's original role (and any currently selected option)
- * is always visible in its ranked position.
+ * Keeps up to `maxCount` (default 12) highest-ranked suggestions while guaranteeing
+ * the card's original role (and any currently selected option) stays visible in order.
  */
 export function selectVisibleRoleOptions<T extends RankedRoleOptionLike>(
   sortedOptions: readonly T[],
@@ -286,7 +234,6 @@ export function selectVisibleRoleOptions<T extends RankedRoleOptionLike>(
   const ensureIncluded = (predicate: (item: T) => boolean) => {
     const idx = sortedOptions.findIndex(predicate);
     if (idx === -1 || chosen.has(idx)) return;
-    // Evict the lowest-ranked non-pinned item currently in the visible set
     const evictIdx = [...chosen]
       .toSorted((a, b) => b - a)
       .find((i) => {
@@ -354,136 +301,4 @@ export function matchesRoleSearch(
     .toLowerCase();
 
   return hay.includes(q);
-}
-
-export type RoleTierKey =
-  | 'top_classic'
-  | 'solid_keeper'
-  | 'borderline_polish'
-  | 'consensus_iterate';
-
-/**
- * Derives a role's live quality tier from its active 0–100 composite score so edited
- * cards shed stale pre-edit `Needs rewrite` badges immediately.
- */
-export function deriveLiveRoleTier(score100: number): RoleTierKey {
-  if (score100 >= 80) return 'top_classic';
-  if (score100 >= 65) return 'solid_keeper';
-  if (score100 >= 50) return 'borderline_polish';
-  return 'consensus_iterate';
-}
-
-export interface LiveDeckObjectiveResult {
-  readonly totalObjective100: number;
-  readonly meanContextualUtility100: number;
-  readonly klPenaltyTotal: number;
-  readonly klByAxis: Record<string, number>;
-  readonly collisionPenaltyTotal: number;
-}
-
-const ZERO_Q_EPS = 1e-6;
-
-/**
- * Single-category generalized KL (Bregman I-divergence) term:
- *   `D_I(p || q) = p * ln(p / q) - p + q` for `p > 0, q > 0`,
- *   continuous limit `D_I(0 || q) = q`, and `0` when `p === q`.
- * Strictly non-negative and convex for both under-representation (`p < q`) and
- * over-representation (`p > q`), matching `lablife-jury::credible_band_kl_divergence`.
- */
-export function generalizedKlTerm(p: number, q: number): number {
-  const pClamped = Number.isFinite(p) && p > 0 ? p : 0;
-  const qClamped = Number.isFinite(q) && q > 0 ? q : 0;
-  if (Math.abs(pClamped - qClamped) <= 1e-12) return 0;
-  if (pClamped === 0) return qClamped;
-  const qSafe = qClamped > 0 ? qClamped : ZERO_Q_EPS;
-  return Math.max(0, pClamped * Math.log(pClamped / qSafe) - pClamped + qSafe);
-}
-
-/**
- * Unrounded credible-band generalized KL (Bregman I-divergence) for one variety dimension,
- * matching `lablife-jury::credible_band_kl_divergence` across Rust and TypeScript.
- */
-export function credibleBandKlDivergence(
-  shares: Readonly<Record<string, number>>,
-  bands: Readonly<Record<string, CategoryCredibleBand>>,
-  prior?: Readonly<Record<string, number>>,
-): number {
-  const keys = new Set([
-    ...Object.keys(shares),
-    ...(prior ? Object.keys(prior) : []),
-    ...Object.keys(bands),
-  ]);
-
-  let axisKl = 0;
-  for (const cat of keys) {
-    const rawP = ownLookup(shares, cat) ?? 0;
-    const p = Number.isFinite(rawP) && rawP > 0 ? rawP : 0;
-    const band = ownLookup(bands, cat);
-    if (band) {
-      const lo = Number.isFinite(band.low95) && band.low95 > 0 ? band.low95 : 0;
-      const hi = Number.isFinite(band.high95) && band.high95 > lo ? band.high95 : lo;
-      const q = p < lo ? lo : p > hi ? hi : p;
-      axisKl += generalizedKlTerm(p, q);
-    } else if (prior) {
-      const q = ownLookup(prior, cat);
-      if (q !== undefined && Number.isFinite(q) && q > 0) {
-        axisKl += generalizedKlTerm(p, q);
-      }
-    }
-  }
-  return Math.max(0, axisKl);
-}
-
-/**
- * Computes live overall deck health from the user's active 120 selections:
- *   `totalObjective100 = meanQuality100 - klPenaltyTotal - collisionPenaltyTotal`
- * where per-axis generalized KL (Bregman I-divergence) is 0 inside each category's
- * 95% credible band and strictly positive for both under- and over-representation.
- */
-export function computeLiveDeckHealthObjective(input: {
-  readonly meanQuality100: number;
-  readonly distributions: LiveDimensionDistributions;
-  readonly priors?: Readonly<Record<string, Readonly<Record<string, number>>>>;
-  readonly priorBands?: Readonly<Record<string, Readonly<Record<string, CategoryCredibleBand>>>>;
-  readonly repeatedStems: readonly RepeatedStemEntry[];
-}): LiveDeckObjectiveResult {
-  const klByAxis: Record<string, number> = {};
-  let klSum = 0;
-
-  for (const dim of ROLE_DIMENSIONS) {
-    const shares = input.distributions.shares[dim] ?? {};
-    const rawPrior = ownLookup(input.priors, dim);
-    const prior = nullRecord<number>();
-    if (rawPrior) {
-      for (const [k, val] of Object.entries(rawPrior)) {
-        const norm = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
-        prior[norm] = (ownLookup(prior, norm) ?? 0) + val;
-      }
-    }
-    const bands = normalizeCredibleBandMap(dim, ownLookup(input.priorBands, dim));
-    const axisKl = credibleBandKlDivergence(shares, bands, prior);
-    const clampedAxisKl = Math.max(0, Math.round(axisKl * 10000) / 10000);
-    klByAxis[dim] = clampedAxisKl;
-    klSum += clampedAxisKl;
-  }
-
-  let excessStemOccurrences = 0;
-  for (const entry of input.repeatedStems) {
-    const allow = ownLookup(LORE_STEM_ALLOWANCE, entry.stem) ?? 1;
-    excessStemOccurrences += Math.max(0, entry.count - allow);
-  }
-
-  const klPenaltyTotal = Math.round(klSum * 5.5 * 10000) / 10000;
-  const collisionPenaltyTotal = Math.round(excessStemOccurrences * 0.11 * 10000) / 10000;
-  const meanContextualUtility100 = Math.round(input.meanQuality100 * 10000) / 10000;
-  const totalObjective100 =
-    Math.round((meanContextualUtility100 - klPenaltyTotal - collisionPenaltyTotal) * 10000) / 10000;
-
-  return {
-    totalObjective100,
-    meanContextualUtility100,
-    klPenaltyTotal,
-    klByAxis,
-    collisionPenaltyTotal,
-  };
 }

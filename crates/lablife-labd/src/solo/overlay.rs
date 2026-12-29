@@ -1,12 +1,12 @@
 //! Typed `serde` parser for real Solo audience calibration studies (`solo-cqr-v3-calibration.json`,
 //! `solo-cqr-v2-calibration.json`, legacy Phase 1/1.5 studies) plus `commonAxes` chip extraction.
 
-use crate::cache::LabdCache;
-use crate::config::LabdConfig;
-use crate::solo_overlay_types::{
+use super::overlay_types::{
     LegacyAudienceStudyFile, SoloCohortOverlay, SoloCqrCalibrationFile, SoloVariantOverlay,
     SoloWave2Overlay,
 };
+use crate::cache::LabdCache;
+use crate::config::LabdConfig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

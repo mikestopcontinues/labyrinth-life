@@ -1,11 +1,6 @@
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
-import type { JointRecord, TargetCurvePoint, TargetOpt } from '~/lib/domain/schemas';
-import type { PlayerTargetPosterior } from '~/lib/domain/targetConfidence';
-import {
-  semanticPriorityCellKey,
-  targetsEqual,
-  type TargetOverrideMap,
-} from '~/lib/domain/targetOverrides';
+import type { PlayerTargetPosterior, TargetCurvePoint, TargetOpt } from '~/lib/domain/schemas';
+import { targetsEqual, type TargetOverrideMap } from '~/lib/domain/targetOverrides';
 
 export const PLAYERS = [2, 3, 4, 5] as const;
 
@@ -68,7 +63,7 @@ export function resolveInspectedTargetByPlayer(
 }
 
 export function summarizeGpuEligibility(args: {
-  readonly axes: JointRecord['axes'];
+  readonly recordKey: string;
   readonly byPlayer: ReadonlyMap<number, readonly TargetCurvePoint[]>;
   readonly optPointByPlayer: ReadonlyMap<number, TargetCurvePoint>;
   readonly inspectedTargetByPlayer: ReadonlyMap<number, number>;
@@ -78,9 +73,13 @@ export function summarizeGpuEligibility(args: {
   readonly eligibleCount: number;
   readonly queuedCount: number;
   readonly requestingCount: number;
-  readonly unqueued: readonly { readonly players: number; readonly target: number }[];
+  readonly unqueued: readonly {
+    readonly players: number;
+    readonly target: number;
+    readonly cellKey?: string;
+  }[];
 } {
-  const unqueued: { players: number; target: number }[] = [];
+  const unqueued: { players: number; target: number; cellKey?: string }[] = [];
   let eligibleCount = 0;
   let queuedCount = 0;
   let requestingCount = 0;
@@ -91,13 +90,13 @@ export function summarizeGpuEligibility(args: {
     const curPt = pts.find((pt) => pt.target === curT) ?? optPt;
     if (!curPt || curPt.n >= 16) continue;
     eligibleCount++;
-    const cellKey = semanticPriorityCellKey(args.axes, p, curPt.target);
+    const cellKey = curPt.cellKey ?? `${args.recordKey}|${p}p|${curPt.target}`;
     if (args.pendingPriorityKeys?.has(cellKey)) {
       queuedCount++;
     } else if (args.requestingCellKeys?.has(cellKey)) {
       requestingCount++;
     } else {
-      unqueued.push({ players: p, target: curPt.target });
+      unqueued.push({ players: p, target: curPt.target, cellKey: curPt.cellKey });
     }
   }
   return { eligibleCount, queuedCount, requestingCount, unqueued };
@@ -307,7 +306,7 @@ export function buildTargetCurvesChartOption(args: {
         const post = posteriors.get(p);
         const pt = pointLookup.get(`${p}:${t}`);
         if (!post) return '';
-        const probPct = ((post.probByTarget.get(t) ?? 0) * 100).toFixed(1);
+        const probPct = ((post.probByTarget[String(t)] ?? 0) * 100).toFixed(1);
         const within1Pct = (post.withinOneProb * 100).toFixed(0);
         const badge = t === post.modeTarget ? ' · <strong>Peak T*</strong>' : '';
         const extra = pt

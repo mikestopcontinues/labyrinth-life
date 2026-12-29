@@ -1,10 +1,12 @@
 //! Integrated SQLite WAL role-job queue (`lllab-jobs.sqlite`) + serialized in-process async
 //! worker invoking `lablife-jury` with RAII lease/temp-file cleanup and subprocess cancellation.
 
+mod exec;
+
 use crate::config::LabdConfig;
 use crate::error::{LabdError, LabdResult};
-pub use crate::jobs_exec::{DEFAULT_ROLE_JOB_TIMEOUT_SECS, JobStatus, is_valid_card_id};
-use crate::jobs_exec::{
+pub use exec::{DEFAULT_ROLE_JOB_TIMEOUT_SECS, JobStatus, is_valid_card_id};
+use exec::{
     JuryExecOutcome, extract_last_json_line, job_row_to_json, prepare_jury_args,
     resolve_role_job_timeout, run_jury_subprocess,
 };

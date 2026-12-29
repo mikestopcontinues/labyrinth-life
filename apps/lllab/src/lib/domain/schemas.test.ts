@@ -1,19 +1,35 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
+import {
+  IconStudioPayloadSchema,
+  OverviewPayloadSchema,
+  RoleStudioPayloadSchema,
+  RulesCalibrationPayloadSchema,
+} from './apiSchemas';
 import { formatAxisValue, readAxisValue } from './ruleset';
-import { JointDatasetSchema, LoopsFileSchema } from './schemas';
+import {
+  AppliedTargetOverridesSchema,
+  LoopsFileSchema,
+  ResolvedManifestSchema,
+  RulesPayloadSchema,
+} from './schemas';
+import { DEFAULT_SWEEP_CONFIG } from './sweep';
 
-describe('MP Streaming Bayesian Valibot schema contract', () => {
-  it('validates a 25-segment mp-sweep.sqlite payload with Wave-A/B axes, bayesianRun, and surrogate N=0 row', () => {
-    const sampleMp = {
-      schemaVersion: 3,
+describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
+  it('validates a 25-segment RulesPayload with Wave-A/B axes, bayesianRun, targetPosteriors, and surrogate N=0 row', () => {
+    const sampleSurrogateId = 'surrogate-sample-1';
+    const sampleRules = {
+      ready: true,
+      epoch: 'mp' as const,
+      availableEpochs: ['mp' as const],
       generatedAt: '2026-12-27T09:00:00.000Z',
-      epoch: 'mp-bayesian',
       model: 'alphazero-generalist-v12.llnn',
-      totalConfigs: 540,
-      standardPlayCoherentPassing: 412,
+      sourceFile: 'mp-sweep.sqlite',
+      topPeakKey:
+        'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+      activeSweepConfig: DEFAULT_SWEEP_CONFIG,
       bayesianRun: {
-        status: 'running',
+        status: 'running' as const,
         iteration: 14,
         activeGridSize: 540,
         measuredConfigs: 128,
@@ -23,7 +39,7 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
         paretoHypervolume: 814.2,
         paretoFrontierCount: 9,
         topJoint5: 91.42,
-        topJoint5Ci90: [90.1, 92.7],
+        topJoint5Ci90: [90.1, 92.7] as [number, number],
         topConfigKey:
           'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
         acquisitionMix: { lucbFrac: 0.85, coverageFrac: 0.15 },
@@ -149,8 +165,8 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
           jointParetoStd: true,
         },
         {
-          key: 'v9-surrogate-1',
-          id: 'v9-surrogate-1',
+          key: sampleSurrogateId,
+          id: sampleSurrogateId,
           label: 'Open · Physical-only · Remove & draw',
           tags: [],
           coherent: true,
@@ -230,19 +246,44 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
           jointParetoStd: false,
         },
       ],
+      initialDetails: {
+        [sampleSurrogateId]: {
+          key: sampleSurrogateId,
+          cells: [],
+          cohorts: [],
+          poll: [],
+          frictions: [],
+          targetPosteriors: [
+            {
+              players: 2,
+              targets: [20, 22, 24],
+              probByTarget: { '20': 0.1, '22': 0.6, '24': 0.3 },
+              bellCurve: [{ target: 22, densityPct: 45 }],
+              modeTarget: 22,
+              modeProb: 0.6,
+              meanTarget: 22.2,
+              sdTarget: 1.1,
+              ci90: [20, 24],
+              withinOneProb: 0.75,
+              confidenceLevel: 'high',
+              maxDensityPct: 45,
+            },
+          ],
+        },
+      },
     };
 
-    const parsed = v.parse(JointDatasetSchema, sampleMp);
-    expect(parsed.epoch).toBe('mp-bayesian');
+    const parsed = v.parse(RulesPayloadSchema, sampleRules);
+    expect(parsed.epoch).toBe('mp');
     expect(parsed.snapshotVersion).toBeUndefined();
 
-    const parsedWithVer = v.parse(JointDatasetSchema, {
-      ...sampleMp,
+    const parsedWithVer = v.parse(RulesPayloadSchema, {
+      ...sampleRules,
       snapshotVersion: 'p7:abc:123/none:fp@st',
     });
     expect(parsedWithVer.snapshotVersion).toBe('p7:abc:123/none:fp@st');
-    const parsedNullVer = v.parse(JointDatasetSchema, {
-      ...sampleMp,
+    const parsedNullVer = v.parse(RulesPayloadSchema, {
+      ...sampleRules,
       snapshotVersion: null,
     });
     expect(parsedNullVer.snapshotVersion).toBeNull();
@@ -251,6 +292,7 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
     expect(parsed.records[0]?.axes.market_mode).toBe('open-3');
     expect(parsed.records[0]?.bayes?.source).toBe('measured');
     expect(parsed.records[1]?.bayes?.source).toBe('surrogate');
+    expect(parsed.initialDetails[sampleSurrogateId]?.targetPosteriors?.[0]?.modeTarget).toBe(22);
     expect(readAxisValue(parsed.records[0]!.axes, 'know_how_override')).toBe('default');
     expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe('Self');
     expect(formatAxisValue('side_hustle_mode', parsed.records[0]!.axes.side_hustle_mode!)).toBe(
@@ -259,9 +301,24 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
     expect(formatAxisValue('know_how_override', parsed.records[1]!.axes.know_how_override!)).toBe(
       'Remove & draw',
     );
+
+    const applied = v.parse(AppliedTargetOverridesSchema, {
+      record: parsed.records[0],
+      detail: null,
+      isOverridden: true,
+      activeTargets: [22, 20, 18, 16],
+      overrideSummary: {
+        dAi5: -0.5,
+        dBgg: -0.02,
+        dJoint5: -0.4,
+        dTurns: -1.5,
+        activeTargets: [22, 20, 18, 16],
+      },
+    });
+    expect(applied.activeTargets).toEqual([22, 20, 18, 16]);
   });
 
-  it('validates Loop 5+ Bayesian streaming entries with convergenceHistory', () => {
+  it('validates Loop 5+ Bayesian streaming entries, Manifest, RoleStudio, IconStudio, Overview, and RulesCalibration payloads', () => {
     const sampleLoops = {
       schemaVersion: 2,
       updatedAt: '2026-12-27T09:00:00.000Z',
@@ -320,5 +377,101 @@ describe('MP Streaming Bayesian Valibot schema contract', () => {
     const parsed = v.parse(LoopsFileSchema, sampleLoops);
     expect(parsed.loops[0]?.convergenceHistory).toHaveLength(2);
     expect(parsed.loops[0]?.mode).toBe('bayesian-streaming');
+
+    expect(
+      v.parse(ResolvedManifestSchema, {
+        dataDir: '/tmp',
+        fingerprint: 'fp',
+        screens: {
+          overview: '1',
+          rules: '2',
+          progress: '3',
+          ablations: '4',
+          solo: '5',
+          roles: '6',
+          roleRate: '7',
+          icons: '8',
+          manifest: '9',
+        },
+        updatedAt: null,
+        datasets: [],
+        pages: [],
+        hasManifestFile: false,
+      }).fingerprint,
+    ).toBe('fp');
+
+    expect(
+      v.parse(RoleStudioPayloadSchema, {
+        audit: null,
+        auditSource: 'missing',
+        writersRoom: null,
+        writersRoomMtime: null,
+        setGradient: null,
+        workingBaselineAudit: null,
+        initialDeckHealth: null,
+        roleStudies: {
+          externalBacktest: null,
+          longitudinalFatigue: null,
+          cardRanking: null,
+          categoryCalibration: null,
+        },
+      }).auditSource,
+    ).toBe('missing');
+
+    expect(
+      v.parse(IconStudioPayloadSchema, {
+        permutations: null,
+        permutationsMtime: null,
+        iconStudies: { iconAudit: null, legibilityAudit: null },
+      }).permutations,
+    ).toBeNull();
+
+    expect(
+      v.parse(RulesCalibrationPayloadSchema, {
+        modelName: null,
+        generatedAt: null,
+        cqrCalibrationSummary: null,
+        rulesCalibration: {
+          corpusSummary: null,
+          groupedCvBenchmarks: [],
+          conformalCoverageAudit: [],
+          rankStability: null,
+          cohorts: [],
+          coalitionWeights: null,
+          bggEmpiricalCorpus: null,
+        },
+      }).modelName,
+    ).toBeNull();
+
+    expect(
+      v.parse(OverviewPayloadSchema, {
+        ruleset: {
+          ready: false,
+          epoch: 'mp',
+          model: null,
+          generatedAt: null,
+          bayesianRun: null,
+          defaultKey: null,
+          candidates: [],
+          initialDetails: {},
+        },
+        sweep: { config: DEFAULT_SWEEP_CONFIG, status: null, pendingPriorityCount: 0 },
+        audience: {
+          roles: {
+            totalCards: 120,
+            meanScore: null,
+            tierCounts: null,
+            workingBaselineObjective: null,
+            backupEditedCount: 0,
+            backupCustomCount: 0,
+            backupQueuedCount: 0,
+            backupSavedAt: null,
+          },
+          icons: null,
+        },
+        rater: { poolSize: 0, totalRatings: 0, ratersCount: 0, updatedAt: null },
+        reports: { rulesCount: 0, audienceCount: 0 },
+      }).audience.roles.totalCards,
+    ).toBe(120);
   });
 });

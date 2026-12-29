@@ -1,127 +1,27 @@
-import { createMemo, createSignal, onSettled, type Accessor } from 'solid-js';
+import { createEffect, createMemo, createSignal, onSettled, type Accessor } from 'solid-js';
 import * as v from 'valibot';
-import type { RoleStudioPayload } from '~/lib/client/api';
+import { evaluateRoleDeckHealth, type RoleStudioPayload } from '~/lib/client/api';
 import { readStorage } from '~/lib/client/persisted';
 import type {
-  CategoryCredibleBand,
   DeckHealthAudit,
-  DeckHealthBreakdown,
-} from '~/lib/components/DeckHealthView';
-import { nullRecord, ownLookup, parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
+  RoleItem,
+  SetGradientStudy,
+  WritersRoomCard,
+  WritersRoomOption,
+} from '~/lib/domain/apiSchemas';
+import { nullRecord, ownLookup } from '~/lib/domain/narrow';
 import {
-  computeLiveDimensionDistributions,
   formatCardCount,
   humanCategory,
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
+  type LiveDimensionDistributions,
+  type RoleDeckHealthPayload,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import type { BadgeTone } from '~/ui';
 
-interface ModelScores {
-  grok: number;
-  fable: number;
-  astra: number;
-  carbon: number;
-  decision2: number;
-}
-
-export interface RoleItem {
-  deckRank: number;
-  id: string;
-  blindCode: string;
-  powers: [string, string];
-  flatName: string;
-  printName: string;
-  tier: string;
-  minClearanceMm: number;
-  wasInInitial18Clinic: boolean;
-  iterateVotesOutOf4: number;
-  iterateVoters: string[];
-  deckComposite100: number;
-  meanRaw10: number;
-  meanPunch10: number;
-  meanAppeal10: number;
-  raw10: ModelScores;
-  punch10: ModelScores;
-  appeal10: ModelScores;
-  notes: {
-    grok?: string;
-    fable?: string;
-    astra?: string;
-    carbon?: string;
-  };
-  ontology?: string;
-  ontologySecondary?: string | null;
-  worldLayer?: string;
-  worldLayerSecondary?: string | null;
-  register?: string;
-  humanDomain?: string;
-  humanDomainSecondary?: string | null;
-  comedicDevice?: string;
-  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
-  inhabitableAgency10?: number;
-  cahShock10?: number;
-}
-
-export interface WritersRoomOption {
-  optionNumber: number;
-  isOriginal: boolean;
-  isCoordinateAscentOptimal?: boolean;
-  mechanism?: string;
-  authorModel?: string;
-  flatName: string;
-  printName: string;
-  minClearanceMm?: number;
-  ontology?: string;
-  ontologySecondary?: string | null;
-  worldLayer?: string;
-  worldLayerSecondary?: string | null;
-  register?: string;
-  humanDomain?: string;
-  humanDomainSecondary?: string | null;
-  comedicDevice?: string;
-  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
-  inhabitableAgency10?: number;
-  cahShock10?: number;
-  tournamentWinRate?: number;
-  composite100?: number;
-  deltaVsOriginal100?: number;
-  marginalDeckGainPts?: number;
-  meanPunch10?: number;
-  meanAppeal10?: number;
-  raw10?: Partial<ModelScores>;
-  notes?: {
-    grok?: string;
-    fable?: string;
-    astra?: string;
-    carbon?: string;
-  };
-  punchNote?: string;
-  isPriorSuggestion?: boolean;
-  isUserCustom?: boolean;
-  priorSource?: string;
-  priorSourceLabel?: string;
-  legacyComposite100?: number;
-  scoreShiftVsLegacyPts?: number;
-}
-
-export interface WritersRoomCard {
-  id: string;
-  deckRank?: number;
-  recommendedOptionNumber?: number;
-  bestNewComposite100?: number;
-  bestDeltaVsOriginal100?: number;
-  options: WritersRoomOption[];
-  priorOptions?: WritersRoomOption[];
-}
-
-export interface SetGradientStudy {
-  priors?: Record<string, Record<string, number>>;
-  priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
-  initialBreakdown?: DeckHealthBreakdown;
-  optimizedBreakdown?: DeckHealthBreakdown;
-}
+export type { DeckHealthAudit, RoleItem, SetGradientStudy, WritersRoomCard, WritersRoomOption };
 
 export type FilterKey = 'all' | 'bottom15' | 'queued' | 'edited' | 'unedited' | 'top_classic';
 
@@ -143,6 +43,23 @@ export const TIER_LABEL: Readonly<Record<string, string>> = {
   solid_keeper: 'Solid keeper',
   borderline_polish: 'Borderline',
   consensus_iterate: 'Needs rewrite',
+};
+
+const EMPTY_DISTRIBUTIONS: LiveDimensionDistributions = {
+  shares: {
+    ontology: {},
+    worldLayer: {},
+    register: {},
+    comedicDevice: {},
+    humanDomain: {},
+  },
+  counts: {
+    ontology: {},
+    worldLayer: {},
+    register: {},
+    comedicDevice: {},
+    humanDomain: {},
+  },
 };
 
 const ONTOLOGY_BADGE: Readonly<
@@ -340,6 +257,7 @@ export function useRoleStudioWorkingSet(
   const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
   const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
+  const [editedDeckHealth, setEditedDeckHealth] = createSignal<RoleDeckHealthPayload | null>(null);
 
   function applyStoredSelections(parsed: StoredRoleEdits | null | undefined) {
     if (!parsed) return;
@@ -355,21 +273,21 @@ export function useRoleStudioWorkingSet(
     });
   }
 
-  const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
+  const roles = createMemo<readonly RoleItem[]>(() => data().audit?.ranked120 ?? []);
   const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
   const writersRoomMap = createMemo(() => {
-    const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.cards);
+    const cards = data().writersRoom?.cards ?? [];
     return new Map(cards.map((c) => [c.id, c]));
   });
   const priorClinicMap = createMemo(() => {
-    const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.priorClinicCards);
+    const cards = data().writersRoom?.priorClinicCards ?? [];
     return new Map(cards.map((c) => [c.id, c]));
   });
-  const setGradient = createMemo(() =>
-    parseRecordObject<SetGradientStudy>(data().setGradient ?? data().writersRoom?.setOptimization),
+  const setGradient = createMemo<SetGradientStudy | null>(
+    () => data().setGradient ?? data().writersRoom?.setOptimization ?? null,
   );
-  const workingBaselineAudit = createMemo(() =>
-    parseRecordObject<DeckHealthAudit>(data().workingBaselineAudit),
+  const workingBaselineAudit = createMemo<DeckHealthAudit | null>(
+    () => data().workingBaselineAudit,
   );
 
   function cardOptionsEntry(cardId: string): WritersRoomCard | undefined {
@@ -441,23 +359,55 @@ export function useRoleStudioWorkingSet(
     () => workingBaselineAudit()?.priorBands ?? setGradient()?.priorBands,
   );
 
-  const liveDistributions = createMemo(() =>
-    computeLiveDimensionDistributions(
-      roles().map((r) => {
-        const opt = activeOption(r);
-        const softShares = opt
-          ? (opt.softShares ?? (opt.isOriginal ? r.softShares : undefined))
-          : r.softShares;
-        return {
-          ontology: resolveActiveDimensionValue(r, opt, 'ontology'),
-          worldLayer: resolveActiveDimensionValue(r, opt, 'worldLayer'),
-          register: resolveActiveDimensionValue(r, opt, 'register'),
-          comedicDevice: resolveActiveDimensionValue(r, opt, 'comedicDevice'),
-          humanDomain: resolveActiveDimensionValue(r, opt, 'humanDomain'),
-          softShares,
-        };
-      }),
-    ),
+  const hasRoleEdits = createMemo(
+    () =>
+      Object.keys(chosenOption()).length > 0 ||
+      Object.keys(chosenFlatName()).length > 0 ||
+      Object.keys(customPrint()).length > 0,
+  );
+
+  let healthReqSeq = 0;
+  createEffect(
+    () => ({
+      hasRoles: roles().length > 0,
+      hasEdits: hasRoleEdits(),
+      co: chosenOption(),
+      cf: chosenFlatName(),
+      cp: customPrint(),
+    }),
+    ({ hasRoles, hasEdits, co, cf, cp }) => {
+      if (!hasRoles || !hasEdits) {
+        healthReqSeq += 1;
+        setEditedDeckHealth(null);
+        return undefined;
+      }
+      if (typeof window === 'undefined') return undefined;
+      const seq = ++healthReqSeq;
+      const timer = setTimeout(() => {
+        void evaluateRoleDeckHealth({
+          chosenOption: co,
+          chosenFlatName: cf,
+          customPrint: cp,
+        })
+          .then((res) => {
+            if (seq === healthReqSeq) {
+              setEditedDeckHealth(res);
+            }
+          })
+          .catch(() => {
+            // Keep prior health snapshot if daemon recompute fails transiently.
+          });
+      }, 150);
+      return () => clearTimeout(timer);
+    },
+  );
+
+  const liveDeckHealth = createMemo<RoleDeckHealthPayload | null>(() =>
+    hasRoleEdits() ? (editedDeckHealth() ?? data().initialDeckHealth) : data().initialDeckHealth,
+  );
+
+  const liveDistributions = createMemo<LiveDimensionDistributions>(
+    () => liveDeckHealth()?.distributions ?? EMPTY_DISTRIBUTIONS,
   );
 
   return {
@@ -485,6 +435,7 @@ export function useRoleStudioWorkingSet(
     isCardEdited,
     activePriors,
     activePriorBands,
+    liveDeckHealth,
     liveDistributions,
   };
 }

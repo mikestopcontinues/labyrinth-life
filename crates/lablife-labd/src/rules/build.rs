@@ -2,15 +2,15 @@
 //! parsing, CQR v3 enrichment, Pareto frontier computation, UI stratification, and JSON
 //! serialization) executed on Tokio's blocking thread pool so async workers never stall.
 
-use crate::cache::{RulesSnapshot, RulesSnapshotKey};
-use crate::error::LabdResult;
-use crate::manifest::MP_SQLITE_FILENAME;
-use crate::rules_keys::{
+use super::keys::{
     compute_pareto_frontier_keys_typed, format_rules_snapshot_version, select_overview_candidates,
     select_ui_summary_records_typed,
 };
-use crate::rules_model::{JointConfigDetailRecord, JointSummaryRecord};
-use crate::rules_synth::enrich_summary_record_with_cqr;
+use super::model::{JointConfigDetailRecord, JointSummaryRecord};
+use super::synth::enrich_summary_record_with_cqr;
+use crate::cache::{RulesSnapshot, RulesSnapshotKey};
+use crate::error::LabdResult;
+use crate::manifest::MP_SQLITE_FILENAME;
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
 use lablife_store::mp::SqliteConfigSummaryRow;

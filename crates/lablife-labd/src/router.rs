@@ -1,23 +1,26 @@
 //! Axum HTTP router mounting all `/api/*` `LLLab` endpoints + optional SPA static assets.
 
-use crate::audience_api::{
-    delete_human_role_rating, load_human_role_rater_bundle_cached, load_role_studio_bytes_cached,
-    load_rules_calibration_data_cached, save_human_role_rating, save_role_browser_state,
+use crate::api::audience::{
+    delete_human_role_rating_cached, load_human_role_rater_bundle_cached,
+    load_role_studio_bytes_cached, load_rules_calibration_data_cached,
+    save_human_role_rating_cached, save_role_browser_state,
 };
-use crate::cache::LabdCache;
-use crate::config::{FileLockMap, LabdConfig};
-use crate::error::{LabdError, LabdResult};
-use crate::icon_api::{load_icon_candidates_bytes_cached, load_icon_studio_data_cached};
-use crate::jobs::RoleJobManager;
-use crate::manifest::{load_dynamic_page_cached, load_manifest_cached};
-use crate::overview::{
+use crate::api::icon::{load_icon_candidates_bytes_cached, load_icon_studio_data_cached};
+use crate::api::overview::{
     enqueue_priority_batch, load_ablations_data_cached, load_loops_data_cached,
     load_overview_bytes_arc_cached, load_priority_requests_cached, load_sweep_data_cached,
     save_sweep_config,
 };
+use crate::api::role_health::{RoleHealthRequest, evaluate_role_deck_health_cached};
+use crate::cache::LabdCache;
+use crate::config::{FileLockMap, LabdConfig};
+use crate::error::{LabdError, LabdResult};
+use crate::jobs::RoleJobManager;
+use crate::manifest::{load_dynamic_page_cached, load_manifest_cached};
 use crate::rules::{
-    load_config_details_bytes_arc_cached, load_rules_meta_header_cached,
-    load_rules_snapshot_arc_cached, load_tuner_neighborhood_bytes_arc_cached,
+    TargetOverridesRequest, evaluate_target_overrides_cached, load_config_details_bytes_arc_cached,
+    load_rules_meta_header_cached, load_rules_snapshot_arc_cached,
+    load_tuner_neighborhood_bytes_arc_cached,
 };
 use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
 use axum::body::Bytes;
@@ -143,6 +146,15 @@ async fn post_rules_tuner(
     Ok(json_bytes_response(bytes))
 }
 
+async fn post_rules_target_overrides(
+    State(st): State<Arc<LabdState>>,
+    Json(req): Json<TargetOverridesRequest>,
+) -> LabdResult<Json<Value>> {
+    let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
+    let applied = evaluate_target_overrides_cached(&st.cfg, &st.cache, &req, cqr).await?;
+    Ok(Json(serde_json::to_value(applied)?))
+}
+
 async fn get_priority(State(st): State<Arc<LabdState>>) -> Json<Value> {
     Json(Value::Array(
         load_priority_requests_cached(&st.cfg, &st.cache).await,
@@ -209,6 +221,14 @@ async fn get_roles_studio(State(st): State<Arc<LabdState>>) -> JsonBytesResponse
     json_bytes_response(load_role_studio_bytes_cached(&st.cfg, &st.cache).await)
 }
 
+async fn post_roles_health(
+    State(st): State<Arc<LabdState>>,
+    Json(req): Json<RoleHealthRequest>,
+) -> LabdResult<Json<Value>> {
+    let health = evaluate_role_deck_health_cached(&st.cfg, &st.cache, req).await;
+    Ok(Json(serde_json::to_value(health)?))
+}
+
 async fn post_roles_browser_state(
     State(st): State<Arc<LabdState>>,
     Json(input): Json<Value>,
@@ -228,7 +248,9 @@ async fn post_roles_rater(
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.ratings_store_path();
     let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(save_human_role_rating(&st.cfg, &input)?))
+    Ok(Json(
+        save_human_role_rating_cached(&st.cfg, &st.cache, &input).await?,
+    ))
 }
 
 async fn delete_roles_rater(
@@ -237,7 +259,9 @@ async fn delete_roles_rater(
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.ratings_store_path();
     let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(delete_human_role_rating(&st.cfg, &input)?))
+    Ok(Json(
+        delete_human_role_rating_cached(&st.cfg, &st.cache, &input).await?,
+    ))
 }
 
 async fn get_roles_jobs(
@@ -322,12 +346,14 @@ pub fn build_router(state: Arc<LabdState>) -> Router {
         .route("/rules/calibration", get(get_rules_calibration))
         .route("/rules/details", post(post_rules_details))
         .route("/rules/tuner", post(post_rules_tuner))
+        .route("/rules/target-overrides", post(post_rules_target_overrides))
         .route("/priority", get(get_priority).post(post_priority))
         .route("/priority/batch", post(post_priority_batch))
         .route("/loops", get(get_loops))
         .route("/ablations", get(get_ablations))
         .route("/sweep", get(get_sweep).post(post_sweep))
         .route("/roles/studio", get(get_roles_studio))
+        .route("/roles/health", post(post_roles_health))
         .route("/roles/browser-state", post(post_roles_browser_state))
         .route(
             "/roles/rater",

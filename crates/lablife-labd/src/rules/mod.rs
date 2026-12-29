@@ -1,31 +1,45 @@
 //! SQLite WAL sweep loader, rules scatter pool, and lightweight meta header backed by
 //! `lablife_lab` and `lablife_audience` (re-exporting details & tuner handlers from `rules_tuner`).
 
+mod build;
+pub mod confidence;
+mod db;
+pub mod keys;
+pub mod model;
+pub mod overrides;
+pub mod synth;
+mod tuner;
+
 use crate::cache::{
     LabdCache, RulesSnapshot, RulesSnapshotKey, SqliteWalStamp, resolve_candidate, stat_sqlite_wal,
 };
 use crate::config::{LabdConfig, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
-use crate::rules_build::{
+use build::{
     ParsedRulesPool, count_unique_keys_capped, finalize_rules_snapshot, parse_and_rank_rules_rows,
 };
-use crate::rules_db::{
+use confidence::enrich_detail_curves;
+use db::{
     SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
     open_rules_publish_seq, read_sweep_meta_exec, resolve_surrogate_source,
 };
-use crate::rules_model::{JointConfigDetailRecord, RulesMetaHeader};
-use crate::rules_synth::synthesize_unmaterialized_config_typed;
-pub use crate::rules_tuner::{
+use lablife_audience::BggCqrModelV3;
+use lablife_store::mp::{SqliteConfigSummaryRow, SweepSqliteReader};
+use model::{JointConfigDetailRecord, RulesMetaHeader};
+pub use overrides::{
+    AppliedTargetOverridesWire, TargetOverrideSummaryWire, TargetOverridesRequest,
+    apply_target_overrides_pure, evaluate_target_overrides_cached,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
+use synth::synthesize_unmaterialized_config_typed;
+pub use tuner::{
     load_config_details, load_config_details_bytes_arc_cached, load_config_details_cached,
     load_tuner_neighborhood, load_tuner_neighborhood_bytes_arc_cached,
     load_tuner_neighborhood_cached,
 };
-use lablife_audience::BggCqrModelV3;
-use lablife_store::mp::{SqliteConfigSummaryRow, SweepSqliteReader};
-use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::Arc;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
@@ -295,6 +309,9 @@ pub async fn load_rules_snapshot_arc_cached(
                 synthesize_unmaterialized_config_typed(&dk, &engine, cqr_model.as_deref(), true)
         {
             initial_details.insert(dk, det);
+        }
+        for (k, det) in &mut initial_details {
+            enrich_detail_curves(k, det);
         }
         let pool = match stage {
             RulesTxStage::Raw {

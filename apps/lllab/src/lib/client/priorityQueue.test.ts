@@ -1,7 +1,6 @@
 import { createRoot, createSignal, flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigAxes, PriorityRequest } from '~/lib/domain/schemas';
-import { semanticPriorityCellKey } from '~/lib/domain/targetOverrides';
 
 const fetchPriorityRequestsMock = vi.fn();
 const submitSingleMock = vi.fn();
@@ -34,6 +33,10 @@ const UNMEASURED_V10_AXES: ConfigAxes = {
   goal_swap: 'crossroads3',
 };
 
+function mockCellKey(players: number, target: number): string {
+  return `pm18|play-then-move|${players}|${target}`;
+}
+
 describe('usePriorityGpuQueue', () => {
   beforeEach(() => {
     fetchPriorityRequestsMock.mockReset().mockResolvedValue([]);
@@ -50,7 +53,8 @@ describe('usePriorityGpuQueue', () => {
     vi.unstubAllGlobals();
   });
 
-  it('canonicalizes undefined axes fields and preserves all v10 axes before calling server RPC', async () => {
+  it('tracks authoritative Rust cellKey returned from server RPC', async () => {
+    const expectedKey = mockCellKey(2, 30);
     submitSingleMock.mockImplementation(
       (input: { axes: ConfigAxes; players: number; target: number }) =>
         Promise.resolve({
@@ -61,6 +65,7 @@ describe('usePriorityGpuQueue', () => {
             target: input.target,
             minGames: 16,
             requestedAt: '2026-12-23T00:00:00Z',
+            cellKey: mockCellKey(input.players, input.target),
           } satisfies PriorityRequest,
           deduplicated: false,
           pendingCount: 1,
@@ -74,20 +79,11 @@ describe('usePriorityGpuQueue', () => {
 
     try {
       flush();
-      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30);
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30, expectedKey);
       flush();
 
       expect(submitSingleMock).toHaveBeenCalledTimes(1);
-      const sent = submitSingleMock.mock.calls[0]?.[0] as { axes: Record<string, unknown> };
-      expect(Object.values(sent.axes).every((v) => v !== undefined)).toBe(true);
-      expect(sent.axes['move_steps']).toBe('5');
-      expect(sent.axes['power_use']).toBe('optional');
-      expect(sent.axes['fresh_hex']).toBe('exclude-turn-start');
-      expect(sent.axes['goal_swap']).toBe('crossroads3');
-      expect(sent.axes['deck_exhaustion']).toBe('reshuffle');
-
-      const key = semanticPriorityCellKey(UNMEASURED_V10_AXES, 2, 30);
-      expect(queue.pendingPriorityKeys().has(key)).toBe(true);
+      expect(queue.pendingPriorityKeys().has(expectedKey)).toBe(true);
       expect(queue.queueError()).toBeNull();
     } finally {
       dispose();
@@ -111,6 +107,7 @@ describe('usePriorityGpuQueue', () => {
                   target: input.target,
                   minGames: 16,
                   requestedAt: '2026-12-23T00:00:00Z',
+                  cellKey: mockCellKey(input.players, input.target),
                 },
                 deduplicated: false,
                 pendingCount: 1,
@@ -127,12 +124,12 @@ describe('usePriorityGpuQueue', () => {
 
     try {
       flush();
-      const p2 = queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30);
-      const p3 = queue.requestGpuTest(UNMEASURED_V10_AXES, 3, 24);
+      const k2 = mockCellKey(2, 30);
+      const k3 = mockCellKey(3, 24);
+      const p2 = queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30, k2);
+      const p3 = queue.requestGpuTest(UNMEASURED_V10_AXES, 3, 24, k3);
       flush();
 
-      const k2 = semanticPriorityCellKey(UNMEASURED_V10_AXES, 2, 30);
-      const k3 = semanticPriorityCellKey(UNMEASURED_V10_AXES, 3, 24);
       expect(queue.requestingCellKeys().has(k2)).toBe(true);
       expect(queue.requestingCellKeys().has(k3)).toBe(true);
 
@@ -160,6 +157,7 @@ describe('usePriorityGpuQueue', () => {
             target: inp.target,
             minGames: 16,
             requestedAt: '2026-12-23T00:00:00Z',
+            cellKey: mockCellKey(inp.players, inp.target),
           })),
           addedCount: inputs.length,
           deduplicatedCount: 0,
@@ -175,9 +173,9 @@ describe('usePriorityGpuQueue', () => {
     try {
       flush();
       await queue.requestGpuTestsBatch(UNMEASURED_V10_AXES, [
-        { players: 2, target: 30 },
-        { players: 3, target: 24 },
-        { players: 4, target: 21 },
+        { players: 2, target: 30, cellKey: mockCellKey(2, 30) },
+        { players: 3, target: 24, cellKey: mockCellKey(3, 24) },
+        { players: 4, target: 21, cellKey: mockCellKey(4, 21) },
       ]);
       flush();
 
@@ -208,6 +206,7 @@ describe('usePriorityGpuQueue', () => {
             target: input.target,
             minGames: 16,
             requestedAt: '2026-12-28T00:00:00Z',
+            cellKey: mockCellKey(input.players, input.target),
           } satisfies PriorityRequest,
           deduplicated: false,
           pendingCount: 1,
@@ -220,23 +219,20 @@ describe('usePriorityGpuQueue', () => {
     }));
 
     try {
-      // Initial GET /api/priority poll starts before the mutation
       flush();
       expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(1);
 
-      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30);
+      const key2 = mockCellKey(2, 30);
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 30, key2);
       flush();
-      const key2 = semanticPriorityCellKey(UNMEASURED_V10_AXES, 2, 30);
       expect(queue.pendingPriorityKeys().has(key2)).toBe(true);
 
-      // Stale poll started before mutation resolves with empty [] -> MUST be ignored!
       resolveStalePoll([]);
       await Promise.resolve();
       await Promise.resolve();
       flush();
       expect(queue.pendingPriorityKeys().has(key2)).toBe(true);
 
-      // Queue 26 more distinct targets -> local pending list caps at MAX_PENDING_PRIORITY (24), keeping newest
       submitBatchMock.mockImplementation(
         (inputs: Array<{ axes: ConfigAxes; players: number; target: number }>) =>
           Promise.resolve({
@@ -247,6 +243,7 @@ describe('usePriorityGpuQueue', () => {
               target: inp.target,
               minGames: 16,
               requestedAt: '2026-12-28T00:00:00Z',
+              cellKey: mockCellKey(inp.players, inp.target),
             })),
             addedCount: inputs.length,
             deduplicatedCount: 0,
@@ -255,11 +252,19 @@ describe('usePriorityGpuQueue', () => {
       );
       await queue.requestGpuTestsBatch(
         UNMEASURED_V10_AXES,
-        Array.from({ length: 20 }, (_, i) => ({ players: 4, target: 10 + i })),
+        Array.from({ length: 20 }, (_, i) => ({
+          players: 4,
+          target: 10 + i,
+          cellKey: mockCellKey(4, 10 + i),
+        })),
       );
       await queue.requestGpuTestsBatch(
         UNMEASURED_V10_AXES,
-        Array.from({ length: 6 }, (_, i) => ({ players: 4, target: 30 + i })),
+        Array.from({ length: 6 }, (_, i) => ({
+          players: 4,
+          target: 30 + i,
+          cellKey: mockCellKey(4, 30 + i),
+        })),
       );
       flush();
       expect(queue.pendingRequests()).toHaveLength(MAX_PENDING_PRIORITY);
@@ -271,7 +276,6 @@ describe('usePriorityGpuQueue', () => {
   });
 
   it('handles ready=false, SSR (no window), non-array responses, rejected polls, and overlapping poll sequencing', async () => {
-    // 1. SSR guard when window is undefined skips polling altogether
     vi.stubGlobal('window', undefined);
     const ssr = createRoot((d) => ({
       queue: usePriorityGpuQueue(() => ({ ready: true, genAt: 't0' })),
@@ -284,7 +288,6 @@ describe('usePriorityGpuQueue', () => {
       ssr.dispose();
     }
 
-    // 2. Restore window & test ready=false -> ready=true, overlapping poll seq drop, non-array & rejected poll
     const intervals: { readonly cb: () => void; readonly id: number }[] = [];
     const clearIntervalSpy = vi.fn();
     vi.stubGlobal('window', {
@@ -330,17 +333,14 @@ describe('usePriorityGpuQueue', () => {
       flush();
       expect(fetchPriorityRequestsMock).not.toHaveBeenCalled();
 
-      // Transition to ready -> triggers poll #1
       setTrigger({ ready: true, genAt: 'g1' });
       flush();
       expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(1);
 
-      // New genAt triggers poll #2 while poll #1 is still in flight
       setTrigger({ ready: true, genAt: 'g2' });
       flush();
       expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(2);
 
-      // Poll #2 resolves first with a real request -> sets pending & registers polling interval
       const liveReq: PriorityRequest = {
         id: 'srv-1',
         axes: UNMEASURED_V10_AXES,
@@ -348,6 +348,7 @@ describe('usePriorityGpuQueue', () => {
         target: 22,
         minGames: 16,
         requestedAt: '2026-12-28T00:00:00Z',
+        cellKey: mockCellKey(4, 22),
       };
       resolvePoll2([liveReq]);
       await Promise.resolve();
@@ -356,19 +357,16 @@ describe('usePriorityGpuQueue', () => {
       expect(queue.pendingRequests()).toHaveLength(1);
       expect(intervals).toHaveLength(1);
 
-      // Poll #1 (stale seq) resolves with [] -> MUST be ignored!
       resolvePoll1([]);
       await Promise.resolve();
       await Promise.resolve();
       flush();
       expect(queue.pendingRequests()).toHaveLength(1);
 
-      // Interval tick when document.hidden=true skips syncFromServer
       vi.stubGlobal('document', { hidden: true });
       intervals[0]!.cb();
       expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(2);
 
-      // Interval tick when document.hidden=false calls syncFromServer (returns non-array -> ignored)
       vi.stubGlobal('document', { hidden: false });
       intervals[0]!.cb();
       await Promise.resolve();
@@ -377,7 +375,6 @@ describe('usePriorityGpuQueue', () => {
       expect(fetchPriorityRequestsMock).toHaveBeenCalledTimes(3);
       expect(queue.pendingRequests()).toHaveLength(1);
 
-      // Next interval tick rejects -> swallowed cleanly without corrupting state
       intervals[0]!.cb();
       await Promise.resolve();
       await Promise.resolve();
@@ -399,25 +396,21 @@ describe('usePriorityGpuQueue', () => {
     try {
       flush();
 
-      // Empty batch is a no-op
       await queue.requestGpuTestsBatch(UNMEASURED_V10_AXES, []);
       expect(submitBatchMock).not.toHaveBeenCalled();
 
-      // Whitespace-only Error message falls back to default message
       submitSingleMock.mockRejectedValueOnce(new Error('   '));
       await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
       flush();
       expect(queue.queueError()).toBe('Could not queue GPU test. Please try again.');
       expect(queue.requestingCellKeys().size).toBe(0);
 
-      // Non-Error rejection in batch falls back to default message
       submitBatchMock.mockRejectedValueOnce('network dropped');
       await queue.requestGpuTestsBatch(UNMEASURED_V10_AXES, [{ players: 3, target: 20 }]);
       flush();
       expect(queue.queueError()).toBe('Could not queue GPU test. Please try again.');
       expect(queue.requestingCellKeys().size).toBe(0);
 
-      // Re-queuing the exact same cell replaces previous entry instead of duplicating
       submitSingleMock
         .mockResolvedValueOnce({
           request: {
@@ -427,6 +420,7 @@ describe('usePriorityGpuQueue', () => {
             target: 24,
             minGames: 16,
             requestedAt: '2026-12-28T00:00:00Z',
+            cellKey: mockCellKey(2, 24),
           } satisfies PriorityRequest,
           deduplicated: false,
           pendingCount: 1,
@@ -439,12 +433,13 @@ describe('usePriorityGpuQueue', () => {
             target: 24,
             minGames: 16,
             requestedAt: '2026-12-28T00:05:00Z',
+            cellKey: mockCellKey(2, 24),
           } satisfies PriorityRequest,
           deduplicated: true,
           pendingCount: 1,
         });
-      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
-      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24);
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24, mockCellKey(2, 24));
+      await queue.requestGpuTest(UNMEASURED_V10_AXES, 2, 24, mockCellKey(2, 24));
       flush();
       expect(queue.pendingRequests()).toHaveLength(1);
       expect(queue.pendingRequests()[0]?.id).toBe('dup-2');

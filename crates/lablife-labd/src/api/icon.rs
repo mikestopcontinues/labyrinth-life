@@ -1,6 +1,6 @@
 //! Icon Studio & Overview icon summary endpoints backed by stat-validated `CachedIconIndex`.
 
-use crate::audience_api::{load_audience_file, load_audience_file_cached, pick_fields};
+use super::audience::{load_audience_file, load_audience_file_cached, pick_fields};
 use crate::cache::LabdCache;
 use crate::config::LabdConfig;
 use axum::body::Bytes;

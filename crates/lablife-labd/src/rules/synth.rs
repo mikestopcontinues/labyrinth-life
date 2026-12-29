@@ -1,7 +1,8 @@
 //! `lablife_audience` CQR v3 enrichment and `OnDemandSurrogateEngine` synthesis for
 //! unmaterialized 1-edit tuner neighbors over typed `rules_model` wire structs.
 
-use crate::rules_model::{
+use super::confidence::compute_all_player_target_posteriors;
+use super::model::{
     AiSummaryWire, AudienceSummaryWire, BayesSummaryWire, JointConfigDetailRecord,
     JointSummaryRecord, PlayerCellWire, TargetCurvePoint, TargetOptWire,
 };
@@ -9,23 +10,15 @@ use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
     evaluate_cqr_mean_bgg, evaluate_cqr_ruleset,
 };
+use lablife_core::fnv1a_64_bytes;
 use lablife_lab::surrogate::{
     FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
-    solve_monotonic_targets,
+    semantic_cell_key, solve_monotonic_targets,
 };
 use lablife_lab::{OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine};
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
 
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
@@ -324,6 +317,7 @@ fn build_target_curve_points(
                 p_ok: round3(c.p_ok),
                 bgg_delta,
                 joint_p,
+                cell_key: Some(semantic_cell_key(axes, c.players, c.target)),
             });
         }
     }
@@ -500,7 +494,7 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
         axes.board, axes.turn_order, axes.hazards, axes.command
     );
     let coherent = !(axes.void_rule == "optional-swap" && is_zero_void_hazard(&axes.hazards));
-    let synth_id = format!("synth-{:016x}", fnv1a64(key.as_bytes()));
+    let synth_id = format!("synth-{:016x}", fnv1a_64_bytes(key.as_bytes()));
 
     let record = JointSummaryRecord {
         key: key.to_owned(),
@@ -529,6 +523,7 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
             bgg_norm,
             cqr_model,
         );
+        let target_posteriors = compute_all_player_target_posteriors(&target_curves, key);
         let cells = build_player_cells(&eval, solved.opt_targets);
         Some(JointConfigDetailRecord {
             key: key.to_owned(),
@@ -538,6 +533,7 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
             frictions: Vec::new(),
             target_opt: Some(solved.target_opt),
             target_curves: Some(target_curves),
+            target_posteriors: Some(target_posteriors),
             extra: Map::new(),
         })
     } else {

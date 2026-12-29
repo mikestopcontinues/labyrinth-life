@@ -93,7 +93,7 @@ const BaseRoleJobFields = {
   finishedAt: v.nullable(v.string()),
 };
 
-const EvaluateCustomRoleJobSchema = v.object({
+export const EvaluateCustomRoleJobSchema = v.object({
   ...BaseRoleJobFields,
   kind: v.literal('evaluate_custom_role'),
   payload: EvaluateCustomRolePayloadSchema,
@@ -101,7 +101,7 @@ const EvaluateCustomRoleJobSchema = v.object({
 });
 export type EvaluateCustomRoleJob = v.InferOutput<typeof EvaluateCustomRoleJobSchema>;
 
-const GenerateRoleIdeasJobSchema = v.object({
+export const GenerateRoleIdeasJobSchema = v.object({
   ...BaseRoleJobFields,
   kind: v.literal('generate_role_ideas'),
   payload: GenerateRoleIdeasPayloadSchema,
@@ -109,7 +109,10 @@ const GenerateRoleIdeasJobSchema = v.object({
 });
 export type GenerateRoleIdeasJob = v.InferOutput<typeof GenerateRoleIdeasJobSchema>;
 
-const RoleJobSchema = v.variant('kind', [EvaluateCustomRoleJobSchema, GenerateRoleIdeasJobSchema]);
+export const RoleJobSchema = v.variant('kind', [
+  EvaluateCustomRoleJobSchema,
+  GenerateRoleIdeasJobSchema,
+]);
 export type RoleJob = v.InferOutput<typeof RoleJobSchema>;
 
 const WorkerStatusSchema = v.object({

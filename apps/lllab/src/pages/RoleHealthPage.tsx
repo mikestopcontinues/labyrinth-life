@@ -11,8 +11,6 @@ import {
 } from '~/lib/components/DeckHealthView';
 import { RoleCalibrationStudies } from '~/lib/components/RoleCalibrationStudies';
 import {
-  computeLiveDeckHealthObjective,
-  computeLiveRepeatedStems,
   isNonHumanOntologySlug,
   normalizeOntologySlug,
   type RoleDimensionKey,
@@ -27,31 +25,16 @@ export default function RoleHealthPage() {
 
   const liveDeckHealth = createMemo(() => {
     const list = ws.roles();
-    if (list.length === 0) return null;
-    const dists = ws.liveDistributions();
-    const stems = computeLiveRepeatedStems(
-      list.map((r) => ({ id: r.id, activeText: ws.activeText(r) })),
-    );
+    const health = ws.liveDeckHealth();
+    if (list.length === 0 || !health) return null;
 
-    let scoreSum = 0;
-    let editedCount = 0;
     const scored = list.map((r) => {
       const opt = ws.activeOption(r);
       const score = opt?.composite100 ?? r.deckComposite100;
-      scoreSum += score;
-      if (ws.isCardEdited(r)) editedCount += 1;
       const flat = ws.activeText(r).replaceAll('\n', ' ').trim();
       const ontology = ws.activeDimensionValue(r, 'ontology') ?? 'human_vocational_aspirational';
       const agency10 = opt?.inhabitableAgency10 ?? r.inhabitableAgency10 ?? 7.5;
       return { r, score, flat, ontology, agency10 };
-    });
-
-    const objective = computeLiveDeckHealthObjective({
-      meanQuality100: scoreSum / list.length,
-      distributions: dists,
-      priors: ws.activePriors(),
-      priorBands: ws.activePriorBands(),
-      repeatedStems: stems.duplicateStems,
     });
 
     const asc = scored.toSorted((a, b) => a.score - b.score || b.r.deckRank - a.r.deckRank);
@@ -96,17 +79,17 @@ export default function RoleHealthPage() {
       }));
 
     const breakdown: DeckHealthBreakdown = {
-      ...objective,
-      duplicateStems: stems.duplicateStems.map((s) => ({ stem: s.stem, count: s.count })),
-      empiricalDistributions: dists.shares,
+      ...health.objective,
+      duplicateStems: health.repeatedStems.map((s) => ({ stem: s.stem, count: s.count })),
+      empiricalDistributions: health.distributions.shares,
     };
 
     return {
       objective: breakdown,
-      modifiedCount: editedCount,
+      modifiedCount: health.modifiedCount,
       bottom15,
       nonHumans,
-      repeatedStems: stems.duplicateStems,
+      repeatedStems: health.repeatedStems,
     };
   });
 

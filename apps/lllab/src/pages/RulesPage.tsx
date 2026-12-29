@@ -287,7 +287,7 @@ export default function RulesPage() {
             pendingPriorityKeys={s.gpuQueue.pendingPriorityKeys()}
             requestingCellKeys={s.gpuQueue.requestingCellKeys()}
             gpuQueueError={s.gpuQueue.queueError()}
-            onRequestGpuTest={(p, t) => void s.handleRequestGpuTest(p, t)}
+            onRequestGpuTest={(p, t, cellKey) => void s.handleRequestGpuTest(p, t, cellKey)}
             onRequestAllGpuTests={(cells) => void s.handleRequestAllGpuTests(cells)}
             plateNumber="#04"
           />

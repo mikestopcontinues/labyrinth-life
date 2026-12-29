@@ -1,6 +1,14 @@
 import { createRoot, flush } from 'solid-js';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RoleStudioPayload } from '~/lib/client/api';
+import type { RoleDeckHealthPayload } from '~/lib/domain/roleHealth';
+
+const evaluateRoleDeckHealthMock = vi.fn();
+
+vi.mock('~/lib/client/api', () => ({
+  evaluateRoleDeckHealth: (...args: unknown[]) => evaluateRoleDeckHealthMock(...args),
+}));
+
 import {
   buildRoleDimensionDropdownOptions,
   buildRoleExportPayload,
@@ -63,6 +71,12 @@ function makeOption(overrides: Partial<WritersRoomOption> = {}): WritersRoomOpti
 }
 
 describe('roleStudioState', () => {
+  afterEach(() => {
+    evaluateRoleDeckHealthMock.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('formats slugs and resolves ontology badge labels and tones', () => {
     expect(formatSlug(undefined)).toBe('');
     expect(formatSlug('worldLayer_oddity')).toBe('world layer oddity');
@@ -178,6 +192,35 @@ describe('roleStudioState', () => {
       writersRoomMtime: null,
       setGradient: null,
       workingBaselineAudit: null,
+      initialDeckHealth: {
+        objective: {
+          totalObjective100: 78.5,
+          meanContextualUtility100: 78.5,
+          klPenaltyTotal: 0,
+          klByAxis: {},
+          collisionPenaltyTotal: 0,
+        },
+        distributions: {
+          shares: {
+            ontology: { human_vocational_aspirational: 1 },
+            worldLayer: {},
+            register: {},
+            comedicDevice: {},
+            humanDomain: {},
+          },
+          counts: {
+            ontology: { human_vocational_aspirational: 1 },
+            worldLayer: {},
+            register: {},
+            comedicDevice: {},
+            humanDomain: {},
+          },
+        },
+        repeatedStems: [],
+        cardIdsByStem: {},
+        activeTiersByCardId: { R012: 'solid_keeper' },
+        modifiedCount: 0,
+      },
       roleStudies: {
         externalBacktest: null,
         longitudinalFatigue: null,
@@ -186,6 +229,18 @@ describe('roleStudioState', () => {
       },
     };
 
+    const updatedHealth: RoleDeckHealthPayload = {
+      ...payload.initialDeckHealth!,
+      objective: {
+        ...payload.initialDeckHealth!.objective,
+        totalObjective100: 82.0,
+      },
+      modifiedCount: 1,
+    };
+    evaluateRoleDeckHealthMock.mockResolvedValue(updatedHealth);
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {});
+
     const { ws, dispose } = createRoot((d) => ({
       ws: useRoleStudioWorkingSet(() => payload),
       dispose: d,
@@ -193,6 +248,9 @@ describe('roleStudioState', () => {
 
     try {
       flush();
+      expect(ws.liveDeckHealth()?.objective.totalObjective100).toBe(78.5);
+      expect(ws.liveDistributions().counts.ontology['human_vocational_aspirational']).toBe(1);
+      expect(evaluateRoleDeckHealthMock).not.toHaveBeenCalled();
 
       // User typed a newer draft while evaluation for "draft one" was in flight -> MUST NOT overwrite
       ws.setCustomPrint({ R012: 'newer\ndraft' });
@@ -212,6 +270,10 @@ describe('roleStudioState', () => {
       expect(ws.customPrint()['R012']).toBeUndefined();
       expect(ws.activeOption(role)?.optionNumber).toBe(5);
       expect(ws.isCardEdited(role)).toBe(true);
+
+      // Debounced POST /api/roles/health triggers once after edits settle
+      vi.advanceTimersByTime(160);
+      expect(evaluateRoleDeckHealthMock).toHaveBeenCalledTimes(1);
 
       // selectOption clears custom draft cleanly
       ws.setCustomPrint({ R012: 'scratch' });

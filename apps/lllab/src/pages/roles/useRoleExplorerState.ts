@@ -23,13 +23,7 @@ import {
   type SortKey,
   type useRoleStudioWorkingSet,
 } from '~/lib/client/roleStudioState';
-import {
-  computeLiveRepeatedStems,
-  deriveLiveRoleTier,
-  normalizeOntologySlug,
-  type LiveRepeatedStemsResult,
-  type RoleDimensionKey,
-} from '~/lib/domain/roleHealth';
+import { normalizeOntologySlug, type RoleDimensionKey } from '~/lib/domain/roleHealth';
 import { paths } from '~/router';
 import {
   buildRoleBaselineSnapshot,
@@ -37,10 +31,8 @@ import {
   computeBaselineRankMap,
   computeBaselineSummary,
   computeBottom15Ids,
-  computeLiveDeckScoreSummary,
   computeLiveScorePoint,
   computeRoleFilterCounts,
-  EMPTY_REPEATED_STEMS,
   extractDimFiltersFromRecord,
   isRoleSortStale,
   resolveHydratedRoleExplorerPatch,
@@ -94,8 +86,6 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
   const [topClassicSnapshot, setTopClassicSnapshot] = createSignal<ReadonlySet<string> | null>(
     null,
   );
-  const [debouncedStems, setDebouncedStems] =
-    createSignal<LiveRepeatedStemsResult>(EMPTY_REPEATED_STEMS);
 
   let pendingStorageState: Record<string, unknown> | null = null;
   let storageTimer: ReturnType<typeof setTimeout> | null = null;
@@ -223,7 +213,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
   }
 
   function activeTier(r: RoleItem): string {
-    return ws.isCardEdited(r) ? deriveLiveRoleTier(liveScorePoint(r).comp) : r.tier;
+    return ws.liveDeckHealth()?.activeTiersByCardId[r.id] ?? r.tier;
   }
 
   function isQueued(r: RoleItem): boolean {
@@ -242,7 +232,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
         isCardEdited: (r) => untrack(() => ws.isCardEdited(r)),
         activeTier: (r) => untrack(() => activeTier(r)),
         activeDimensionTags: (r, dim) => untrack(() => ws.activeDimensionTags(r, dim)),
-        activeText: (r) => untrack(() => ws.activeText(r)),
+        cardIdsByStem: untrack(() => ws.liveDeckHealth()?.cardIdsByStem ?? {}),
       },
     );
     setBaselineSortSnapshot(snap.sortSnapshot);
@@ -335,34 +325,6 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     ),
   );
 
-  const liveStemInputs = createMemo(() =>
-    ws.roles().map((r) => ({ id: r.id, activeText: ws.activeText(r) })),
-  );
-
-  let hasComputedInitialStems = false;
-  createEffect(
-    () => liveStemInputs(),
-    (inputs) => {
-      if (inputs.length === 0) {
-        setDebouncedStems(EMPTY_REPEATED_STEMS);
-        return undefined;
-      }
-      if (!hasComputedInitialStems) {
-        hasComputedInitialStems = true;
-        setDebouncedStems(computeLiveRepeatedStems(inputs));
-        return undefined;
-      }
-      const timer = setTimeout(() => {
-        setDebouncedStems(computeLiveRepeatedStems(inputs));
-      }, 200);
-      return () => clearTimeout(timer);
-    },
-  );
-
-  const liveRepeatedStems = createMemo(() =>
-    stemFilter() === null ? EMPTY_REPEATED_STEMS : debouncedStems(),
-  );
-
   const counts = createMemo<Record<FilterKey, number>>(() =>
     computeRoleFilterCounts(
       ws.roles(),
@@ -373,16 +335,14 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     ),
   );
 
-  const liveDeckScore = createMemo(() =>
-    computeLiveDeckScoreSummary({
-      rolesCount: ws.roles().length,
-      baselineSummary: baselineSummary(),
-      distributions: ws.liveDistributions(),
-      priors: ws.activePriors(),
-      priorBands: ws.activePriorBands(),
-      stems: debouncedStems(),
-    }),
-  );
+  const liveDeckScore = createMemo(() => {
+    const health = ws.liveDeckHealth();
+    if (!health || ws.roles().length === 0) return null;
+    return {
+      totalObjective100: health.objective.totalObjective100,
+      modifiedCount: health.modifiedCount,
+    };
+  });
 
   const dimensionDropdownOptions = createMemo(() =>
     buildRoleDimensionDropdownOptions(ws.liveDistributions().counts, ws.activePriors()),
@@ -411,8 +371,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
       editedSnapshot: editedSnapshot(),
       topClassicSnapshot: topClassicSnapshot(),
       stemIdsSnapshot: stemIdsSnapshot(),
-      getLiveStemCardIds: (stem) =>
-        untrack(() => liveRepeatedStems().cardIdsByStem.get(stem) ?? []),
+      getLiveStemCardIds: (stem) => untrack(() => ws.liveDeckHealth()?.cardIdsByStem[stem] ?? []),
       isQueued: (r) => untrack(() => isQueued(r)),
       isCardEdited: (r) => untrack(() => ws.isCardEdited(r)),
       activeTier: (r) => untrack(() => activeTier(r)),

@@ -1,8 +1,10 @@
 //! Overview aggregator, discovery loops, and ablations endpoints matching `apps/lllab`
 //! contracts verbatim (re-exporting sweep config & priority queue helpers from `sweep_api`).
 
-use crate::audience_api::{
-    load_overview_audience_summary_cached, load_rater_overview_stats_cached,
+use super::audience::{load_overview_audience_summary_cached, load_rater_overview_stats_cached};
+pub use super::sweep::{
+    PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_priority_requests,
+    load_priority_requests_cached, load_sweep_data, load_sweep_data_cached, save_sweep_config,
 };
 use crate::cache::{FileStamp, LabdCache, OverviewCacheKey, read_json_value_blocking, stat_file};
 use crate::config::{LabdConfig, format_bytes, read_json_with_stat, safe_resolve};
@@ -10,10 +12,6 @@ use crate::error::{LabdError, LabdResult};
 use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached};
 use crate::rules::load_rules_snapshot_arc_cached;
 use crate::solo::SOLO_RULES_REPORT_FILENAME;
-pub use crate::sweep_api::{
-    PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_priority_requests,
-    load_priority_requests_cached, load_sweep_data, load_sweep_data_cached, save_sweep_config,
-};
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
 use serde::Serialize;

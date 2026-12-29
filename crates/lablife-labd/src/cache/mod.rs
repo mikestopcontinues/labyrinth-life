@@ -1,20 +1,22 @@
 //! Stat-validated caching, read-only SQLite `PoolCache`, schema capability caching, and
 //! `spawn_blocking` multi-MB JSON parsing for `lablife-labd`.
 
-use crate::cache_pool::lock_unpoison;
-pub use crate::cache_pool::{
-    CachedSqlitePool, FileStamp, InodeId, PoolCache, SqliteWalStamp, resolve_candidate, stat_file,
-    stat_sqlite_wal,
-};
+mod pool;
+
+use crate::api::icon::CachedIconIndex;
 use crate::config::LabdConfig;
 use crate::error::LabdResult;
-use crate::icon_api::CachedIconIndex;
+use crate::solo::overlay::SoloAudienceOverlay;
 use crate::solo::{SoloDatasetDbSnap, WaveArchRaw};
-use crate::solo_overlay::SoloAudienceOverlay;
 use axum::body::Bytes;
 use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
 use lablife_jury::HumanRoleRatingsStore;
 use lablife_lab::OnDemandSurrogateEngine;
+use pool::lock_unpoison;
+pub use pool::{
+    CachedSqlitePool, FileStamp, InodeId, PoolCache, SqliteWalStamp, resolve_candidate, stat_file,
+    stat_sqlite_wal,
+};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

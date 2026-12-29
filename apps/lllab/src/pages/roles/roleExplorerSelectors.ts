@@ -11,21 +11,11 @@ import {
   type WritersRoomOption,
 } from '~/lib/client/roleStudioState';
 import {
-  computeLiveDeckHealthObjective,
-  computeLiveRepeatedStems,
   matchesRoleSearch,
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
-  type LiveDimensionDistributions,
-  type LiveRepeatedStemsResult,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
-import type { CategoryCredibleBand } from '~/lib/components/DeckHealthView';
-
-export const EMPTY_REPEATED_STEMS: LiveRepeatedStemsResult = {
-  duplicateStems: [],
-  cardIdsByStem: new Map(),
-};
 
 export interface RoleBaselineSnapshot {
   readonly sortSnapshot: Record<string, BaselineScorePoint>;
@@ -83,7 +73,7 @@ export function buildRoleBaselineSnapshot(
     readonly isCardEdited: (r: RoleItem) => boolean;
     readonly activeTier: (r: RoleItem) => string;
     readonly activeDimensionTags: (r: RoleItem, dim: RoleDimensionKey) => readonly string[];
-    readonly activeText: (r: RoleItem) => string;
+    readonly cardIdsByStem: Readonly<Record<string, readonly string[]>>;
   },
 ): RoleBaselineSnapshot {
   const sortSnapshot: Record<string, BaselineScorePoint> = {};
@@ -91,7 +81,6 @@ export function buildRoleBaselineSnapshot(
   const dimensionsById: Record<string, Partial<Record<RoleDimensionKey, readonly string[]>>> = {};
   const editedIds = new Set<string>();
   const topClassicIds = new Set<string>();
-  const stemInputs: { id: string; activeText: string }[] = [];
 
   for (const r of allRoles) {
     sortSnapshot[r.id] = getters.liveScorePoint(r);
@@ -104,12 +93,10 @@ export function buildRoleBaselineSnapshot(
       if (tags.length > 0) dims[dim] = tags;
     }
     dimensionsById[r.id] = dims;
-    stemInputs.push({ id: r.id, activeText: getters.activeText(r) });
   }
 
-  const stemRes = computeLiveRepeatedStems(stemInputs);
   const stemIdsByStem = new Map<string, ReadonlySet<string>>();
-  for (const [stem, ids] of stemRes.cardIdsByStem.entries()) {
+  for (const [stem, ids] of Object.entries(getters.cardIdsByStem)) {
     stemIdsByStem.set(stem, new Set(ids));
   }
 
@@ -203,28 +190,6 @@ export function computeRoleFilterCounts(
     edited: editedCount,
     unedited: roles.length - editedCount,
     top_classic: topClassicCount,
-  };
-}
-
-export function computeLiveDeckScoreSummary(args: {
-  readonly rolesCount: number;
-  readonly baselineSummary: { readonly upgradedCount: number; readonly meanComp: number };
-  readonly distributions: LiveDimensionDistributions;
-  readonly priors: Readonly<Record<string, Record<string, number>>>;
-  readonly priorBands: Readonly<Record<string, Record<string, CategoryCredibleBand>>> | undefined;
-  readonly stems: LiveRepeatedStemsResult;
-}): { totalObjective100: number; modifiedCount: number } | null {
-  if (args.rolesCount === 0) return null;
-  const objective = computeLiveDeckHealthObjective({
-    meanQuality100: args.baselineSummary.meanComp,
-    distributions: args.distributions,
-    priors: args.priors,
-    priorBands: args.priorBands,
-    repeatedStems: args.stems.duplicateStems,
-  });
-  return {
-    totalObjective100: objective.totalObjective100,
-    modifiedCount: args.baselineSummary.upgradedCount,
   };
 }
 

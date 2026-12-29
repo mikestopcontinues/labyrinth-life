@@ -9,28 +9,9 @@ import {
 } from 'solid-js';
 import * as v from 'valibot';
 import { fetchIconCandidatesForPower, type IconStudioPayload } from '~/lib/client/api';
-import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
+import type { IconCandidate, RankedIconSet } from '~/lib/domain/apiSchemas';
 
-export interface IconCandidate {
-  id: string;
-  power: string;
-  title?: string;
-  svgPathD: string;
-  balancedSvgPathD?: string;
-  totalScore100: number;
-  rankWithinPower: number;
-}
-
-export interface RankedIconSet {
-  setId: string;
-  name: string;
-  strategyTag: string;
-  description: string;
-  rank: number;
-  iconsByPower: Record<string, string>;
-  totalSetScore100?: number;
-  maxPairwiseRotationalIou?: number;
-}
+export type { IconCandidate, RankedIconSet };
 
 export const ICON_STUDIO_STORAGE_KEY = 'lllab-icon-explorer-state-v1';
 
@@ -117,7 +98,7 @@ export function useIconCandidateStore(options: UseIconCandidateStoreOptions) {
   });
 
   const candidates = createMemo(() => {
-    const base = parseRecordArray<IconCandidate>(options.permutations()?.candidates);
+    const base = options.permutations()?.candidates ?? [];
     const extraLists = Object.values(extraByPower());
     if (extraLists.length === 0) return base;
     const byId = new Map<string, IconCandidate>();
@@ -143,11 +124,11 @@ export function useIconCandidateStore(options: UseIconCandidateStoreOptions) {
     return map;
   });
 
-  const rankedSets = createMemo(() =>
-    parseRecordArray<RankedIconSet>(options.permutations()?.rankedSets),
+  const rankedSets = createMemo<readonly RankedIconSet[]>(
+    () => options.permutations()?.rankedSets ?? [],
   );
-  const mikeWorking = createMemo(() =>
-    parseStringRecord(options.permutations()?.mikeWorkingSelection),
+  const mikeWorking = createMemo<Readonly<Record<string, string>>>(
+    () => options.permutations()?.mikeWorkingSelection ?? {},
   );
   const productionDefaultIds = createMemo(() => buildProductionDefaultIconIds(mikeWorking()));
 
@@ -175,7 +156,7 @@ export function useIconCandidateStore(options: UseIconCandidateStoreOptions) {
     attemptedPowers.add(power);
     void fetchIconCandidatesForPower(power)
       .then((res) => {
-        const list = parseRecordArray<IconCandidate>(res.candidates);
+        const list = res.candidates;
         setExtraByPower((prev) => ({ ...prev, [power]: list }));
         if (options.pruneStale) {
           pruneStalePowerSelection(power, new Set(list.map((c) => c.id)));

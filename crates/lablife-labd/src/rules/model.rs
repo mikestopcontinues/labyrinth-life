@@ -1,6 +1,7 @@
 //! Typed wire-exact structs for multiplayer ruleset summaries, target curves, and details,
 //! using `#[serde(flatten)]` extra maps for lossless SQLite JSON column round-tripping.
 
+use super::confidence::PlayerTargetPosteriorWire;
 use lablife_audience::{CqrAudienceSummaryInput, CqrTelemetryInput, RulesetAxes};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -74,6 +75,8 @@ pub struct TargetCurvePoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgg_delta: Option<f64>,
     pub joint_p: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_key: Option<String>,
 }
 
 impl From<lablife_store::mp::MpTargetCurveRecord> for TargetCurvePoint {
@@ -98,6 +101,7 @@ impl From<lablife_store::mp::MpTargetCurveRecord> for TargetCurvePoint {
             p_ok: r.p_ok,
             bgg_delta: r.bgg_delta,
             joint_p: r.joint_p,
+            cell_key: None,
         }
     }
 }
@@ -375,6 +379,8 @@ pub struct JointConfigDetailRecord {
     pub target_opt: Option<TargetOptWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_curves: Option<Vec<TargetCurvePoint>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_posteriors: Option<Vec<PlayerTargetPosteriorWire>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -437,6 +443,7 @@ impl Default for JointConfigDetailRecord {
             frictions: Vec::new(),
             target_opt: None,
             target_curves: None,
+            target_posteriors: None,
             extra: Map::new(),
         }
     }

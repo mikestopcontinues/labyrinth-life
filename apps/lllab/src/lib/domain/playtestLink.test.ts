@@ -2,6 +2,7 @@ import {
   COMPACT_AXIS_SHORT_KEYS,
   decodeCompactRulesetParams,
   decodeRulesetUrlDiff,
+  resolveCoupledRulesetAxes,
 } from '@lablife/contract';
 import { describe, expect, it } from 'vitest';
 import {
@@ -10,7 +11,6 @@ import {
 } from '../../../../../packages/engine/src/ruleset';
 import { buildPlaytestHref } from './playtestLink';
 import type { ConfigAxes } from './schemas';
-import { canonicalizeAxesForPriorityQueue } from './targetOverridesAxes';
 
 const BASE_AXES: ConfigAxes = {
   board: 'open',
@@ -216,7 +216,7 @@ describe('buildPlaytestHref round-trip with @lablife/contract compact codec', ()
     expect(coerced.ruleset.luckMode).toBe('draw3-keep3');
   });
 
-  it('agrees 100% with targetOverridesAxes when sanctuary_slot !== luck and luck === sanctuary', () => {
+  it('agrees 100% with @lablife/contract coupled axis resolution when sanctuary_slot !== luck and luck === sanctuary', () => {
     for (const slot of ['none', 'deviance', 'know-how'] as const) {
       const stale: ConfigAxes = {
         ...BASE_AXES,
@@ -227,21 +227,21 @@ describe('buildPlaytestHref round-trip with @lablife/contract compact codec', ()
         goal_swap: 'crossroads3',
         creativity_mode: 'board-or-market',
       };
-      const canon = canonicalizeAxesForPriorityQueue(stale);
-      const href = buildPlaytestHref(stale, null, 'http://localhost:4173');
+      const coupled = resolveCoupledRulesetAxes(stale);
+      const href = buildPlaytestHref(stale, [24, 20, 18, 16], 'http://localhost:4173');
       const decoded = decodeHref(href);
 
       expect(decoded.invalidTokens).toEqual([]);
-      expect(canon.luck).toBe('draw3-keep3');
+      expect(coupled.luck).toBe('draw3-keep3');
       expect(decoded.ruleset.luckMode).toBe('draw3-keep3');
-      expect(canon.goal_swap).toBe('draw2-pick1');
+      expect(coupled.goal_swap).toBe('draw2-pick1');
       expect(decoded.ruleset.goalSwapMode).toBe('draw2-pick1');
-      expect(canon.creativity_mode).toBe('board-or-market');
+      expect(coupled.creativity_mode).toBe('board-or-market');
       expect(decoded.ruleset.creativityMode).toBe('board-or-market');
       if (slot === 'none') {
-        expect(canon.sanctuary_mode).toBe('none');
+        expect(coupled.sanctuary_mode).toBe('none');
       } else {
-        expect(canon.sanctuary_mode).toBe('perim-only');
+        expect(coupled.sanctuary_mode).toBe('perim-only');
         expect(decoded.ruleset.sanctuaryMode).toBe('perimeter-only');
       }
     }

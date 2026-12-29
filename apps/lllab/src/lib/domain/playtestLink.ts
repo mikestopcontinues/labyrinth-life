@@ -15,7 +15,7 @@ const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
  */
 export function buildPlaytestHref(
   axes: ConfigAxes,
-  activeTargets?: readonly [number, number, number, number, number] | null,
+  activeTargets?: readonly number[] | null,
   origin?: string,
 ): string {
   const envUrl: unknown =

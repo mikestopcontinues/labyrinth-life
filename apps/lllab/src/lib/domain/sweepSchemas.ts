@@ -212,8 +212,6 @@ export const SweepStatusSchema = v.object({
   updatedAt: v.string(),
 });
 
-export type SweepStatus = v.InferOutput<typeof SweepStatusSchema>;
-
 export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
   schemaVersion: 1,
   updatedAt: '2026-12-27T00:00:00Z',

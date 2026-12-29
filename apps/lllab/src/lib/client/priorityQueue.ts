@@ -1,10 +1,6 @@
 import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ConfigAxes, PriorityRequest } from '~/lib/domain/schemas';
 import {
-  canonicalizeAxesForPriorityQueue,
-  semanticPriorityCellKey,
-} from '~/lib/domain/targetOverrides';
-import {
   fetchPriorityRequests,
   submitPriorityTargetRequest,
   submitPriorityTargetRequests,
@@ -16,6 +12,7 @@ export const MAX_PENDING_PRIORITY = 24;
 interface PriorityGpuTargetCell {
   readonly players: number;
   readonly target: number;
+  readonly cellKey?: string;
 }
 
 export interface PriorityGpuQueueHandle {
@@ -23,7 +20,12 @@ export interface PriorityGpuQueueHandle {
   readonly pendingPriorityKeys: () => ReadonlySet<string>;
   readonly requestingCellKeys: () => ReadonlySet<string>;
   readonly queueError: () => string | null;
-  readonly requestGpuTest: (axes: ConfigAxes, players: number, target: number) => Promise<void>;
+  readonly requestGpuTest: (
+    axes: ConfigAxes,
+    players: number,
+    target: number,
+    cellKey?: string,
+  ) => Promise<void>;
   readonly requestGpuTestsBatch: (
     axes: ConfigAxes,
     cells: readonly PriorityGpuTargetCell[],
@@ -37,6 +39,10 @@ function formatQueueError(err: unknown): string {
   return 'Could not queue GPU test. Please try again.';
 }
 
+function resolveRequestKey(req: PriorityRequest): string {
+  return req.cellKey ?? `${req.id}|${req.players}p|${req.target}`;
+}
+
 function capPendingRequests(reqs: readonly PriorityRequest[]): readonly PriorityRequest[] {
   return reqs.length > MAX_PENDING_PRIORITY ? reqs.slice(reqs.length - MAX_PENDING_PRIORITY) : reqs;
 }
@@ -45,22 +51,17 @@ function mergePendingRequests(
   prev: readonly PriorityRequest[],
   incoming: readonly PriorityRequest[],
 ): readonly PriorityRequest[] {
-  const incomingKeys = new Set(
-    incoming.map((r) => semanticPriorityCellKey(r.axes, r.players, r.target)),
-  );
-  const merged = [
-    ...prev.filter((r) => !incomingKeys.has(semanticPriorityCellKey(r.axes, r.players, r.target))),
-    ...incoming,
-  ];
+  const incomingKeys = new Set(incoming.map(resolveRequestKey));
+  const merged = [...prev.filter((r) => !incomingKeys.has(resolveRequestKey(r))), ...incoming];
   return capPendingRequests(merged);
 }
 
 /**
  * Shared client controller for on-demand "Test on GPU (16g)" priority requests.
- * Canonicalizes `ConfigAxes` to zero-`undefined` JSON before invoking server functions,
- * supports concurrent single and batch requests, ignores stale polls started before the latest
- * mutation epoch, caps local optimistic state to `MAX_PENDING_PRIORITY` matching `lablife-labd`,
- * surfaces errors instead of swallowing them, and polls lightly while queued requests wait.
+ * Relies on `lablife-labd` to canonicalize axes and emit authoritative Rust `semantic_cell_key`
+ * identifiers on both `/api/priority` responses and `TargetCurvePoint.cellKey`, supports
+ * concurrent single and batch requests, ignores stale polls started before the latest mutation
+ * epoch, caps local optimistic state to `MAX_PENDING_PRIORITY`, and surfaces errors cleanly.
  */
 export function usePriorityGpuQueue(
   getSyncTrigger: () => { readonly ready: boolean; readonly genAt: string | null },
@@ -106,7 +107,7 @@ export function usePriorityGpuQueue(
   const pendingPriorityKeys = createMemo<ReadonlySet<string>>(() => {
     const out = new Set<string>();
     for (const r of priorityRequests()) {
-      out.add(semanticPriorityCellKey(r.axes, r.players, r.target));
+      out.add(resolveRequestKey(r));
     }
     return out;
   });
@@ -127,15 +128,19 @@ export function usePriorityGpuQueue(
     });
   }
 
-  async function requestGpuTest(axes: ConfigAxes, players: number, target: number): Promise<void> {
-    const cleanAxes = canonicalizeAxesForPriorityQueue(axes);
-    const cellKey = semanticPriorityCellKey(cleanAxes, players, target);
+  async function requestGpuTest(
+    axes: ConfigAxes,
+    players: number,
+    target: number,
+    cellKey?: string,
+  ): Promise<void> {
+    const trackingKey = cellKey ?? `${players}p:${target}`;
     mutationEpoch += 1;
     setQueueError(null);
-    addRequestingKeys([cellKey]);
+    addRequestingKeys([trackingKey]);
     try {
       const res = await submitPriorityTargetRequest({
-        axes: cleanAxes,
+        axes,
         players,
         target,
         minGames: 16,
@@ -145,7 +150,7 @@ export function usePriorityGpuQueue(
     } catch (err) {
       setQueueError(formatQueueError(err));
     } finally {
-      removeRequestingKeys([cellKey]);
+      removeRequestingKeys([trackingKey]);
     }
   }
 
@@ -154,15 +159,14 @@ export function usePriorityGpuQueue(
     cells: readonly PriorityGpuTargetCell[],
   ): Promise<void> {
     if (cells.length === 0) return;
-    const cleanAxes = canonicalizeAxesForPriorityQueue(axes);
-    const cellKeys = cells.map((c) => semanticPriorityCellKey(cleanAxes, c.players, c.target));
+    const trackingKeys = cells.map((c) => c.cellKey ?? `${c.players}p:${c.target}`);
     mutationEpoch += 1;
     setQueueError(null);
-    addRequestingKeys(cellKeys);
+    addRequestingKeys(trackingKeys);
     try {
       const res = await submitPriorityTargetRequests(
         cells.map((c) => ({
-          axes: cleanAxes,
+          axes,
           players: c.players,
           target: c.target,
           minGames: 16,
@@ -173,7 +177,7 @@ export function usePriorityGpuQueue(
     } catch (err) {
       setQueueError(formatQueueError(err));
     } finally {
-      removeRequestingKeys(cellKeys);
+      removeRequestingKeys(trackingKeys);
     }
   }
 

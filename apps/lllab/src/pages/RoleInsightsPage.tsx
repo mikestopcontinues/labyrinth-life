@@ -5,7 +5,6 @@ import { createDeferred, createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { getHumanRoleRaterQuery } from '~/lib/client/queries';
 import {
-  computeHumanPpiCalibrationSummary,
   humanRaterCategory,
   humanSyntacticFrame,
   type CategoryPpiShift,
@@ -226,12 +225,7 @@ export default function RoleInsightsPage() {
 
   const pool = createMemo(() => data().pool);
   const poolRoles = createMemo(() => pool()?.roles ?? []);
-  const summary = createMemo(() =>
-    computeHumanPpiCalibrationSummary({
-      pool: poolRoles(),
-      store: data().store,
-    }),
-  );
+  const summary = createMemo(() => data().summary);
 
   const raterNameBySlug = createMemo(() => {
     const map = new Map<string, string>();

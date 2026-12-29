@@ -1,13 +1,15 @@
 //! Audience calibration, Role Studio, Human Role Rater (via `lablife-jury`), browser state
 //! backup, and Icon Studio endpoints.
 
+use super::icon::{load_overview_icon_summary, load_overview_icon_summary_cached};
+pub use super::rater::{
+    delete_human_role_rating, delete_human_role_rating_cached, load_human_role_rater_bundle,
+    load_human_role_rater_bundle_cached, load_rater_overview_stats_cached, save_human_role_rating,
+    save_human_role_rating_cached, save_role_browser_state,
+};
+use super::role_health::{RoleHealthRequest, compute_role_deck_health};
 use crate::cache::{LabdCache, read_json_value_blocking, resolve_candidate};
 use crate::config::LabdConfig;
-use crate::icon_api::{load_overview_icon_summary, load_overview_icon_summary_cached};
-pub use crate::rater_api::{
-    delete_human_role_rating, load_human_role_rater_bundle, load_human_role_rater_bundle_cached,
-    load_rater_overview_stats_cached, save_human_role_rating, save_role_browser_state,
-};
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
 use serde_json::{Map, Value, json};
@@ -204,6 +206,10 @@ fn trim_wr_options(
     Value::Array(pinned)
 }
 
+pub(crate) fn project_writers_room_opt(raw: Option<&Value>) -> Option<Value> {
+    raw.map(project_writers_room)
+}
+
 fn project_writers_room(raw: &Value) -> Value {
     let proj_list = |key: &str| -> Vec<Value> {
         raw.get(key)
@@ -302,6 +308,13 @@ fn build_role_studio_payload(
     rank: Option<&Value>,
     cat: Option<&Value>,
 ) -> Value {
+    let initial_deck_health = compute_role_deck_health(
+        audit,
+        writers_room,
+        set_grad,
+        wb,
+        &RoleHealthRequest::default(),
+    );
     json!({
         "audit": audit,
         "auditSource": audit_source,
@@ -309,6 +322,7 @@ fn build_role_studio_payload(
         "writersRoomMtime": writers_room_mtime,
         "setGradient": set_grad,
         "workingBaselineAudit": wb,
+        "initialDeckHealth": initial_deck_health,
         "roleStudies": {
             "externalBacktest": ext,
             "longitudinalFatigue": fat,

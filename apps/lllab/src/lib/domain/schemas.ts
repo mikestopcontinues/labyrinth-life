@@ -1,7 +1,9 @@
 import { AXIS_OPTION_VALUES, SWEEP_AXIS_OPTION_VALUES } from '@lablife/contract';
 import * as v from 'valibot';
+import { SweepConfigSchema } from './sweepSchemas';
+import { ScreenFingerprintsSchema } from './syncRouting';
 
-const DatasetEpochSchema = v.picklist(['mp']);
+export const DatasetEpochSchema = v.picklist(['mp']);
 export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
 
 const optionalOrEmpty = <T extends readonly [string, ...string[]]>(values: T) =>
@@ -19,7 +21,7 @@ const AxesSchema = v.object({
   command: v.picklist(AXIS_OPTION_VALUES.command),
   rules_weight: v.number(),
   know_how_override: optionalOrEmpty(AXIS_OPTION_VALUES.know_how_override),
-  target_offset: v.optional(v.number()),
+  target_offset: v.nullish(v.number()),
   deck_exhaustion: optionalOrEmpty(AXIS_OPTION_VALUES.deck_exhaustion),
   move_steps: v.optional(v.picklist(['5'] as const)),
   power_use: v.optional(v.picklist(AXIS_OPTION_VALUES.power_use)),
@@ -39,6 +41,7 @@ const AxesSchema = v.object({
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;
 
 const IntervalTupleSchema = v.tuple([v.number(), v.number()]);
+const FourTargetsTupleSchema = v.tuple([v.number(), v.number(), v.number(), v.number()]);
 
 const AiMetricsSchema = v.object({
   raw: v.number(),
@@ -94,17 +97,41 @@ const TargetCurvePointSchema = v.object({
   pOk: v.number(),
   bggDelta: v.optional(v.number()),
   jointP: v.number(),
+  cellKey: v.optional(v.string()),
 });
 
 export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
 
-const PriorityRequestSchema = v.object({
+const TargetBellPointSchema = v.object({
+  target: v.number(),
+  densityPct: v.number(),
+});
+
+const PlayerTargetPosteriorSchema = v.object({
+  players: v.number(),
+  targets: v.array(v.number()),
+  probByTarget: v.record(v.string(), v.number()),
+  bellCurve: v.array(TargetBellPointSchema),
+  modeTarget: v.number(),
+  modeProb: v.number(),
+  meanTarget: v.number(),
+  sdTarget: v.number(),
+  ci90: IntervalTupleSchema,
+  withinOneProb: v.number(),
+  confidenceLevel: v.picklist(['high', 'moderate', 'low']),
+  maxDensityPct: v.number(),
+});
+
+export type PlayerTargetPosterior = v.InferOutput<typeof PlayerTargetPosteriorSchema>;
+
+export const PriorityRequestSchema = v.object({
   id: v.string(),
   axes: AxesSchema,
   players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(5)),
   target: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(50)),
   minGames: v.pipe(v.number(), v.integer(), v.minValue(4), v.maxValue(360)),
   requestedAt: v.string(),
+  cellKey: v.optional(v.string()),
 });
 
 export type PriorityRequest = v.InferOutput<typeof PriorityRequestSchema>;
@@ -125,7 +152,7 @@ const BayesRecordSchema = v.object({
   pPareto: v.number(),
   pTopK: v.number(),
   acquisitionScore: v.number(),
-  acquisitionBucket: v.picklist(['lucb', 'coverage', 'settled', 'pruned']),
+  acquisitionBucket: v.picklist(['lucb', 'coverage', 'settled', 'pruned', 'verified', 'surrogate']),
   nextTargetP: v.optional(v.number()),
   minCellN: v.number(),
   maxCellN: v.number(),
@@ -133,7 +160,7 @@ const BayesRecordSchema = v.object({
   targetOpt: v.optional(TargetOptSchema),
 });
 
-const BayesianRunSchema = v.object({
+export const BayesianRunSchema = v.object({
   status: v.picklist(['idle', 'seeding', 'running', 'paused', 'complete']),
   iteration: v.number(),
   activeGridSize: v.number(),
@@ -153,15 +180,11 @@ const BayesianRunSchema = v.object({
   updatedAt: v.string(),
 });
 
-export type BayesianRun = v.InferOutput<typeof BayesianRunSchema>;
-
 const CohortScoreSchema = v.object({
   id: v.string(),
   bgg: v.number(),
   churn: v.number(),
 });
-
-type CohortScore = v.InferOutput<typeof CohortScoreSchema>;
 
 const PollEntrySchema = v.object({
   p: v.number(),
@@ -177,8 +200,6 @@ const PollEntrySchema = v.object({
     v.literal('not_recommended'),
   ]),
 });
-
-type PollEntry = v.InferOutput<typeof PollEntrySchema>;
 
 const AudienceMetricsSchema = v.object({
   coalition: v.number(),
@@ -229,9 +250,7 @@ const PlayerCellSchema = v.object({
   pOk: v.optional(v.number()),
 });
 
-export type PlayerCell = v.InferOutput<typeof PlayerCellSchema>;
-
-const JointRecordSchema = v.object({
+export const JointRecordSchema = v.object({
   key: v.string(),
   id: v.string(),
   label: v.string(),
@@ -251,27 +270,63 @@ const JointRecordSchema = v.object({
 
 export type JointRecord = v.InferOutput<typeof JointRecordSchema>;
 
-export interface JointConfigDetail {
-  readonly key: string;
-  readonly cells: readonly PlayerCell[];
-  readonly cohorts: readonly CohortScore[];
-  readonly poll: readonly PollEntry[];
-  readonly frictions: readonly string[];
-  readonly targetOpt?: TargetOpt;
-  readonly targetCurves?: readonly TargetCurvePoint[];
-}
-
-export const JointDatasetSchema = v.object({
-  schemaVersion: v.number(),
-  generatedAt: v.string(),
-  snapshotVersion: v.optional(v.nullable(v.string())),
-  epoch: v.optional(v.string()),
-  model: v.optional(v.string()),
-  bayesianRun: v.optional(BayesianRunSchema),
-  totalConfigs: v.number(),
-  standardPlayCoherentPassing: v.number(),
-  records: v.array(JointRecordSchema),
+export const JointConfigDetailSchema = v.object({
+  key: v.string(),
+  cells: v.array(PlayerCellSchema),
+  cohorts: v.array(CohortScoreSchema),
+  poll: v.array(PollEntrySchema),
+  frictions: v.array(v.string()),
+  targetOpt: v.optional(TargetOptSchema),
+  targetCurves: v.optional(v.array(TargetCurvePointSchema)),
+  targetPosteriors: v.optional(v.array(PlayerTargetPosteriorSchema)),
 });
+
+export type JointConfigDetail = v.InferOutput<typeof JointConfigDetailSchema>;
+
+const TargetOverrideSummarySchema = v.object({
+  dAi5: v.number(),
+  dBgg: v.number(),
+  dJoint5: v.number(),
+  dTurns: v.number(),
+  activeTargets: FourTargetsTupleSchema,
+});
+
+export type TargetOverrideSummary = v.InferOutput<typeof TargetOverrideSummarySchema>;
+
+export const AppliedTargetOverridesSchema = v.object({
+  record: JointRecordSchema,
+  detail: v.nullable(JointConfigDetailSchema),
+  isOverridden: v.boolean(),
+  activeTargets: v.nullable(FourTargetsTupleSchema),
+  overrideSummary: v.nullable(TargetOverrideSummarySchema),
+});
+
+export type AppliedTargetOverrides = v.InferOutput<typeof AppliedTargetOverridesSchema>;
+
+export const RulesPayloadSchema = v.object({
+  ready: v.boolean(),
+  epoch: DatasetEpochSchema,
+  availableEpochs: v.array(DatasetEpochSchema),
+  bayesianRun: v.nullable(BayesianRunSchema),
+  model: v.nullable(v.string()),
+  sourceFile: v.nullable(v.string()),
+  records: v.array(JointRecordSchema),
+  topPeakKey: v.nullable(v.string()),
+  initialDetails: v.record(v.string(), JointConfigDetailSchema),
+  activeSweepConfig: v.nullable(SweepConfigSchema),
+  generatedAt: v.nullable(v.string()),
+  snapshotVersion: v.optional(v.nullable(v.string())),
+});
+
+export type RulesPayload = v.InferOutput<typeof RulesPayloadSchema>;
+
+export const TunerNeighborhoodPayloadSchema = v.object({
+  records: v.array(JointRecordSchema),
+  details: v.record(v.string(), JointConfigDetailSchema),
+  synthesizedKeys: v.array(v.string()),
+});
+
+export type TunerNeighborhoodPayload = v.InferOutput<typeof TunerNeighborhoodPayloadSchema>;
 
 const ConvergencePointSchema = v.object({
   iteration: v.number(),
@@ -321,8 +376,6 @@ export const LoopsFileSchema = v.object({
   loops: v.array(LoopEntrySchema),
 });
 
-export type LoopsFile = v.InferOutput<typeof LoopsFileSchema>;
-
 /* Extensible Peer Manifest & Dynamic Page Contract */
 
 const ManifestDatasetSchema = v.object({
@@ -333,6 +386,12 @@ const ManifestDatasetSchema = v.object({
   kind: v.optional(v.string()),
   description: v.optional(v.string()),
   updatedAt: v.optional(v.string()),
+});
+
+const ResolvedManifestDatasetSchema = v.object({
+  ...ManifestDatasetSchema.entries,
+  size: v.nullable(v.number()),
+  mtimeIso: v.nullable(v.string()),
 });
 
 const ReportSectionSchema = v.picklist(['rules', 'audience']);
@@ -350,6 +409,33 @@ const ManifestPageSchema = v.object({
   specFile: v.optional(v.string()),
   route: v.optional(v.string()),
 });
+export type ManifestPage = v.InferOutput<typeof ManifestPageSchema>;
+
+export const ResolvedManifestSchema = v.object({
+  dataDir: v.string(),
+  fingerprint: v.string(),
+  screens: ScreenFingerprintsSchema,
+  updatedAt: v.nullable(v.string()),
+  datasets: v.array(ResolvedManifestDatasetSchema),
+  pages: v.array(ManifestPageSchema),
+  hasManifestFile: v.boolean(),
+});
+
+export type ResolvedManifest = v.InferOutput<typeof ResolvedManifestSchema>;
+
+export const LoopsPayloadSchema = v.object({
+  loops: v.nullable(LoopsFileSchema),
+  loopsMtime: v.nullable(v.string()),
+  datasets: v.array(
+    v.object({
+      ...ResolvedManifestDatasetSchema.entries,
+      sizeLabel: v.string(),
+    }),
+  ),
+  dataDir: v.string(),
+});
+
+export type LoopsPayload = v.InferOutput<typeof LoopsPayloadSchema>;
 
 export function resolveReportSection(page: {
   readonly section?: string | undefined;
@@ -359,9 +445,6 @@ export function resolveReportSection(page: {
   if (page.owner?.toLowerCase().includes('rule')) return 'rules';
   return 'audience';
 }
-
-export type ManifestDataset = v.InferOutput<typeof ManifestDatasetSchema>;
-export type ManifestPage = v.InferOutput<typeof ManifestPageSchema>;
 
 const DynamicBlockSchema = v.union([
   v.object({
@@ -426,7 +509,7 @@ const DynamicBlockSchema = v.union([
 
 export type DynamicBlock = v.InferOutput<typeof DynamicBlockSchema>;
 
-const DynamicPageSpecSchema = v.object({
+export const DynamicPageSpecSchema = v.object({
   schemaVersion: v.optional(v.number()),
   slug: v.string(),
   title: v.string(),

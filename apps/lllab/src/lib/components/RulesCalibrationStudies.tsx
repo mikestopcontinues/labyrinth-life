@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from 'solid-js';
-import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import type { RulesCalibrationStudiesData } from '~/lib/domain/apiSchemas';
 import {
   Badge,
   DataTable,
@@ -11,43 +11,6 @@ import {
   TableScroll,
 } from '~/ui';
 import styles from './RulesCalibrationStudies.module.css';
-
-interface BenchmarkRow {
-  readonly modelId: string;
-  readonly description?: string;
-  readonly pearsonR: number;
-  readonly rSquared: number;
-  readonly mae: number;
-  readonly pairwiseAccuracyPct: number;
-}
-
-interface CoverageRow {
-  readonly sliceId: string;
-  readonly conditioningBasis?: string;
-  readonly nGames: number;
-  readonly target80CoveragePct: number;
-  readonly mean80WidthPts: number;
-  readonly target90CoveragePct: number;
-  readonly mean90WidthPts: number;
-}
-
-interface CohortRow {
-  readonly cohortId: string;
-  readonly label: string;
-  readonly marketRole: string;
-  readonly userCount?: number;
-  readonly populationShare?: number;
-}
-
-interface ComparableGameRow {
-  readonly name: string;
-  readonly year?: number;
-  readonly weight?: number;
-  readonly minutes?: number;
-  readonly actualBgg: number;
-  readonly voterStddev?: number;
-  readonly outOfFoldPredBgg: number;
-}
 
 export interface RulesCalibrationStudiesProps {
   readonly plateStartNumber: number;
@@ -72,15 +35,7 @@ export interface RulesCalibrationStudiesProps {
       readonly goodChaosFun: number;
     };
   } | null;
-  readonly studies: {
-    readonly corpusSummary: Record<string, unknown> | null;
-    readonly groupedCvBenchmarks: readonly Record<string, unknown>[];
-    readonly conformalCoverageAudit: readonly Record<string, unknown>[];
-    readonly rankStability: Record<string, unknown> | null;
-    readonly cohorts: readonly Record<string, unknown>[];
-    readonly coalitionWeights: Record<string, unknown> | null;
-    readonly bggEmpiricalCorpus: Record<string, unknown> | null;
-  };
+  readonly studies: RulesCalibrationStudiesData;
 }
 
 const MODEL_SHORT_LABEL: Readonly<Record<string, string>> = {
@@ -108,37 +63,28 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
   anti_avatar_guardrail: 'Guardrail',
 };
 
-function asNum(v: unknown): number | null {
+function asNum(v: number | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
-}
-
-function asNumRecord(v: unknown): Record<string, number> {
-  if (!isRecord(v)) return {};
-  const out: Record<string, number> = {};
-  for (const [k, val] of Object.entries(v)) {
-    if (typeof val === 'number' && Number.isFinite(val)) out[k] = val;
-  }
-  return out;
 }
 
 export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
   const benchmarks = createMemo(() => {
-    const all = parseRecordArray<BenchmarkRow>(props.studies.groupedCvBenchmarks);
+    const all = props.studies.groupedCvBenchmarks;
     const picked = all.filter((r) => FEATURED_MODEL_IDS.has(r.modelId));
     return picked.length >= 2 ? picked : all;
   });
 
   const allGamesCoverage = createMemo(() => {
-    const rows = parseRecordArray<CoverageRow>(props.studies.conformalCoverageAudit);
+    const rows = props.studies.conformalCoverageAudit;
     return rows.find((r) => r.sliceId === 'All_Calibration_Games') ?? rows[0] ?? null;
   });
 
   const cohorts = createMemo(() => {
-    const raw = parseRecordArray<CohortRow>(props.studies.cohorts);
+    const raw = props.studies.cohorts;
     const weights = props.studies.coalitionWeights;
-    const buyer = asNumRecord(weights?.realizedBoxBuyerWeights);
-    const table4p = asNumRecord(weights?.live4PlayerTableSeatWeights);
-    const expected = asNumRecord(weights?.cohortExpectedRatings);
+    const buyer = weights?.realizedBoxBuyerWeights ?? {};
+    const table4p = weights?.live4PlayerTableSeatWeights ?? {};
+    const expected = weights?.cohortExpectedRatings ?? {};
     return raw
       .map((c) => ({
         ...c,
@@ -152,8 +98,8 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
       );
   });
 
-  const comparables = createMemo(() =>
-    parseRecordArray<ComparableGameRow>(props.studies.corpusSummary?.standaloneInteractiveTop10),
+  const comparables = createMemo(
+    () => props.studies.corpusSummary?.standaloneInteractiveTop10 ?? [],
   );
 
   const transferGames = () =>

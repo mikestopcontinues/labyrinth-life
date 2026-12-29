@@ -266,6 +266,22 @@ fn load_priority_requests_for_write(path: &Path) -> LabdResult<Vec<Value>> {
     }
 }
 
+fn attach_priority_cell_key(item: &mut Value) {
+    let Some(obj) = item.as_object_mut() else {
+        return;
+    };
+    let Some(axes) = obj.get("axes") else { return };
+    let Some(players) = obj.get("players").and_then(Value::as_i64) else {
+        return;
+    };
+    let Some(target) = obj.get("target").and_then(Value::as_i64) else {
+        return;
+    };
+    if let Some(cell_key) = semantic_priority_cell_key_from_value(axes, players, target) {
+        obj.insert("cellKey".to_owned(), Value::String(cell_key));
+    }
+}
+
 /// `GET /api/priority` (stat-cached & `spawn_blocking`-parsed via `LabdCache`).
 pub async fn load_priority_requests_cached(cfg: &LabdConfig, cache: &LabdCache) -> Vec<Value> {
     let path = cfg.priority_requests_path();
@@ -276,10 +292,15 @@ pub async fn load_priority_requests_cached(cfg: &LabdConfig, cache: &LabdCache) 
     else {
         return Vec::new();
     };
-    doc.get("requests")
+    let mut reqs = doc
+        .get("requests")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for r in &mut reqs {
+        attach_priority_cell_key(r);
+    }
+    reqs
 }
 
 /// `GET /api/priority`
@@ -299,7 +320,12 @@ pub fn load_priority_requests(cfg: &LabdConfig) -> Vec<Value> {
         }
     };
     match parse_priority_requests_bytes(&raw) {
-        Ok(reqs) => reqs,
+        Ok(mut reqs) => {
+            for r in &mut reqs {
+                attach_priority_cell_key(r);
+            }
+            reqs
+        }
         Err(detail) => {
             tracing::warn!(
                 path = %path.display(),
@@ -370,6 +396,7 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
                 m.insert("axes".to_owned(), axes);
                 m.insert("minGames".to_owned(), json!(prev_mg.max(min_games)));
                 m.insert("requestedAt".to_owned(), json!(now_iso.clone()));
+                m.insert("cellKey".to_owned(), json!(cell_key));
             }
             touched.push(existing[pos].clone());
             dedup_count += 1;
@@ -381,6 +408,7 @@ pub fn enqueue_priority_batch(cfg: &LabdConfig, inputs: &[Value]) -> LabdResult<
                 "target": target,
                 "minGames": min_games,
                 "requestedAt": now_iso,
+                "cellKey": cell_key,
             });
             existing.push(created.clone());
             touched.push(created);

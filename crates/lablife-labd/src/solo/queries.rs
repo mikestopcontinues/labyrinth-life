@@ -1,10 +1,10 @@
 //! Snapshot-transactional SQLite query loaders for Solo (1P) wave convergence and full dataset
 //! snapshots, delegating all SQL to `lablife_store::solo::SoloSqliteReader`.
 
+use super::overlay::extract_common_solo_chips;
+use super::overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 use crate::cache::{LabdCache, stat_sqlite_wal};
 use crate::error::LabdResult;
-use crate::solo_overlay::extract_common_solo_chips;
-use crate::solo_overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 use lablife_store::solo::SoloSqliteReader;
 use serde_json::{Value, json};
 use std::collections::HashMap;

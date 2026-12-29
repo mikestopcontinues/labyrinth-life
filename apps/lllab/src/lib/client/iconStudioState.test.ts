@@ -123,7 +123,7 @@ describe('iconStudioState', () => {
         },
       ],
       loadedPowers: ['lust'],
-      candidates: [initialLust as unknown as Record<string, unknown>],
+      candidates: [initialLust],
     };
 
     const { store, selectedByPower, setActivePower, setSelectedByPower, setInitialized, dispose } =

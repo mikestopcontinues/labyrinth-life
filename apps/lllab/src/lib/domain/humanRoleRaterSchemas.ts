@@ -8,38 +8,6 @@ const CALIBRATION_STRATA = [
   'contested_bottom15_contender',
 ] as const;
 
-export const RATER_ONTOLOGIES = [
-  'human_vocational_aspirational',
-  'human_relational_persona',
-  'mythic_creature_or_oddity',
-] as const;
-
-export const RATER_WORLD_LAYERS = [
-  'universal_human_mosaic',
-  'diegetic_labyrinth_lore',
-  'life_navigation_metaphor',
-] as const;
-
-export const RATER_REGISTERS = [
-  'highbrow_intellectual_wit',
-  'wry_institutional_civic_satire',
-  'transgressive_adult_boundary',
-  'sly_and_mischievous',
-  'deadpan_meta_restraint',
-  'aspirational_human_warmth',
-  'absurdist_mythic_play',
-] as const;
-
-export const RATER_SYNTACTIC_FRAMES = [
-  'compact_archetype_np',
-  'genitive_of_title',
-  'named_character_vignette',
-  'parenthetical_or_appositive_twist',
-  'participial_or_relative_clause',
-  'possessive_genitive_title',
-  'prepositional_trait_portrait',
-] as const;
-
 export const RATING_SCALE_OPTIONS = [
   { value: 1, keycap: '1', label: 'Dislike', shortLabel: 'Dislike' },
   { value: 2, keycap: '2', label: 'Meh', shortLabel: 'Meh' },
@@ -90,7 +58,7 @@ const CalibrationPoolRoleSchema = v.object({
 });
 export type CalibrationPoolRole = v.InferOutput<typeof CalibrationPoolRoleSchema>;
 
-const CalibrationPoolDocumentSchema = v.object({
+export const CalibrationPoolDocumentSchema = v.object({
   poolId: v.string(),
   generatedAt: v.string(),
   defaultSessionSize: v.number(),
@@ -100,7 +68,7 @@ const CalibrationPoolDocumentSchema = v.object({
 });
 export type CalibrationPoolDocument = v.InferOutput<typeof CalibrationPoolDocumentSchema>;
 
-const HumanRoleRatingEntrySchema = v.object({
+export const HumanRoleRatingEntrySchema = v.object({
   raterName: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   raterSlug: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   roleKey: v.pipe(v.string(), v.minLength(3)),
@@ -112,12 +80,101 @@ const HumanRoleRatingEntrySchema = v.object({
 });
 export type HumanRoleRatingEntry = v.InferOutput<typeof HumanRoleRatingEntrySchema>;
 
-const HumanRoleRatingsStoreSchema = v.object({
+export const HumanRoleRatingsStoreSchema = v.object({
   version: v.literal(1),
   updatedAt: v.string(),
   ratings: v.array(HumanRoleRatingEntrySchema),
 });
 export type HumanRoleRatingsStore = v.InferOutput<typeof HumanRoleRatingsStoreSchema>;
+
+const RaterProfileSummarySchema = v.object({
+  raterSlug: v.string(),
+  raterName: v.string(),
+  ratingsCount: v.number(),
+  meanRating1To5: v.number(),
+  sdRating1To5: v.number(),
+  anchorOffsetVsGroup: v.number(),
+  modelPairwiseAgreementPct: v.number(),
+  favoriteTone: v.nullable(v.string()),
+  lastRatedAt: v.string(),
+});
+export type RaterProfileSummary = v.InferOutput<typeof RaterProfileSummarySchema>;
+
+const CategoryPpiShiftSchema = v.object({
+  category: v.string(),
+  humanSampleCount: v.number(),
+  meanNormalizedHuman1To5: v.number(),
+  meanModelImplied1To5: v.number(),
+  ppiResidualHumanMinusModel: v.number(),
+  halfWidth95: v.number(),
+});
+export type CategoryPpiShift = v.InferOutput<typeof CategoryPpiShiftSchema>;
+
+const RoleDisagreementItemSchema = v.object({
+  roleKey: v.string(),
+  cardId: v.string(),
+  powers: v.tuple([v.string(), v.string()]),
+  flatName: v.string(),
+  humanMean1To5: v.number(),
+  modelComposite100: v.number(),
+  raterCount: v.number(),
+});
+export type RoleDisagreementItem = v.InferOutput<typeof RoleDisagreementItemSchema>;
+
+const ConsensusMatrixItemSchema = v.object({
+  roleKey: v.string(),
+  cardId: v.string(),
+  powers: v.tuple([v.string(), v.string()]),
+  flatName: v.string(),
+  isCanonicalOriginal: v.boolean(),
+  register: v.string(),
+  raterScores: v.record(v.string(), v.number()),
+  humanMean1To5: v.number(),
+  blend6040Score1To5: v.number(),
+  modelComposite100: v.number(),
+});
+export type ConsensusMatrixItem = v.InferOutput<typeof ConsensusMatrixItemSchema>;
+
+const DeconfoundedCraftSummarySchema = v.object({
+  canonicalCount: v.number(),
+  syntheticCount: v.number(),
+  authorRaterSlug: v.nullable(v.string()),
+  coldReaderSlug: v.nullable(v.string()),
+  authorCanonicalMean1To5: v.nullable(v.number()),
+  authorSyntheticMean1To5: v.nullable(v.number()),
+  coldReaderCanonicalMean1To5: v.nullable(v.number()),
+  coldReaderSyntheticMean1To5: v.nullable(v.number()),
+  coldReaderCraftGapStars: v.nullable(v.number()),
+  creatorFamiliarityGapStars: v.nullable(v.number()),
+  canonicalModelMean100: v.number(),
+  syntheticModelMean100: v.number(),
+  modelSelfPreferencePts: v.number(),
+});
+
+export const HumanPpiCalibrationSummarySchema = v.object({
+  totalRatingsCount: v.number(),
+  distinctRatersCount: v.number(),
+  distinctRolesRatedCount: v.number(),
+  sharedAnchorInterRaterCorrelation: v.nullable(v.number()),
+  mutualOverlapCount: v.number(),
+  mutualOverlapInterRaterCorrelation: v.nullable(v.number()),
+  mutualOverlapWithinAiPairwisePct: v.nullable(v.number()),
+  overallHumanModelPairwiseConcordancePct: v.nullable(v.number()),
+  raters: v.array(RaterProfileSummarySchema),
+  ppiByRegister: v.array(CategoryPpiShiftSchema),
+  ppiByOntology: v.array(CategoryPpiShiftSchema),
+  ppiByWorldLayer: v.array(CategoryPpiShiftSchema),
+  ppiBySyntacticFrame: v.array(CategoryPpiShiftSchema),
+  humanLovedSleepers: v.array(RoleDisagreementItemSchema),
+  modelOverratedFalsePositives: v.array(RoleDisagreementItemSchema),
+  deconfoundedCraftVsFamiliarity: v.nullable(DeconfoundedCraftSummarySchema),
+  consensusClassics: v.array(ConsensusMatrixItemSchema),
+  consensusAiBreakthroughs: v.array(ConsensusMatrixItemSchema),
+  unanimousAiSlop: v.array(ConsensusMatrixItemSchema),
+  coldReaderBlindSpots: v.array(ConsensusMatrixItemSchema),
+  coldReaderSleepers: v.array(ConsensusMatrixItemSchema),
+});
+export type HumanPpiCalibrationSummary = v.InferOutput<typeof HumanPpiCalibrationSummarySchema>;
 
 export function normalizeRaterSlug(name: string): string {
   return name

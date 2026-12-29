@@ -1,16 +1,18 @@
 //! Manifest & dynamic report-page discovery with per-screen change fingerprints for `liveSync`.
 
+mod scan;
+
 use crate::cache::{LabdCache, read_json_value_blocking};
 use crate::config::{FileStatEntry, LabdConfig, read_json_with_stat, safe_resolve};
-pub(crate) use crate::manifest_scan::FRONTIER_AUDIENCE_FILES;
-pub use crate::manifest_scan::MP_SQLITE_FILENAME;
-use crate::manifest_scan::{
-    ICON_STUDIO_FILES, OVERVIEW_AUDIENCE_FILES, ROLE_RATE_FILES, ROLE_STUDIO_FILES,
-    ScannedManifestDirs, join_or_empty, resolve_report_section, scan_manifest_dirs, stat_part,
-};
 use crate::solo::{
     SOLO_RULES_REPORT_FILENAME, get_solo_fingerprint, load_solo_rules_report,
     load_solo_rules_report_cached,
+};
+pub(crate) use scan::FRONTIER_AUDIENCE_FILES;
+pub use scan::MP_SQLITE_FILENAME;
+use scan::{
+    ICON_STUDIO_FILES, OVERVIEW_AUDIENCE_FILES, ROLE_RATE_FILES, ROLE_STUDIO_FILES,
+    ScannedManifestDirs, join_or_empty, resolve_report_section, scan_manifest_dirs, stat_part,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;

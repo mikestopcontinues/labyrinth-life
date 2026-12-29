@@ -104,197 +104,205 @@ export const SOLO_PILLARS: readonly {
   { key: 'mn', short: 'MN', label: 'Meaningfulness', weightPct: 10 },
 ];
 
-interface SoloRunMeta {
-  readonly runId: string;
-  readonly startedAt: string;
-  readonly gitSha: string;
-  readonly host: string;
-  readonly gamesPerTier: number;
-  readonly notes: string;
-}
+const Ci80TupleSchema = v.tuple([v.number(), v.number()]);
 
-export interface SoloTierEval {
-  readonly agentTier: string;
-  readonly numGames: number;
-  readonly winRate: number;
-  readonly avgTurns: number;
-  readonly avgProgressNorm: number;
-  readonly zeroExitRate: number;
-  readonly pureRotaryRate: number;
-  readonly stallRotaryRate: number | null;
-  readonly uniqueCoordRatio: number;
-  readonly charmCmdPickRate: number;
-  readonly charmCmdOfferRate: number;
-  readonly sanctuaryUseRate: number;
-  readonly clutchRate: number;
-  readonly walkingDeadFrac: number;
-  readonly avgQGap: number;
-  readonly avgMaxNoProgress: number;
-  readonly minPowerPickRate: number;
-  readonly defeatReasons: Readonly<Record<string, number>>;
-  readonly powerOffered: readonly number[];
-  readonly powerPicked: readonly number[];
-  readonly modeMetrics: Readonly<Record<string, number>>;
-}
+const SoloRunMetaSchema = v.object({
+  runId: v.string(),
+  startedAt: v.string(),
+  gitSha: v.string(),
+  host: v.string(),
+  gamesPerTier: v.number(),
+  notes: v.string(),
+});
 
-interface SoloAudienceCohortScore {
-  readonly score1To5: number;
-  readonly actionApp: number;
-}
+const SoloTierEvalSchema = v.object({
+  agentTier: v.string(),
+  numGames: v.number(),
+  winRate: v.number(),
+  avgTurns: v.number(),
+  avgProgressNorm: v.number(),
+  zeroExitRate: v.number(),
+  pureRotaryRate: v.number(),
+  stallRotaryRate: v.nullable(v.number()),
+  uniqueCoordRatio: v.number(),
+  charmCmdPickRate: v.number(),
+  charmCmdOfferRate: v.number(),
+  sanctuaryUseRate: v.number(),
+  clutchRate: v.number(),
+  walkingDeadFrac: v.number(),
+  avgQGap: v.number(),
+  avgMaxNoProgress: v.number(),
+  minPowerPickRate: v.number(),
+  defeatReasons: v.record(v.string(), v.number()),
+  powerOffered: v.array(v.number()),
+  powerPicked: v.array(v.number()),
+  modeMetrics: v.record(v.string(), v.number()),
+});
+export type SoloTierEval = v.InferOutput<typeof SoloTierEvalSchema>;
 
-interface SoloAudienceWave2Overlay {
-  readonly unifiedSoloBgg: number;
-  readonly unifiedCi80: readonly [number, number];
-  readonly poll1PRecPlusPct: number;
-  readonly avatarRecPlusPct: number;
-  readonly avatarBouncePct: number;
-  readonly structuralLiftBgg: number;
-  readonly avatarLiftBgg: number;
-  readonly byCohortD1To5: Readonly<Record<string, number>>;
-}
+const SoloAudienceCohortScoreSchema = v.object({
+  score1To5: v.number(),
+  actionApp: v.number(),
+});
 
-export interface SoloAudienceModeOverlay {
-  readonly archetype: string;
-  readonly variantId: string;
-  readonly unifiedSoloBgg: number;
-  readonly baselineSoloBgg?: number;
-  readonly quantSoloCqrBgg: number;
-  readonly quantCqr80: readonly [number, number] | null;
-  readonly unified1PApprovalPct: number;
-  readonly topChoiceSharePct: number;
-  readonly pollBestPct?: number | null;
-  readonly avatarRecPlusPct?: number | null;
-  readonly avatarBouncePct?: number | null;
-  readonly mechDeltaBgg?: number | null;
-  readonly isFinalistUnified?: boolean;
-  readonly isWave2Enhanced?: boolean;
-  readonly r10PolicyUndertrained?: boolean;
-  readonly r10Note?: string | null;
-  readonly byCohort: Readonly<Record<string, SoloAudienceCohortScore>>;
-  readonly wave2?: SoloAudienceWave2Overlay | null;
-}
+const SoloAudienceWave2OverlaySchema = v.object({
+  unifiedSoloBgg: v.number(),
+  unifiedCi80: Ci80TupleSchema,
+  poll1PRecPlusPct: v.number(),
+  avatarRecPlusPct: v.number(),
+  avatarBouncePct: v.number(),
+  structuralLiftBgg: v.number(),
+  avatarLiftBgg: v.number(),
+  byCohortD1To5: v.record(v.string(), v.number()),
+});
 
-interface SoloCqrV2FinalistRow {
-  readonly modePrefix: string;
-  readonly engineLabel: string;
-  readonly archetype: string;
-  readonly baselineBgg: number;
-  readonly baselineCi80: readonly [number, number];
-  readonly baselineRecPlusPct: number;
-  readonly baselineAvatarRecPct: number;
-  readonly wave2Bgg: number;
-  readonly wave2Ci80: readonly [number, number];
-  readonly wave2RecPlusPct: number;
-  readonly wave2AvatarRecPct: number;
-  readonly liftBgg: number;
-  readonly avatarLiftBgg: number;
-}
+const SoloAudienceModeOverlaySchema = v.object({
+  archetype: v.string(),
+  variantId: v.string(),
+  unifiedSoloBgg: v.number(),
+  baselineSoloBgg: v.optional(v.number()),
+  quantSoloCqrBgg: v.number(),
+  quantCqr80: v.nullable(Ci80TupleSchema),
+  unified1PApprovalPct: v.number(),
+  topChoiceSharePct: v.number(),
+  pollBestPct: v.optional(v.nullable(v.number())),
+  avatarRecPlusPct: v.optional(v.nullable(v.number())),
+  avatarBouncePct: v.optional(v.nullable(v.number())),
+  mechDeltaBgg: v.optional(v.nullable(v.number())),
+  isFinalistUnified: v.optional(v.boolean()),
+  isWave2Enhanced: v.optional(v.boolean()),
+  r10PolicyUndertrained: v.optional(v.boolean()),
+  r10Note: v.optional(v.nullable(v.string())),
+  byCohort: v.record(v.string(), SoloAudienceCohortScoreSchema),
+  wave2: v.optional(v.nullable(SoloAudienceWave2OverlaySchema)),
+});
+export type SoloAudienceModeOverlay = v.InferOutput<typeof SoloAudienceModeOverlaySchema>;
 
-interface SoloBtTournamentRow {
-  readonly code: string;
-  readonly engineLabel: string;
-  readonly archetype: string;
-  readonly btLogStrength: number;
-  readonly meanPairwiseWinRate: number;
-  readonly stationarySingleCellAvatarBgg: number;
-  readonly btShrinkageAvatarBgg: number;
-}
+const SoloCqrV2FinalistRowSchema = v.object({
+  modePrefix: v.string(),
+  engineLabel: v.string(),
+  archetype: v.string(),
+  baselineBgg: v.number(),
+  baselineCi80: Ci80TupleSchema,
+  baselineRecPlusPct: v.number(),
+  baselineAvatarRecPct: v.number(),
+  wave2Bgg: v.number(),
+  wave2Ci80: Ci80TupleSchema,
+  wave2RecPlusPct: v.number(),
+  wave2AvatarRecPct: v.number(),
+  liftBgg: v.number(),
+  avatarLiftBgg: v.number(),
+});
 
-interface SoloPortfolioPackageRow {
-  readonly packageId: string;
-  readonly label: string;
-  readonly modeCount: number;
-  readonly soloRulebookPages: number;
-  readonly firstNightSmoothStartProb: number;
-  readonly directRecPlusProb: number;
-  readonly empiricalRulebookBloatDragBgg: number;
-  readonly portfolio1PSoloBggV3: number;
-  readonly projectedOverall1To6PBoxBgg: number;
-}
+const SoloBtTournamentRowSchema = v.object({
+  code: v.string(),
+  engineLabel: v.string(),
+  archetype: v.string(),
+  btLogStrength: v.number(),
+  meanPairwiseWinRate: v.number(),
+  stationarySingleCellAvatarBgg: v.number(),
+  btShrinkageAvatarBgg: v.number(),
+});
 
-export interface SoloCqrV2CalibrationSummary {
-  readonly schemaVersion: string;
-  readonly sharedBoxValidation: {
-    readonly n: number;
-    readonly r2: number;
-    readonly mae: number;
-    readonly coverage80: number;
-    readonly coverage90: number;
-  };
-  readonly pollValidation: {
-    readonly n: number;
-    readonly mae: number;
-    readonly spearmanRho: number;
-    readonly simplexViolations: number;
-  };
-  readonly benchmarkAnchor: {
-    readonly n: number;
-    readonly r2: number;
-    readonly mae: number;
-    readonly pearsonR: number;
-    readonly spearmanRho: number;
-  };
-  readonly hypeAudit: {
-    readonly neutralBgg: number;
-    readonly hypedBgg: number;
-    readonly hypeDeltaBgg: number;
-    readonly belowAllFinalists: boolean;
-  };
-  readonly finalists: readonly SoloCqrV2FinalistRow[];
-  readonly btLeaderboard: readonly SoloBtTournamentRow[];
-  readonly portfolioPackages: readonly SoloPortfolioPackageRow[];
-}
+const SoloPortfolioPackageRowSchema = v.object({
+  packageId: v.string(),
+  label: v.string(),
+  modeCount: v.number(),
+  soloRulebookPages: v.number(),
+  firstNightSmoothStartProb: v.number(),
+  directRecPlusProb: v.number(),
+  empiricalRulebookBloatDragBgg: v.number(),
+  portfolio1PSoloBggV3: v.number(),
+  projectedOverall1To6PBoxBgg: v.number(),
+});
 
-interface SoloScoreBreakdown {
-  readonly total: number;
-  readonly sk: number;
-  readonly dr: number;
-  readonly tn: number;
-  readonly ae: number;
-  readonly sf: number;
-  readonly mn: number;
-  readonly passPhase0: boolean;
-  readonly notes: string;
-}
+const SoloCqrV2CalibrationSummarySchema = v.object({
+  schemaVersion: v.string(),
+  sharedBoxValidation: v.object({
+    n: v.number(),
+    r2: v.number(),
+    mae: v.number(),
+    coverage80: v.number(),
+    coverage90: v.number(),
+  }),
+  pollValidation: v.object({
+    n: v.number(),
+    mae: v.number(),
+    spearmanRho: v.number(),
+    simplexViolations: v.number(),
+  }),
+  benchmarkAnchor: v.object({
+    n: v.number(),
+    r2: v.number(),
+    mae: v.number(),
+    pearsonR: v.number(),
+    spearmanRho: v.number(),
+  }),
+  hypeAudit: v.object({
+    neutralBgg: v.number(),
+    hypedBgg: v.number(),
+    hypeDeltaBgg: v.number(),
+    belowAllFinalists: v.boolean(),
+  }),
+  finalists: v.array(SoloCqrV2FinalistRowSchema),
+  btLeaderboard: v.array(SoloBtTournamentRowSchema),
+  portfolioPackages: v.array(SoloPortfolioPackageRowSchema),
+});
+export type SoloCqrV2CalibrationSummary = v.InferOutput<typeof SoloCqrV2CalibrationSummarySchema>;
 
-export interface SoloAblationEntry {
-  readonly baseConfigId: string;
-  readonly ablationConfigId: string;
-  readonly ablationKind: string;
-  readonly winRateDelta: number;
-  readonly progressDelta: number;
-  readonly policyJsd: number;
-  readonly numSeeds: number;
-}
+const SoloScoreBreakdownSchema = v.object({
+  total: v.number(),
+  sk: v.number(),
+  dr: v.number(),
+  tn: v.number(),
+  ae: v.number(),
+  sf: v.number(),
+  mn: v.number(),
+  passPhase0: v.boolean(),
+  notes: v.string(),
+});
 
-export interface SoloConfigEntry {
-  readonly configId: string;
-  readonly archetype: string;
-  readonly label: string;
-  readonly isControl: boolean;
-  readonly commonAxes: readonly string[];
-  readonly score: SoloScoreBreakdown;
-  readonly tiers: readonly SoloTierEval[];
-}
+const SoloAblationEntrySchema = v.object({
+  baseConfigId: v.string(),
+  ablationConfigId: v.string(),
+  ablationKind: v.string(),
+  winRateDelta: v.number(),
+  progressDelta: v.number(),
+  policyJsd: v.number(),
+  numSeeds: v.number(),
+});
+export type SoloAblationEntry = v.InferOutput<typeof SoloAblationEntrySchema>;
 
-export interface SoloWavePoint {
-  readonly waveKey: SoloDatasetKey;
-  readonly waveLabel: string;
-  readonly evalFamily: 'neural' | 'cpu';
-  readonly gamesPerTier: number;
-  readonly configCount: number;
-  readonly bestConfigLabel: string;
-  readonly bestTotal: number;
-  readonly bestBgg: number | null;
-  readonly sk: number;
-  readonly dr: number;
-  readonly tn: number;
-  readonly ae: number;
-  readonly sf: number;
-  readonly mn: number;
-  readonly primaryWinRate: number | null;
-  readonly victoryLapFrac: number | null;
-}
+const SoloConfigEntrySchema = v.object({
+  configId: v.string(),
+  archetype: v.string(),
+  label: v.string(),
+  isControl: v.boolean(),
+  commonAxes: v.array(v.string()),
+  score: SoloScoreBreakdownSchema,
+  tiers: v.array(SoloTierEvalSchema),
+});
+export type SoloConfigEntry = v.InferOutput<typeof SoloConfigEntrySchema>;
+
+const SoloWavePointSchema = v.object({
+  waveKey: SoloDatasetKeySchema,
+  waveLabel: v.string(),
+  evalFamily: v.picklist(['neural', 'cpu']),
+  gamesPerTier: v.number(),
+  configCount: v.number(),
+  bestConfigLabel: v.string(),
+  bestTotal: v.number(),
+  bestBgg: v.nullable(v.number()),
+  sk: v.number(),
+  dr: v.number(),
+  tn: v.number(),
+  ae: v.number(),
+  sf: v.number(),
+  mn: v.number(),
+  primaryWinRate: v.nullable(v.number()),
+  victoryLapFrac: v.nullable(v.number()),
+});
+export type SoloWavePoint = v.InferOutput<typeof SoloWavePointSchema>;
 
 const SoloEvaluatedVariationSchema = v.object({
   label: v.string(),
@@ -327,7 +335,7 @@ const SoloRulesModeSchema = v.object({
   upcomingWave3Variations: v.optional(v.array(SoloUpcomingVariationSchema), []),
 });
 
-const SoloRulesReportSchema = v.object({
+export const SoloRulesReportSchema = v.object({
   schemaVersion: v.string(),
   updatedAt: v.optional(v.string(), ''),
   title: v.optional(v.string(), '1P Solo Modes · Rules & Variations'),
@@ -337,20 +345,21 @@ const SoloRulesReportSchema = v.object({
 export type SoloRulesModeSpec = v.InferOutput<typeof SoloRulesModeSchema>;
 export type SoloRulesReport = v.InferOutput<typeof SoloRulesReportSchema>;
 
-export interface SoloDatasetPayload {
-  readonly ready: boolean;
-  readonly dataset: SoloDatasetKey;
-  readonly availableDatasets: readonly SoloDatasetKey[];
-  readonly datasetLabels: Readonly<Record<SoloDatasetKey, string>>;
-  readonly sourceFile: string;
-  readonly updatedAt: string | null;
-  readonly run: SoloRunMeta | null;
-  readonly configs: readonly SoloConfigEntry[];
-  readonly ablations: readonly SoloAblationEntry[];
-  readonly audienceStudyLabel: string | null;
-  readonly audienceByArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
-  readonly audienceByVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
-  readonly audienceCalibration: SoloCqrV2CalibrationSummary | null;
-  readonly convergenceByArchetype: Readonly<Record<string, readonly SoloWavePoint[]>>;
-  readonly rulesReport: SoloRulesReport | null;
-}
+export const SoloDatasetPayloadSchema = v.object({
+  ready: v.boolean(),
+  dataset: SoloDatasetKeySchema,
+  availableDatasets: v.array(SoloDatasetKeySchema),
+  datasetLabels: v.record(v.string(), v.string()),
+  sourceFile: v.string(),
+  updatedAt: v.nullable(v.string()),
+  run: v.nullable(SoloRunMetaSchema),
+  configs: v.array(SoloConfigEntrySchema),
+  ablations: v.array(SoloAblationEntrySchema),
+  audienceStudyLabel: v.nullable(v.string()),
+  audienceByArchetype: v.record(v.string(), SoloAudienceModeOverlaySchema),
+  audienceByVariant: v.record(v.string(), SoloAudienceModeOverlaySchema),
+  audienceCalibration: v.nullable(SoloCqrV2CalibrationSummarySchema),
+  convergenceByArchetype: v.record(v.string(), v.array(SoloWavePointSchema)),
+  rulesReport: v.nullable(SoloRulesReportSchema),
+});
+export type SoloDatasetPayload = v.InferOutput<typeof SoloDatasetPayloadSchema>;

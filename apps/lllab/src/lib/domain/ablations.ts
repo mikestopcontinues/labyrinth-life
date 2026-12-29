@@ -14,7 +14,6 @@ const AblationIndexEntrySchema = v.object({
   totalGames: v.optional(v.number(), 0),
   headlineMetric: v.optional(v.string(), ''),
 });
-type AblationIndexEntry = v.InferOutput<typeof AblationIndexEntrySchema>;
 
 export const AblationsIndexSchema = v.object({
   schemaVersion: v.number(),
@@ -146,14 +145,15 @@ export const AblationExperimentSchema = v.variant('kind', [
   PairedCrnAblationSchema,
   CqrCounterfactualSchema,
 ]);
-type AblationExperiment = v.InferOutput<typeof AblationExperimentSchema>;
 
-export interface AblationsPayload {
-  readonly ready: boolean;
-  readonly updatedAt: string | null;
-  readonly index: readonly AblationIndexEntry[];
-  readonly experiments: readonly AblationExperiment[];
-}
+export const AblationsPayloadSchema = v.object({
+  ready: v.boolean(),
+  updatedAt: v.nullable(v.string()),
+  index: v.array(AblationIndexEntrySchema),
+  experiments: v.array(AblationExperimentSchema),
+});
+
+export type AblationsPayload = v.InferOutput<typeof AblationsPayloadSchema>;
 
 export const AblationSortKeySchema = v.picklist([
   'pareto2to6',

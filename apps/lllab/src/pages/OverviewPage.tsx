@@ -8,8 +8,6 @@ import {
   ICON_STUDIO_STORAGE_KEY,
   IconStorageSchema,
   resolveIconSvgPath,
-  type IconCandidate,
-  type RankedIconSet,
   type StoredIconState,
 } from '~/lib/client/iconStudioState';
 import { readStorage } from '~/lib/client/persisted';
@@ -22,7 +20,6 @@ import {
   normalizeOverviewTierCounts,
 } from '~/lib/domain/iconPresets';
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
-import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
@@ -136,9 +133,9 @@ export default function OverviewPage() {
   const iconOverview = createMemo(() => {
     const icons = data().audience.icons;
     if (!icons) return null;
-    const rankedSets = parseRecordArray<RankedIconSet>(icons.rankedSets);
-    const working = parseStringRecord(icons.mikeWorkingSelection);
-    const candidates = parseRecordArray<IconCandidate>(icons.setReferenced);
+    const rankedSets = icons.rankedSets ?? [];
+    const working = icons.mikeWorkingSelection ?? {};
+    const candidates = icons.setReferenced;
     const byId = new Map(candidates.map((c) => [c.id, c]));
 
     const loc = savedIcons();
@@ -184,7 +181,7 @@ export default function OverviewPage() {
       activeSetName,
       changedFromWorking,
       meanIconScore: scoreCount > 0 ? scoreSum / scoreCount : null,
-      totalCandidates: icons.totalCandidates,
+      totalCandidates: icons.totalCandidates ?? null,
       customOverrides,
     };
   });

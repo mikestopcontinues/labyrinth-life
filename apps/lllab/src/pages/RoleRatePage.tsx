@@ -15,10 +15,10 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getHumanRoleRaterQuery } from '~/lib/client/queries';
 import { createRoleRatingWriteQueue } from '~/lib/client/roleRatingQueue';
 import {
-  computeHumanPpiCalibrationSummary,
   normalizeRaterSlug,
   selectSessionDeckForRater,
   type CalibrationPoolRole,
+  type HumanPpiCalibrationSummary,
   type HumanRoleRatingEntry,
   type HumanRoleRatingsStore,
 } from '~/lib/domain/humanRoleRater';
@@ -59,6 +59,7 @@ export default function RoleRatePage() {
   // Optimistic overlay keyed by `${raterSlug}::${roleKey}` so rapid keyboard ratings
   // never drop or jitter while background RPCs / liveSync refreshes settle.
   const [optimisticMap, setOptimisticMap] = createSignal<Record<string, HumanRoleRatingEntry>>({});
+  const [latestSummary, setLatestSummary] = createSignal<HumanPpiCalibrationSummary | null>(null);
   const [pendingWrites, setPendingWrites] = createSignal(0);
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [nameAlert, setNameAlert] = createSignal(false);
@@ -81,9 +82,12 @@ export default function RoleRatePage() {
       setSessionRatedKeys((prev) => ({ ...prev, [entry.roleKey]: entry.rating1To5 }));
       setSaveError(null);
     },
-    onCommitted: (compoundKey, entry, isLatest) => {
+    onCommitted: (compoundKey, entry, isLatest, committedSummary) => {
       if (isLatest) {
         setOptimisticMap((prev) => ({ ...prev, [compoundKey]: entry }));
+      }
+      if (committedSummary) {
+        setLatestSummary(committedSummary);
       }
       revalidate(getHumanRoleRaterQuery.key);
     },
@@ -151,12 +155,14 @@ export default function RoleRatePage() {
     };
   });
 
-  const summary = createMemo(() =>
-    computeHumanPpiCalibrationSummary({
-      pool: poolRoles(),
-      store: mergedStore(),
-    }),
-  );
+  const summary = createMemo(() => {
+    const srv = data().summary;
+    const latest = latestSummary();
+    if (latest && latest.totalRatingsCount >= srv.totalRatingsCount) {
+      return latest;
+    }
+    return srv;
+  });
 
   const activeSlug = createMemo(() => normalizeRaterSlug(raterName()));
 

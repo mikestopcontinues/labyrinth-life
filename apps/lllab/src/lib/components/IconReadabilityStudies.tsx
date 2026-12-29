@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js';
-import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import type { IconSystemAudit, VisualLegibilityAudit } from '~/lib/domain/apiSchemas';
 import {
   DataTable,
   MetricGrid,
@@ -11,28 +11,13 @@ import {
 } from '~/ui';
 import styles from './IconReadabilityStudies.module.css';
 
-interface CvdAuditRow {
-  readonly mode: string;
-  readonly minDeltaE2000: number;
-  readonly pairsUnder10SmallPatchRisk: number;
-  readonly pairsUnder6Indistinguishable: number;
-}
-
-interface RotationalPairRow {
-  readonly powerA: string;
-  readonly powerB: string;
-  readonly maxRotationalIou: number;
-  readonly worstRelativeRotationDeg: number;
-  readonly isRedGreenCvdCollisionPair?: boolean;
-}
-
 export interface IconReadabilityStudiesProps {
   readonly plateNumber?: string;
-  readonly iconAudit: Record<string, unknown> | null;
-  readonly legibilityAudit: Record<string, unknown> | null;
+  readonly iconAudit: IconSystemAudit | null;
+  readonly legibilityAudit: VisualLegibilityAudit | null;
 }
 
-function asNum(v: unknown): number | null {
+function asNum(v: number | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
@@ -44,21 +29,14 @@ const CVD_LABELS: Readonly<Record<string, string>> = {
 };
 
 export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
-  const typography = () =>
-    props.legibilityAudit && isRecord(props.legibilityAudit.typographyAudit)
-      ? props.legibilityAudit.typographyAudit
-      : null;
+  const typography = () => props.legibilityAudit?.typographyAudit ?? null;
 
-  const cvdAudits = () => parseRecordArray<CvdAuditRow>(props.legibilityAudit?.cvdAudits);
+  const cvdAudits = () => props.legibilityAudit?.cvdAudits ?? [];
 
-  const srgbClipped = () =>
-    Array.isArray(props.legibilityAudit?.srgbGamutClippedPowers)
-      ? props.legibilityAudit.srgbGamutClippedPowers.length
-      : 0;
+  const srgbClipped = () => props.legibilityAudit?.srgbGamutClippedPowers?.length ?? 0;
 
-  const cvdPairs = () =>
-    parseRecordArray<RotationalPairRow>(props.iconAudit?.cvdCollisionPairChecks);
-  const closestPairs = () => parseRecordArray<RotationalPairRow>(props.iconAudit?.topClosestPairs);
+  const cvdPairs = () => props.iconAudit?.cvdCollisionPairChecks ?? [];
+  const closestPairs = () => props.iconAudit?.topClosestPairs ?? [];
 
   const minWcag = () => asNum(props.iconAudit?.minWcagBlackContrastAcross16Colors);
   const maxCvdIou = () => asNum(props.iconAudit?.maxCvdCollisionPairRotationalIou);

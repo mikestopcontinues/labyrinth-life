@@ -1,6 +1,7 @@
 //! Human Role Rater (via `lablife-jury`) and Role Browser State persistence endpoints.
 
-use crate::audience_api::{load_audience_file, load_audience_file_cached};
+use super::audience::{load_audience_file, load_audience_file_cached};
+use super::rater_stats::compute_rater_calibration_summary;
 use crate::cache::LabdCache;
 use crate::config::{LabdConfig, read_optional_json_strict, write_json_atomic_with_backup};
 use crate::error::{LabdError, LabdResult};
@@ -139,18 +140,27 @@ pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdC
     );
     let default_store = HumanRoleRatingsStore::default();
     let store = store_opt.as_deref().unwrap_or(&default_store);
-    json!({ "pool": pool.as_ref().map(|(v, _, _)| v.as_ref()), "store": store })
+    let pool_ref = pool.as_ref().map(|(v, _, _)| v.as_ref());
+    let summary = compute_rater_calibration_summary(pool_ref, store);
+    json!({ "pool": pool_ref, "store": store, "summary": summary })
 }
 
 /// `GET /api/roles/rater`
 #[must_use]
 pub fn load_human_role_rater_bundle(cfg: &LabdConfig) -> Value {
     let pool = load_audience_file(cfg, "human-role-calibration-pool.json").map(|(v, _, _)| v);
-    json!({ "pool": pool, "store": load_ratings_store(cfg) })
+    let store = load_ratings_store(cfg);
+    let summary = compute_rater_calibration_summary(pool.as_ref(), &store);
+    json!({ "pool": pool, "store": store, "summary": summary })
 }
 
-/// `POST /api/roles/rater`
-pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+fn save_human_role_rating_inner(
+    cfg: &LabdConfig,
+    input: &Value,
+) -> LabdResult<(
+    HumanRoleRatingsStore,
+    Option<lablife_jury::HumanRoleRatingEntry>,
+)> {
     let rater_name = input
         .get("raterName")
         .and_then(Value::as_str)
@@ -198,11 +208,34 @@ pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Val
         .iter()
         .find(|r| r.rater_slug == slug && r.role_key == role_key)
         .cloned();
-    Ok(json!({ "store": next, "entry": entry }))
+    Ok((next, entry))
 }
 
-/// `DELETE /api/roles/rater`
-pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+/// `POST /api/roles/rater` (cached pool lookup for summary).
+pub async fn save_human_role_rating_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    input: &Value,
+) -> LabdResult<Value> {
+    let (next, entry) = save_human_role_rating_inner(cfg, input)?;
+    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
+    let summary =
+        compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
+    Ok(json!({ "store": next, "entry": entry, "summary": summary }))
+}
+
+/// `POST /api/roles/rater`
+pub fn save_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+    let (next, entry) = save_human_role_rating_inner(cfg, input)?;
+    let pool = load_audience_file(cfg, "human-role-calibration-pool.json").map(|(v, _, _)| v);
+    let summary = compute_rater_calibration_summary(pool.as_ref(), &next);
+    Ok(json!({ "store": next, "entry": entry, "summary": summary }))
+}
+
+fn delete_human_role_rating_inner(
+    cfg: &LabdConfig,
+    input: &Value,
+) -> LabdResult<HumanRoleRatingsStore> {
     let rater_name = input
         .get("raterName")
         .and_then(Value::as_str)
@@ -216,5 +249,26 @@ pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<V
     let current = load_ratings_store_strict(cfg)?;
     let next = remove_human_role_rating(&current, rater_name, role_key, &now_iso);
     write_json_atomic_with_backup(&cfg.ratings_store_path(), &cfg.ratings_backup_path(), &next)?;
-    Ok(json!({ "store": next }))
+    Ok(next)
+}
+
+/// `DELETE /api/roles/rater` (cached pool lookup for summary).
+pub async fn delete_human_role_rating_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    input: &Value,
+) -> LabdResult<Value> {
+    let next = delete_human_role_rating_inner(cfg, input)?;
+    let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
+    let summary =
+        compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
+    Ok(json!({ "store": next, "summary": summary }))
+}
+
+/// `DELETE /api/roles/rater`
+pub fn delete_human_role_rating(cfg: &LabdConfig, input: &Value) -> LabdResult<Value> {
+    let next = delete_human_role_rating_inner(cfg, input)?;
+    let pool = load_audience_file(cfg, "human-role-calibration-pool.json").map(|(v, _, _)| v);
+    let summary = compute_rater_calibration_summary(pool.as_ref(), &next);
+    Ok(json!({ "store": next, "summary": summary }))
 }

@@ -1,4 +1,4 @@
-import type { HumanRoleRatingEntry } from '~/lib/domain/humanRoleRater';
+import type { HumanPpiCalibrationSummary, HumanRoleRatingEntry } from '~/lib/domain/humanRoleRater';
 
 export interface RoleRatingWriteInput {
   readonly raterName: string;
@@ -10,14 +10,16 @@ export interface RoleRatingWriteInput {
 }
 
 export interface RoleRatingWriteCallbacks {
-  readonly persist: (
-    input: RoleRatingWriteInput,
-  ) => Promise<{ readonly entry: HumanRoleRatingEntry }>;
+  readonly persist: (input: RoleRatingWriteInput) => Promise<{
+    readonly entry: HumanRoleRatingEntry;
+    readonly summary?: HumanPpiCalibrationSummary;
+  }>;
   readonly onOptimistic: (compoundKey: string, entry: HumanRoleRatingEntry) => void;
   readonly onCommitted: (
     compoundKey: string,
     entry: HumanRoleRatingEntry,
     isLatest: boolean,
+    summary?: HumanPpiCalibrationSummary,
   ) => void;
   readonly onRollback: (
     compoundKey: string,
@@ -84,7 +86,7 @@ export function createRoleRatingWriteQueue(
           confirmedSessionRatings.set(compoundKey, res.entry.rating1To5);
         }
         const isLatest = keySeq.get(compoundKey) === seq;
-        callbacks.onCommitted(compoundKey, res.entry, isLatest);
+        callbacks.onCommitted(compoundKey, res.entry, isLatest, res.summary);
       } catch (err: unknown) {
         const isLatest = keySeq.get(compoundKey) === seq;
         if (isLatest) {

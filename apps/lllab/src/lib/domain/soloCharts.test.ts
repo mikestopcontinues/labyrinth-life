@@ -60,7 +60,7 @@ function makeConfig(configId: string, tiers: readonly SoloTierEval[]): SoloConfi
       passPhase0: true,
       notes: '',
     },
-    tiers,
+    tiers: [...tiers],
   };
 }
 

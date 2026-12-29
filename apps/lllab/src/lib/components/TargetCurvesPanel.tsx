@@ -8,15 +8,10 @@ import {
   resolveTargetCurvesDisplayTargetOpt,
 } from '~/lib/client/targetCurvesState';
 import { formatSigned } from '~/lib/domain/landscape';
-import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
-import {
-  computeAllPlayerTargetPosteriors,
-  type PlayerTargetPosterior,
-} from '~/lib/domain/targetConfidence';
+import type { JointConfigDetail, JointRecord, PlayerTargetPosterior } from '~/lib/domain/schemas';
 import {
   formatTargetVector,
   monotonicDirectionLabel,
-  semanticPriorityCellKey,
   targetsEqual,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
@@ -50,9 +45,13 @@ export interface TargetCurvesPanelProps {
   pendingPriorityKeys?: ReadonlySet<string>;
   requestingCellKeys?: ReadonlySet<string>;
   gpuQueueError?: string | null;
-  onRequestGpuTest?: (players: number, target: number) => void;
+  onRequestGpuTest?: (players: number, target: number, cellKey?: string) => void;
   onRequestAllGpuTests?: (
-    cells: readonly { readonly players: number; readonly target: number }[],
+    cells: readonly {
+      readonly players: number;
+      readonly target: number;
+      readonly cellKey?: string;
+    }[],
   ) => void;
   plateNumber?: string;
 }
@@ -79,9 +78,13 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
 
   const byPlayer = createMemo(() => groupTargetCurvesByPlayer(curves()));
 
-  const posteriors = createMemo<ReadonlyMap<number, PlayerTargetPosterior>>(() =>
-    computeAllPlayerTargetPosteriors(curves(), props.record.key),
-  );
+  const posteriors = createMemo<ReadonlyMap<number, PlayerTargetPosterior>>(() => {
+    const out = new Map<number, PlayerTargetPosterior>();
+    for (const post of displayDetail()?.targetPosteriors ?? []) {
+      out.set(post.players, post);
+    }
+    return out;
+  });
 
   const optPointByPlayer = createMemo(() => resolveOptPointByPlayer(byPlayer(), targetOpt()));
 
@@ -91,7 +94,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
 
   const gpuSummary = createMemo(() =>
     summarizeGpuEligibility({
-      axes: props.record.axes,
+      recordKey: props.record.key,
       byPlayer: byPlayer(),
       optPointByPlayer: optPointByPlayer(),
       inspectedTargetByPlayer: inspectedTargetByPlayer(),
@@ -372,7 +375,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                 };
                 const atBound = () => Boolean(targetOpt()?.atBounds[pIdx()]);
                 const cellQueueKey = () =>
-                  semanticPriorityCellKey(props.record.axes, p, curPt()?.target ?? curT());
+                  curPt()?.cellKey ?? `${props.record.key}|${p}p|${curPt()?.target ?? curT()}`;
                 const isQueued = () => Boolean(props.pendingPriorityKeys?.has(cellQueueKey()));
                 const isRequesting = () => Boolean(props.requestingCellKeys?.has(cellQueueKey()));
 
@@ -529,7 +532,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                             isBusy: isRequesting(),
                                           })
                                         ) {
-                                          props.onRequestGpuTest?.(p, pt().target);
+                                          props.onRequestGpuTest?.(p, pt().target, pt().cellKey);
                                         }
                                       }}
                                       title="Queue 16 real GPU games for this exact player count & point target (~15–25s)"

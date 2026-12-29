@@ -40,7 +40,7 @@ export interface SweepStats {
 }
 
 /**
- * Exact combinatorial mirror of `bayes_explorer.ts` grid expansion.
+ * Exact combinatorial mirror of `lablife_lab::surrogate::CartesianSpace` grid expansion.
  */
 export function computeSweepStats(config: SweepConfig): SweepStats {
   const { axes, constraints } = config;

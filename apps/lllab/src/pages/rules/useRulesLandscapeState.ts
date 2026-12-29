@@ -8,7 +8,7 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
-import { fetchTunerNeighborhood } from '~/lib/client/api';
+import { evaluateTargetOverrides, fetchTunerNeighborhood } from '~/lib/client/api';
 import { useConfigDetails } from '~/lib/client/configDetails';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
@@ -30,10 +30,11 @@ import {
 } from '~/lib/domain/landscape';
 import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
-  applyTargetOverrides,
   getRecordTargetOpt,
   parseTargetsParam,
   serializeTargetsParam,
+  toWireTargetOverrides,
+  type AppliedTargetOverrides,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
@@ -383,10 +384,64 @@ export function useRulesLandscapeState() {
     genAt: datasetVersion(),
   }));
 
-  const effectiveSelected = createMemo(() => {
+  const [overrideEval, setOverrideEval] = createSignal<{
+    readonly key: string;
+    readonly wireSig: string;
+    readonly applied: AppliedTargetOverrides;
+  } | null>(null);
+
+  let overrideSeq = 0;
+  createEffect(
+    () => ({
+      rec: selectedRecord(),
+      ov: targetOverrides(),
+      ver: datasetVersion(),
+    }),
+    ({ rec, ov }) => {
+      const wire = toWireTargetOverrides(ov);
+      const wireEntries = Object.entries(wire).toSorted(([a], [b]) => a.localeCompare(b));
+      if (!rec || wireEntries.length === 0 || typeof window === 'undefined') {
+        overrideSeq += 1;
+        setOverrideEval(null);
+        return;
+      }
+      const wireSig = wireEntries.map(([k, val]) => `${k}:${val}`).join(',');
+      const seq = ++overrideSeq;
+      void evaluateTargetOverrides(rec.key, wire)
+        .then((applied) => {
+          if (seq === overrideSeq) {
+            setOverrideEval({ key: rec.key, wireSig, applied });
+          }
+        })
+        .catch(() => {
+          if (seq === overrideSeq) {
+            setOverrideEval(null);
+          }
+        });
+    },
+  );
+
+  const effectiveSelected = createMemo<AppliedTargetOverrides | null>(() => {
     const rec = selectedRecord();
     if (!rec) return null;
-    return applyTargetOverrides(rec, detailFor(rec.key), targetOverrides());
+    const wire = toWireTargetOverrides(targetOverrides());
+    const wireEntries = Object.entries(wire).toSorted(([a], [b]) => a.localeCompare(b));
+    if (wireEntries.length > 0) {
+      const wireSig = wireEntries.map(([k, val]) => `${k}:${val}`).join(',');
+      const cached = overrideEval();
+      if (cached && cached.key === rec.key && cached.wireSig === wireSig) {
+        return cached.applied;
+      }
+    }
+    const det = detailFor(rec.key) ?? null;
+    const opt = getRecordTargetOpt(rec, det);
+    return {
+      record: rec,
+      detail: det,
+      isOverridden: false,
+      activeTargets: opt ? [opt.optimal[0], opt.optimal[1], opt.optimal[2], opt.optimal[3]] : null,
+      overrideSummary: null,
+    };
   });
 
   function updateTargetOverrides(next: TargetOverrideMap) {
@@ -421,14 +476,18 @@ export function useRulesLandscapeState() {
     setSearchParams({ targets: undefined }, { replace: true, scroll: false });
   }
 
-  async function handleRequestGpuTest(players: number, target: number) {
+  async function handleRequestGpuTest(players: number, target: number, cellKey?: string) {
     const rec = selectedRecord();
     if (!rec) return;
-    await gpuQueue.requestGpuTest(rec.axes, players, target);
+    await gpuQueue.requestGpuTest(rec.axes, players, target, cellKey);
   }
 
   async function handleRequestAllGpuTests(
-    cells: readonly { readonly players: number; readonly target: number }[],
+    cells: readonly {
+      readonly players: number;
+      readonly target: number;
+      readonly cellKey?: string;
+    }[],
   ) {
     const rec = selectedRecord();
     if (!rec) return;

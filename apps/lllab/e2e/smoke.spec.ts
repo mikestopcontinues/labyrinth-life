@@ -146,6 +146,19 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(page.getByRole('button', { name: 'Viewing Best', exact: true })).toBeVisible();
   await expect(page).not.toHaveURL(/board=pm18/);
 
+  // Live Rust target-override rescoring via POST /api/rules/target-overrides
+  const overrideResponsePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/rules/target-overrides') &&
+      res.request().method() === 'POST' &&
+      res.status() === 200,
+  );
+  await targetCurvesSection.getByRole('button', { name: 'Decrease 2P target' }).click();
+  await overrideResponsePromise;
+  await expect(page.getByText(/Custom targets \(/)).toBeVisible();
+  await targetCurvesSection.getByRole('button', { name: 'Reset to T*' }).click();
+  await expect(page.getByText(/Custom targets \(/)).toHaveCount(0);
+
   const rpcs: string[] = [];
   page.on('request', (req) => {
     const url = req.url();

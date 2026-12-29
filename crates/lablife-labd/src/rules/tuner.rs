@@ -2,21 +2,22 @@
 //! (`POST /api/rules/tuner`) backed by `PoolCache`, `BEGIN DEFERRED` SQLite snapshots,
 //! `tokio::task::spawn_blocking`, and Rayon-parallel surrogate synthesis.
 
+use super::confidence::enrich_detail_curves;
+use super::db::{
+    SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
+    resolve_surrogate_source,
+};
+use super::keys::build_fair_tuner_wanted_keys;
+use super::model::{JointConfigDetailRecord, JointSummaryRecord};
+use super::should_trust_persisted_cqr;
+use super::synth::{
+    enrich_summary_record_with_cqr, synthesize_missing_details_batch,
+    synthesize_missing_tuner_batch,
+};
 use crate::cache::{LabdCache, SqliteWalStamp, stat_sqlite_wal};
 use crate::config::{LabdConfig, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
-use crate::rules::should_trust_persisted_cqr;
-use crate::rules_db::{
-    SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
-    resolve_surrogate_source,
-};
-use crate::rules_keys::build_fair_tuner_wanted_keys;
-use crate::rules_model::{JointConfigDetailRecord, JointSummaryRecord};
-use crate::rules_synth::{
-    enrich_summary_record_with_cqr, synthesize_missing_details_batch,
-    synthesize_missing_tuner_batch,
-};
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
 use lablife_store::mp::SweepSqliteReader;
@@ -104,6 +105,9 @@ pub async fn load_config_details_bytes_arc_cached(
     };
 
     tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
+        for (k, det) in &mut out {
+            enrich_detail_curves(k, det);
+        }
         if let Some(engine) = engine_opt {
             for (k, det) in
                 synthesize_missing_details_batch(&missing, &engine, cqr_model.as_deref())
@@ -301,6 +305,9 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
             }
         }
 
+        for (k, det) in &mut details {
+            enrich_detail_curves(k, det);
+        }
         let mut synthesized_keys = Vec::new();
         if let Some(engine) = engine_opt {
             let batch =
