@@ -48,20 +48,23 @@ All domain logic, simulation, ML inference/training, audience modeling, print re
 
 ## Hard Invariants
 
-- **Checkpoint & encoder stability:** Never alter `crates/lablife-ai/src/encoder/state.rs`, `MP_ENCODER_HASH`, `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`), or solo crowned `arch_idx` slots `{0, 1, 4, 7}` without a coordinated model retraining wave — `LLNN` loaders reject hash mismatches strictly.
-- **Naming & file ceilings:** Name Rust crates `lablife-<domain>` and TS packages `@lablife/<domain>`. Never introduce versioned `v<N>_*` Rust module names. Keep every production and `scripts/` file `<= 650` LOC.
-- **Security & TLS:** Rust HTTP clients (`lablife-jury`, `lablife-print`, `lablife-labd`) use `reqwest 0.13` (`rustls-no-provider`) + `rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum` / `X25519MLKEM768`, zero `ring`). Keep `lablife-wasm` and `lablife-worker` 100% free of `reqwest` and `rustls`.
-- **Rust formatting:** Do not run `cargo fmt --all` blindly (the workspace carries ~793 pre-existing `rustfmt` diffs and CI intentionally excludes `cargo fmt --check`); format only touched code locally.
+- **Checkpoint & encoder stability:** Never alter `encode_state_with_ctx` feature outputs (`crates/lablife-ai/src/encoder/state*.rs`), `MP_ENCODER_HASH` (`0xdadb_4720_b656_310e`), `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`), or solo crowned `arch_idx` slots `{0, 1, 4, 7}` without a coordinated model retraining wave — `LLNN` loaders reject hash mismatches strictly.
+- **Naming, safety & file ceilings:** Name Rust crates `lablife-<domain>` and TS packages `@lablife/<domain>`. Never introduce versioned `v<N>_*` Rust module names. Keep every production and `scripts/` file `<= 650` LOC. Every crate except `{lablife-nn, lablife-train, lablife-solo-train}` must declare `#![forbid(unsafe_code)]`, every crate must inherit `[lints] workspace = true`, and 15/16 crates enforce `expect_used = "deny"` and `panic = "deny"`.
+- **Security & TLS:** Rust HTTP clients (`lablife-jury`, `lablife-print`, `lablife-labd`) use `reqwest 0.13` (`rustls-no-provider`) + `rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum` / `X25519MLKEM768`). Non-Burn crates must remain transitively free of `ring`, `openssl-sys`, and `chrono` (enforced by `pnpm lint:arch` and `deny.toml`); `lablife-wasm` and `lablife-worker` remain 100% free of `reqwest` and `rustls`.
+- **Formatting & Git hooks:** Both Oxfmt (`vp check`) and `rustfmt` (`cargo fmt --all -- --check`, with `.git-blame-ignore-revs` ignoring the initial formatting sweep) are enforced in CI and native Vite+ Git hooks (`.vite-hooks/{pre-commit,commit-msg,pre-push}`).
 - **No remote Cloudflare mutations without confirmation:** Validate Worker changes locally via `pnpm worker:typecheck`, `pnpm worker:dry-run`, and `pnpm worker:test`.
 
 ## Commands
 
 - `vp check` (or `pnpm type` / `pnpm lint` / `pnpm format:check`) — Oxfmt formatting, type-aware Oxlint (`lint/labyrinth-plugin.js`, `lint/boundaries.js`, `lint/solid2-plugin.js`), and TS 7 (`tsrs`) type-checking.
 - `vp fmt` / `pnpm format` — Oxfmt formatting across TS/JS/CSS/JSON.
-- `pnpm lint:arch` — Architectural guardrail check (Rust crate DAG, WASM/Burn isolation, 650-LOC ceilings across production & `scripts/`, naming, zero hardcoded paths, `manifest.toml` SHA-256, `Dockerfile` parity).
+- `pnpm lint:arch` — Architectural guardrail check (Rust crate DAG, transitive WASM/zero-Burn/`ring`/`openssl-sys`/`chrono` isolation, `#![forbid(unsafe_code)]`, `[lints] workspace = true`, 650-LOC ceilings across production & `scripts/`, naming, zero hardcoded paths, zero bare-PID temp dirs, disallowed TS stack bans, `manifest.toml` SHA-256, `Dockerfile` parity).
+- `pnpm knip` — Dead-file, unused-export, and unused-dependency check across the TypeScript workspace.
 - `pnpm codegen` / `pnpm codegen:check` — Regenerate or drift-check all 6 `@lablife/contract` generated artifacts from `lablife-core`.
 - `pnpm test` — Runs root Vitest + `@lablife/playtest` + `@lablife/lllab` suites with V8 coverage thresholds enforced.
-- `pnpm check` — Runs `vp check && pnpm lint:arch && vp test run && pnpm --filter @lablife/playtest test && pnpm --filter @lablife/lllab test`.
+- `pnpm check` — Runs `vp check && pnpm lint:arch && pnpm knip && vp test run && pnpm --filter @lablife/playtest test && pnpm --filter @lablife/lllab test`.
+- `pnpm exec vp hooks status|enable|disable` — Manage native Vite+ Git hooks (`.vite-hooks/{pre-commit,commit-msg,pre-push}` + `vp staged` + `gitleaks`).
+- `cargo fmt --all -- --check` — Verify Rust formatting across the workspace.
 - `pnpm spec:check` — Runs native `everystate` TLA+ model checks on `spec/`.
 - `pnpm wasm:build` — Compiles `crates/lablife-wasm` (`wasm32-unknown-unknown`, `+simd128`), runs `wasm-bindgen` + optional `wasm-opt -O3 --enable-simd`, and updates `packages/engine/dist-wasm/`.
 - `pnpm worker:wasm:build` / `pnpm worker:typecheck` / `pnpm worker:build` / `pnpm worker:dry-run` / `pnpm worker:test` — Builds `crates/lablife-worker/pkg/`, type-checks production Worker code against strict `workerd`-only `tsconfig.worker.json`, runs `wrangler deploy --dry-run`, and executes local `workerd` integration tests (`scripts/worker-local/`).
