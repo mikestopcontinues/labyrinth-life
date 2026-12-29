@@ -24,7 +24,7 @@ pub(crate) fn measure_identity_policy_jsd_parallel(
     num_seeds: u32,
     seed_prefix: &str,
 ) -> Result<f32, String> {
-    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+    let per_seed: Result<Vec<(f32, u32)>, _> = (0..num_seeds)
         .into_par_iter()
         .map(|i| measure_identity_policy_jsd_seed(cfg, cards, agent, i, seed_prefix))
         .collect();
@@ -40,7 +40,7 @@ pub(crate) fn measure_paired_crn_policy_jsd_parallel(
     seed_prefix: &str,
 ) -> Result<f32, String> {
     let ablated_arc = Arc::new(ablated.clone());
-    let per_seed: Result<Vec<(f32, u32)>, String> = (0..num_seeds)
+    let per_seed: Result<Vec<(f32, u32)>, _> = (0..num_seeds)
         .into_par_iter()
         .map(|i| {
             measure_paired_crn_policy_jsd_seed(base, &ablated_arc, cards, agent, i, seed_prefix)
@@ -66,7 +66,7 @@ pub(crate) fn eval_tier_parallel(
     run_seed: &str,
 ) -> Result<SoloEvalSummary> {
     let agent = SoloAgentConfig::for_tier(tier);
-    let results: Result<Vec<_>, String> = (0..games)
+    let results: Result<Vec<_>, _> = (0..games)
         .into_par_iter()
         .map(|i| {
             let seed = format!("{run_seed}:{i}");

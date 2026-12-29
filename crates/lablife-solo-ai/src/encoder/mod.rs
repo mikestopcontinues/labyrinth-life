@@ -53,7 +53,10 @@ pub const SOLO_ENCODER_SCHEMA: lablife_nn::FeatureSchema = lablife_nn::FeatureSc
         },
     ],
 );
-pub const SOLO_ENCODER_HASH: u64 = SOLO_ENCODER_SCHEMA.schema_hash();
+/// Branded 64-bit schema fingerprint for the 1P Solo `AlphaZero` encoder (`LLNN` / `LLRB`).
+pub const SOLO_ENCODER_HASH_ID: lablife_core::EncoderHash =
+    lablife_core::EncoderHash::new(SOLO_ENCODER_SCHEMA.schema_hash());
+pub const SOLO_ENCODER_HASH: u64 = SOLO_ENCODER_HASH_ID.as_u64();
 
 /// Concatenates `[rule_64 || state_384]` into the canonical `INPUT_DIM = 448` vector for
 /// `SoloNet` / `SoloFastNet` (`LLNN`).

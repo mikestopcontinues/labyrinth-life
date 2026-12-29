@@ -1,7 +1,7 @@
 mod apply;
 mod catalog;
 
-pub use apply::{apply_axis_value, hazard_channels};
+pub use apply::{AxisApplyError, apply_axis_value, axis_owned_wire_keys, hazard_channels};
 pub use catalog::canonical_axis_catalog;
 
 use crate::id::ConfigKey;
@@ -459,6 +459,12 @@ impl AxisId {
         self.normalize_option(raw)
             .unwrap_or_else(|| self.rules_default())
     }
+
+    /// Canonical `RulesetTunableDefaults` wire keys owned by `(self, option_value)`.
+    #[must_use]
+    pub fn owned_wire_keys(self, option_value: &str) -> &'static [&'static str] {
+        axis_owned_wire_keys(self, option_value)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -578,20 +584,25 @@ impl AxisAssignment {
         ConfigKey::from_internal(out)
     }
 
+    /// Parses a typed `ConfigKey` produced by `semantic_key()`.
+    pub fn parse_config_key(key: &ConfigKey) -> Result<Self, AxisApplyError> {
+        Self::parse_semantic_key(key.as_str())
+    }
+
     /// Parses a self-describing `key=value|...` config key produced by `semantic_key()`.
-    pub fn parse_semantic_key(key: &str) -> Result<Self, String> {
+    pub fn parse_semantic_key(key: &str) -> Result<Self, AxisApplyError> {
         let mut out = Self::new();
         if key.trim().is_empty() {
             return Ok(out);
         }
         for part in key.split('|') {
             let Some((k, v)) = part.split_once('=') else {
-                return Err(format!(
-                    "invalid axis segment '{part}' (expected key=value)"
-                ));
+                return Err(AxisApplyError::InvalidSemanticSegment {
+                    segment: part.to_owned(),
+                });
             };
             let Some(axis) = AxisId::from_id(k) else {
-                return Err(format!("unknown axis key '{k}'"));
+                return Err(AxisApplyError::UnknownAxisKey { key: k.to_owned() });
             };
             out.set(axis, v);
         }
@@ -599,7 +610,7 @@ impl AxisAssignment {
     }
 
     /// Applies all assigned axes onto a `RulesetConfig` cleanly.
-    pub fn apply_to_config(&self, cfg: &mut RulesetConfig) -> Result<(), String> {
+    pub fn apply_to_config(&self, cfg: &mut RulesetConfig) -> Result<(), AxisApplyError> {
         for (&axis, val) in &self.values {
             apply_axis_value(cfg, axis, val)?;
         }

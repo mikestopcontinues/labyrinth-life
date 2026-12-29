@@ -764,3 +764,109 @@ fn branded_ids_ruleset_spec_replay_and_manifest_enforce_parse_dont_validate_on_d
         DeckExhaustionMode::ReshuffleDiscard
     );
 }
+
+#[test]
+fn wave2b_branded_ids_typed_errors_and_axis_owned_wire_keys_hold() {
+    use lablife_core::{
+        AxisApplyError, DeckPairError, EncoderHash, ModelId, compute_deck_spec_hash,
+    };
+
+    // 1. ModelManifest uses Branded ModelId keys and rejects empty/whitespace keys on deserialize
+    let valid_sha = "b".repeat(64);
+    let blank_key_json = format!(
+        r#"{{"schema_version":1,"models":{{"   ":{{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"{valid_sha}"}}}}}}"#
+    );
+    assert!(ModelManifest::from_json_str(&blank_key_json).is_err());
+
+    let valid_json = format!(
+        r#"{{"schema_version":1,"models":{{"mp.test.v2":{{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"{valid_sha}"}}}}}}"#
+    );
+    let manifest = ModelManifest::from_json_str(&valid_json).expect("valid manifest");
+    let mid = ModelId::new("mp.test.v2").expect("model id");
+    assert!(manifest.get("mp.test.v2").is_some());
+    assert_eq!(manifest.get_id(&mid), manifest.get("mp.test.v2"));
+    assert!(manifest.models.contains_key(&mid));
+
+    // 2. EncoderHash new/as_u64/Display round-trip
+    let eh = EncoderHash::new(0xdadb_4720_b656_310e);
+    assert_eq!(eh.as_u64(), 0xdadb_4720_b656_310e);
+    assert_eq!(u64::from(eh), 0xdadb_4720_b656_310e);
+    assert_eq!(eh.to_string(), "dadb4720b656310e");
+
+    // 3. AxisAssignment::parse_config_key & AxisApplyError variants
+    let mut assign = AxisAssignment::new();
+    assign
+        .set(AxisId::Board, "pm9")
+        .set(AxisId::Market, "open-3");
+    let ckey = assign.semantic_key();
+    let parsed = AxisAssignment::parse_config_key(&ckey).expect("parse typed ConfigKey");
+    assert_eq!(parsed, assign);
+    assert!(matches!(
+        AxisAssignment::parse_semantic_key("badsegment"),
+        Err(AxisApplyError::InvalidSemanticSegment { .. })
+    ));
+    assert!(matches!(
+        AxisAssignment::parse_semantic_key("nope=val"),
+        Err(AxisApplyError::UnknownAxisKey { .. })
+    ));
+    let mut cfg = RulesetConfig::canonical();
+    assert!(matches!(
+        lablife_core::apply_axis_value(&mut cfg, AxisId::Board, "bogus"),
+        Err(AxisApplyError::UnknownAxisValue { axis: "board", .. })
+    ));
+
+    // 4. DeckPairError typed variants & SpecHash parity
+    assert!(matches!(
+        generate_deck(&DeckSpec {
+            seed: "s".into(),
+            powers: vec!["wit".into()],
+            role_pool: vec![],
+            config: DeckGenerationConfig::default(),
+        }),
+        Err(DeckPairError::TooFewPowers { count: 1 })
+    ));
+    assert!(matches!(
+        generate_deck(&DeckSpec {
+            seed: "s".into(),
+            powers: vec!["wit".into(), "wit".into()],
+            role_pool: vec![],
+            config: DeckGenerationConfig::default(),
+        }),
+        Err(DeckPairError::DuplicatePower { .. })
+    ));
+    let tiny_spec = DeckSpec {
+        seed: "hash-seed".into(),
+        powers: vec!["wit".into(), "luck".into()],
+        role_pool: vec![RoleCandidate {
+            id: "r1".into(),
+            powers: ["wit".into(), "luck".into()],
+            name: "Lucky Wit".into(),
+            canon: true,
+        }],
+        config: DeckGenerationConfig::default(),
+    };
+    let typed_hash = compute_deck_spec_hash(&tiny_spec);
+    assert_eq!(typed_hash.as_str(), compute_spec_hash(&tiny_spec));
+    let deck = generate_deck(&tiny_spec).expect("2-power deck");
+    assert_eq!(deck.typed_spec_hash().expect("typed hash"), typed_hash);
+
+    // 5. AxisId::owned_wire_keys covers every axis option cleanly
+    for spec in &canonical_axis_catalog().axes {
+        for opt in &spec.options {
+            let owned = spec.id.owned_wire_keys(opt.value);
+            if matches!(
+                (spec.id, opt.value),
+                (AxisId::SanctuaryMode, "none") | (AxisId::KnowHowOverride, "default")
+            ) {
+                assert_eq!(owned, &[] as &[&str]);
+            } else {
+                assert!(
+                    !owned.is_empty(),
+                    "axis {:?} option {} must own at least one wire key",
+                    spec.id,
+                    opt.value
+                );
+            }
+        }
+    }
+}

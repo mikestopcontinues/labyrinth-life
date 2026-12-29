@@ -1,5 +1,6 @@
 use crate::deck::{
-    DeckGenerationConfig, DeckSpec, GeneratedDeck, RoleCandidate, TileLoop, generate_deck,
+    DeckGenerationConfig, DeckPairError, DeckSpec, GeneratedDeck, RoleCandidate, TileLoop,
+    generate_deck,
 };
 use crate::id::CardId;
 use serde::{Deserialize, Serialize};
@@ -212,20 +213,24 @@ impl CardDef {
 }
 
 /// Resolves a generic `GeneratedDeck` into playable rules-engine `CardDef`s.
-pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, String> {
+pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, DeckPairError> {
     let mut out = Vec::with_capacity(deck.cards.len());
     for (idx, c) in deck.cards.iter().enumerate() {
         let expected_id = (idx + 1) as CardId;
         if c.id != expected_id {
-            return Err(format!(
-                "Deck card ids must be contiguous 1..=N; expected {expected_id}, got {}",
-                c.id
-            ));
+            return Err(DeckPairError::NonContiguousCardId {
+                expected: expected_id,
+                found: c.id,
+            });
         }
-        let p0 = Power::from_id(&c.powers[0])
-            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", c.powers[0], c.id))?;
-        let p1 = Power::from_id(&c.powers[1])
-            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", c.powers[1], c.id))?;
+        let p0 = Power::from_id(&c.powers[0]).ok_or_else(|| DeckPairError::UnknownPowerId {
+            power_id: c.powers[0].clone(),
+            card_id: c.id,
+        })?;
+        let p1 = Power::from_id(&c.powers[1]).ok_or_else(|| DeckPairError::UnknownPowerId {
+            power_id: c.powers[1].clone(),
+            card_id: c.id,
+        })?;
         out.push(CardDef {
             id: c.id,
             powers: [p0, p1],
@@ -239,7 +244,7 @@ pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, String
 pub fn default_canonical_deck(
     seed: &str,
     config: DeckGenerationConfig,
-) -> Result<(Arc<[CardDef]>, f64), String> {
+) -> Result<(Arc<[CardDef]>, f64), DeckPairError> {
     let powers: Vec<String> = Power::ALL.iter().map(|p| p.id().to_string()).collect();
     let mut role_pool = Vec::with_capacity(120);
     for i in 0..powers.len() {

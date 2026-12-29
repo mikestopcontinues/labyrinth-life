@@ -12,6 +12,7 @@ pub use legal_actions::{get_all_legal_actions, get_legal_actions, is_power_live}
 
 use crate::cards::prepare_initial_pool;
 use crate::config::{ClockCoupling, SoloArchetypeConfig, SoloConfig, UsurperObsession};
+use crate::error::SoloError;
 use crate::modes::setup_archetype;
 use crate::types::{ArchetypeState, SoloActor, SoloState, SoloTelemetry, SplitMix64};
 use lablife_core::{Seed, hash_seed_64};
@@ -23,9 +24,9 @@ pub fn create_solo_game(
     seed: &str,
     config: SoloConfig,
     cards: Arc<[CardDef]>,
-) -> Result<SoloState, String> {
+) -> Result<SoloState, SoloError> {
     config.validate()?;
-    let seed = Seed::new(seed).map_err(str::to_owned)?;
+    let seed = Seed::new(seed).map_err(SoloError::InvalidSeed)?;
     let mut rng = SplitMix64::new(hash_seed_64(&format!("solo:{}", seed.as_str())));
     let (mut pool, stripped_reserve) =
         prepare_initial_pool(&cards, config.common.charm_command, &mut rng);
@@ -275,7 +276,7 @@ mod tests {
             let err = create_solo_game(bad, SoloConfig::patron_tour_baseline(), deck.clone())
                 .expect_err("empty/whitespace seed must be rejected");
             assert!(
-                err.contains("Seed"),
+                err.to_string().contains("Seed"),
                 "expected Seed validation error for {bad:?}, got {err}"
             );
         }
@@ -295,12 +296,18 @@ mod tests {
             deck.clone(),
         )
         .expect_err(">128 ASCII chars must be rejected");
-        assert!(err.contains("128"), "expected length error, got {err}");
+        assert!(
+            err.to_string().contains("128"),
+            "expected length error, got {err}"
+        );
 
         let too_long_unicode = "λ".repeat(MAX_SEED_LEN + 1);
         let err_u = create_solo_game(&too_long_unicode, SoloConfig::patron_tour_baseline(), deck)
             .expect_err(">128 unicode chars must be rejected");
-        assert!(err_u.contains("128"), "expected length error, got {err_u}");
+        assert!(
+            err_u.to_string().contains("128"),
+            "expected length error, got {err_u}"
+        );
     }
 
     #[test]

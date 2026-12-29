@@ -344,7 +344,11 @@ mod tests {
             let err = l
                 .validate_f16_finite("proj")
                 .expect_err("bad weight must fail");
-            assert!(err.contains("proj.w_t[3]"), "unexpected err: {err}");
+            assert!(matches!(err, NnError::InvalidWeightF16 { index: 3, .. }));
+            assert!(
+                err.to_string().contains("proj.w_t[3]"),
+                "unexpected err: {err}"
+            );
         }
         for &bad_b in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut l = FastLinear::zeros(2, 2);
@@ -352,7 +356,18 @@ mod tests {
             let err = l
                 .validate_f16_finite("proj")
                 .expect_err("bad bias must fail");
-            assert!(err.contains("proj.b[1]"), "unexpected err: {err}");
+            assert!(matches!(
+                err,
+                NnError::NonFiniteParam {
+                    param: "b",
+                    index: 1,
+                    ..
+                }
+            ));
+            assert!(
+                err.to_string().contains("proj.b[1]"),
+                "unexpected err: {err}"
+            );
         }
 
         // FastLayerNorm: valid identity vs bad eps / gamma / beta
@@ -364,7 +379,8 @@ mod tests {
             let err = bad
                 .validate_finite("ln_eps")
                 .expect_err("non-positive or non-finite eps must fail");
-            assert!(err.contains("ln_eps"), "unexpected err: {err}");
+            assert!(matches!(err, NnError::InvalidLayerNormEpsInLayer { .. }));
+            assert!(err.to_string().contains("ln_eps"), "unexpected err: {err}");
         }
         let mut bad_g = FastLayerNorm::identity(4);
         bad_g.gamma[2] = f32::INFINITY;
@@ -372,6 +388,7 @@ mod tests {
             bad_g
                 .validate_finite("ln_g")
                 .expect_err("inf gamma")
+                .to_string()
                 .contains("ln_g.gamma[2]")
         );
         let mut bad_beta = FastLayerNorm::identity(4);
@@ -380,6 +397,7 @@ mod tests {
             bad_beta
                 .validate_finite("ln_b")
                 .expect_err("nan beta")
+                .to_string()
                 .contains("ln_b.beta[1]")
         );
 
@@ -398,6 +416,7 @@ mod tests {
         assert!(
             b1.validate_f16_finite("res[0]")
                 .expect_err("ln1")
+                .to_string()
                 .contains("res[0].ln1")
         );
 
@@ -406,6 +425,7 @@ mod tests {
         assert!(
             b2.validate_f16_finite("res[1]")
                 .expect_err("fc1")
+                .to_string()
                 .contains("res[1].fc1.w_t[0]")
         );
 
@@ -414,6 +434,7 @@ mod tests {
         assert!(
             b3.validate_f16_finite("res[2]")
                 .expect_err("ln2")
+                .to_string()
                 .contains("res[2].ln2")
         );
 
@@ -422,6 +443,7 @@ mod tests {
         assert!(
             b4.validate_f16_finite("res[3]")
                 .expect_err("film_fc")
+                .to_string()
                 .contains("res[3].film_fc.w_t[5]")
         );
 
@@ -430,6 +452,7 @@ mod tests {
         assert!(
             b5.validate_f16_finite("res[4]")
                 .expect_err("fc2")
+                .to_string()
                 .contains("res[4].fc2.b[2]")
         );
     }

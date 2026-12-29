@@ -117,6 +117,16 @@ impl BggCqrModelV3 {
         )
     }
 
+    /// Returns the validated branded [`lablife_core::SpecHash`] for this model's feature schema.
+    pub fn typed_feature_spec_hash(&self) -> AudienceResult<lablife_core::SpecHash> {
+        lablife_core::SpecHash::new(self.feature_spec_hash.as_str()).map_err(|_| {
+            AudienceError::FeatureSpecHashMismatch {
+                actual: self.feature_spec_hash.clone(),
+                expected: super::compute_feature_spec_hash(&self.selected_tags),
+            }
+        })
+    }
+
     #[inline]
     pub(super) fn tag_cache(&self) -> &super::CqrTagRidgeCache {
         self.tag_cache

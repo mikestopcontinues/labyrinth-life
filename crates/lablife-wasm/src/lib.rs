@@ -250,7 +250,7 @@ pub fn wasm_compute_spec_hash(spec_json: &str) -> Result<String, JsValue> {
 pub fn wasm_generate_deck(spec_json: &str) -> Result<String, JsValue> {
     let spec: DeckSpec =
         serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let deck = generate_deck(&spec).map_err(|e| JsValue::from_str(&e))?;
+    let deck = generate_deck(&spec).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let wire_cards: Vec<WireCardDef> = deck.cards.iter().map(WireCardDef::from).collect();
     let out = wire::WireGeneratedDeck {
         seed: deck.seed,
@@ -486,8 +486,9 @@ pub fn load_model_slot_inner(slot: &str, bytes: &[u8]) -> Result<(), String> {
             Ok(())
         }
         Err(err) => {
-            LAST_WEIGHT_LOAD_ERROR.with(|cell| *cell.borrow_mut() = Some(err.clone()));
-            Err(err)
+            let msg = err.to_string();
+            LAST_WEIGHT_LOAD_ERROR.with(|cell| *cell.borrow_mut() = Some(msg.clone()));
+            Err(msg)
         }
     }
 }

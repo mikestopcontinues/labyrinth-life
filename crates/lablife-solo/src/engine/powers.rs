@@ -8,6 +8,7 @@ use crate::config::{
     CharmCommandTreatment, DualCadence, RivalSanctuaryMode, ShadowPredatorMode,
     SoloArchetypeConfig, SoloLuckMode,
 };
+use crate::error::SoloError;
 use crate::modes::{
     active_goal_actor, check_other_you_reunion, lead_actor, on_hex_entered, replace_active_goal,
 };
@@ -23,7 +24,7 @@ pub(super) fn apply_power_resolution(
     source_card_id: CardId,
     is_greed_bonus: bool,
     greed_depth: u8,
-) -> Result<(), String> {
+) -> Result<(), SoloError> {
     match action {
         SoloAction::PowerCuriosity { facing } => {
             let lead = lead_actor(state);
@@ -456,7 +457,7 @@ pub(super) fn apply_power_resolution(
         | SoloAction::StepMove { .. }
         | SoloAction::ChooseSwapGoal { .. }
         | SoloAction::DiscardLuckCard { .. } => {
-            return Err(format!("unexpected action in ResolvePower: {action:?}"));
+            return Err(SoloError::UnexpectedResolvePowerAction { action });
         }
     }
     Ok(())

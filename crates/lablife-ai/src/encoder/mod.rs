@@ -49,7 +49,10 @@ pub const MP_ENCODER_SCHEMA: lablife_nn::FeatureSchema = lablife_nn::FeatureSche
         },
     ],
 );
-pub const MP_ENCODER_HASH: u64 = MP_ENCODER_SCHEMA.schema_hash();
+/// Branded 64-bit schema fingerprint for the 2P–6P `AlphaZero` encoder (`LLNN` / `LLRB`).
+pub const MP_ENCODER_HASH_ID: lablife_core::EncoderHash =
+    lablife_core::EncoderHash::new(MP_ENCODER_SCHEMA.schema_hash());
+pub const MP_ENCODER_HASH: u64 = MP_ENCODER_HASH_ID.as_u64();
 
 #[inline]
 pub fn is_power_sanctuary(p: Power, rs: &RulesetConfig) -> bool {

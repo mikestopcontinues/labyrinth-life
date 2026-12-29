@@ -537,7 +537,7 @@ pub(super) struct DynamicTagFlags {
 fn dynamic_tag_flags(axes: &RulesetAxes, p: &AxisProjections<'_>) -> DynamicTagFlags {
     DynamicTagFlags {
         modular_board: axes.board == "open",
-        map_reduction: p.know_how_mode != "sanctuary",
+        map_reduction: !p.know_how_mode.is_empty(),
         open_drafting: p.wave.has_open_drafting,
     }
 }

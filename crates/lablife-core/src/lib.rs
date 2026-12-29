@@ -26,8 +26,9 @@ pub mod ruleset;
 pub mod theme;
 
 pub use axes::{
-    AxisAssignment, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec, AxisSpec,
-    SweepAxisGroup, apply_axis_value, canonical_axis_catalog, hazard_channels,
+    AxisApplyError, AxisAssignment, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec,
+    AxisSpec, SweepAxisGroup, apply_axis_value, axis_owned_wire_keys, canonical_axis_catalog,
+    hazard_channels,
 };
 pub use card_geometry::{
     CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R, CARD_OUTER_R,
@@ -35,10 +36,10 @@ pub use card_geometry::{
     compute_card_n_layout_metrics,
 };
 pub use deck::{
-    DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, LoopDef, Portal, RoleCandidate,
-    TileLoop, TileType, allowed_tile_loops, canonical_pair, card_tile_value,
-    compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
-    normalize_role_display_name, spin_tile_loop,
+    DeckCard, DeckGenerationConfig, DeckPairError, DeckSpec, GeneratedDeck, LoopDef, Portal,
+    RoleCandidate, TileLoop, TileType, allowed_tile_loops, canonical_pair, card_tile_value,
+    compute_deck_spec_hash, compute_power_value_delta, compute_power_value_totals,
+    compute_spec_hash, generate_deck, normalize_role_display_name, spin_tile_loop,
 };
 pub use id::{
     CardId, ConfigKey, EdgeIdx, EncoderHash, ExplorerState, Facing, HexCoord,

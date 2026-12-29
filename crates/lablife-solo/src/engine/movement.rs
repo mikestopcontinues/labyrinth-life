@@ -5,6 +5,7 @@ use crate::board::{
     occupied_or_pinned_coords, queue_wake_collapse, solo_step_explorer,
 };
 use crate::config::{ShadowPredatorMode, SoloArchetypeConfig};
+use crate::error::SoloError;
 use crate::modes::{has_swappable_goal, on_hazard_hit, on_hex_entered, on_restless_violation};
 use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloActor, SoloPhase, SoloState};
 use lablife_rules::graph::{StepOutcome, resolve_outer_neighbor};
@@ -14,7 +15,7 @@ use lablife_rules::types::{ExplorerState, HexCoord, Portal};
 pub(super) fn resolve_step_move(
     state: &mut SoloState,
     branch: Option<Portal>,
-) -> Result<(), String> {
+) -> Result<(), SoloError> {
     let SoloPhase::Move {
         actor,
         steps_remaining,
@@ -25,7 +26,7 @@ pub(super) fn resolve_step_move(
         entered_other_hex_this_move: entered_other,
     } = state.phase
     else {
-        return Err("not in Move".into());
+        return Err(SoloError::InvalidPhase("not in Move"));
     };
 
     let exp = get_actor_explorer(state, actor);

@@ -5,19 +5,57 @@ use crate::deck::loops::{
 use crate::deck::types::{
     DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, RoleCandidate, canonical_pair,
 };
-use crate::id::{CardId, PowerId};
+use crate::id::{CardId, PowerId, SpecHash};
 use crate::rng::{hash_seed, hash_seed_64, next_rng, shuffle_in_place};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use thiserror::Error;
+
+/// Typed domain errors for deck pairing, role-pool coverage, and canonical card resolution.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DeckPairError {
+    #[error("DeckSpec requires at least 2 distinct powers (got {count})")]
+    TooFewPowers { count: usize },
+
+    #[error("Duplicate power ID in DeckSpec: '{power_id}'")]
+    DuplicatePower { power_id: String },
+
+    #[error(
+        "Deck with {num_powers} powers requires {total_cards} cards, exceeding CardId::MAX ({max_cards})"
+    )]
+    CardLimitExceeded {
+        num_powers: usize,
+        total_cards: usize,
+        max_cards: CardId,
+    },
+
+    #[error("Missing role candidate for power pair ({first}, {second})")]
+    MissingRoleCandidate { first: String, second: String },
+
+    #[error("Deck card ids must be contiguous 1..=N; expected {expected}, got {found}")]
+    NonContiguousCardId { expected: CardId, found: CardId },
+
+    #[error("Unknown power ID '{power_id}' on card {card_id}")]
+    UnknownPowerId { power_id: String, card_id: CardId },
+
+    #[error("internal error: spin bag unexpectedly empty")]
+    EmptySpinBag,
+}
+
+impl From<DeckPairError> for String {
+    fn from(err: DeckPairError) -> Self {
+        err.to_string()
+    }
+}
 
 /// Collapse print line breaks (`\n`) and surrounding whitespace into a clean single-line UI display string.
 pub fn normalize_role_display_name(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Deterministic content hash of a `DeckSpec` (powers + balance config + canonicalized role pool).
+/// Deterministic typed `SpecHash` of a `DeckSpec` (powers + balance config + canonicalized role pool).
 /// Excludes `seed` so `(seed, spec_hash)` uniquely identifies a deck configuration in caches.
-pub fn compute_spec_hash(spec: &DeckSpec) -> String {
+pub fn compute_deck_spec_hash(spec: &DeckSpec) -> SpecHash {
     let mut sorted_powers = spec.powers.clone();
     sorted_powers.sort();
 
@@ -57,7 +95,12 @@ pub fn compute_spec_hash(spec: &DeckSpec) -> String {
         buf.push(';');
     }
 
-    format!("{:016x}", hash_seed_64(&buf))
+    SpecHash::from_internal(format!("{:016x}", hash_seed_64(&buf)))
+}
+
+/// Deterministic content hash of a `DeckSpec` as a raw 16-hex `String`.
+pub fn compute_spec_hash(spec: &DeckSpec) -> String {
+    compute_deck_spec_hash(spec).into_inner()
 }
 
 /// Compute per-power total card values across an arbitrary deck of `DeckCard`s.
@@ -294,26 +337,31 @@ fn try_balanced_pass(
 
 /// Generates a value-balanced deck for an arbitrary set of `powers` and candidate `role_pool`
 /// using two independent seeded PRNG streams (`"{seed}:roles"` and `"{seed}:loops"`).
-pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
+pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, DeckPairError> {
     if spec.powers.len() < 2 {
-        return Err("DeckSpec requires at least 2 distinct powers".to_string());
+        return Err(DeckPairError::TooFewPowers {
+            count: spec.powers.len(),
+        });
     }
 
     let mut powers: Vec<PowerId> = spec.powers.clone();
     powers.sort();
     for w in powers.windows(2) {
         if w[0] == w[1] {
-            return Err(format!("Duplicate power ID in DeckSpec: '{}'", w[0]));
+            return Err(DeckPairError::DuplicatePower {
+                power_id: w[0].clone(),
+            });
         }
     }
 
     let num_powers = powers.len();
     let total_cards = num_powers * (num_powers - 1) / 2;
     if total_cards > CardId::MAX as usize {
-        return Err(format!(
-            "Deck with {num_powers} powers requires {total_cards} cards, exceeding CardId::MAX ({})",
-            CardId::MAX
-        ));
+        return Err(DeckPairError::CardLimitExceeded {
+            num_powers,
+            total_cards,
+            max_cards: CardId::MAX,
+        });
     }
 
     let mut pool_by_pair: HashMap<(String, String), Vec<&RoleCandidate>> = HashMap::new();
@@ -337,10 +385,10 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
             let idx = slots.len();
             let key = (powers[i].clone(), powers[j].clone());
             let Some(candidates) = pool_by_pair.get(&key) else {
-                return Err(format!(
-                    "Missing role candidate for power pair ({}, {})",
-                    key.0, key.1
-                ));
+                return Err(DeckPairError::MissingRoleCandidate {
+                    first: key.0,
+                    second: key.1,
+                });
             };
             let (ns, r1) = next_rng(role_rng);
             role_rng = ns;
@@ -389,7 +437,7 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
             shuffle_in_place(&mut spin_bag, &mut loop_rng);
         }
         let Some(spin) = spin_bag.pop() else {
-            return Err("internal error: spin bag unexpectedly empty".to_string());
+            return Err(DeckPairError::EmptySpinBag);
         };
         let (role_cand, role_spin) = chosen_roles[entry.slot.idx];
         let spun_tiles = spin_tile_loop(entry.loop_def.tiles, spin);

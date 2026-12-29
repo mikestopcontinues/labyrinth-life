@@ -1013,3 +1013,94 @@ fn cqr_model_validator_rejects_duplicate_tags_gbdt_corruptions_and_deep_spines()
         Err(AudienceError::InvalidGbdtStructure { ref detail, .. }) if detail.contains("max depth")
     ));
 }
+
+#[test]
+fn resolve_effective_know_how_and_typed_ruleset_axes_helpers_match_canonical_contract() {
+    use lablife_audience::{
+        BoardKind, EffectiveKnowHow, SanctuarySlotKind, compute_feature_spec_hash_id,
+        resolve_effective_know_how,
+    };
+    use lablife_core::{AxisAssignment, MarketMode, TwoPlayerMode};
+
+    // Unified with lablife-lab/src/surrogate/keys.rs:42 (`""` when sanctuary_slot == "know-how")
+    assert_eq!(
+        resolve_effective_know_how("know-how", "").expect("kh sanctuary"),
+        ""
+    );
+    assert_eq!(
+        resolve_effective_know_how("deviance", "").expect("deviance default"),
+        "remove-and-draw"
+    );
+    assert_eq!(
+        resolve_effective_know_how("deviance", "remove-only").expect("deviance override"),
+        "remove-only"
+    );
+    assert_eq!(
+        resolve_effective_know_how("none", "").expect("none default"),
+        "remove-only"
+    );
+    assert_eq!(
+        resolve_effective_know_how("luck", "remove-and-draw").expect("luck override"),
+        "remove-and-draw"
+    );
+
+    let mut axes = RulesetAxes::canonical_baseline();
+    assert_eq!(axes.board_kind().expect("board"), BoardKind::Open);
+    assert_eq!(
+        axes.turn_order_kind().expect("turn order"),
+        TurnOrderMode::MoveThenPlay
+    );
+    assert_eq!(
+        axes.sanctuary_slot_kind().expect("sanctuary slot"),
+        SanctuarySlotKind::None
+    );
+    assert_eq!(axes.sanctuary_mode_kind().expect("sanctuary mode"), None);
+    assert_eq!(
+        axes.effective_know_how().expect("know-how"),
+        EffectiveKnowHow::RemoveOnly
+    );
+    assert_eq!(
+        axes.command_kind().expect("command"),
+        (CommandMode::Canonical, 5)
+    );
+    assert_eq!(axes.market_kind().expect("market"), MarketMode::BlindDeck);
+    assert_eq!(
+        axes.two_player_kind().expect("2p mode"),
+        TwoPlayerMode::Standard
+    );
+    assert!(axes.validate().is_ok());
+
+    axes.board = "pm9".into();
+    axes.sanctuary_slot = "know-how".into();
+    axes.sanctuary_mode = "self-or-perim".into();
+    axes.market_mode = "open-3".into();
+    axes.two_player_mode = "twin-explorers-sum".into();
+    assert_eq!(axes.board_kind().expect("board"), BoardKind::Playmat9);
+    assert_eq!(
+        axes.sanctuary_slot_kind().expect("sanctuary slot"),
+        SanctuarySlotKind::KnowHow
+    );
+    assert_eq!(
+        axes.effective_know_how().expect("know-how"),
+        EffectiveKnowHow::Sanctuary
+    );
+    assert_eq!(axes.market_kind().expect("market"), MarketMode::Open3);
+    assert_eq!(
+        axes.two_player_kind().expect("2p mode"),
+        TwoPlayerMode::TwinExplorersSum
+    );
+
+    let ckey = axes.semantic_config_key().expect("typed ConfigKey");
+    let parsed = AxisAssignment::parse_config_key(&ckey).expect("round-trip ConfigKey");
+    assert_eq!(parsed.get(lablife_core::AxisId::Board), Some("pm9"));
+    assert_eq!(parsed.get(lablife_core::AxisId::Market), Some("open-3"));
+
+    let root = repo_root();
+    let model = load_cqr_model_v3(&root.join("data/audience/bgg-cqr-runtime-model.json"))
+        .expect("load CQR v3 model");
+    let typed_hash = model.typed_feature_spec_hash().expect("typed SpecHash");
+    assert_eq!(
+        typed_hash,
+        compute_feature_spec_hash_id(&model.selected_tags)
+    );
+}

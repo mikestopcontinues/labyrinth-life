@@ -52,7 +52,7 @@ pub fn create_game(
         Some(c) => c,
         None => {
             default_canonical_deck(seed, DeckGenerationConfig::default())
-                .map_err(EngineError::InvalidConfig)?
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?
                 .0
         }
     };

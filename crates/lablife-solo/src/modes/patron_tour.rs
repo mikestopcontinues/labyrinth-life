@@ -4,6 +4,7 @@ use crate::board::{
 };
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{ErosionRule, PatronMotion, PatronScoring, SoloArchetypeConfig};
+use crate::error::SoloError;
 use crate::modes::record_scored_coord;
 use crate::types::{
     ArchetypeState, PatronTourState, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,
@@ -27,7 +28,7 @@ pub fn setup_patron_tour(
     open_commissions: u8,
     starting_flower: bool,
     default_explorer: ExplorerState,
-) -> Result<(ExplorerState, PatronTourState), String> {
+) -> Result<(ExplorerState, PatronTourState), SoloError> {
     let patron = best_connected_explorer_on(board, cards, HexCoord::ORIGIN, playmat)
         .unwrap_or(default_explorer);
     let exp_coord = neighbor_coord(HexCoord::ORIGIN, 0);
@@ -37,7 +38,9 @@ pub fn setup_patron_tour(
     let mut commissions = Vec::with_capacity(open_commissions as usize);
     for _ in 0..open_commissions {
         if pool.is_empty() {
-            return Err("shuffled playable pool exhausted during PatronTour setup".into());
+            return Err(SoloError::SetupPoolExhausted {
+                context: "PatronTour setup",
+            });
         }
         commissions.push(Some(pool.remove(0)));
     }

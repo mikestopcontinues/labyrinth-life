@@ -5,6 +5,7 @@ pub mod board;
 pub mod cards;
 pub mod config;
 pub mod engine;
+pub mod error;
 pub mod invariants;
 pub mod modes;
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub use engine::{
     apply_action, apply_action_mut, create_solo_game, get_all_legal_actions, get_legal_actions,
     is_power_live,
 };
+pub use error::SoloError;
 pub use invariants::assert_solo_invariants;
 pub use types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,

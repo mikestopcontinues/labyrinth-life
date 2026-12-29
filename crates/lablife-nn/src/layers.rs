@@ -98,19 +98,26 @@ impl FastLinear {
 
     /// Validates that every weight scalar fits in finite `f16` (`|w| <= F16_MAX_FINITE`) and every
     /// bias scalar is finite.
-    pub fn validate_f16_finite(&self, name: &str) -> Result<(), String> {
+    pub fn validate_f16_finite(&self, name: &str) -> Result<(), NnError> {
         if let Some((idx, &v)) = self
             .w_t
             .iter()
             .enumerate()
             .find(|(_, v)| !v.is_finite() || v.abs() > F16_MAX_FINITE)
         {
-            return Err(format!(
-                "non-finite or f16-overflow weight {v} in {name}.w_t[{idx}]"
-            ));
+            return Err(NnError::InvalidWeightF16 {
+                layer: name.to_owned(),
+                index: idx,
+                value: v.to_string(),
+            });
         }
         if let Some((idx, &v)) = self.b.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-            return Err(format!("non-finite bias {v} in {name}.b[{idx}]"));
+            return Err(NnError::NonFiniteParam {
+                layer: name.to_owned(),
+                param: "b",
+                index: idx,
+                value: v.to_string(),
+            });
         }
         Ok(())
     }
@@ -206,18 +213,28 @@ impl FastLayerNorm {
     }
 
     /// Validates that `eps` is finite and strictly positive, and every `gamma`/`beta` scalar is finite.
-    pub fn validate_finite(&self, name: &str) -> Result<(), String> {
+    pub fn validate_finite(&self, name: &str) -> Result<(), NnError> {
         if !self.eps.is_finite() || self.eps <= 0.0 {
-            return Err(format!(
-                "invalid non-finite/non-positive eps {} in {name}",
-                self.eps
-            ));
+            return Err(NnError::InvalidLayerNormEpsInLayer {
+                layer: name.to_owned(),
+                eps: self.eps.to_string(),
+            });
         }
         if let Some((idx, &v)) = self.gamma.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-            return Err(format!("non-finite gamma {v} in {name}.gamma[{idx}]"));
+            return Err(NnError::NonFiniteParam {
+                layer: name.to_owned(),
+                param: "gamma",
+                index: idx,
+                value: v.to_string(),
+            });
         }
         if let Some((idx, &v)) = self.beta.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-            return Err(format!("non-finite beta {v} in {name}.beta[{idx}]"));
+            return Err(NnError::NonFiniteParam {
+                layer: name.to_owned(),
+                param: "beta",
+                index: idx,
+                value: v.to_string(),
+            });
         }
         Ok(())
     }
@@ -403,7 +420,7 @@ impl FastResBlock {
     }
 
     /// Validates that all five sublayers (`ln1`, `fc1`, `ln2`, `film_fc`, `fc2`) are finite and `f16`-safe.
-    pub fn validate_f16_finite(&self, prefix: &str) -> Result<(), String> {
+    pub fn validate_f16_finite(&self, prefix: &str) -> Result<(), NnError> {
         self.ln1.validate_finite(&format!("{prefix}.ln1"))?;
         self.fc1.validate_f16_finite(&format!("{prefix}.fc1"))?;
         self.ln2.validate_finite(&format!("{prefix}.ln2"))?;

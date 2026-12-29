@@ -1,4 +1,5 @@
 use crate::encoder::{ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, encode_solo_rule_features};
+use crate::error::SoloAiError;
 use crate::eval::{SoloGameResult, extract_game_result};
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval};
 use crate::fast_net_batch::{MAX_SOLO_TRUNK_BATCH, SoloFastBatchWorkspace};
@@ -22,7 +23,7 @@ struct GameSlot {
     solved_ahead_decisions: u32,
     pwin_trace: Vec<(u32, f32)>,
     done: bool,
-    err: Option<String>,
+    err: Option<SoloAiError>,
 }
 
 impl GameSlot {
@@ -31,7 +32,7 @@ impl GameSlot {
         config: SoloConfig,
         cards: Arc<[CardDef]>,
         action_seed: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SoloAiError> {
         let state = create_solo_game(seed, config, cards)?;
         Ok(Self {
             seed: seed.to_string(),
@@ -63,7 +64,7 @@ impl GameSlot {
             }
         }
         if let Err(e) = apply_action_mut(&mut self.state, outcome.action) {
-            self.err = Some(e);
+            self.err = Some(e.into());
             self.done = true;
         } else {
             self.steps += 1;
@@ -128,7 +129,7 @@ impl GameSlot {
         self.advance_until_eval(rule_feat, search_cfg, leaf_actions_dst)
     }
 
-    fn finish(self) -> Result<SoloGameResult, String> {
+    fn finish(self) -> Result<SoloGameResult, SoloAiError> {
         if let Some(e) = self.err {
             return Err(e);
         }
@@ -170,7 +171,7 @@ pub fn play_solo_games_with_net_batched(
     cards: &Arc<[CardDef]>,
     net: &SoloFastNet,
     search_cfg: SoloGumbelConfig,
-) -> Result<Vec<SoloGameResult>, String> {
+) -> Result<Vec<SoloGameResult>, SoloAiError> {
     if jobs.is_empty() {
         return Ok(Vec::new());
     }

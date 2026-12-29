@@ -90,8 +90,9 @@ fn manifest_cache() -> WorkerResult<&'static ManifestCache> {
         let mut by_id = BTreeMap::new();
         let mut entry_json_by_id = BTreeMap::new();
         for (id, entry) in &manifest.models {
+            let id_str = id.as_str().to_owned();
             let summary = ModelManifestEntry {
-                id: id.clone(),
+                id: id_str.clone(),
                 pillar: entry.pillar,
                 family: entry.family.clone(),
                 format: entry.format.clone(),
@@ -101,8 +102,8 @@ fn manifest_cache() -> WorkerResult<&'static ManifestCache> {
             };
             let entry_json = serde_json::to_string(&summary)
                 .map_err(|e| format!("failed to serialize model entry '{id}': {e}"))?;
-            entry_json_by_id.insert(id.clone(), entry_json);
-            by_id.insert(id.clone(), summary.clone());
+            entry_json_by_id.insert(id_str.clone(), entry_json);
+            by_id.insert(id_str, summary.clone());
             entries.push(summary);
         }
         let models_list_json = serde_json::to_string(&json!({ "models": &entries }))
@@ -357,7 +358,7 @@ fn cache_headers(etag: String, cache_control: &str) -> BTreeMap<String, String> 
 /// Builds a deterministic canonical deck spec + generated deck for `seed`.
 pub fn build_canonical_deck_for_seed(seed_raw: &str) -> WorkerResult<GeneratedDeck> {
     let spec = canonical_deck_spec(seed_raw)?;
-    generate_deck(&spec).map_err(WorkerError::BadRequest)
+    generate_deck(&spec).map_err(|e| WorkerError::BadRequest(e.to_string()))
 }
 
 /// Validates and canonicalizes a serialized `GameReplay` JSON payload (accepting either nested
@@ -422,7 +423,7 @@ where
             ));
         }
         let spec = canonical_deck_spec(seed.as_str())?;
-        let generated = generate_deck(&spec).map_err(WorkerError::BadRequest)?;
+        let generated = generate_deck(&spec).map_err(|e| WorkerError::BadRequest(e.to_string()))?;
         store.put_deck(&generated, &req.now_iso)?;
         return Ok(WorkerResponse::raw_json(
             200,

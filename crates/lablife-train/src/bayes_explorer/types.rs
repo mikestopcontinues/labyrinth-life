@@ -179,7 +179,7 @@ pub(super) fn lookup_manifest_model_info(ckpt: &Path) -> Option<(String, String)
         .models
         .iter()
         .find(|(_, m)| ckpt_s.ends_with(&m.path) || m.path.ends_with(ckpt_s.as_ref()))
-        .map(|(id, m)| (id.clone(), m.sha256.clone()))
+        .map(|(id, m)| (id.as_str().to_owned(), m.sha256.clone()))
 }
 
 pub(super) fn format_loop5_model_name(model_label: &str) -> String {

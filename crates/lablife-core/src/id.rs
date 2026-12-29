@@ -87,10 +87,54 @@ macro_rules! branded_string_id {
             }
         }
 
+        impl core::ops::Deref for $name {
+            type Target = str;
+
+            #[inline]
+            fn deref(&self) -> &str {
+                &self.0
+            }
+        }
+
         impl AsRef<str> for $name {
             #[inline]
             fn as_ref(&self) -> &str {
                 &self.0
+            }
+        }
+
+        impl core::borrow::Borrow<str> for $name {
+            #[inline]
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl PartialEq<str> for $name {
+            #[inline]
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+
+        impl PartialEq<&str> for $name {
+            #[inline]
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl PartialEq<String> for $name {
+            #[inline]
+            fn eq(&self, other: &String) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl From<$name> for String {
+            #[inline]
+            fn from(id: $name) -> Self {
+                id.0
             }
         }
 
@@ -140,6 +184,15 @@ branded_string_id!(
     /// Deterministic 16-hex content hash of a `DeckSpec` (excluding seed).
     SpecHash
 );
+
+impl SpecHash {
+    /// Constructs a canonical 16-hex-digit `SpecHash` directly from a 64-bit hash value.
+    #[inline]
+    #[must_use]
+    pub fn from_u64_hex(hash: u64) -> Self {
+        Self(format!("{hash:016x}"))
+    }
+}
 branded_string_id!(
     /// Manifest key identifying a registered model artifact (e.g. `"mp.alphazero.active"`).
     ModelId
@@ -149,6 +202,32 @@ branded_string_id!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct EncoderHash(pub u64);
+
+impl EncoderHash {
+    #[inline]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[inline]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for EncoderHash {
+    #[inline]
+    fn from(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+impl From<EncoderHash> for u64 {
+    #[inline]
+    fn from(hash: EncoderHash) -> Self {
+        hash.0
+    }
+}
 
 impl fmt::Display for EncoderHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
