@@ -194,11 +194,11 @@ pub fn run_rules_lab(
             rows.push(row);
         }
         // Crash-safe atomic flush after every parallel chunk!
-        lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+        lablife_store::io::atomic_write_json(out_path, &rows, true)
             .with_context(|| format!("atomic write {}", out_path.display()))?;
     }
     if !out_path.exists() {
-        lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+        lablife_store::io::atomic_write_json(out_path, &rows, true)
             .with_context(|| format!("atomic write {}", out_path.display()))?;
     }
     println!("Saved Rules Lab JSON -> {}", out_path.display());

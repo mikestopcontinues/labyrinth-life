@@ -9,7 +9,7 @@ use crate::selfplay::{
 use anyhow::{Context, Result};
 use burn::optim::ModuleOptimizer;
 use burn::prelude::*;
-use lablife_lab::atomic_io::atomic_write_json;
+use lablife_store::io::atomic_write_json;
 use rand::rngs::StdRng;
 use std::collections::VecDeque;
 use std::path::Path;

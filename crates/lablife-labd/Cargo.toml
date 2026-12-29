@@ -16,10 +16,10 @@ clap = { workspace = true }
 jiff = { workspace = true }
 lablife-audience = { path = "../lablife-audience" }
 lablife-core = { path = "../lablife-core" }
-lablife-jury = { path = "../lablife-jury" }
+lablife-jury = { path = "../lablife-jury", default-features = false }
 lablife-lab = { path = "../lablife-lab" }
+lablife-store = { path = "../lablife-store" }
 rayon = { workspace = true }
-rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
@@ -30,6 +30,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }
+rustls = { workspace = true }
 
 [lints]
 workspace = true

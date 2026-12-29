@@ -1,9 +1,10 @@
 use super::{
-    PublishSummary, SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow, hash_config_row,
-    hash_curve_row, validate_snapshot_finite,
+    IN_CLAUSE_CHUNK_SIZE, PublishSummary, SqliteConfigRow, SqliteSurrogateRow,
+    SqliteTargetCurveRow, hash_config_row, hash_curve_row, validate_snapshot_finite,
 };
-use crate::provenance::{RunMetadata, wal_checkpoint_truncate};
-use anyhow::{Context, Result};
+use crate::error::{StoreError, StoreResult};
+use crate::io::{RunMetadata, wal_checkpoint_truncate};
+use lablife_core::FNV1A_64_OFFSET;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
@@ -19,10 +20,12 @@ pub struct SweepSqliteWriter {
 }
 
 impl SweepSqliteWriter {
-    pub async fn open(db_path: &Path) -> Result<Self> {
-        if let Some(parent) = db_path.parent() {
+    pub async fn open(db_path: &Path) -> StoreResult<Self> {
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("create parent dir for {}", db_path.display()))?;
+                .map_err(|err| StoreError::io("create parent dir", parent, err))?;
         }
         let opts = SqliteConnectOptions::new()
             .filename(db_path)
@@ -36,8 +39,7 @@ impl SweepSqliteWriter {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(opts)
-            .await
-            .with_context(|| format!("open SQLite WAL db at {}", db_path.display()))?;
+            .await?;
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS meta (
@@ -229,7 +231,7 @@ impl SweepSqliteWriter {
     }
 
     /// Records a universal `RunMetadata` provenance entry in `runs` and updates `meta.lastRunId`.
-    pub async fn record_run_metadata(&self, run: &RunMetadata) -> Result<()> {
+    pub async fn record_run_metadata(&self, run: &RunMetadata) -> StoreResult<()> {
         sqlx::query(
             "INSERT INTO runs(
                 run_id, command, git_sha, git_dirty, started_at, host, config_hash,
@@ -274,7 +276,7 @@ impl SweepSqliteWriter {
         surrogates: &[SqliteSurrogateRow],
         target_curves: &[SqliteTargetCurveRow],
         run_passive_checkpoint: bool,
-    ) -> Result<PublishSummary> {
+    ) -> StoreResult<PublishSummary> {
         validate_snapshot_finite(configs, surrogates, target_curves)?;
         self.publish_seq += 1;
         let seq = self.publish_seq;
@@ -300,13 +302,26 @@ impl SweepSqliteWriter {
             Vec::new()
         };
 
-        let mut next_curve_hashes: HashMap<String, u64> = HashMap::new();
+        // Group and sort each config's target curves deterministically by `(players, target)`
+        // before dirty-hashing so input row ordering never causes spurious delete/re-insert churn.
+        let mut curves_by_key: HashMap<&str, Vec<&SqliteTargetCurveRow>> = HashMap::new();
         for tc in target_curves {
-            let entry = next_curve_hashes
-                .entry(tc.config_key.clone())
-                .or_insert(0xcbf2_9ce4_8422_2325);
-            *entry = hash_curve_row(*entry, tc);
+            curves_by_key
+                .entry(tc.config_key.as_str())
+                .or_default()
+                .push(tc);
         }
+        let mut next_curve_hashes: HashMap<String, u64> =
+            HashMap::with_capacity(curves_by_key.len());
+        for (config_key, mut rows) in curves_by_key {
+            rows.sort_by_key(|tc| (tc.players, tc.target));
+            let mut h = FNV1A_64_OFFSET;
+            for tc in rows {
+                h = hash_curve_row(h, tc);
+            }
+            next_curve_hashes.insert(config_key.to_owned(), h);
+        }
+
         let mut dirty_curve_keys: HashSet<String> = HashSet::new();
         for (k, &h) in &next_curve_hashes {
             let unchanged =
@@ -408,7 +423,7 @@ impl SweepSqliteWriter {
         }
 
         if self.first_publish_done {
-            for chunk in removed_config_keys.chunks(500) {
+            for chunk in removed_config_keys.chunks(IN_CLAUSE_CHUNK_SIZE) {
                 let mut qb: QueryBuilder<Sqlite> =
                     QueryBuilder::new("DELETE FROM configs WHERE key IN (");
                 let mut sep = qb.separated(", ");
@@ -455,7 +470,7 @@ impl SweepSqliteWriter {
             for k in &dirty_curve_keys {
                 keys_to_purge.push(k.as_str());
             }
-            for chunk in keys_to_purge.chunks(500) {
+            for chunk in keys_to_purge.chunks(IN_CLAUSE_CHUNK_SIZE) {
                 let mut qb: QueryBuilder<Sqlite> =
                     QueryBuilder::new("DELETE FROM target_curves WHERE config_key IN (");
                 let mut sep = qb.separated(", ");

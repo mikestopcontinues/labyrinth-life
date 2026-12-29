@@ -30,12 +30,23 @@ const FORBIDDEN_IN_PURE_CRATES = new Set([
 
 const ZERO_BURN_PIPELINE_CRATES = new Set([
   'lablife-audience',
+  'lablife-store',
   'lablife-lab',
   'lablife-jury',
   'lablife-print',
   'lablife-labd',
   'lablife-worker',
 ]);
+
+const ZERO_IO_CRATES = new Set(['lablife-lab']);
+
+const FORBIDDEN_IN_ZERO_IO_CRATES = new Set(['sqlx', 'tokio', 'reqwest', 'rustls', 'axum']);
+
+const ZERO_HTTP_CLIENT_CRATES = new Set(['lablife-store']);
+
+const STANDALONE_ZERO_HTTP_CLIENT_CRATES = new Set(['lablife-labd']);
+
+const FORBIDDEN_IN_ZERO_HTTP_CLIENT_CRATES = new Set(['reqwest', 'rustls']);
 
 const FORBIDDEN_IN_PIPELINE_CRATES = new Set([
   'burn',
@@ -63,10 +74,17 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
   'lablife-wasm': new Set(['lablife-nn', 'lablife-core', 'lablife-rules', 'lablife-ai']),
   'lablife-codegen': new Set(['lablife-core']),
   'lablife-audience': new Set(['lablife-core']),
+  'lablife-store': new Set(['lablife-core']),
   'lablife-lab': new Set(['lablife-core', 'lablife-audience']),
-  'lablife-jury': new Set(['lablife-core', 'lablife-audience']),
+  'lablife-jury': new Set(['lablife-core', 'lablife-audience', 'lablife-store']),
   'lablife-print': new Set(['lablife-core']),
-  'lablife-labd': new Set(['lablife-core', 'lablife-audience', 'lablife-lab', 'lablife-jury']),
+  'lablife-labd': new Set([
+    'lablife-core',
+    'lablife-audience',
+    'lablife-lab',
+    'lablife-jury',
+    'lablife-store',
+  ]),
   'lablife-worker': new Set(['lablife-core']),
   'lablife-train': new Set([
     'lablife-nn',
@@ -75,10 +93,11 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
     'lablife-ai',
     'lablife-audience',
     'lablife-lab',
+    'lablife-store',
   ]),
   'lablife-solo-train': new Set([
     'lablife-core',
-    'lablife-lab',
+    'lablife-store',
     'lablife-nn',
     'lablife-rules',
     'lablife-solo',
@@ -476,6 +495,38 @@ function tryLoadCargoTreeTransitiveDeps(
   }
 }
 
+function tryLoadSingleCrateTreeTransitiveDeps(
+  repoRoot: string,
+  crateName: string,
+): CargoTreeLoadResult {
+  try {
+    const args = [
+      'tree',
+      '--offline',
+      '--locked',
+      '-p',
+      crateName,
+      '--edges',
+      'normal',
+      '--target',
+      'all',
+      '--prefix',
+      'depth',
+      '--format',
+      '{p}',
+    ];
+    const raw = execFileSync('cargo', args, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return { ok: true, deps: parseCargoTreeTransitiveDeps(raw) };
+  } catch (err: unknown) {
+    return { ok: false, error: summarizeExecError(err) };
+  }
+}
+
 export function checkRustCrateDag(repoRoot: string): string[] {
   const violations: string[] = [];
   const cratesDir = path.join(repoRoot, 'crates');
@@ -550,9 +601,37 @@ export function checkRustCrateDag(repoRoot: string): string[] {
           `[crate-dag] Zero-Burn pipeline crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
         );
       }
+      if (ZERO_IO_CRATES.has(crateName) && FORBIDDEN_IN_ZERO_IO_CRATES.has(dep)) {
+        violations.push(
+          `[crate-dag] Pure zero-I/O crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
+        );
+      }
+      if (ZERO_HTTP_CLIENT_CRATES.has(crateName) && FORBIDDEN_IN_ZERO_HTTP_CLIENT_CRATES.has(dep)) {
+        violations.push(
+          `[crate-dag] Crate "${crateName}" must not transitively depend on runtime HTTP/TLS crate "${dep}" (${relCargoToml}).`,
+        );
+      }
       if (!BURN_TRAINER_CRATES.has(crateName) && FORBIDDEN_IN_NON_BURN_CRATES.has(dep)) {
         violations.push(
           `[crate-dag] Non-Burn crate "${crateName}" must not transitively depend on "${dep}" (${relCargoToml}).`,
+        );
+      }
+    }
+
+    if (STANDALONE_ZERO_HTTP_CLIENT_CRATES.has(crateName)) {
+      const standalone = tryLoadSingleCrateTreeTransitiveDeps(repoRoot, crateName);
+      if (standalone.ok) {
+        const standaloneDeps = standalone.deps.get(crateName) ?? new Set<string>();
+        for (const dep of FORBIDDEN_IN_ZERO_HTTP_CLIENT_CRATES) {
+          if (standaloneDeps.has(dep)) {
+            violations.push(
+              `[crate-dag] Crate "${crateName}" must not transitively depend on runtime HTTP/TLS crate "${dep}" when built standalone (${relCargoToml}).`,
+            );
+          }
+        }
+      } else if (isCiEnvironment()) {
+        violations.push(
+          `[crate-dag] Failed to resolve standalone transitive Rust dependencies for "${crateName}" in CI (${standalone.error}).`,
         );
       }
     }

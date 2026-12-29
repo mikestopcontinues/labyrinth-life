@@ -14,9 +14,10 @@ use burn::optim::AdamWConfig;
 use burn::prelude::*;
 use eval_gate::{compute_oos_brier_by_arch, evaluate_four_archetypes, print_arch_line};
 use gpu_step::run_gpu_train_epoch;
-use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json, atomic_write_with_tmp};
-use lablife_lab::provenance::RunMetadata;
 use lablife_solo_ai::SoloFastNet;
+use lablife_store::io::{
+    RunMetadata, atomic_write_bytes, atomic_write_json, atomic_write_with_tmp,
+};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,8 @@ pub(super) fn save_bpk_atomic(model: &SoloNet, path: &Path) -> Result<()> {
             .clone()
             .save_file(tmp)
             .map_err(|e| anyhow::anyhow!("save bpk {}: {e}", tmp.display()))
-    })
+    })?;
+    Ok(())
 }
 
 /// Returns the LR warmup step count for `round`: warms up on Round 1 AND on the first round

@@ -306,7 +306,8 @@ pub(crate) fn remove_fulfilled_priority_ids(
     });
     let removed = before.saturating_sub(latest.requests.len());
     if removed > 0 {
-        lablife_lab::atomic_io::atomic_write_json(path, &latest, false)?;
+        lablife_store::io::atomic_write_json(path, &latest, false)
+            .map_err(std::io::Error::other)?;
     }
     Ok(removed)
 }
@@ -584,7 +585,7 @@ mod tests {
             version: 1,
             requests: vec![req_2p.clone(), req_pending.clone()],
         };
-        lablife_lab::atomic_io::atomic_write_json(&path, &initial, false).expect("write initial");
+        lablife_store::io::atomic_write_json(&path, &initial, false).expect("write initial");
 
         // Step 1: Explorer evaluates snapshot and identifies req-2p as fulfilled.
         let fulfilled = collect_fulfilled_priority_ids(&path, &measured, 180);
@@ -605,7 +606,7 @@ mod tests {
             version: 1,
             requests: vec![req_2p, req_pending, req_concurrent, req_3p],
         };
-        lablife_lab::atomic_io::atomic_write_json(&path, &concurrent_state, false)
+        lablife_store::io::atomic_write_json(&path, &concurrent_state, false)
             .expect("write concurrent append");
 
         // Step 3: Explorer re-reads right before atomic write and prunes ONLY `req-2p`.

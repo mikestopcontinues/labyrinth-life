@@ -41,9 +41,11 @@ pub use linguistics::{
     infer_default_ontology_from_agency, is_bare_proper_name_pun, is_boundary_power_pair,
     is_fake_first_name_vignette, is_formulaic_pun_place_cliche,
 };
+#[cfg(feature = "http")]
+pub use provider::{AnthropicJudgeProvider, GeminiJudgeProvider};
 pub use provider::{
-    AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider, JudgeProvider, JudgeRequest,
-    MockJudgeProvider, build_gemini_request_body, parse_json_object_from_text,
+    CliJudgeProvider, JudgeProvider, JudgeRequest, MockJudgeProvider, build_gemini_request_body,
+    parse_json_object_from_text,
 };
 pub use role_eval::{
     AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,

@@ -76,6 +76,32 @@ pub struct TargetCurvePoint {
     pub joint_p: f64,
 }
 
+impl From<lablife_store::mp::MpTargetCurveRecord> for TargetCurvePoint {
+    fn from(r: lablife_store::mp::MpTargetCurveRecord) -> Self {
+        Self {
+            players: r.players,
+            target: r.target,
+            n: r.n,
+            is_opt: r.is_opt,
+            pm: r.pm,
+            se: r.se,
+            ci90_lo: r.ci90_lo,
+            ci90_hi: r.ci90_hi,
+            turns: r.turns,
+            p95: r.p95,
+            sd_pct: r.sd_pct,
+            skill: r.skill,
+            pacing: r.pacing,
+            arc: r.arc,
+            fairness: r.fairness,
+            loss_pct: r.loss_pct,
+            p_ok: r.p_ok,
+            bgg_delta: r.bgg_delta,
+            joint_p: r.joint_p,
+        }
+    }
+}
+
 /// Per-player-count simulation or surrogate cell inside `JointConfigDetailRecord`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -354,48 +380,39 @@ pub struct JointConfigDetailRecord {
 }
 
 impl JointSummaryRecord {
-    pub(crate) fn parse_from_row(row: &sqlx::sqlite::SqliteRow) -> Option<Self> {
-        use sqlx::Row;
-
-        let key: String = row.try_get("key").ok()?;
-        let id: String = row.try_get("id").ok()?;
-        let label: String = row.try_get("label").ok()?;
-        let coherent: i64 = row.try_get("coherent").ok()?;
-        let ok_all: i64 = row.try_get("ok_all").ok()?;
-        let joint_pareto_std: i64 = row.try_get("joint_pareto_std").ok()?;
-        let joint_score: f64 = row.try_get("joint_score").ok()?;
-        let joint_score_5p: f64 = row.try_get("joint_score_5p").ok()?;
-        let tags_json: String = row.try_get("tags_json").ok()?;
-        let axes_json: String = row.try_get("axes_json").ok()?;
-        let ai_json: String = row.try_get("ai_json").ok()?;
-        let aud_json: String = row.try_get("audience_summary_json").ok()?;
-        let bayes_json: Option<String> = row.try_get("bayes_json").ok();
-
+    pub(crate) fn parse_from_summary_row(
+        row: &lablife_store::mp::SqliteConfigSummaryRow,
+    ) -> Option<Self> {
         let tags: Vec<String> =
-            parse_json_column_warn(&key, "tags_json", &tags_json).unwrap_or_default();
-        let axes: RulesetAxes = parse_json_column_warn(&key, "axes_json", &axes_json)?;
-        let ai: AiSummaryWire = parse_json_column_warn(&key, "ai_json", &ai_json)?;
-        let audience: AudienceSummaryWire =
-            parse_json_column_warn(&key, "audience_summary_json", &aud_json)?;
-        let bayes = bayes_json
+            parse_json_column_warn(&row.key, "tags_json", &row.tags_json).unwrap_or_default();
+        let axes: RulesetAxes = parse_json_column_warn(&row.key, "axes_json", &row.axes_json)?;
+        let ai: AiSummaryWire = parse_json_column_warn(&row.key, "ai_json", &row.ai_json)?;
+        let audience: AudienceSummaryWire = parse_json_column_warn(
+            &row.key,
+            "audience_summary_json",
+            &row.audience_summary_json,
+        )?;
+        let bayes = row
+            .bayes_json
+            .as_deref()
             .filter(|s| !s.is_empty())
-            .and_then(|s| parse_json_column_warn::<BayesSummaryWire>(&key, "bayes_json", &s));
+            .and_then(|s| parse_json_column_warn::<BayesSummaryWire>(&row.key, "bayes_json", s));
 
         Some(Self {
-            key,
-            id,
-            label,
+            key: row.key.clone(),
+            id: row.id.clone(),
+            label: row.label.clone(),
             tags,
             axes,
-            coherent: coherent != 0,
-            ok_all: ok_all != 0,
+            coherent: row.coherent,
+            ok_all: row.ok_all,
             ai,
             cell_count: 4,
             cells: Vec::new(),
             audience,
-            joint_score,
-            joint_score_5p,
-            joint_pareto_std: joint_pareto_std != 0,
+            joint_score: row.joint_score,
+            joint_score_5p: row.joint_score_5p,
+            joint_pareto_std: row.joint_pareto_std,
             bayes,
             extra: Map::new(),
         })

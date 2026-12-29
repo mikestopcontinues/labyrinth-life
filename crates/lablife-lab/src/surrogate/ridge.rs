@@ -1,5 +1,5 @@
 use super::types::{CsrMatrix, RidgeFit, SparseRow};
-use anyhow::{Result, bail};
+use crate::error::{LabError, LabResult};
 
 #[must_use]
 pub fn pack_csr_matrix(rows: &[&SparseRow], dim: usize) -> CsrMatrix {
@@ -282,20 +282,22 @@ pub fn pack_cov_upper_f32(cov: &[f64], dim: usize) -> Vec<u8> {
     out
 }
 
-/// Decodes a packed little-endian `f32` `beta` BLOB from SQLite into `Vec<f64>`.
-pub fn unpack_beta_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
+/// Decodes a packed little-endian `f32` `beta` BLOB into `Vec<f64>`.
+pub fn unpack_beta_f32(bytes: &[u8], dim: usize) -> LabResult<Vec<f64>> {
     if bytes.len() != dim * 4 {
-        bail!(
+        return Err(LabError::InvalidBlob(format!(
             "beta_f32 byte length {} != expected {} (dim={dim})",
             bytes.len(),
             dim * 4
-        );
+        )));
     }
     let mut out = Vec::with_capacity(dim);
     for chunk in bytes.as_chunks::<4>().0 {
         let v = f64::from(f32::from_le_bytes(*chunk));
         if !v.is_finite() {
-            bail!("non-finite value in unpacked beta_f32");
+            return Err(LabError::InvalidBlob(
+                "non-finite value in unpacked beta_f32".to_owned(),
+            ));
         }
         out.push(v);
     }
@@ -303,13 +305,13 @@ pub fn unpack_beta_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
 }
 
 /// Decodes a packed upper-triangular little-endian `f32` covariance BLOB into a symmetric `dim x dim` matrix.
-pub fn unpack_cov_upper_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
+pub fn unpack_cov_upper_f32(bytes: &[u8], dim: usize) -> LabResult<Vec<f64>> {
     let expected = (dim * (dim + 1) / 2) * 4;
     if bytes.len() != expected {
-        bail!(
+        return Err(LabError::InvalidBlob(format!(
             "cov_upper_f32 byte length {} != expected {expected} (dim={dim})",
             bytes.len()
-        );
+        )));
     }
     let mut cov = vec![0.0f64; dim * dim];
     let mut cursor = 0usize;
@@ -318,7 +320,9 @@ pub fn unpack_cov_upper_f32(bytes: &[u8], dim: usize) -> Result<Vec<f64>> {
         for j in i..dim {
             let v = f64::from(f32::from_le_bytes(chunks[cursor]));
             if !v.is_finite() {
-                bail!("non-finite value in unpacked cov_upper_f32 at ({i},{j})");
+                return Err(LabError::InvalidBlob(format!(
+                    "non-finite value in unpacked cov_upper_f32 at ({i},{j})"
+                )));
             }
             cov[i * dim + j] = v;
             cov[j * dim + i] = v;

@@ -3,11 +3,11 @@ use super::types::SeatAgent;
 use anyhow::{Context, Result, bail};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
-use lablife_lab::atomic_io::atomic_write_json;
 use lablife_rules::types::{
     BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
     PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
+use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

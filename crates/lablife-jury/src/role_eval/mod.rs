@@ -26,9 +26,6 @@ use scoring::{round2, round4};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Provenance metadata stamped onto an upserted Writers' Room option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,37 +468,17 @@ pub async fn evaluate_single_role_with_providers(
     })
 }
 
-/// Atomically writes pretty-printed JSON to disk via unique sibling temp file + rename,
-/// cleaning up the temp file if writing or renaming fails.
+/// Atomically writes pretty-printed JSON to disk via `lablife_store::io::write_json_atomic`
+/// (unique sibling temp file + fsync + rename, cleaning up the temp file on any error).
 pub fn write_json_atomically<T: Serialize>(target: &Path, value: &T) -> JuryResult<()> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        std::fs::create_dir_all(parent).map_err(|source| JuryError::Io {
-            path: parent.display().to_string(),
-            source,
-        })?;
-    }
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("payload.json");
-    let tmp = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-    let mut payload = serde_json::to_string_pretty(value)?;
-    payload.push('\n');
-    if let Err(source) = std::fs::write(&tmp, payload) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(JuryError::Io {
-            path: tmp.display().to_string(),
-            source,
-        });
-    }
-    if let Err(source) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(JuryError::Io {
-            path: target.display().to_string(),
-            source,
-        });
-    }
-    Ok(())
+    lablife_store::io::write_json_atomic(target, value, true).map_err(|err| match err {
+        lablife_store::StoreError::Io { path, source, .. } => JuryError::Io { path, source },
+        lablife_store::StoreError::Json(source) => JuryError::Json(source),
+        other @ (lablife_store::StoreError::Sqlx(_)
+        | lablife_store::StoreError::Validation(_)
+        | lablife_store::StoreError::MissingData(_)
+        | lablife_store::StoreError::InvalidData(_)
+        | lablife_store::StoreError::Signal(_)
+        | lablife_store::StoreError::WriteCallback { .. }) => JuryError::Store(other),
+    })
 }

@@ -8,10 +8,10 @@ use anyhow::{Context, Result, anyhow};
 use burn::module::Module;
 use lablife_ai::encoder::ACTION_DIM;
 use lablife_ai::fast_net::FastNet;
-#[cfg(feature = "metal-train")]
-use lablife_lab::atomic_io::atomic_write_with_tmp;
 pub use lablife_nn::{F16_MAX_FINITE, f32_to_f16_sat};
 use lablife_nn::{FastLayerNorm, FastLinear};
+#[cfg(feature = "metal-train")]
+use lablife_store::io::atomic_write_with_tmp;
 use std::path::Path;
 
 /// Loads a `FastNet` from an `.llnn`/`.laz` binary weight file (all builds) or a Burn `.bpk`
@@ -114,7 +114,8 @@ pub fn save_bpk_atomic(model: &LabyrinthNet, path: &Path) -> Result<()> {
             .clone()
             .save_file(tmp)
             .map_err(|e| anyhow!("save burnpack temp {}: {e}", tmp.display()))
-    })
+    })?;
+    Ok(())
 }
 
 /// Copies active action feature rows (`0..k`) into `actions_row`, sets `mask_row`, and explicitly

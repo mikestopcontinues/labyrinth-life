@@ -1,14 +1,17 @@
-//! `sqlx` SQLite WAL store for experiment sweeps (`meta`, `runs`, `configs`,
-//! `surrogate_models` with packed `f32` BLOBs, and `target_curves`).
+//! Multiplayer sweep SQLite WAL store (`meta`, `runs`, `configs`, `surrogate_models`
+//! with packed `f32` BLOBs, and `target_curves`).
 
 mod reader;
 mod writer;
 
-pub use reader::{LoadedSurrogateModel, SweepSqliteReader, open_sqlite_read_only};
+pub use reader::SweepSqliteReader;
 pub use writer::SweepSqliteWriter;
 
-use anyhow::Result;
+use crate::error::{StoreError, StoreResult};
 use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_mix as fnv_mix_u64};
+
+/// Safe chunk size for dynamic SQLite `IN (?, ?, ...)` clauses (well below SQLite's bind limit).
+pub const IN_CLAUSE_CHUNK_SIZE: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct SqliteConfigRow {
@@ -50,6 +53,24 @@ pub struct SqliteConfigRow {
     pub detail_json: String,
 }
 
+/// Summary projection of `configs` read by `lablife-labd` (`/api/rules`, `/api/rules/tuner`).
+#[derive(Debug, Clone)]
+pub struct SqliteConfigSummaryRow {
+    pub key: String,
+    pub id: String,
+    pub label: String,
+    pub coherent: bool,
+    pub ok_all: bool,
+    pub joint_pareto_std: bool,
+    pub joint_score: f64,
+    pub joint_score_5p: f64,
+    pub tags_json: String,
+    pub axes_json: String,
+    pub ai_json: String,
+    pub audience_summary_json: String,
+    pub bayes_json: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SqliteSurrogateRow {
     pub players: i32,
@@ -60,6 +81,20 @@ pub struct SqliteSurrogateRow {
     pub grand_mean: f64,
     pub beta_f32: Vec<u8>,
     pub cov_upper_f32: Option<Vec<u8>>,
+}
+
+/// Validated, unpacked surrogate model row loaded from `surrogate_models` without coupling
+/// `lablife-store` to `lablife-lab` surrogate types.
+#[derive(Debug, Clone)]
+pub struct StoredSurrogateModel {
+    pub players: i32,
+    pub metric: String,
+    pub dim: usize,
+    pub n_obs: usize,
+    pub tau2: f64,
+    pub grand_mean: f64,
+    pub beta: Vec<f64>,
+    pub cov_beta: Vec<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +118,30 @@ pub struct SqliteTargetCurveRow {
     pub loss_pct: f64,
     pub p_ok: f64,
     pub bgg_delta: f64,
+    pub joint_p: f64,
+}
+
+/// Decoded `target_curves` point returned by `SweepSqliteReader::read_target_curves_by_keys`.
+#[derive(Debug, Clone)]
+pub struct MpTargetCurveRecord {
+    pub players: i64,
+    pub target: i64,
+    pub n: i64,
+    pub is_opt: bool,
+    pub pm: f64,
+    pub se: f64,
+    pub ci90_lo: f64,
+    pub ci90_hi: f64,
+    pub turns: f64,
+    pub p95: Option<f64>,
+    pub sd_pct: f64,
+    pub skill: f64,
+    pub pacing: f64,
+    pub arc: f64,
+    pub fairness: f64,
+    pub loss_pct: f64,
+    pub p_ok: f64,
+    pub bgg_delta: Option<f64>,
     pub joint_p: f64,
 }
 
@@ -152,13 +211,63 @@ pub(super) fn hash_curve_row(h: u64, tc: &SqliteTargetCurveRow) -> u64 {
     fnv_mix_u64(h, tc.joint_p.to_bits())
 }
 
+pub(super) fn decode_beta_f32(bytes: &[u8], dim: usize) -> StoreResult<Vec<f64>> {
+    let expected = dim.saturating_mul(4);
+    if bytes.len() != expected {
+        return Err(StoreError::InvalidData(format!(
+            "beta_f32 byte length {} != expected {expected} (dim={dim})",
+            bytes.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(dim);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let v = f64::from(f32::from_le_bytes(*chunk));
+        if !v.is_finite() {
+            return Err(StoreError::InvalidData(
+                "non-finite value in unpacked beta_f32".to_owned(),
+            ));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+pub(super) fn decode_cov_upper_f32(bytes: &[u8], dim: usize) -> StoreResult<Vec<f64>> {
+    let expected = dim
+        .checked_mul(dim + 1)
+        .map_or(usize::MAX, |n| (n / 2).saturating_mul(4));
+    if bytes.len() != expected {
+        return Err(StoreError::InvalidData(format!(
+            "cov_upper_f32 byte length {} != expected {expected} (dim={dim})",
+            bytes.len()
+        )));
+    }
+    let mut cov = vec![0.0f64; dim * dim];
+    let mut cursor = 0usize;
+    let chunks = bytes.as_chunks::<4>().0;
+    for i in 0..dim {
+        for j in i..dim {
+            let v = f64::from(f32::from_le_bytes(chunks[cursor]));
+            if !v.is_finite() {
+                return Err(StoreError::InvalidData(format!(
+                    "non-finite value in unpacked cov_upper_f32 at ({i},{j})"
+                )));
+            }
+            cov[i * dim + j] = v;
+            cov[j * dim + i] = v;
+            cursor += 1;
+        }
+    }
+    Ok(cov)
+}
+
 /// Validates that every float bound to SQLite (`configs`, `surrogate_models`, `target_curves`)
 /// is finite (no `NaN` or `±Inf`) BEFORE opening the write transaction.
-pub(super) fn validate_snapshot_finite(
+pub fn validate_snapshot_finite(
     configs: &[SqliteConfigRow],
     surrogates: &[SqliteSurrogateRow],
     target_curves: &[SqliteTargetCurveRow],
-) -> Result<()> {
+) -> StoreResult<()> {
     for c in configs {
         let fields = [
             ("eb246", c.eb246),
@@ -174,55 +283,53 @@ pub(super) fn validate_snapshot_finite(
         ];
         for (name, val) in fields {
             if !val.is_finite() {
-                anyhow::bail!("non-finite {name}={val} in SqliteConfigRow key={}", c.key);
+                return Err(StoreError::Validation(format!(
+                    "non-finite {name}={val} in SqliteConfigRow key={}",
+                    c.key
+                )));
             }
         }
     }
     for s in surrogates {
         if !s.tau2.is_finite() || !s.grand_mean.is_finite() {
-            anyhow::bail!(
+            return Err(StoreError::Validation(format!(
                 "non-finite surrogate scalar (tau2={}, grand_mean={}) for p={} metric={}",
-                s.tau2,
-                s.grand_mean,
-                s.players,
-                s.metric
-            );
+                s.tau2, s.grand_mean, s.players, s.metric
+            )));
         }
-        if s.beta_f32.len() % 4 != 0 {
-            anyhow::bail!(
+        if !s.beta_f32.len().is_multiple_of(4) {
+            return Err(StoreError::Validation(format!(
                 "misaligned beta_f32 blob ({} bytes) for p={} metric={}",
                 s.beta_f32.len(),
                 s.players,
                 s.metric
-            );
+            )));
         }
         for (i, chunk) in s.beta_f32.as_chunks::<4>().0.iter().enumerate() {
             let v = f32::from_le_bytes(*chunk);
             if !v.is_finite() {
-                anyhow::bail!(
+                return Err(StoreError::Validation(format!(
                     "non-finite beta_f32[{i}]={v} for p={} metric={}",
-                    s.players,
-                    s.metric
-                );
+                    s.players, s.metric
+                )));
             }
         }
         if let Some(cov) = &s.cov_upper_f32 {
-            if cov.len() % 4 != 0 {
-                anyhow::bail!(
+            if !cov.len().is_multiple_of(4) {
+                return Err(StoreError::Validation(format!(
                     "misaligned cov_upper_f32 blob ({} bytes) for p={} metric={}",
                     cov.len(),
                     s.players,
                     s.metric
-                );
+                )));
             }
             for (i, chunk) in cov.as_chunks::<4>().0.iter().enumerate() {
                 let v = f32::from_le_bytes(*chunk);
                 if !v.is_finite() {
-                    anyhow::bail!(
+                    return Err(StoreError::Validation(format!(
                         "non-finite cov_upper_f32[{i}]={v} for p={} metric={}",
-                        s.players,
-                        s.metric
-                    );
+                        s.players, s.metric
+                    )));
                 }
             }
         }
@@ -247,12 +354,10 @@ pub(super) fn validate_snapshot_finite(
         ];
         for (name, val) in fields {
             if !val.is_finite() {
-                anyhow::bail!(
+                return Err(StoreError::Validation(format!(
                     "non-finite {name}={val} in SqliteTargetCurveRow key={} p={} t={}",
-                    tc.config_key,
-                    tc.players,
-                    tc.target
-                );
+                    tc.config_key, tc.players, tc.target
+                )));
             }
         }
     }

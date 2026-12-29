@@ -254,7 +254,7 @@ pub(super) fn flush_and_compact_state(
     wal_path: &Path,
     state: &BayesWorkerState,
 ) {
-    match lablife_lab::atomic_io::atomic_write_json(sidecar_path, state, false) {
+    match lablife_store::io::atomic_write_json(sidecar_path, state, false) {
         Ok(()) => {
             if let Err(err) = truncate_wal(wal_path) {
                 eprintln!(

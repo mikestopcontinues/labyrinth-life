@@ -15,7 +15,7 @@ metal-train = ["dep:burn", "dep:rand"]
 
 [dependencies]
 lablife-core = { path = "../lablife-core" }
-lablife-lab = { path = "../lablife-lab" }
+lablife-store = { path = "../lablife-store" }
 lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }
@@ -25,7 +25,6 @@ serde_json = { workspace = true }
 rayon = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
-sqlx = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 burn = { workspace = true, optional = true }

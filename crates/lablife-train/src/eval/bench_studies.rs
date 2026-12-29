@@ -6,9 +6,9 @@ use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, run_mcts_with_session};
 use lablife_core::hash_seed;
-use lablife_lab::atomic_io::atomic_write_json;
 use lablife_rules::engine::{apply_action_mut, create_game};
 use lablife_rules::types::{BoardModifyScope, GamePhase, Power, RulesetConfig, TurnOrderMode};
+use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 

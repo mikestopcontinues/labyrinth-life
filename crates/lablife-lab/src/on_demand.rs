@@ -3,7 +3,7 @@
 //! Replaces the duplicated 1,300-LOC TypeScript `onDemandSurrogate.ts` with a single canonical
 //! Rust evaluator reading `featurePlanJson` + packed `f32` `surrogate_models` from SQLite WAL.
 
-use crate::store::{LoadedSurrogateModel, SweepSqliteReader};
+use crate::error::{LabError, LabResult};
 use crate::surrogate::{
     AiCellScore, FeaturePlanSpec, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS,
     METRIC_NAMES, MetricId, NUM_METRICS, NormalSampler, PRIMARY_PLAYERS, RidgeFit,
@@ -11,14 +11,21 @@ use crate::surrogate::{
     precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact, quantile,
     score_cell_ai,
 };
-use anyhow::{Context, Result};
 use lablife_audience::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrTelemetryInput,
     CqrUncertaintyOptions, RulesetAxes, evaluate_cqr_ruleset,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+
+/// Decoded surrogate model row ready for zero-overhead on-demand evaluation.
+#[derive(Debug, Clone)]
+pub struct LoadedSurrogateModel {
+    pub players: i32,
+    pub metric: String,
+    pub fit: RidgeFit,
+    pub grand_mean: f64,
+}
 
 const ON_DEMAND_PM_MC_DRAWS: usize = 64;
 const FALLBACK_LOSS_AVERSION: f64 = 0.12;
@@ -119,38 +126,22 @@ fn finish_cell_prediction(
 }
 
 impl OnDemandSurrogateEngine {
-    /// Loads a self-describing surrogate bundle from an already-open `SweepSqliteReader`.
-    pub async fn load_from_reader(reader: &SweepSqliteReader) -> Result<Self> {
-        let feature_plan = reader.read_feature_plan().await?;
-        let models = reader.read_surrogate_models().await?;
-        Self::try_from_parts(feature_plan, models)
-    }
-
-    /// Loads a self-describing surrogate bundle directly from a SQLite sweep database.
-    pub async fn load_from_sqlite(db_path: &Path) -> Result<Self> {
-        let reader = SweepSqliteReader::open_read_only(db_path).await?;
-        let engine = Self::load_from_reader(&reader).await;
-        reader.close().await;
-        engine
-    }
-
     /// Constructs the engine after validating every loaded Ridge model's dimension matches `feature_plan.dim`.
     pub fn try_from_parts(
         feature_plan: FeaturePlanSpec,
         models: Vec<LoadedSurrogateModel>,
-    ) -> Result<Self> {
+    ) -> LabResult<Self> {
         let mut models_by_p: [[Option<RidgeFit>; NUM_METRICS]; 5] =
             std::array::from_fn(|_| std::array::from_fn(|_| None));
         let mut audience_models = HashMap::new();
         for m in models {
             if m.fit.dim != feature_plan.dim || m.fit.beta.len() != feature_plan.dim {
-                anyhow::bail!(
-                    "surrogate model {} (players={}) dim {} does not match feature_plan.dim {}",
-                    m.metric,
-                    m.players,
-                    m.fit.dim,
-                    feature_plan.dim
-                );
+                return Err(LabError::DimensionMismatch {
+                    metric: m.metric,
+                    players: m.players,
+                    model_dim: m.fit.dim,
+                    expected_dim: feature_plan.dim,
+                });
             }
             if m.players == 0 {
                 audience_models.insert(m.metric, m.fit);
@@ -325,7 +316,7 @@ impl OnDemandSurrogateEngine {
         axes: &RulesetAxes,
         targets_by_p: [i16; 5],
         cqr_model: Option<&BggCqrModelV3>,
-    ) -> Result<OnDemandEvaluation> {
+    ) -> LabResult<OnDemandEvaluation> {
         let mut cells = Vec::with_capacity(PRIMARY_PLAYERS.len());
         for (pi, &p) in PRIMARY_PLAYERS.iter().enumerate() {
             cells.push(self.evaluate_cell(axes, p, targets_by_p[pi]));
@@ -341,7 +332,7 @@ impl OnDemandSurrogateEngine {
         targets_by_p: [i16; 5],
         cells: Vec<OnDemandCellPrediction>,
         cqr_model: Option<&BggCqrModelV3>,
-    ) -> Result<OnDemandEvaluation> {
+    ) -> LabResult<OnDemandEvaluation> {
         let n_p = PRIMARY_PLAYERS.len() as f64;
         let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / n_p;
         let ai_eb246 = f64::midpoint(cells[0].ai.pm, cells[2].ai.pm);
@@ -426,8 +417,7 @@ impl OnDemandSurrogateEngine {
                     surrogate_bgg_ci90: None,
                     include_bridge_epistemic_sd: true,
                 }),
-            )
-            .context("fail-loud CQR v3 evaluation inside OnDemandSurrogateEngine")?;
+            )?;
             Some(evaluated)
         } else {
             None

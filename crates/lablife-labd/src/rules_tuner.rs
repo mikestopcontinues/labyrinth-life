@@ -6,7 +6,7 @@ use crate::cache::{LabdCache, SqliteWalStamp, stat_sqlite_wal};
 use crate::config::{LabdConfig, safe_resolve};
 use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
-use crate::rules::{should_trust_persisted_cqr, summary_select_cols};
+use crate::rules::should_trust_persisted_cqr;
 use crate::rules_db::{
     SurrogateSource, fetch_surrogate_source_tx, load_materialized_details_tx,
     resolve_surrogate_source,
@@ -19,10 +19,10 @@ use crate::rules_synth::{
 };
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
+use lablife_store::mp::SweepSqliteReader;
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{QueryBuilder, Row, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -57,12 +57,10 @@ pub async fn load_config_details_bytes_arc_cached(
         .open_consistent(db_path_ref, 4, |cp| async move {
             let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
             let mut tx = cp.pool.begin().await?;
-            let publish_seq: String =
-                sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = 'publishSeq'")
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .unwrap_or_default();
-            let out = load_materialized_details_tx(&mut tx, cp.caps, unique_ref).await?;
+            let publish_seq = SweepSqliteReader::read_publish_seq(&mut tx)
+                .await?
+                .unwrap_or_default();
+            let out = load_materialized_details_tx(&mut tx, unique_ref).await?;
             let missing: Vec<String> = unique_ref
                 .iter()
                 .filter(|k| !out.contains_key(*k))
@@ -193,15 +191,11 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
             let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
             let mut tx = cp.pool.begin().await?;
 
-            let meta_rows = sqlx::query(
-                "SELECT key, value FROM meta WHERE key IN ('publishSeq', 'activeSweepConfigJson', 'cqrModelFingerprint')",
+            let meta = SweepSqliteReader::read_meta_keys(
+                &mut tx,
+                &["publishSeq", "activeSweepConfigJson", "cqrModelFingerprint"],
             )
-            .fetch_all(&mut *tx)
             .await?;
-            let mut meta: HashMap<String, String> = HashMap::with_capacity(meta_rows.len());
-            for r in meta_rows {
-                meta.insert(r.try_get(0)?, r.try_get(1)?);
-            }
             let publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
             let active_sweep = meta
                 .get("activeSweepConfigJson")
@@ -214,26 +208,13 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
                 MAX_TUNER_NEIGHBOR_KEYS,
             );
             let focus_set: HashSet<&str> = focus_ref.iter().map(String::as_str).collect();
-
-            let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(concat!(
-                "SELECT ",
-                summary_select_cols!(),
-                " FROM configs WHERE key IN ("
-            ));
-            {
-                let mut sep = qb.separated(", ");
-                for k in &wanted {
-                    sep.push_bind(k);
-                }
-            }
-            qb.push(")");
-            let rows = qb.build().fetch_all(&mut *tx).await?;
+            let rows = SweepSqliteReader::read_summary_configs_by_keys(&mut tx, &wanted).await?;
 
             let mut records = Vec::with_capacity(wanted.len());
             let mut found = HashSet::with_capacity(rows.len());
             let mut found_focus = Vec::new();
             for row in &rows {
-                if let Some(rec) = JointSummaryRecord::parse_from_row(row) {
+                if let Some(rec) = JointSummaryRecord::parse_from_summary_row(row) {
                     let key = rec.key.clone();
                     found.insert(key.clone());
                     if focus_set.contains(key.as_str()) {
@@ -243,7 +224,7 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
                 }
             }
 
-            let details = load_materialized_details_tx(&mut tx, cp.caps, &found_focus).await?;
+            let details = load_materialized_details_tx(&mut tx, &found_focus).await?;
 
             let missing: Vec<String> = wanted.into_iter().filter(|k| !found.contains(k)).collect();
             let surrogate = if missing.is_empty() {

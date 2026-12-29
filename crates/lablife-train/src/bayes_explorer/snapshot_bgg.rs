@@ -6,11 +6,11 @@ use lablife_audience::{
     CqrUncertaintyOptions, RankedAudienceResult, evaluate_cqr_ruleset,
     rank_permutations_on_audience_pareto_frontier,
 };
-use lablife_lab::store::SqliteSurrogateRow;
 use lablife_lab::surrogate::{
     FeaturePlanSpec, GridConfig, MetricId, PRIMARY_PLAYERS, SparseRow, TOP_K_KITS,
     fit_weighted_ridge_sparse, pack_beta_f32, pack_csr_matrix, quantile, rule_only_key,
 };
+use lablife_store::mp::SqliteSurrogateRow;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::time::Instant;

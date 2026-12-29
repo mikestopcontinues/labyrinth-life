@@ -10,11 +10,11 @@ use super::types::{
     format_loop5_model_name, lookup_manifest_model_info, round_n,
 };
 use anyhow::{Result, anyhow};
-use lablife_lab::store::SweepSqliteWriter;
 use lablife_lab::surrogate::{
     BoardId, MetricId, PRIMARY_PLAYERS, TargetCurveBasis, eval_feature_sparse_avg,
     format_decoupled_label,
 };
+use lablife_store::mp::SweepSqliteWriter;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -488,12 +488,8 @@ pub(super) async fn compute_and_publish(
     let seq = pub_summary.seq;
 
     if !ctx.cfg.dry_run {
-        lablife_lab::atomic_io::atomic_write_json(&ctx.cfg.loops_path, &loops_payload, false)?;
-        lablife_lab::atomic_io::atomic_write_json(
-            &ctx.cfg.sweep_status_path,
-            &sweep_status,
-            false,
-        )?;
+        lablife_store::io::atomic_write_json(&ctx.cfg.loops_path, &loops_payload, false)?;
+        lablife_store::io::atomic_write_json(&ctx.cfg.sweep_status_path, &sweep_status, false)?;
     }
 
     let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;

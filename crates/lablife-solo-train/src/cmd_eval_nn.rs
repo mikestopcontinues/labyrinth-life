@@ -3,7 +3,6 @@ use crate::matrix;
 use crate::store;
 use anyhow::{Context, Result};
 use lablife_core::DeckGenerationConfig;
-use lablife_lab::provenance::RunMetadata;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
@@ -12,6 +11,7 @@ use lablife_solo_ai::{
     measure_identity_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_seed_with_net,
     play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results,
 };
+use lablife_store::io::RunMetadata;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -126,16 +126,7 @@ pub async fn run_eval_nn(
         "Phase-2 Neural Eval ({}) | pol (0 sims) + az ({az_sims} sims) + Rnd/Grd/Clb32 + 120-card CRN ablations",
         model_path.display()
     );
-    store::insert_run(
-        &pool,
-        &run_id,
-        &run_meta.started_at,
-        &run_meta.git_sha,
-        &run_meta.host,
-        i64::from(games_per_tier),
-        &notes,
-    )
-    .await?;
+    store::insert_run(&pool, &run_id, &run_meta, i64::from(games_per_tier), &notes).await?;
 
     let t0 = Instant::now();
     tracing::info!(

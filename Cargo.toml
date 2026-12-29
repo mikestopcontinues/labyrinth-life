@@ -7,6 +7,7 @@ members = [
     "crates/lablife-rules",
     "crates/lablife-ai",
     "crates/lablife-audience",
+    "crates/lablife-store",
     "crates/lablife-lab",
     "crates/lablife-jury",
     "crates/lablife-print",

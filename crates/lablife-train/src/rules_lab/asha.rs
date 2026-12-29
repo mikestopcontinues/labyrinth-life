@@ -377,7 +377,7 @@ pub fn run_asha_sweep(
                     AshaMatchKind::Mix => acc.mix_mut().push(res),
                 }
             }
-            lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
+            lablife_store::io::atomic_write_json(&acc_path, &sidecar, true)
                 .with_context(|| format!("atomic write {}", acc_path.display()))?;
         }
 
@@ -416,7 +416,7 @@ pub fn run_asha_sweep(
                 all_rows.push(row);
             }
         }
-        lablife_lab::atomic_io::atomic_write_json(out_path, &all_rows, true)
+        lablife_store::io::atomic_write_json(out_path, &all_rows, true)
             .with_context(|| format!("atomic write {}", out_path.display()))?;
 
         // Print top-10 leaderboard for this rung
@@ -468,7 +468,7 @@ pub fn run_asha_sweep(
                     .map(|&si| specs[si].id.clone())
                     .collect();
                 sidecar.rung_survivors.push(survivor_ids);
-                lablife_lab::atomic_io::atomic_write_json(&acc_path, &sidecar, true)
+                lablife_store::io::atomic_write_json(&acc_path, &sidecar, true)
                     .with_context(|| format!("atomic write {}", acc_path.display()))?;
                 println!(
                     "  Promoted {} survivors to Rung N={}",

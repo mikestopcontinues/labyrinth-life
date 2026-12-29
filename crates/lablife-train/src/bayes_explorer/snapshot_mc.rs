@@ -4,13 +4,13 @@ use super::types::{
 use crate::bayes_worker::CellOutput;
 use crate::explorer_publish::cell_match_counts;
 use lablife_audience::PlayerCountTelemetrySlice;
-use lablife_lab::store::SqliteSurrogateRow;
 use lablife_lab::surrogate::{
     FeaturePlanSpec, GridConfig, HierarchicalRidgeResult, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
     METRIC_NAMES, NUM_METRICS, NormalSampler, PLAYERS, PRIMARY_PLAYERS, SparseRow, cholesky_5x5,
     cokriging_update_5p, eval_feature_sparse_from_base, pack_beta_f32, pack_cov_upper_f32,
     precompute_rule_base, predict_ridge_sparse, quantile, score_cell_ai,
 };
+use lablife_store::mp::SqliteSurrogateRow;
 use rayon::prelude::*;
 
 pub(super) struct Stage3Output {

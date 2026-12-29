@@ -2,12 +2,12 @@
 
 use super::{SOLO_V7_ARCHETYPE_COUNT, SoloTrainingSample};
 use anyhow::{Context, Result, anyhow, bail};
-use lablife_lab::atomic_io::atomic_write_bytes;
 use lablife_nn::{
     BinaryCursor, ModelFamily, ReplayShardHeader, f16_to_f32, write_f16_slice, write_f32,
 };
 use lablife_solo_ai::encoder::SOLO_ENCODER_HASH;
 use lablife_solo_ai::{ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS};
+use lablife_store::io::atomic_write_bytes;
 use std::collections::VecDeque;
 use std::path::Path;
 

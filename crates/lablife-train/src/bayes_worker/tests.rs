@@ -193,7 +193,7 @@ fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
         total_leaves_run: 1000,
         cells: BTreeMap::new(),
     };
-    lablife_lab::atomic_io::atomic_write_json(&sidecar, &init_state, false).expect("write sidecar");
+    lablife_store::io::atomic_write_json(&sidecar, &init_state, false).expect("write sidecar");
     append_wal_entry(
         &wal,
         &WalEntry {
@@ -377,7 +377,7 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
         total_leaves_run: 800,
         cells: init_cells,
     };
-    lablife_lab::atomic_io::atomic_write_json(&sidecar, &init_state, false).expect("write sidecar");
+    lablife_store::io::atomic_write_json(&sidecar, &init_state, false).expect("write sidecar");
     append_wal_entry(
         &wal,
         &WalEntry {

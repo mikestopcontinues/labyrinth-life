@@ -1,10 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use lablife_labd::{LabdConfig, LabdState, build_router, ensure_pq_tls_provider};
+use lablife_labd::{LabdConfig, LabdState, build_router};
 use serde_json::{Value, json};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use tokio::net::TcpListener;
+
+static TEST_PQ_TLS_INIT: Once = Once::new();
+
+fn ensure_pq_tls_provider() {
+    TEST_PQ_TLS_INIT.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
 
 struct TestTempDir(PathBuf);
 
@@ -991,8 +1000,8 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
 
 #[test]
 fn synthesize_unmaterialized_uses_real_pm_se_max_p95_exact_bounds_and_loss_aversion() {
+    use lablife_lab::LoadedSurrogateModel;
     use lablife_lab::OnDemandSurrogateEngine;
-    use lablife_lab::store::LoadedSurrogateModel;
     use lablife_lab::surrogate::{
         FeaturePlanDomains, METRIC_NAMES, MetricId, RidgeFit, TargetRangeConfig,
         build_feature_plan_spec,
@@ -1122,7 +1131,7 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, MetricId, TargetRangeConfig,
         build_feature_plan_spec, format_opt_config_key, pack_beta_f32, pack_cov_upper_f32,
     };
-    use lablife_lab::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
+    use lablife_store::mp::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
 
     let tmp = TestTempDir::new("lablife-cache-inval");
     let data_dir = tmp.join("data");
@@ -1665,8 +1674,8 @@ async fn corrupt_v3_solo_calibration_falls_back_to_v2_and_recovers_when_repaired
 
 #[tokio::test]
 async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_rows() {
-    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
     use lablife_labd::rules_model::{AudienceSummaryWire, JointConfigDetailRecord};
+    use lablife_store::mp::{SqliteConfigRow, SweepSqliteWriter};
 
     // 1. Direct unit check on explicit JSON `null` arrays
     let aud: AudienceSummaryWire = serde_json::from_str(
@@ -1955,7 +1964,7 @@ async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_
 
 #[tokio::test]
 async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalidation() {
-    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+    use lablife_store::mp::{SqliteConfigRow, SweepSqliteWriter};
 
     let tmp = TestTempDir::new("lablife-wal-cold");
     std::fs::create_dir_all(tmp.join("audience")).unwrap();
@@ -2849,7 +2858,7 @@ async fn stat_file_cache_negative_caches_corrupt_files_and_invalidates_on_repair
 #[tokio::test]
 async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_and_pins_top_config()
 {
-    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
+    use lablife_store::mp::{SqliteConfigRow, SweepSqliteWriter};
 
     let tmp = TestTempDir::new("lablife-p5-labd");
     let data_dir = tmp.join("data");
@@ -3138,8 +3147,8 @@ async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_
         CqrAudienceSummaryInput, CqrTelemetryInput, CqrUncertaintyOptions, RulesetAxes,
         evaluate_cqr_ruleset, parse_and_validate_cqr_model_v3,
     };
-    use lablife_lab::{SqliteConfigRow, SweepSqliteWriter};
     use lablife_labd::rules_synth::enrich_record_with_cqr;
+    use lablife_store::mp::{SqliteConfigRow, SweepSqliteWriter};
 
     let tmp = TestTempDir::new("lablife-p5r2-snap");
     let data_dir = tmp.join("data");
@@ -3595,8 +3604,8 @@ printf '{{"ok":true}}\n'
 
 #[tokio::test]
 async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
-    use lablife_lab::SweepSqliteWriter;
     use lablife_labd::cache::PoolCache;
+    use lablife_store::mp::SweepSqliteWriter;
     use sqlx::Row;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3656,101 +3665,77 @@ async fn pool_cache_open_consistent_retries_on_mid_probe_atomic_db_swap() {
 }
 
 #[tokio::test]
-async fn pool_cache_refreshes_schema_caps_on_in_place_target_curves_migration() {
+async fn pool_cache_reuses_same_inode_and_evicts_on_atomic_swap() {
     use lablife_labd::cache::{PoolCache, stat_file};
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use lablife_store::mp::SweepSqliteWriter;
 
-    let tmp = TestTempDir::new("lablife-pool-schema-migrate");
+    let tmp = TestTempDir::new("lablife-pool-inode-reuse");
     let db_path = tmp.join("mp-sweep.sqlite");
+    let db_next = tmp.join("mp-sweep.next.sqlite");
 
-    // 1. Create legacy DB with target_curves lacking p95 and bgg_delta (and no solo_ablations).
-    let opts = SqliteConnectOptions::new()
-        .filename(&db_path)
-        .create_if_missing(true);
-    let writer = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(opts)
+    let mut w1 = SweepSqliteWriter::open(&db_path).await.unwrap();
+    w1.publish_snapshot(&[("model", "m1".to_owned())], &[], &[], &[], false)
         .await
         .unwrap();
-    sqlx::query("PRAGMA journal_mode = WAL;")
-        .execute(&writer)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TABLE target_curves (
-            config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER,
-            pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL,
-            sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL,
-            loss_pct REAL, p_ok REAL, joint_p REAL
-        )",
-    )
-    .execute(&writer)
-    .await
-    .unwrap();
 
     let cache = PoolCache::new();
-    let (pool1, _, _, ()) = cache
-        .open_consistent(&db_path, 2, |_| async { Ok(()) })
+    let (pool1, stamp1, _, seq1) = cache
+        .open_consistent(&db_path, 2, |cp| async move {
+            let mut conn = cp.pool.acquire().await?;
+            Ok(
+                lablife_store::mp::SweepSqliteReader::read_publish_seq(&mut conn)
+                    .await?
+                    .unwrap_or_default(),
+            )
+        })
         .await
         .unwrap()
         .unwrap();
-    assert!(pool1.caps.has_target_curves());
-    assert!(!pool1.caps.has_p95());
-    assert!(!pool1.caps.has_bgg_delta());
-    assert!(!pool1.caps.has_solo_ablations());
-    let initial_inode = pool1.inode;
-    let initial_schema_ver = pool1.schema_version;
+    assert_eq!(seq1, "1");
 
-    // 2. Migrate target_curves IN PLACE on the exact same Unix inode!
-    sqlx::query("DROP TABLE target_curves")
-        .execute(&writer)
+    // In-place WAL write keeps the exact same Unix inode; cache serves live seq=2 via WAL stamp.
+    w1.publish_snapshot(&[("model", "m2".to_owned())], &[], &[], &[], false)
         .await
         .unwrap();
-    sqlx::query(
-        "CREATE TABLE target_curves (
-            config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER,
-            pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL, p95 REAL,
-            sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL,
-            loss_pct REAL, p_ok REAL, bgg_delta REAL, joint_p REAL
-        )",
-    )
-    .execute(&writer)
-    .await
-    .unwrap();
-    sqlx::query("CREATE TABLE solo_ablations (run_id TEXT)")
-        .execute(&writer)
-        .await
-        .unwrap();
-
-    let post_inode = stat_file(&db_path).unwrap().0.inode;
-    assert_eq!(
-        post_inode, initial_inode,
-        "in-place migration must keep the same Unix inode"
-    );
-
-    // 3. Reusing the exact same PoolCache refreshes SqliteSchemaCaps via PRAGMA schema_version!
-    let (pool2, _, _, ()) = cache
-        .open_consistent(&db_path, 2, |_| async { Ok(()) })
+    let (pool2, stamp2, _, seq2) = cache
+        .open_consistent(&db_path, 2, |cp| async move {
+            let mut conn = cp.pool.acquire().await?;
+            Ok(
+                lablife_store::mp::SweepSqliteReader::read_publish_seq(&mut conn)
+                    .await?
+                    .unwrap_or_default(),
+            )
+        })
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(pool2.inode, initial_inode);
-    assert!(
-        pool2.schema_version > initial_schema_ver,
-        "PRAGMA schema_version must advance after DDL migration"
-    );
-    assert!(pool2.caps.has_target_curves());
-    assert!(pool2.caps.has_p95(), "caps.has_p95() must refresh live");
-    assert!(
-        pool2.caps.has_bgg_delta(),
-        "caps.has_bgg_delta() must refresh live"
-    );
-    assert!(
-        pool2.caps.has_solo_ablations(),
-        "caps.has_solo_ablations() must refresh live"
-    );
+    assert_eq!(pool2.inode, pool1.inode);
+    assert_ne!(stamp2, stamp1);
+    assert_eq!(seq2, "2");
+    w1.close(true).await;
 
-    writer.close().await;
+    // Atomic replacement creates a new inode -> PoolCache evicts old pool and reads new DB.
+    let mut w2 = SweepSqliteWriter::open(&db_next).await.unwrap();
+    w2.publish_snapshot(&[("model", "m3".to_owned())], &[], &[], &[], false)
+        .await
+        .unwrap();
+    w2.close(true).await;
+    std::fs::rename(&db_next, &db_path).unwrap();
+    let swapped_inode = stat_file(&db_path).unwrap().0.inode;
+    assert_ne!(swapped_inode, pool1.inode);
+
+    let (pool3, _, _, model3) = cache
+        .open_consistent(&db_path, 2, |cp| async move {
+            let mut conn = cp.pool.acquire().await?;
+            let meta = lablife_store::mp::SweepSqliteReader::read_meta(&mut conn).await?;
+            Ok(meta.get("model").cloned().unwrap_or_default())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool3.inode, swapped_inode);
+    assert_eq!(model3, "m3");
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -3854,8 +3839,8 @@ async fn solo_loaders_propagate_sqlite_errors_and_tolerate_missing_solo_ablation
 #[test]
 fn synthesize_unmaterialized_computes_nonzero_cqr_bgg_delta_and_omits_without_cqr() {
     use lablife_audience::load_cqr_model_v3;
+    use lablife_lab::LoadedSurrogateModel;
     use lablife_lab::OnDemandSurrogateEngine;
-    use lablife_lab::store::LoadedSurrogateModel;
     use lablife_lab::surrogate::{
         FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, MetricId, RidgeFit, TargetRangeConfig,
         build_feature_plan_spec,
@@ -5440,11 +5425,11 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
 
 #[test]
 fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
-    use lablife_lab::store::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
     use lablife_lab::surrogate::{
         FeaturePlanDomains, METRIC_DEFAULTS, METRIC_NAMES, TargetRangeConfig,
         build_feature_plan_spec, format_opt_config_key, pack_beta_f32, pack_cov_upper_f32,
     };
+    use lablife_store::mp::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
     use reqwest::StatusCode;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

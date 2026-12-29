@@ -1,5 +1,5 @@
 //! Local Axum research API daemon & `lablife dev` orchestrator serving `apps/lllab`
-//! directly from Rust (`lablife-lab`, `lablife-audience`, `lablife-jury`).
+//! directly from Rust (`lablife-store`, `lablife-lab`, `lablife-audience`, `lablife-jury`).
 #![forbid(unsafe_code)]
 
 pub mod audience_api;
@@ -31,9 +31,3 @@ mod sweep_api;
 pub use config::LabdConfig;
 pub use error::{LabdError, LabdResult};
 pub use router::{LabdState, build_router};
-
-/// Installs the hybrid post-quantum `aws-lc-rs` `rustls` crypto provider (`X25519MLKEM768`)
-/// once per process before any outbound `reqwest` HTTPS calls (e.g. jury jobs or tests).
-pub fn ensure_pq_tls_provider() {
-    lablife_jury::provider::ensure_pq_tls_provider();
-}

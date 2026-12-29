@@ -3,8 +3,8 @@
 
 use crate::cache_pool::lock_unpoison;
 pub use crate::cache_pool::{
-    CachedSqlitePool, FileStamp, InodeId, PoolCache, SqliteSchemaCaps, SqliteWalStamp,
-    resolve_candidate, stat_file, stat_sqlite_wal,
+    CachedSqlitePool, FileStamp, InodeId, PoolCache, SqliteWalStamp, resolve_candidate, stat_file,
+    stat_sqlite_wal,
 };
 use crate::config::LabdConfig;
 use crate::error::LabdResult;

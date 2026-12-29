@@ -9,15 +9,20 @@ publish.workspace = true
 name = "lablife-jury"
 path = "src/main.rs"
 
+[features]
+default = ["http"]
+http = ["dep:reqwest", "dep:rustls"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
 jiff = { workspace = true }
 lablife-audience = { path = "../lablife-audience" }
 lablife-core = { path = "../lablife-core" }
+lablife-store = { path = "../lablife-store" }
 regex = { workspace = true }
-reqwest = { workspace = true }
-rustls = { workspace = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

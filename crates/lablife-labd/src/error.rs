@@ -35,6 +35,23 @@ pub enum LabdError {
 
 pub type LabdResult<T> = Result<T, LabdError>;
 
+impl From<lablife_store::StoreError> for LabdError {
+    fn from(err: lablife_store::StoreError) -> Self {
+        match err {
+            lablife_store::StoreError::Io { path, source, .. } => Self::Io { path, source },
+            lablife_store::StoreError::Json(source) => Self::Json(source),
+            lablife_store::StoreError::Sqlx(source) => Self::Sqlx(source),
+            other @ (lablife_store::StoreError::Validation(_)
+            | lablife_store::StoreError::MissingData(_)
+            | lablife_store::StoreError::InvalidData(_)
+            | lablife_store::StoreError::Signal(_)
+            | lablife_store::StoreError::WriteCallback { .. }) => {
+                Self::Internal(anyhow::anyhow!("{other}"))
+            }
+        }
+    }
+}
+
 impl IntoResponse for LabdError {
     fn into_response(self) -> Response {
         let status = match &self {

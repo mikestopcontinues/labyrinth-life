@@ -14,11 +14,11 @@ use crate::explorer_publish::{
 use crate::trainer_guards::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
 use lablife_audience::AvatarCohortDeck;
-use lablife_lab::spawn_shutdown_signal_listener;
-use lablife_lab::store::SweepSqliteWriter;
 use lablife_lab::surrogate::{
     BoardId, CartesianSpace, EXACT_ENUM_THRESHOLD, SweepConfig, rule_only_key, semantic_cell_key,
 };
+use lablife_store::io::spawn_shutdown_signal_listener;
+use lablife_store::mp::SweepSqliteWriter;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -246,7 +246,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     if cfg.dry_run {
         let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
         let ckpt_sha = lookup_manifest_model_info(&cfg.checkpoint).map(|(_, sha)| sha);
-        let run_meta = lablife_lab::RunMetadata::capture(
+        let run_meta = lablife_store::io::RunMetadata::capture(
             "lablife-az bayes-explore --dry-run",
             &serde_json::to_string(&live.sweep_cfg).unwrap_or_default(),
             ckpt_sha,

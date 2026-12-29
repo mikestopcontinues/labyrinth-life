@@ -8,8 +8,8 @@ use crate::bayes_worker::CellOutput;
 use crate::explorer_publish::PublishTracker;
 use anyhow::{Context, Result, anyhow};
 use lablife_audience::{AvatarCohortDeck, BggCqrModelV3};
-use lablife_lab::store::SweepSqliteWriter;
 use lablife_lab::surrogate::BoardId;
+use lablife_store::mp::SweepSqliteWriter;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
 
@@ -74,20 +74,20 @@ impl PublisherHandle {
                     {
                         Ok(w) => w,
                         Err(e) => {
-                            let _ = plan_tx.send(Err(e));
+                            let _ = plan_tx.send(Err(e.into()));
                             return;
                         }
                     };
                     let ckpt_sha =
                         lookup_manifest_model_info(&cfg_bg.checkpoint).map(|(_, sha)| sha);
-                    let run_meta = lablife_lab::RunMetadata::capture(
+                    let run_meta = lablife_store::io::RunMetadata::capture(
                         "lablife-az bayes-explore",
                         &sweep_cfg_json_bg,
                         ckpt_sha,
                         None,
                     );
                     if let Err(e) = sqlite_writer.record_run_metadata(&run_meta).await {
-                        let _ = plan_tx.send(Err(e));
+                        let _ = plan_tx.send(Err(e.into()));
                         return;
                     }
                     let mut last_grad_key = initial_grad_key;

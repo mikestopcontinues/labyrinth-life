@@ -13,6 +13,7 @@ pub enum JuryError {
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[cfg(feature = "http")]
     #[error("HTTP request error: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -27,6 +28,9 @@ pub enum JuryError {
 
     #[error("audience calibration error: {0}")]
     Audience(#[from] lablife_audience::AudienceError),
+
+    #[error("store error: {0}")]
+    Store(#[from] lablife_store::StoreError),
 }
 
 pub type JuryResult<T> = Result<T, JuryError>;

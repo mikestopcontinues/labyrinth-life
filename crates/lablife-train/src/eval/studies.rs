@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig};
-use lablife_lab::atomic_io::atomic_write_json;
 use lablife_rules::types::{DeckExhaustionMode, RulesetConfig};
+use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
 
 pub fn run_tier_calibration(net: &FastNet, games: usize) -> Result<()> {

@@ -13,9 +13,8 @@ use crate::rules_model::{JointConfigDetailRecord, JointSummaryRecord};
 use crate::rules_synth::enrich_summary_record_with_cqr;
 use axum::body::Bytes;
 use lablife_audience::BggCqrModelV3;
+use lablife_store::mp::SqliteConfigSummaryRow;
 use serde_json::{Map, Value, json};
-use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -25,11 +24,11 @@ pub(crate) struct ParsedRulesPool {
     pub default_key: Option<String>,
 }
 
-/// Counts distinct non-corrupt `key` values across `pareto_rows` and `measured_rows` up to `cap`
+/// Counts distinct `key` values across `pareto_rows` and `measured_rows` up to `cap`
 /// without deserializing any JSON columns.
 pub(crate) fn count_unique_keys_capped(
-    pareto_rows: &[SqliteRow],
-    measured_rows: &[SqliteRow],
+    pareto_rows: &[SqliteConfigSummaryRow],
+    measured_rows: &[SqliteConfigSummaryRow],
     cap: usize,
 ) -> usize {
     let mut seen = HashSet::with_capacity((pareto_rows.len() + measured_rows.len()).min(cap));
@@ -37,20 +36,18 @@ pub(crate) fn count_unique_keys_capped(
         if seen.len() >= cap {
             break;
         }
-        if let Ok(key) = row.try_get::<String, _>("key") {
-            seen.insert(key);
-        }
+        seen.insert(row.key.as_str());
     }
     seen.len()
 }
 
-/// Parses raw SQLite rows, enriches with CQR v3 when needed, computes overall and per-board
+/// Parses summary rows, enriches with CQR v3 when needed, computes overall and per-board
 /// Pareto frontiers, and identifies `default_key` (intended for `tokio::task::spawn_blocking`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_and_rank_rules_rows(
-    pareto_rows: &[SqliteRow],
-    measured_rows: &[SqliteRow],
-    surr_rows: &[SqliteRow],
+    pareto_rows: &[SqliteConfigSummaryRow],
+    measured_rows: &[SqliteConfigSummaryRow],
+    surr_rows: &[SqliteConfigSummaryRow],
     cqr_model: Option<&BggCqrModelV3>,
     trust_cqr: bool,
     top_config_key: Option<&str>,
@@ -70,7 +67,7 @@ pub(crate) fn parse_and_rank_rules_rows(
         if records.len() >= max_ui_summary_records {
             break;
         }
-        if let Some(mut rec) = JointSummaryRecord::parse_from_row(row)
+        if let Some(mut rec) = JointSummaryRecord::parse_from_summary_row(row)
             && seen.insert(rec.key.clone())
         {
             enrich_summary_record_with_cqr(&mut rec, cqr_model, trust_cqr);

@@ -22,20 +22,13 @@ pub use crate::rules_tuner::{
     load_tuner_neighborhood_cached,
 };
 use lablife_audience::BggCqrModelV3;
+use lablife_store::mp::{SqliteConfigSummaryRow, SweepSqliteReader};
 use serde_json::Value;
-use sqlx::sqlite::SqliteRow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
-macro_rules! summary_select_cols {
-    () => {
-        "key, id, label, coherent, ok_all, joint_pareto_std, \
-         joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json"
-    };
-}
-pub(crate) use summary_select_cols;
 
 /// Reads only the SQLite `meta` table (`model`, `generatedAt`) via `PoolCache`.
 pub async fn load_rules_meta_header_cached(
@@ -80,9 +73,9 @@ pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
 
 enum RulesTxStage {
     Raw {
-        pareto_rows: Vec<SqliteRow>,
-        measured_rows: Vec<SqliteRow>,
-        surr_rows: Vec<SqliteRow>,
+        pareto_rows: Vec<SqliteConfigSummaryRow>,
+        measured_rows: Vec<SqliteConfigSummaryRow>,
+        surr_rows: Vec<SqliteConfigSummaryRow>,
     },
     Parsed(ParsedRulesPool),
 }
@@ -158,34 +151,18 @@ pub async fn load_rules_snapshot_arc_cached(
                 let tx_publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
                 let trust_cqr = should_trust_persisted_cqr(&meta, cqr_attempt.as_deref());
 
-                let pareto_rows = sqlx::query(concat!(
-                    "SELECT ",
-                    summary_select_cols!(),
-                    " FROM configs WHERE joint_pareto_std = 1"
-                ))
-                .fetch_all(&mut *tx)
-                .await?;
-                let measured_rows = sqlx::query(concat!(
-                    "SELECT ",
-                    summary_select_cols!(),
-                    " FROM configs WHERE source = 'measured' ORDER BY joint_score_5p DESC LIMIT ?"
-                ))
-                .bind(MAX_UI_SUMMARY_RECORDS as i64)
-                .fetch_all(&mut *tx)
+                let pareto_rows = SweepSqliteReader::read_pareto_summary_configs(&mut tx).await?;
+                let measured_rows = SweepSqliteReader::read_measured_summary_configs(
+                    &mut tx,
+                    MAX_UI_SUMMARY_RECORDS,
+                )
                 .await?;
 
                 let unique_count =
                     count_unique_keys_capped(&pareto_rows, &measured_rows, MAX_UI_SUMMARY_RECORDS);
                 let surr_rows = if unique_count < MAX_UI_SUMMARY_RECORDS {
-                    let rem = (MAX_UI_SUMMARY_RECORDS - unique_count) as i64;
-                    sqlx::query(concat!(
-                        "SELECT ",
-                        summary_select_cols!(),
-                        " FROM configs WHERE source != 'measured' ORDER BY joint_score_5p DESC LIMIT ?"
-                    ))
-                    .bind(rem)
-                    .fetch_all(&mut *tx)
-                    .await?
+                    let rem = MAX_UI_SUMMARY_RECORDS - unique_count;
+                    SweepSqliteReader::read_non_measured_summary_configs(&mut tx, rem).await?
                 } else {
                     Vec::new()
                 };
@@ -234,8 +211,7 @@ pub async fn load_rules_snapshot_arc_cached(
                 let mut missing_default_surrogate = None;
                 if let Some(ref dk) = default_key {
                     initial_details =
-                        load_materialized_details_tx(&mut tx, cp.caps, std::slice::from_ref(dk))
-                            .await?;
+                        load_materialized_details_tx(&mut tx, std::slice::from_ref(dk)).await?;
                     if !initial_details.contains_key(dk) {
                         missing_default_surrogate = Some(
                             fetch_surrogate_source_tx(

@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use lablife_lab::init_tracing;
 use lablife_labd::{LabdConfig, LabdState, build_router};
+use lablife_store::io::init_tracing;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Stdio;

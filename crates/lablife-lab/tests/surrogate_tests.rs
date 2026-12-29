@@ -786,7 +786,7 @@ fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
     assert_eq!(none_space.sk_combos[0].mode, "none");
 
     // OnDemandSurrogateEngine rejects dimension-mismatched Ridge models loudly
-    let bad_model = lablife_lab::store::LoadedSurrogateModel {
+    let bad_model = lablife_lab::LoadedSurrogateModel {
         players: 4,
         metric: "turns".to_owned(),
         grand_mean: 40.0,

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
+#[cfg(feature = "http")]
 use std::sync::Once;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -30,10 +31,12 @@ async fn kill_process_group_and_child(child: &mut tokio::process::Child, pid: Op
     let _ = child.wait().await;
 }
 
+#[cfg(feature = "http")]
 static PQ_TLS_PROVIDER_INIT: Once = Once::new();
 
 /// Installs the hybrid post-quantum `aws-lc-rs` `rustls` crypto provider (`X25519MLKEM768`)
 /// once per process before constructing `reqwest` HTTP clients.
+#[cfg(feature = "http")]
 pub fn ensure_pq_tls_provider() {
     PQ_TLS_PROVIDER_INIT.call_once(|| {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -46,14 +49,19 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+#[cfg(feature = "http")]
 const HTTP_MAX_ATTEMPTS: usize = 3;
+#[cfg(feature = "http")]
 const DEFAULT_HTTP_RETRY_BASE_DELAY_MS: u64 = 250;
+#[cfg(feature = "http")]
 const MAX_RETRY_AFTER_SECS: u64 = 10;
 
+#[cfg(feature = "http")]
 fn is_retryable_http_status(status: u16) -> bool {
     matches!(status, 429 | 502 | 503 | 504)
 }
 
+#[cfg(feature = "http")]
 fn retry_delay_for_response(
     headers: &reqwest::header::HeaderMap,
     attempt: usize,
@@ -73,6 +81,7 @@ fn retry_delay_for_response(
 /// Sends a JSON POST request with provider headers, retrying transient HTTP `429`/`502`/`503`/`504`
 /// responses with bounded exponential backoff (honoring capped numeric `Retry-After`) and
 /// UTF-8-safe error truncation.
+#[cfg(feature = "http")]
 async fn post_json_envelope(
     client: &reqwest::Client,
     url: &str,
@@ -155,6 +164,7 @@ pub trait JudgeProvider: Send + Sync {
 }
 
 /// Anthropic Messages API provider (`reqwest`, structured JSON output).
+#[cfg(feature = "http")]
 pub struct AnthropicJudgeProvider {
     client: reqwest::Client,
     api_key: String,
@@ -162,6 +172,7 @@ pub struct AnthropicJudgeProvider {
     retry_base_delay: Duration,
 }
 
+#[cfg(feature = "http")]
 impl AnthropicJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
@@ -198,6 +209,7 @@ impl AnthropicJudgeProvider {
     }
 }
 
+#[cfg(feature = "http")]
 impl JudgeProvider for AnthropicJudgeProvider {
     fn provider_name(&self) -> &'static str {
         "anthropic"
@@ -247,6 +259,7 @@ impl JudgeProvider for AnthropicJudgeProvider {
 }
 
 /// Google Gemini `generateContent` HTTP provider (`reqwest`).
+#[cfg(feature = "http")]
 pub struct GeminiJudgeProvider {
     client: reqwest::Client,
     api_key: String,
@@ -254,6 +267,7 @@ pub struct GeminiJudgeProvider {
     retry_base_delay: Duration,
 }
 
+#[cfg(feature = "http")]
 impl GeminiJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
@@ -293,6 +307,7 @@ impl GeminiJudgeProvider {
     }
 }
 
+#[cfg(feature = "http")]
 impl JudgeProvider for GeminiJudgeProvider {
     fn provider_name(&self) -> &'static str {
         "gemini"
@@ -570,6 +585,7 @@ mod tests {
     use super::*;
     use crate::role_prompts::single_critic_json_schema;
 
+    #[cfg(feature = "http")]
     #[test]
     #[allow(clippy::unwrap_used)]
     fn pq_tls_provider_prefers_x25519_mlkem768() {

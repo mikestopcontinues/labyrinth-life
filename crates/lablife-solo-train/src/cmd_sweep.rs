@@ -2,7 +2,6 @@ use crate::matrix;
 use crate::store;
 use anyhow::{Context, Result};
 use lablife_core::DeckGenerationConfig;
-use lablife_lab::provenance::RunMetadata;
 use lablife_rules::types::{CardDef, default_canonical_deck};
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
@@ -10,6 +9,7 @@ use lablife_solo_ai::{
     measure_identity_policy_jsd_seed, measure_paired_crn_policy_jsd_seed, play_solo_game,
     reduce_jsd_samples, summarize_results,
 };
+use lablife_store::io::RunMetadata;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -188,16 +188,7 @@ async fn run_sweep(
     );
     let run_id = format!("{run_prefix}-{}", run_meta.run_id);
     let pool = store::open_solo_db(&db).await?;
-    store::insert_run(
-        &pool,
-        &run_id,
-        &run_meta.started_at,
-        &run_meta.git_sha,
-        &run_meta.host,
-        i64::from(games_per_tier),
-        notes,
-    )
-    .await?;
+    store::insert_run(&pool, &run_id, &run_meta, i64::from(games_per_tier), notes).await?;
 
     let t0 = Instant::now();
     tracing::info!(

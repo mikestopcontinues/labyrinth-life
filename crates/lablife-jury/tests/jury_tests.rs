@@ -1261,6 +1261,7 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
     assert_eq!(got_ids, card_ids);
 }
 
+#[cfg(feature = "http")]
 #[tokio::test]
 async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_retry_400() {
     use lablife_jury::{

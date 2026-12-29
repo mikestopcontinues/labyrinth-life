@@ -2,8 +2,8 @@ use super::spec::TrainingSample;
 use lablife_ai::encoder::{
     ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, STATE_DIM,
 };
-use lablife_lab::atomic_io::atomic_write_bytes;
 use lablife_nn::{BinaryCursor, ModelFamily, ReplayShardHeader, f16_to_f32, f32_to_f16};
+use lablife_store::io::atomic_write_bytes;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
@@ -73,7 +73,7 @@ fn encode_replay_samples<'a>(
 /// per-round sharded replay persistence with `ModelFamily::MpAz` and `MP_ENCODER_HASH`).
 pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Result<()> {
     let buf = encode_replay_samples(samples.iter())?;
-    atomic_write_bytes(path, &buf)
+    atomic_write_bytes(path, &buf).map_err(std::io::Error::other)
 }
 
 /// Loads per-round replay shards (`replay-r*.lrb`) with `round <= max_round` in ascending round
@@ -130,7 +130,7 @@ pub fn load_replay_shards(
 
 pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std::io::Result<()> {
     let buf = encode_replay_samples(replay.iter())?;
-    atomic_write_bytes(path, &buf)
+    atomic_write_bytes(path, &buf).map_err(std::io::Error::other)
 }
 
 pub fn load_replay_buffer(

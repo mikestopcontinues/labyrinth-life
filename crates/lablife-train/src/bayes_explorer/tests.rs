@@ -11,11 +11,11 @@ use super::types::{
 use crate::bayes_worker::{CellOutput, CellUncertaintySummary, block_size_for_players};
 use crate::explorer_publish::PriorityRequest;
 use crate::rules_lab::{RawCellAccumulator, build_rules_lab_row};
-use lablife_lab::spawn_shutdown_signal_listener;
 use lablife_lab::surrogate::{
     AiCellScore, BoardId, CartesianSpace, NUM_METRICS, PLAYERS, SweepAxesConfig, SweepConfig,
     SweepConstraints, SweepSamplerConfig, TargetCurveBasis, TargetRangeConfig, semantic_cell_key,
 };
+use lablife_store::io::spawn_shutdown_signal_listener;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

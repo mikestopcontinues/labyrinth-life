@@ -3,7 +3,6 @@
 
 use crate::error::{LabdError, LabdResult};
 use jiff::Timestamp;
-use lablife_jury::JuryError;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -145,7 +144,7 @@ impl LabdConfig {
 
 #[must_use]
 pub fn resolve_default_data_dir() -> PathBuf {
-    lablife_jury::resolve_default_data_dir()
+    lablife_store::io::resolve_default_data_dir()
 }
 
 /// Rejects null bytes, absolute paths, and `..` traversal components.
@@ -285,15 +284,8 @@ pub fn read_optional_json_strict<T: serde::de::DeserializeOwned>(
 }
 
 pub fn write_json_atomic<T: Serialize>(target: &Path, value: &T) -> LabdResult<()> {
-    lablife_jury::write_json_atomically(target, value).map_err(|err| match err {
-        JuryError::Io { path, source } => LabdError::Io { path, source },
-        JuryError::Json(source) => LabdError::Json(source),
-        JuryError::Http(_)
-        | JuryError::ProviderFailed { .. }
-        | JuryError::InvalidInput(_)
-        | JuryError::RuleBlurbLeak { .. }
-        | JuryError::Audience(_) => LabdError::Internal(anyhow::anyhow!("{err}")),
-    })
+    lablife_store::io::write_json_atomic(target, value, true)?;
+    Ok(())
 }
 
 /// Copies an existing `target` file to `backup` (best-effort) before atomically writing `value`.

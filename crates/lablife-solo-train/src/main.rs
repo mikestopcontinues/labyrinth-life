@@ -14,45 +14,14 @@ mod trainer;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use lablife_lab::atomic_io::atomic_write_bytes;
-use lablife_lab::provenance::{init_tracing, spawn_shutdown_signal_listener};
 use lablife_solo_ai::SoloFastNet;
+use lablife_store::io::{
+    atomic_write_bytes, init_tracing, resolve_default_data_dir, spawn_shutdown_signal_listener,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-
-type SummaryRow = (String, String, f64, f64, f64, f64, f64, Option<f64>);
-
-async fn load_summary_rows(pool: &sqlx::SqlitePool) -> Result<Vec<SummaryRow>> {
-    let rows: Vec<SummaryRow> = sqlx::query_as(
-        "SELECT c.archetype, c.label, s.total, s.sk, s.dr, s.tn, s.ae,
-                (SELECT win_rate FROM solo_evaluations e
-                 WHERE e.run_id = s.run_id AND e.config_id = s.config_id AND e.agent_tier = 'clb32'
-                 LIMIT 1)
-         FROM solo_scores s
-         JOIN solo_configs c ON c.config_id = s.config_id
-         ORDER BY s.total DESC
-         LIMIT 25",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-/// Resolves the canonical data directory from `LABLIFE_DATA_DIR`, `LLLAB_DATA_DIR`,
-/// or `$HOME/.local/share/lablife` (matching `lablife-labd`).
-fn resolve_default_data_dir() -> PathBuf {
-    for key in ["LABLIFE_DATA_DIR", "LLLAB_DATA_DIR"] {
-        if let Ok(val) = std::env::var(key)
-            && !val.trim().is_empty()
-        {
-            return PathBuf::from(val.trim());
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(home).join(".local/share/lablife")
-}
 
 fn default_solo_db(filename: &str) -> PathBuf {
     resolve_default_data_dir().join(filename)
@@ -183,7 +152,7 @@ enum Command {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    init_tracing("lablife_solo_az=info,lablife_lab=info");
+    init_tracing("lablife_solo_az=info,lablife_store=info");
     let cli = Cli::parse();
     match cli.cmd {
         Command::Sweep {
@@ -344,15 +313,18 @@ async fn main() -> Result<()> {
         }
         Command::Summary { db } => {
             let db = db.unwrap_or_else(|| default_solo_db("solo-sweep.sqlite"));
-            let pool = store::open_solo_db(&db).await?;
-            let rows = load_summary_rows(&pool).await?;
-            for (arch, label, total, sk, dr, tn, ae, w) in rows {
-                let w_str = w.map_or_else(|| " n/a".to_owned(), |v| format!("{:>3.0}%", v * 100.0));
+            let writer = store::open_solo_db(&db).await?;
+            let rows = store::load_summary_rows(&writer).await?;
+            for row in rows {
+                let w_str = row
+                    .clb32_win_rate
+                    .map_or_else(|| " n/a".to_owned(), |v| format!("{:>3.0}%", v * 100.0));
                 println!(
-                    "{arch:<22} | {label:<36} | Solo={total:>5.1} (SK={sk:>4.1} DR={dr:>4.1} TN={tn:>4.1} AE={ae:>4.1}) | W_clb={w_str}"
+                    "{:<22} | {:<36} | Solo={:>5.1} (SK={:>4.1} DR={:>4.1} TN={:>4.1} AE={:>4.1}) | W_clb={w_str}",
+                    row.archetype, row.label, row.total, row.sk, row.dr, row.tn, row.ae
                 );
             }
-            store::checkpoint_and_close(pool).await?;
+            store::checkpoint_and_close(writer).await?;
         }
     }
     Ok(())
@@ -449,13 +421,22 @@ mod tests {
 
         let dir = TestTempDir::new("lablife-solo-summary-null-test");
         let db_path = dir.0.join("partial.sqlite");
-        let pool = store::open_solo_db(&db_path).await.expect("open db");
+        let writer = store::open_solo_db(&db_path).await.expect("open db");
+        let run_meta = lablife_store::io::RunMetadata {
+            run_id: "run-partial".to_owned(),
+            command: "lablife-solo-az test".to_owned(),
+            git_sha: "deadbeef".to_owned(),
+            git_dirty: false,
+            started_at: "2026-01-01T00:00:00Z".to_owned(),
+            host: "test-host".to_owned(),
+            config_hash: "0000000000000000".to_owned(),
+            parent_model_sha256: None,
+            rng_seed: None,
+        };
         store::insert_run(
-            &pool,
+            &writer,
             "run-partial",
-            "2026-01-01T00:00:00Z",
-            "deadbeef",
-            "test-host",
+            &run_meta,
             16,
             "partial run without clb32",
         )
@@ -464,10 +445,10 @@ mod tests {
 
         let cfg_missing = SoloConfig::shadow_hunt_baseline();
         let cfg_present = SoloConfig::patron_tour_baseline();
-        store::upsert_config(&pool, &cfg_missing)
+        store::upsert_config(&writer, &cfg_missing)
             .await
             .expect("upsert missing");
-        store::upsert_config(&pool, &cfg_present)
+        store::upsert_config(&writer, &cfg_present)
             .await
             .expect("upsert present");
 
@@ -486,10 +467,10 @@ mod tests {
             total: 72.0,
             ..score_hi.clone()
         };
-        store::insert_score(&pool, "run-partial", &cfg_missing.config_id(), &score_hi)
+        store::insert_score(&writer, "run-partial", &cfg_missing.config_id(), &score_hi)
             .await
             .expect("score missing");
-        store::insert_score(&pool, "run-partial", &cfg_present.config_id(), &score_lo)
+        store::insert_score(&writer, "run-partial", &cfg_present.config_id(), &score_lo)
             .await
             .expect("score present");
 
@@ -520,20 +501,22 @@ mod tests {
             power_picked: [4; 16],
             mode_metrics: BTreeMap::new(),
         };
-        store::insert_eval(&pool, "run-partial", &eval_present)
+        store::insert_eval(&writer, "run-partial", &eval_present)
             .await
             .expect("insert_eval");
 
-        let rows = load_summary_rows(&pool).await.expect("summary query");
+        let rows = store::load_summary_rows(&writer)
+            .await
+            .expect("summary query");
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].1, cfg_missing.label);
+        assert_eq!(rows[0].label, cfg_missing.label);
         assert!(
-            rows[0].7.is_none(),
+            rows[0].clb32_win_rate.is_none(),
             "missing clb32 must decode cleanly as None"
         );
-        assert_eq!(rows[1].1, cfg_present.label);
-        assert!((rows[1].7.expect("present clb32") - 0.45).abs() < 1e-6);
+        assert_eq!(rows[1].label, cfg_present.label);
+        assert!((rows[1].clb32_win_rate.expect("present clb32") - 0.45).abs() < 1e-6);
 
-        store::checkpoint_and_close(pool).await.expect("close");
+        store::checkpoint_and_close(writer).await.expect("close");
     }
 }

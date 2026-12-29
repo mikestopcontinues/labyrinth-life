@@ -351,7 +351,7 @@ pub fn run_wave_b_diagnostics(
         rows.push(row);
     }
 
-    lablife_lab::atomic_io::atomic_write_json(out_path, &rows, true)
+    lablife_store::io::atomic_write_json(out_path, &rows, true)
         .with_context(|| format!("write wave-b diag json {}", out_path.display()))?;
     println!(
         "Wrote Wave-B 6-metric diagnostics -> {}",

@@ -21,7 +21,7 @@ use burn::module::Module;
 use burn::optim::AdamWConfig;
 use burn::prelude::*;
 use lablife_ai::fast_net::FastNet;
-use lablife_lab::atomic_io::{atomic_write_bytes, atomic_write_json};
+use lablife_store::io::{atomic_write_bytes, atomic_write_json};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rayon::prelude::*;

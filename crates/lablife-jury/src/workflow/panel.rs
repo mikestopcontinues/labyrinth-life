@@ -3,9 +3,9 @@
 
 use crate::clearance::{FormattedCustomRoleText, resolve_custom_role_formatting};
 use crate::error::{JuryError, JuryResult};
-use crate::provider::{
-    AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider, JudgeProvider, MockJudgeProvider,
-};
+#[cfg(feature = "http")]
+use crate::provider::{AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider};
+use crate::provider::{JudgeProvider, MockJudgeProvider};
 use crate::role_eval::{
     All120Audit, EvaluatedWritersRoomOption, FiveModelPanelResult, UpsertOptionMetadata,
     WritersRoomPayload, evaluate_single_role_with_providers, upsert_evaluated_option_in_place,
@@ -20,19 +20,7 @@ use std::time::Instant;
 
 use super::read_json_file;
 
-/// Resolves the canonical data directory from `LABLIFE_DATA_DIR`, `LLLAB_DATA_DIR`, or `$HOME/.local/share/lablife`.
-#[must_use]
-pub fn resolve_default_data_dir() -> PathBuf {
-    for key in ["LABLIFE_DATA_DIR", "LLLAB_DATA_DIR"] {
-        if let Ok(val) = std::env::var(key)
-            && !val.trim().is_empty()
-        {
-            return PathBuf::from(val.trim());
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(home).join(".local/share/lablife")
-}
+pub use lablife_store::io::resolve_default_data_dir;
 
 /// Primary Writers' Room JSON path, optional mirror path, and canonical 120-card audit path.
 #[derive(Debug, Clone)]
@@ -136,6 +124,7 @@ impl CriticPanelConfig {
         }
     }
 
+    #[cfg(feature = "http")]
     pub fn from_env() -> JuryResult<Self> {
         let missing = |provider: &str, env_var: &str| JuryError::ProviderFailed {
             provider: provider.to_owned(),
@@ -156,6 +145,14 @@ impl CriticPanelConfig {
             fable: (Arc::new(anthropic), "claude-sonnet-4-5".to_owned()),
             astra: (Arc::clone(&gemini), "gemini-2.5-pro".to_owned()),
             carbon: (gemini, "gemini-2.5-flash".to_owned()),
+        })
+    }
+
+    #[cfg(not(feature = "http"))]
+    pub fn from_env() -> JuryResult<Self> {
+        Err(JuryError::ProviderFailed {
+            provider: "http".to_owned(),
+            detail: "lablife-jury was built without the `http` feature; enable `http` or pass --mock-panel".to_owned(),
         })
     }
 

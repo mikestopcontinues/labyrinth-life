@@ -411,7 +411,7 @@ fn main() -> Result<()> {
                 )
             })?;
             let bytes = net.to_bytes();
-            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
+            lablife_store::io::atomic_write_bytes(&out, &bytes)
                 .with_context(|| format!("write LAZ4 weights to {}", out.display()))?;
             println!(
                 "Exported {} ({:.2} MB LAZ4 f16) -> {}",
@@ -467,7 +467,7 @@ fn main() -> Result<()> {
             lablife_train::trainer_guards::validate_fast_net_finite(&avg)
                 .map_err(|e| anyhow!("refusing to export non-finite SWA weights: {e}"))?;
             let bytes = avg.to_bytes();
-            lablife_lab::atomic_io::atomic_write_bytes(&out, &bytes)
+            lablife_store::io::atomic_write_bytes(&out, &bytes)
                 .with_context(|| format!("write SWA LAZ4 weights to {}", out.display()))?;
             println!(
                 "SWA-averaged {} checkpoints ({:.2} MB LAZ4 f16) -> {}",

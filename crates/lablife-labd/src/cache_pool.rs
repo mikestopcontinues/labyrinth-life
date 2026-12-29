@@ -2,8 +2,8 @@
 
 use crate::config::mtime_to_ms_iso;
 use crate::error::{LabdError, LabdResult};
-use sqlx::{Row, SqlitePool};
-use std::collections::{HashMap, HashSet};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex as StdMutex, MutexGuard};
@@ -115,113 +115,16 @@ pub fn resolve_candidate(
     None
 }
 
-/// Compact bitmask of SQLite schema capabilities probed per `(path, inode, schema_version)`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SqliteSchemaCaps(u8);
-
-impl SqliteSchemaCaps {
-    const TARGET_CURVES: u8 = 1 << 0;
-    const P95: u8 = 1 << 1;
-    const BGG_DELTA: u8 = 1 << 2;
-    const PURE_ROTARY: u8 = 1 << 3;
-    const STALL_ROTARY: u8 = 1 << 4;
-    const SOLO_ABLATIONS: u8 = 1 << 5;
-
-    #[must_use]
-    pub const fn has_target_curves(self) -> bool {
-        self.0 & Self::TARGET_CURVES != 0
-    }
-    #[must_use]
-    pub const fn has_p95(self) -> bool {
-        self.0 & Self::P95 != 0
-    }
-    #[must_use]
-    pub const fn has_bgg_delta(self) -> bool {
-        self.0 & Self::BGG_DELTA != 0
-    }
-    #[must_use]
-    pub const fn has_pure_rotary_rate(self) -> bool {
-        self.0 & Self::PURE_ROTARY != 0
-    }
-    #[must_use]
-    pub const fn has_stall_rotary_rate(self) -> bool {
-        self.0 & Self::STALL_ROTARY != 0
-    }
-    #[must_use]
-    pub const fn has_solo_ablations(self) -> bool {
-        self.0 & Self::SOLO_ABLATIONS != 0
-    }
-}
-
-/// Read-only `SqlitePool` paired with its inode identity, SQLite `PRAGMA schema_version`,
-/// and probed schema capabilities.
+/// Read-only `SqlitePool` paired with its Unix inode identity.
 #[derive(Clone)]
 pub struct CachedSqlitePool {
     pub inode: InodeId,
     pub pool: SqlitePool,
-    pub schema_version: i64,
-    pub caps: SqliteSchemaCaps,
 }
 
-async fn probe_schema_state(pool: &SqlitePool) -> LabdResult<(i64, SqliteSchemaCaps)> {
-    let mut tx = pool.begin().await?;
-    let schema_version: i64 = sqlx::query_scalar("PRAGMA schema_version")
-        .fetch_one(&mut *tx)
-        .await?;
-
-    let mut bits = 0u8;
-    let table_rows = sqlx::query(
-        "SELECT name FROM sqlite_master WHERE type = 'table' \
-         AND name IN ('target_curves', 'solo_evaluations', 'solo_ablations')",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    let tables: HashSet<String> = table_rows
-        .into_iter()
-        .filter_map(|r| r.try_get::<String, _>("name").ok())
-        .collect();
-
-    if tables.contains("target_curves") {
-        bits |= SqliteSchemaCaps::TARGET_CURVES;
-        let cols = sqlx::query("PRAGMA table_info(target_curves)")
-            .fetch_all(&mut *tx)
-            .await?;
-        for r in cols {
-            if let Ok(name) = r.try_get::<String, _>("name") {
-                if name == "p95" {
-                    bits |= SqliteSchemaCaps::P95;
-                } else if name == "bgg_delta" {
-                    bits |= SqliteSchemaCaps::BGG_DELTA;
-                }
-            }
-        }
-    }
-
-    if tables.contains("solo_evaluations") {
-        let cols = sqlx::query("PRAGMA table_info(solo_evaluations)")
-            .fetch_all(&mut *tx)
-            .await?;
-        for r in cols {
-            if let Ok(name) = r.try_get::<String, _>("name") {
-                if name == "pure_rotary_rate" {
-                    bits |= SqliteSchemaCaps::PURE_ROTARY;
-                } else if name == "stall_rotary_rate" {
-                    bits |= SqliteSchemaCaps::STALL_ROTARY;
-                }
-            }
-        }
-    }
-
-    if tables.contains("solo_ablations") {
-        bits |= SqliteSchemaCaps::SOLO_ABLATIONS;
-    }
-
-    tx.commit().await?;
-    Ok((schema_version, SqliteSchemaCaps(bits)))
-}
-
-/// Caches read-only `SqlitePool` instances by `PathBuf` + Unix `(dev, ino)` with automatic
-/// eviction on atomic DB swap while SQLite WAL serves live writes on the same inode.
+/// Caches read-only `SqlitePool` instances by `PathBuf` + Unix `(dev, ino)` with zero SQL
+/// round-trips on cache hits and automatic eviction on atomic DB swap while SQLite WAL serves
+/// live writes on the same inode.
 #[derive(Default)]
 pub struct PoolCache {
     pools: StdMutex<HashMap<PathBuf, CachedSqlitePool>>,
@@ -261,32 +164,14 @@ impl PoolCache {
                     (None, None)
                 }
             };
-            if let Some(mut existing) = existing_hit {
-                let live_schema_version: i64 = sqlx::query_scalar("PRAGMA schema_version")
-                    .fetch_one(&existing.pool)
-                    .await?;
-                if live_schema_version != existing.schema_version {
-                    let (fresh_ver, fresh_caps) = probe_schema_state(&existing.pool).await?;
-                    existing.schema_version = fresh_ver;
-                    existing.caps = fresh_caps;
-                    let mut guard = lock_unpoison(&self.pools);
-                    if let Some(slot) = guard.get_mut(db_path)
-                        && slot.inode == existing.inode
-                    {
-                        slot.schema_version = fresh_ver;
-                        slot.caps = fresh_caps;
-                    }
-                }
+            if let Some(existing) = existing_hit {
                 return Ok(existing);
             }
             if let Some(old) = stale_pool {
                 tokio::spawn(async move { old.close().await });
             }
 
-            let pool = lablife_lab::open_sqlite_read_only(db_path, max_conns)
-                .await
-                .map_err(LabdError::Internal)?;
-            let (schema_version, caps) = probe_schema_state(&pool).await?;
+            let pool = lablife_store::io::open_sqlite_read_only(db_path, max_conns).await?;
             let post_inode = stat_file(db_path).map(|(s, _)| s.inode);
             if post_inode != Some(stamp.inode) {
                 tokio::spawn(async move { pool.close().await });
@@ -301,8 +186,6 @@ impl PoolCache {
             let fresh = CachedSqlitePool {
                 inode: stamp.inode,
                 pool,
-                schema_version,
-                caps,
             };
 
             let (chosen, dup) = {

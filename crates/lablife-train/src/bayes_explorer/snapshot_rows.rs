@@ -9,8 +9,8 @@ use super::types::{
 };
 use anyhow::Result;
 use lablife_audience::CqrUncertaintyOptions;
-use lablife_lab::store::{SqliteConfigRow, SqliteTargetCurveRow};
 use lablife_lab::surrogate::{BoardId, MetricId, PRIMARY_PLAYERS, effective_deck_exhaustion};
+use lablife_store::mp::{SqliteConfigRow, SqliteTargetCurveRow};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
