@@ -4,11 +4,16 @@
   gap: 10px;
 }
 
-.categoryWrap {
+.categoryRows {
+  display: grid;
+  gap: 8px;
+}
+
+.categoryRow {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 10px 20px;
+  gap: 8px 24px;
 }
 
 .catGroup {

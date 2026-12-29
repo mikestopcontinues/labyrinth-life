@@ -13,8 +13,6 @@ export interface DynamicBlockProps {
 }
 
 export function DynamicBlock(props: DynamicBlockProps) {
-  const figLabel = createMemo(() => `#${String(props.index + 1).padStart(2, '0')}`);
-
   const barOption = createMemo<EChartsCoreOption | null>(() => {
     const b = props.block;
     if (b.type !== 'bar') return null;
@@ -146,7 +144,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'table' ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} />
+            <PlateHeader title={b().title} />
             <TableScroll>
               <DataTable>
                 <thead>
@@ -177,7 +175,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'bar' && barOption() ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} />
+            <PlateHeader title={b().title} />
             <div class={styles.chartPad}>
               <EChart option={barOption()!} height="320px" ariaLabel={b().title} />
             </div>
@@ -187,7 +185,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'scatter' && scatterOption() ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} />
+            <PlateHeader title={b().title} />
             <div class={styles.chartPad}>
               <EChart option={scatterOption()!} height="340px" ariaLabel={b().title} />
             </div>

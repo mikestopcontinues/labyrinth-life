@@ -7,6 +7,7 @@ import {
   DataTable,
   DefinitionGrid,
   DefinitionItem,
+  Disclosure,
   Plate,
   PlateBody,
   PlateHeader,
@@ -98,68 +99,83 @@ export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
           </div>
         </div>
 
-        <Show when={props.mode.evaluatedVariations.length > 0}>
-          <div class={styles.varBlock}>
-            <span class="eyebrow">Evaluated Variations</span>
-            <TableScroll>
-              <DataTable>
-                <thead>
-                  <tr>
-                    <th>Variant</th>
-                    <th>Wave</th>
-                    <th>Status</th>
-                    <th>Change</th>
-                    <th>Finding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={props.mode.evaluatedVariations} keyed={(v) => `${v.wave}:${v.label}`}>
-                    {(item) => (
+        <Show
+          when={
+            props.mode.evaluatedVariations.length > 0 ||
+            props.mode.upcomingWave3Variations.length > 0
+          }
+        >
+          <Disclosure
+            title="Evaluated & upcoming variations"
+            summary={`${props.mode.evaluatedVariations.length} tested · ${props.mode.upcomingWave3Variations.length} queued`}
+          >
+            <Show when={props.mode.evaluatedVariations.length > 0}>
+              <div class={styles.varBlock}>
+                <span class="eyebrow">Evaluated Variations</span>
+                <TableScroll>
+                  <DataTable>
+                    <thead>
                       <tr>
-                        <td class="mono">{formatSoloVariantLabel(item().label)}</td>
-                        <td class="mono">{item().wave || '—'}</td>
-                        <td>
-                          <Badge tone={statusTone(item().status)}>{item().status}</Badge>
-                        </td>
-                        <td>{item().change}</td>
-                        <td>{item().finding}</td>
+                        <th>Variant</th>
+                        <th>Wave</th>
+                        <th>Status</th>
+                        <th>Change</th>
+                        <th>Finding</th>
                       </tr>
-                    )}
-                  </For>
-                </tbody>
-              </DataTable>
-            </TableScroll>
-          </div>
-        </Show>
+                    </thead>
+                    <tbody>
+                      <For
+                        each={props.mode.evaluatedVariations}
+                        keyed={(v) => `${v.wave}:${v.label}`}
+                      >
+                        {(item) => (
+                          <tr>
+                            <td class="mono">{formatSoloVariantLabel(item().label)}</td>
+                            <td class="mono">{item().wave || '—'}</td>
+                            <td>
+                              <Badge tone={statusTone(item().status)}>{item().status}</Badge>
+                            </td>
+                            <td>{item().change}</td>
+                            <td>{item().finding}</td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </DataTable>
+                </TableScroll>
+              </div>
+            </Show>
 
-        <Show when={props.mode.upcomingWave3Variations.length > 0}>
-          <div class={styles.varBlock}>
-            <span class="eyebrow">Upcoming Variations</span>
-            <TableScroll>
-              <DataTable>
-                <thead>
-                  <tr>
-                    <th>Variation</th>
-                    <th>Hypothesis</th>
-                    <th>Target</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={props.mode.upcomingWave3Variations} keyed={(u) => u.name}>
-                    {(item) => (
+            <Show when={props.mode.upcomingWave3Variations.length > 0}>
+              <div class={styles.varBlock}>
+                <span class="eyebrow">Upcoming Variations</span>
+                <TableScroll>
+                  <DataTable>
+                    <thead>
                       <tr>
-                        <td class="mono">
-                          <strong>{item().name}</strong>
-                        </td>
-                        <td>{item().hypothesis}</td>
-                        <td>{item().targetMetric || '—'}</td>
+                        <th>Variation</th>
+                        <th>Hypothesis</th>
+                        <th>Target</th>
                       </tr>
-                    )}
-                  </For>
-                </tbody>
-              </DataTable>
-            </TableScroll>
-          </div>
+                    </thead>
+                    <tbody>
+                      <For each={props.mode.upcomingWave3Variations} keyed={(u) => u.name}>
+                        {(item) => (
+                          <tr>
+                            <td class="mono">
+                              <strong>{item().name}</strong>
+                            </td>
+                            <td>{item().hypothesis}</td>
+                            <td>{item().targetMetric || '—'}</td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </DataTable>
+                </TableScroll>
+              </div>
+            </Show>
+          </Disclosure>
         </Show>
       </PlateBody>
     </Plate>

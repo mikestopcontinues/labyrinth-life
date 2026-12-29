@@ -1,4 +1,5 @@
-import { createMemo, For, Show } from 'solid-js';
+import { ArrowRight } from '@lucide/solid';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import * as v from 'valibot';
 import { BoardFilterSchema } from '~/lib/client/rulesViewPrefs';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
@@ -10,11 +11,15 @@ import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import { buildPlaytestHref } from '~/lib/domain/playtestLink';
 import { formatAxisValue } from '~/lib/domain/ruleset';
 import { curatePlaytestShortlist } from '~/lib/domain/shortlist';
+import { formatTargetVector, getRecordTargetOpt } from '~/lib/domain/targetOverrides';
+import { paths } from '~/router';
 import {
   Button,
   buttonClassName,
+  Disclosure,
   EmptyState,
   FilterBar,
+  LinkButton,
   PageHeader,
   PageShell,
   Plate,
@@ -32,16 +37,41 @@ import styles from './RulesPage.module.css';
 
 export default function RulesPage() {
   const s = useRulesLandscapeState();
+  const [swapsOpen, setSwapsOpen] = createSignal(false);
+  const [curvesOpen, setCurvesOpen] = createSignal(false);
+
   const shortlist = createMemo(() =>
     curatePlaytestShortlist(s.eligibleRecords(), s.baselineRecord() ?? s.selectedRecord(), 4),
   );
+
+  const activeDeltaLabel = createMemo(
+    () => DELTA_OPTIONS.find((opt) => opt.key === s.deltaMetric())?.label ?? 'Combined',
+  );
+
+  const targetCurvesSummary = createMemo(() => {
+    const rec = s.selectedRecord();
+    if (!rec) return '';
+    const eff = s.effectiveSelected();
+    const opt = getRecordTargetOpt(rec, s.detailFor(rec.key));
+    const vec = eff?.activeTargets ?? opt?.optimal;
+    const parts: string[] = [];
+    if (vec) parts.push(`${eff?.overrideSummary ? 'Custom' : 'T*'} ${formatTargetVector(vec)}`);
+    const queued = s.gpuQueue.pendingPriorityKeys().size;
+    if (queued > 0) parts.push(`${queued} GPU queued`);
+    return parts.join(' · ');
+  });
+
+  function focusTargetCurves() {
+    setCurvesOpen(true);
+    queueMicrotask(scrollToTargetCurves);
+  }
 
   return (
     <Show
       when={s.data().ready && s.selectedRecord() ? s.selectedRecord() : false}
       fallback={
         <EmptyState
-          eyebrow="Rules unavailable"
+          eyebrow="Multi Rules unavailable"
           title={
             <>
               Dataset missing from <code>lllab-data/</code>
@@ -53,9 +83,13 @@ export default function RulesPage() {
       {(rec) => (
         <PageShell class={styles.rulesPage}>
           <PageHeader
-            title="Rules"
+            title="Multi Rules"
             actions={
               <>
+                <LinkButton href={paths.rules.progress()} variant="quiet">
+                  <span>Multi Progress</span>
+                  <ArrowRight size={12} strokeWidth={1.8} />
+                </LinkButton>
                 <a
                   class={buttonClassName('primary')}
                   href={buildPlaytestHref(rec().axes, s.effectiveSelected()?.activeTargets)}
@@ -65,17 +99,6 @@ export default function RulesPage() {
                 >
                   Play in Playtest
                 </a>
-                <Show when={s.data().bayesianRun?.topConfigKey}>
-                  {(topKey) => (
-                    <Button
-                      variant="quiet"
-                      aria-pressed={rec().key === topKey() ? 'true' : 'false'}
-                      onClick={() => s.handleInspectGlobalBest(topKey())}
-                    >
-                      {rec().key === topKey() ? 'Viewing Best' : 'Inspect Best'}
-                    </Button>
-                  )}
-                </Show>
               </>
             }
           />
@@ -204,7 +227,7 @@ export default function RulesPage() {
             onApplyMonotonic={s.handleApplyMonotonic}
             onResetTargets={s.handleResetTargets}
             onFocusTargetCurves={
-              s.detailFor(rec().key)?.targetCurves?.length ? scrollToTargetCurves : undefined
+              s.detailFor(rec().key)?.targetCurves?.length ? focusTargetCurves : undefined
             }
             onSelect={s.selectKey}
             onBack={s.stepBack}
@@ -225,7 +248,7 @@ export default function RulesPage() {
               selectedKey={rec().key}
               baselineKey={s.baselineRecord()?.key ?? null}
               filter={s.filter()}
-              height="440px"
+              height="420px"
               onSelect={s.selectKey}
             />
           </Plate>
@@ -233,7 +256,7 @@ export default function RulesPage() {
           <PlaytestShortlistPlate
             items={shortlist()}
             selectedKey={rec().key}
-            subtitle="Auto-curated from active filters"
+            subtitle="Distinct top rulesets from active filters"
             onSelectKey={s.selectKey}
           />
 
@@ -258,49 +281,60 @@ export default function RulesPage() {
             wide
           />
 
-          <Plate>
-            <PlateHeader
-              title="Single-Rule Swaps"
-              controls={
-                <For each={DELTA_OPTIONS}>
-                  {(opt) => (
-                    <Button
-                      active={s.deltaMetric() === opt.key}
-                      onClick={() =>
-                        s.setSearchParams(
-                          { delta: opt.key === 'eb5' ? undefined : opt.key },
-                          { replace: true, scroll: false },
-                        )
-                      }
-                    >
-                      {opt.label}
-                    </Button>
-                  )}
-                </For>
-              }
-            />
+          <Disclosure
+            id="multi-single-rule-swaps"
+            title="Single-Rule Swaps"
+            summary={activeDeltaLabel()}
+            open={swapsOpen()}
+            onToggle={setSwapsOpen}
+          >
+            <div class={styles.disclosureControls}>
+              <For each={DELTA_OPTIONS}>
+                {(opt) => (
+                  <Button
+                    active={s.deltaMetric() === opt.key}
+                    onClick={() =>
+                      s.setSearchParams(
+                        { delta: opt.key === 'eb5' ? undefined : opt.key },
+                        { replace: true, scroll: false },
+                      )
+                    }
+                  >
+                    {opt.label}
+                  </Button>
+                )}
+              </For>
+            </div>
             <DialLadder
               rows={s.ladder()}
               metric={s.deltaMetric()}
               pending={s.neighborhoodPending()}
               onSelect={s.selectKey}
             />
-          </Plate>
+          </Disclosure>
 
-          <TargetCurvesPanel
-            record={rec()}
-            detail={s.detailFor(rec().key)}
-            detailPending={s.selectedDetailPending()}
-            overrides={s.targetOverrides()}
-            onChangeTarget={s.handleChangeTarget}
-            onApplyMonotonic={s.handleApplyMonotonic}
-            onResetOverrides={s.handleResetTargets}
-            pendingPriorityKeys={s.gpuQueue.pendingPriorityKeys()}
-            requestingCellKeys={s.gpuQueue.requestingCellKeys()}
-            gpuQueueError={s.gpuQueue.queueError()}
-            onRequestGpuTest={(p, t, cellKey) => void s.handleRequestGpuTest(p, t, cellKey)}
-            onRequestAllGpuTests={(cells) => void s.handleRequestAllGpuTests(cells)}
-          />
+          <Disclosure
+            id="multi-target-curves"
+            title="Point Target Confidence (2P–5P)"
+            summary={targetCurvesSummary()}
+            open={curvesOpen()}
+            onToggle={setCurvesOpen}
+          >
+            <TargetCurvesPanel
+              record={rec()}
+              detail={s.detailFor(rec().key)}
+              detailPending={s.selectedDetailPending()}
+              overrides={s.targetOverrides()}
+              onChangeTarget={s.handleChangeTarget}
+              onApplyMonotonic={s.handleApplyMonotonic}
+              onResetOverrides={s.handleResetTargets}
+              pendingPriorityKeys={s.gpuQueue.pendingPriorityKeys()}
+              requestingCellKeys={s.gpuQueue.requestingCellKeys()}
+              gpuQueueError={s.gpuQueue.queueError()}
+              onRequestGpuTest={(p, t, cellKey) => void s.handleRequestGpuTest(p, t, cellKey)}
+              onRequestAllGpuTests={(cells) => void s.handleRequestAllGpuTests(cells)}
+            />
+          </Disclosure>
         </PageShell>
       )}
     </Show>

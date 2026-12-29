@@ -1,6 +1,7 @@
 //! Icon Studio & Overview icon summary endpoints backed by stat-validated `CachedIconIndex`.
 
 use super::audience::{load_audience_file, load_audience_file_cached, pick_fields};
+use super::deck_tiles::{CanonicalTileLoops, load_canonical_tile_loops};
 use crate::cache::LabdCache;
 use crate::config::LabdConfig;
 use axum::body::Bytes;
@@ -137,6 +138,7 @@ fn assemble_icon_studio(
     mtime: &str,
     initial_power: Option<&str>,
     icon_studies: &Value,
+    canonical_tile_loops: Option<&CanonicalTileLoops>,
 ) -> Value {
     let active_power = initial_power
         .filter(|p| idx.by_power.contains_key(*p))
@@ -171,6 +173,7 @@ fn assemble_icon_studio(
         },
         "permutationsMtime": mtime,
         "iconStudies": icon_studies,
+        "canonicalTileLoops": canonical_tile_loops,
     })
 }
 
@@ -190,15 +193,23 @@ pub async fn load_icon_studio_data_cached(
         "iconAudit": icon_audit,
         "legibilityAudit": legibility,
     });
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
 
     let Some((idx, mtime)) = load_icon_index_cached(cfg, cache).await else {
         return json!({
             "permutations": null,
             "permutationsMtime": null,
             "iconStudies": icon_studies,
+            "canonicalTileLoops": tile_loops.as_deref(),
         });
     };
-    assemble_icon_studio(&idx, &mtime, initial_power, &icon_studies)
+    assemble_icon_studio(
+        &idx,
+        &mtime,
+        initial_power,
+        &icon_studies,
+        tile_loops.as_deref(),
+    )
 }
 
 /// `GET /api/icons/candidates/:power` (returns pre-serialized JSON `Bytes` on cache hit).
@@ -235,15 +246,23 @@ pub fn load_icon_studio_data(cfg: &LabdConfig, initial_power: Option<&str>) -> V
         "iconAudit": icon_audit,
         "legibilityAudit": legibility,
     });
+    let tile_loops = load_canonical_tile_loops(cfg);
     let Some((perm, _, mtime)) = load_audience_file(cfg, "icon-permutation-study.json") else {
         return json!({
             "permutations": null,
             "permutationsMtime": null,
             "iconStudies": icon_studies,
+            "canonicalTileLoops": tile_loops.as_deref(),
         });
     };
     let idx = build_cached_icon_index(&perm);
-    assemble_icon_studio(&idx, &mtime, initial_power, &icon_studies)
+    assemble_icon_studio(
+        &idx,
+        &mtime,
+        initial_power,
+        &icon_studies,
+        tile_loops.as_deref(),
+    )
 }
 
 /// Synchronous uncached `GET /api/icons/candidates/:power` helper.

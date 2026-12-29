@@ -42,7 +42,7 @@ export default function RolesPage() {
         <header class={styles.pageHead}>
           <div class={styles.headTop}>
             <div class={styles.headTitleWrap}>
-              <h1 class={styles.pageTitle}>Role Cards (120)</h1>
+              <h1 class={styles.pageTitle}>Role Cards</h1>
               <Show
                 when={
                   ws.workingBaselineAudit()?.canonicalObjectiveBefore && explorer.liveDeckScore()
@@ -160,6 +160,7 @@ export default function RolesPage() {
                         <RoleCardPlate
                           role={r()}
                           rank={explorer.baselineRankMap().get(roleId) ?? r().deckRank}
+                          canonicalTileLoops={data().canonicalTileLoops}
                           optionsEntry={ws.cardOptionsEntry(roleId)}
                           activeOption={ws.activeOption(r())}
                           chosenOptionNumber={ws.chosenOption()[roleId]}

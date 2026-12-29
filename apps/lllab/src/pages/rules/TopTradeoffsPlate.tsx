@@ -62,7 +62,6 @@ export function TopTradeoffsPlate(props: TopTradeoffsPlateProps) {
               <th class="num">AI (2P–5P)</th>
               <th class="num">Games</th>
               <th class="num">BGG</th>
-              <th class="num">Setbacks</th>
               <th class="num">Teach</th>
             </tr>
           </thead>
@@ -135,7 +134,6 @@ export function TopTradeoffsPlate(props: TopTradeoffsPlateProps) {
                   <td class="num">
                     <strong>{bggRatingValue(r()).toFixed(3)}</strong>
                   </td>
-                  <td class="num">{r().ai.lossPct.toFixed(1)}%</td>
                   <td class="num">{r().audience.teachMin.toFixed(1)}m</td>
                 </tr>
               )}

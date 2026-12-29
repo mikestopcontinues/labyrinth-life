@@ -224,18 +224,21 @@ fn probe_overview_cache_key(
             .map(|(st, _)| st),
         page_stamps: probe_overview_pages(cfg),
         ratings_stamp: stat_file(&cfg.ratings_store_path()).map(|(st, _)| st),
+        base_roles_stamp: super::deck_tiles::stat_canonical_tile_loops(cfg).map(|(_, st)| st),
         audience_stamps,
         has_frontier_audience_file: has_cqr_model || has_any_frontier_audience_file(cfg),
     }
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct OverviewWire<'a> {
     ruleset: &'a Value,
     sweep: Value,
     audience: Value,
     rater: Value,
     reports: Value,
+    canonical_tile_loops: Option<&'a super::deck_tiles::CanonicalTileLoops>,
 }
 
 /// `GET /api/overview` returning pre-serialized JSON `Bytes` cached in `LabdCache`, avoiding
@@ -284,6 +287,7 @@ pub async fn load_overview_bytes_arc_cached(
         "audienceCount": audience_count,
     });
     let rules_snap_ser = Arc::clone(&rules_snap);
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
     let bytes = tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
         let wire = OverviewWire {
             ruleset: &rules_snap_ser.overview_ruleset,
@@ -291,6 +295,7 @@ pub async fn load_overview_bytes_arc_cached(
             audience,
             rater,
             reports,
+            canonical_tile_loops: tile_loops.as_deref(),
         };
         Ok(Bytes::from(serde_json::to_vec(&wire)?))
     })

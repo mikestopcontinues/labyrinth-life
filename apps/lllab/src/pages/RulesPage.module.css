@@ -46,3 +46,9 @@
 .ruleSep {
   color: var(--border-strong);
 }
+
+.disclosureControls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

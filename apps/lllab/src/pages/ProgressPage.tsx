@@ -1,5 +1,5 @@
 import { revalidate } from '@solidjs/router';
-import { AlertTriangle, Check, Cpu, RotateCcw, Save } from '@lucide/solid';
+import { AlertTriangle, ArrowRight, Check, Cpu, RotateCcw, Save } from '@lucide/solid';
 import type { EChartsCoreOption } from 'echarts/core';
 import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { saveSweepConfig } from '~/lib/client/api';
@@ -15,7 +15,17 @@ import {
   type NonTargetSweepAxisKey,
   type SweepConfig,
 } from '~/lib/domain/sweep';
-import { Badge, type BadgeTone, Button, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
+import { paths } from '~/router';
+import {
+  Badge,
+  type BadgeTone,
+  Button,
+  LinkButton,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateHeader,
+} from '~/ui';
 import { buildConvergenceChartOption, readAxisValues } from './progress/progressCharts';
 import { SweepGridEditorPlate } from './progress/SweepGridEditorPlate';
 import styles from './ProgressPage.module.css';
@@ -237,11 +247,17 @@ export default function ProgressPage() {
   return (
     <PageShell>
       <PageHeader
-        title="Progress"
+        title="Multi Progress"
         actions={
-          <Badge tone={syncBadge().badgeTone} title={syncBadge().detail}>
-            {syncBadge().label}
-          </Badge>
+          <>
+            <LinkButton href={paths.rules()} variant="quiet">
+              <span>Multi Rules</span>
+              <ArrowRight size={12} strokeWidth={1.8} />
+            </LinkButton>
+            <Badge tone={syncBadge().badgeTone} title={syncBadge().detail}>
+              {syncBadge().label}
+            </Badge>
+          </>
         }
       />
 

@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { CanonicalTileLoopsSchema } from './deckTiles';
 import {
   CalibrationPoolDocumentSchema,
   HumanPpiCalibrationSummarySchema,
@@ -327,6 +328,7 @@ export const RoleStudioPayloadSchema = v.object({
   setGradient: v.nullable(SetGradientStudySchema),
   workingBaselineAudit: v.nullable(DeckHealthAuditSchema),
   initialDeckHealth: v.nullable(RoleDeckHealthSchema),
+  canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
   roleStudies: RoleStudiesSchema,
 });
 export type RoleStudioPayload = v.InferOutput<typeof RoleStudioPayloadSchema>;
@@ -410,6 +412,7 @@ export const IconStudioPayloadSchema = v.object({
     iconAudit: v.nullable(IconSystemAuditSchema),
     legibilityAudit: v.nullable(VisualLegibilityAuditSchema),
   }),
+  canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
 });
 export type IconStudioPayload = v.InferOutput<typeof IconStudioPayloadSchema>;
 
@@ -564,6 +567,7 @@ export const OverviewPayloadSchema = v.object({
     rulesCount: v.number(),
     audienceCount: v.number(),
   }),
+  canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
 });
 export type OverviewPayload = v.InferOutput<typeof OverviewPayloadSchema>;
 
@@ -611,6 +615,7 @@ export const HumanRoleRaterBundleSchema = v.object({
   pool: v.nullable(CalibrationPoolDocumentSchema),
   store: HumanRoleRatingsStoreSchema,
   summary: HumanPpiCalibrationSummarySchema,
+  canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
 });
 
 export const RecordHumanRoleRatingResponseSchema = v.object({

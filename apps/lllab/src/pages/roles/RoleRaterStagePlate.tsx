@@ -2,6 +2,7 @@ import { CardSvg } from '@lablife/ui';
 import { ArrowLeft, ArrowRight, BarChart3, Check, Sparkles, UserPlus } from '@lucide/solid';
 import { For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
+import { resolveDeckCorridors, type CanonicalTileLoops } from '~/lib/domain/deckTiles';
 import { RATING_SCALE_OPTIONS, type CalibrationPoolRole } from '~/lib/domain/humanRoleRater';
 import { paths } from '~/router';
 import { Button, LinkButton, Plate } from '~/ui';
@@ -10,6 +11,7 @@ import styles from '../RoleRatePage.module.css';
 export interface RoleRaterStagePlateProps {
   isSessionComplete: boolean;
   currentRole: CalibrationPoolRole | null;
+  canonicalTileLoops?: CanonicalTileLoops | null;
   raterName: string;
   ratedCountForActive: number;
   poolTotalCount: number;
@@ -45,7 +47,7 @@ export function RoleRaterStagePlate(props: RoleRaterStagePlateProps) {
               <Check size={16} strokeWidth={2.2} />
               <span>
                 {props.remainingUnratedForActive === 0
-                  ? 'Full 120-role pool complete!'
+                  ? 'Full pool complete!'
                   : `Session complete${props.raterName.trim() ? ` for ${props.raterName.trim()}` : ''}`}
               </span>
             </div>
@@ -135,6 +137,11 @@ export function RoleRaterStagePlate(props: RoleRaterStagePlateProps) {
               <CardSvg
                 roleText={role().printName}
                 powers={role().powers}
+                corridors={resolveDeckCorridors(
+                  props.canonicalTileLoops,
+                  role().cardId,
+                  role().powers,
+                )}
                 clipId={`rate-${role().cardId}-${props.cursor}`}
                 class={styles.cardSvg}
                 ariaLabel={`Role card: ${role().flatName}`}

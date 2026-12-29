@@ -54,8 +54,11 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/rules/ablations') {
     return { screen: 'ablations', queryKeys: ['lllab:ablations'] };
   }
-  if (clean === '/rules/solo') {
+  if (clean === '/rules/solo' || clean === '/rules/solo/progress') {
     return { screen: 'solo', queryKeys: ['lllab:solo'] };
+  }
+  if (clean === '/reports/ablations') {
+    return { screen: 'ablations', queryKeys: ['lllab:ablations'] };
   }
   if (clean === '/roles/cards' || clean === '/roles/health') {
     return { screen: 'roles', queryKeys: ['lllab:roles'] };

@@ -39,7 +39,6 @@ import {
 } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
 import {
-  buildInspectGlobalBestPatch,
   buildMonotonicTargetOverrides,
   computeBestAiTarget,
   computeBestAudienceTarget,
@@ -522,18 +521,6 @@ export function useRulesLandscapeState() {
     setSearchParams({ key: next, targets: undefined }, { replace: false, scroll: false });
   }
 
-  function handleInspectGlobalBest(topKey: string) {
-    if (!topKey || !isResolvableKey(topKey)) return;
-    const patch = buildInspectGlobalBestPatch(topKey, index().byKey.get(topKey), filter());
-    if (topKey !== activeKey()) {
-      setNeighborhoodPending(needsNeighborhoodFetch(topKey));
-      setStepBackDepth((d) => d + 1);
-      setSearchParams(patch, { replace: false, scroll: false });
-    } else if (Object.keys(patch).length > 2) {
-      setSearchParams(patch, { replace: true, scroll: false });
-    }
-  }
-
   function stepBack() {
     if (stepBackDepth() <= 0 || typeof window === 'undefined') return;
     window.history.back();
@@ -605,7 +592,6 @@ export function useRulesLandscapeState() {
     bestAudienceTarget,
     bestTradeoffTarget,
     selectKey,
-    handleInspectGlobalBest,
     stepBack,
     togglePin,
     jumpGlobalBest,

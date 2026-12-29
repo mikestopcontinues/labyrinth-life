@@ -142,7 +142,13 @@ pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdC
     let store = store_opt.as_deref().unwrap_or(&default_store);
     let pool_ref = pool.as_ref().map(|(v, _, _)| v.as_ref());
     let summary = compute_rater_calibration_summary(pool_ref, store);
-    json!({ "pool": pool_ref, "store": store, "summary": summary })
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
+    json!({
+        "pool": pool_ref,
+        "store": store,
+        "summary": summary,
+        "canonicalTileLoops": tile_loops.as_deref(),
+    })
 }
 
 /// `GET /api/roles/rater`
@@ -151,7 +157,13 @@ pub fn load_human_role_rater_bundle(cfg: &LabdConfig) -> Value {
     let pool = load_audience_file(cfg, "human-role-calibration-pool.json").map(|(v, _, _)| v);
     let store = load_ratings_store(cfg);
     let summary = compute_rater_calibration_summary(pool.as_ref(), &store);
-    json!({ "pool": pool, "store": store, "summary": summary })
+    let tile_loops = super::deck_tiles::load_canonical_tile_loops(cfg);
+    json!({
+        "pool": pool,
+        "store": store,
+        "summary": summary,
+        "canonicalTileLoops": tile_loops.as_deref(),
+    })
 }
 
 fn save_human_role_rating_inner(

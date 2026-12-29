@@ -23,6 +23,7 @@ import {
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
 import { buildPlaytestHref } from '~/lib/domain/playtestLink';
 import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
+import { resolveDeckCorridors } from '~/lib/domain/deckTiles';
 import { curatePlaytestShortlist } from '~/lib/domain/shortlist';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
@@ -33,6 +34,7 @@ import {
   Cluster,
   DefinitionGrid,
   DefinitionItem,
+  Disclosure,
   Grid,
   LinkButton,
   MetricGrid,
@@ -377,14 +379,14 @@ export default function OverviewPage() {
         hrefForKey={(key) => paths.rules({ key })}
       />
 
-      {/* 2 & 3. Active Sweep + Roles (120) */}
+      {/* 3 & 4. Active Sweep + Roles */}
       <Grid columns={2}>
         <Plate>
           <PlateHeader
             title="Active Sweep"
             controls={
               <LinkButton href={paths.rules.progress()}>
-                Configure <ArrowRight size={12} strokeWidth={1.8} />
+                Multi Progress <ArrowRight size={12} strokeWidth={1.8} />
               </LinkButton>
             }
           />
@@ -397,7 +399,7 @@ export default function OverviewPage() {
                 note={
                   data().sweep.status?.evalsPerSec
                     ? `${Math.round(data().sweep.status!.evalsPerSec).toLocaleString()} evals/s`
-                    : 'GPU worker'
+                    : undefined
                 }
               />
               <MetricTile
@@ -421,48 +423,51 @@ export default function OverviewPage() {
                   data().sweep.status?.totalGames ??
                   data().ruleset.bayesianRun?.totalGames ??
                   0
-                ).toLocaleString()} games total`}
+                ).toLocaleString()} games`}
               />
             </MetricGrid>
-          </PlateBody>
 
-          <PlateFooter>
-            <DefinitionGrid columns={2} class={styles.fullWidth}>
-              <DefinitionItem label="Boards">
-                <Cluster gap="xs">
-                  <For each={data().sweep.config.axes.board}>
-                    {(b) => <Badge>{formatAxisValue('board', b)}</Badge>}
-                  </For>
-                </Cluster>
-              </DefinitionItem>
-              <DefinitionItem label="Turn Order">
-                <Cluster gap="xs">
-                  <For each={data().sweep.config.axes.turn_order}>
-                    {(t) => <Badge>{formatAxisValue('turn_order', t)}</Badge>}
-                  </For>
-                </Cluster>
-              </DefinitionItem>
-              <DefinitionItem label="Hazards">
-                <Cluster gap="xs">
-                  <For each={data().sweep.config.axes.hazards}>
-                    {(h) => <Badge>{formatCompactAxisValue('hazards', h)}</Badge>}
-                  </For>
-                </Cluster>
-              </DefinitionItem>
-              <Show when={data().ruleset.model}>
-                {(model) => (
-                  <DefinitionItem label="AI Model">
-                    <span class="mono">{model()}</span>
-                  </DefinitionItem>
-                )}
-              </Show>
-            </DefinitionGrid>
-          </PlateFooter>
+            <Disclosure
+              title="Grid & model details"
+              summary={data().ruleset.model ?? `${data().sweep.config.axes.board.length} boards`}
+            >
+              <DefinitionGrid columns={2} class={styles.fullWidth}>
+                <DefinitionItem label="Boards">
+                  <Cluster gap="xs">
+                    <For each={data().sweep.config.axes.board}>
+                      {(b) => <Badge>{formatAxisValue('board', b)}</Badge>}
+                    </For>
+                  </Cluster>
+                </DefinitionItem>
+                <DefinitionItem label="Turn Order">
+                  <Cluster gap="xs">
+                    <For each={data().sweep.config.axes.turn_order}>
+                      {(t) => <Badge>{formatAxisValue('turn_order', t)}</Badge>}
+                    </For>
+                  </Cluster>
+                </DefinitionItem>
+                <DefinitionItem label="Hazards">
+                  <Cluster gap="xs">
+                    <For each={data().sweep.config.axes.hazards}>
+                      {(h) => <Badge>{formatCompactAxisValue('hazards', h)}</Badge>}
+                    </For>
+                  </Cluster>
+                </DefinitionItem>
+                <Show when={data().ruleset.model}>
+                  {(model) => (
+                    <DefinitionItem label="AI Model">
+                      <span class="mono">{model()}</span>
+                    </DefinitionItem>
+                  )}
+                </Show>
+              </DefinitionGrid>
+            </Disclosure>
+          </PlateBody>
         </Plate>
 
         <Plate>
           <PlateHeader
-            title="Roles (120)"
+            title="Roles"
             controls={
               <>
                 <LinkButton href={paths.roles.health()} variant="quiet">
@@ -499,15 +504,15 @@ export default function OverviewPage() {
               <MetricTile
                 label="Human Ratings"
                 value={data().rater.totalRatings}
-                note={`pool ${data().rater.poolSize} · ${pluralize(data().rater.ratersCount, 'rater')}`}
+                note={pluralize(data().rater.ratersCount, 'rater')}
               />
               <MetricTile
                 label="Top Classics"
                 value={roleStats().tierCounts?.top_classic ?? '—'}
                 note={
                   roleStats().tierCounts
-                    ? `${roleStats().tierCounts!.iterate ?? 0} flagged to iterate`
-                    : 'deck calibration'
+                    ? `${roleStats().tierCounts!.iterate ?? 0} to iterate`
+                    : undefined
                 }
               />
             </MetricGrid>
@@ -545,12 +550,9 @@ export default function OverviewPage() {
                         style={{ width: `${(iter() / sum()) * 100}%` }}
                       />
                     </div>
-                    <Cluster gap="xs">
-                      <Badge tone="accent">Top Classic: {top()}</Badge>
-                      <Badge>Solid Keeper: {solid()}</Badge>
-                      <Badge>Borderline: {border()}</Badge>
-                      <Badge tone="caution">Iterate: {iter()}</Badge>
-                    </Cluster>
+                    <span class={`${styles.footerCaption} mono`}>
+                      Top {top()} · Solid {solid()} · Borderline {border()} · Iterate {iter()}
+                    </span>
                   </Stack>
                 );
               }}
@@ -559,14 +561,25 @@ export default function OverviewPage() {
         </Plate>
       </Grid>
 
-      {/* 4. Icons & Cards */}
+      {/* 5. Icons & Cards */}
       <Plate>
         <PlateHeader
           title={
             <>
               Icons &amp; Cards
               <Show when={iconOverview()}>
-                {(io) => <span class={styles.subTitle}> · {io().activeSetName}</span>}
+                {(io) => (
+                  <span class={styles.subTitle}>
+                    {' '}
+                    · {io().activeSetName}
+                    <Show when={io().meanIconScore !== null}>
+                      {` · ${io().meanIconScore!.toFixed(1)} avg`}
+                    </Show>
+                    <Show when={io().changedFromWorking > 0}>
+                      {` · ${io().changedFromWorking}/16 custom`}
+                    </Show>
+                  </span>
+                )}
               </Show>
             </>
           }
@@ -585,49 +598,21 @@ export default function OverviewPage() {
         <PlateBody>
           <Show when={iconOverview()} fallback={<p class="prose-muted">Icon study not loaded.</p>}>
             {(io) => (
-              <>
-                <MetricGrid columns={3}>
-                  <MetricTile
-                    label="Mean Icon Score"
-                    value={io().meanIconScore !== null ? io().meanIconScore!.toFixed(1) : '—'}
-                    note="16 active power glyphs"
-                  />
-                  <MetricTile
-                    label="Custom Overrides"
-                    value={`${io().changedFromWorking} / 16`}
-                    note={
-                      io().changedFromWorking === 0
-                        ? 'matches Production Default'
-                        : 'modified from default'
-                    }
-                  />
-                  <MetricTile
-                    label="Glyph Catalog"
-                    value={
-                      io().totalCandidates !== null ? io().totalCandidates!.toLocaleString() : '—'
-                    }
-                    note="vetted candidates across 16 powers"
-                  />
-                </MetricGrid>
-
-                <Stack gap="sm">
-                  <span class={styles.showcaseLabel}>Showcase spread (4 of 8 power pairs)</span>
-                  <div class={styles.cardPreviewGrid}>
-                    <For each={PREVIEW_CARDS}>
-                      {(pair, idx) => (
-                        <div class={styles.previewCardCell}>
-                          <CardSvg
-                            roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
-                            powers={pair}
-                            clipId={`ov-card-${idx()}`}
-                            iconOverrides={io().customOverrides}
-                          />
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Stack>
-              </>
+              <div class={styles.cardPreviewGrid}>
+                <For each={PREVIEW_CARDS}>
+                  {(pair, idx) => (
+                    <div class={styles.previewCardCell}>
+                      <CardSvg
+                        roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
+                        powers={pair}
+                        corridors={resolveDeckCorridors(data().canonicalTileLoops, null, pair)}
+                        clipId={`ov-card-${idx()}`}
+                        iconOverrides={io().customOverrides}
+                      />
+                    </div>
+                  )}
+                </For>
+              </div>
             )}
           </Show>
         </PlateBody>

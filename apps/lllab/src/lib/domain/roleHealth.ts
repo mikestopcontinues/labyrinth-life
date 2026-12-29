@@ -46,7 +46,7 @@ export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> =
   },
   humanDomain: {
     title: 'Walk of Life',
-    subtitle: 'All 12 domains represented across the 120 roles (arts, commerce, trades, etc.)',
+    subtitle: 'All 12 domains represented across all roles (arts, commerce, trades, etc.)',
     order: 5,
     maxShown: 12,
   },

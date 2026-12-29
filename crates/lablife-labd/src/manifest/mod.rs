@@ -296,9 +296,25 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
     ]));
 
     let ablations_parts: Vec<String> = ablation_files.iter().map(|f| stat_part("ab/", f)).collect();
-    let roles_parts = pick_aud(ROLE_STUDIO_FILES);
-    let role_rate_parts = pick_aud(ROLE_RATE_FILES);
-    let icons_parts = pick_aud(ICON_STUDIO_FILES);
+    let mut roles_parts = pick_aud(ROLE_STUDIO_FILES);
+    let mut role_rate_parts = pick_aud(ROLE_RATE_FILES);
+    let mut icons_parts = pick_aud(ICON_STUDIO_FILES);
+    if let Some((path, st)) = crate::api::deck_tiles::stat_canonical_tile_loops(cfg) {
+        let base_part = format!(
+            "base-roles:{}:{}:{}:{}:{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("base.json"),
+            st.len,
+            st.inode.ino,
+            st.mtime_sec,
+            st.mtime_nsec
+        );
+        overview_parts.push(base_part.clone());
+        roles_parts.push(base_part.clone());
+        role_rate_parts.push(base_part.clone());
+        icons_parts.push(base_part);
+    }
     let mut manifest_parts = pick_root(&["manifest.json", SOLO_RULES_REPORT_FILENAME]);
     manifest_parts.extend(page_files.iter().map(|f| stat_part("p/", f)));
     manifest_parts.extend(pick_aud(FRONTIER_AUDIENCE_FILES));

@@ -147,6 +147,14 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/SoloPage')),
     },
     {
+      path: '/rules/solo/progress',
+      search: SoloSearchSchema,
+      preload: ({ location }) => {
+        void getSoloQuery(parseSoloDbSearch(location.search));
+      },
+      component: lazy(() => import('./pages/SoloProgressPage')),
+    },
+    {
       path: '/roles',
       component: makeRedirect('/roles/cards'),
     },
@@ -214,6 +222,8 @@ export const Router = createRouter({
           void getRulesCalibrationQuery();
         } else if (params.slug === 'solo-rules') {
           void getSoloRulesReportQuery();
+        } else if (params.slug === 'ablations') {
+          void getAblationsQuery();
         } else if (params.slug) {
           void getDynamicPageQuery(params.slug);
         }
