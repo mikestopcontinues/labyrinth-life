@@ -11,9 +11,11 @@ pub mod solo;
 
 pub use error::{StoreError, StoreResult};
 pub use io::{
-    RunMetadata, ShutdownGuard, atomic_write_bytes, atomic_write_json, atomic_write_with_tmp,
-    init_tracing, open_sqlite_read_only, resolve_default_data_dir, spawn_shutdown_signal_listener,
-    unique_sibling_tmp_path, wal_checkpoint_truncate, write_json_atomic,
+    DEFAULT_GPU_LOCK_FILENAME, GpuLease, GpuLeaseRecord, RunMetadata, ShutdownGuard,
+    atomic_write_bytes, atomic_write_json, atomic_write_with_tmp, default_gpu_lock_path,
+    init_tracing, inspect_gpu_lease, is_pid_alive_os, open_sqlite_read_only,
+    resolve_default_data_dir, spawn_shutdown_signal_listener, unique_sibling_tmp_path,
+    wal_checkpoint_truncate, write_json_atomic,
 };
 pub use mp::{
     IN_CLAUSE_CHUNK_SIZE, MpTargetCurveRecord, PublishSummary, SqliteConfigRow,

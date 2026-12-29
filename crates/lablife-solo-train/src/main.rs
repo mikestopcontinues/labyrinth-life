@@ -285,6 +285,10 @@ async fn main() -> Result<()> {
             init_llnn,
             threads,
         } => {
+            #[cfg(target_os = "macos")]
+            let _gpu_lease =
+                lablife_store::GpuLease::acquire("ll-solo-rules", "lablife-solo-az train")
+                    .context("acquire Metal GPU lease for `lablife-solo-az train`")?;
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
                 .stack_size(8 * 1024 * 1024)

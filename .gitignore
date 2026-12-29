@@ -7,6 +7,9 @@ node_modules
 !.vite-hooks/**
 .vite-hooks/_
 .vite-hooks/_/**
+!.agents/
+!.agents/skills/
+!.agents/skills/**
 drizzle
 sqlite.db
 .DS_Store

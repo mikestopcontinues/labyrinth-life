@@ -1,3 +1,4 @@
+use crate::io::GpuLeaseRecord;
 use thiserror::Error;
 
 /// Typed errors across `lablife-store` atomic I/O, signal handling, and SQLite WAL stores.
@@ -31,6 +32,19 @@ pub enum StoreError {
 
     #[error("atomic write callback failed at {path}: {detail}")]
     WriteCallback { path: String, detail: String },
+
+    #[error(
+        "Metal GPU lease at {path} is already held by `{}` (pid {}, command `{}`, started {} on {})",
+        holder.owner,
+        holder.pid,
+        holder.command,
+        holder.started_at,
+        holder.host
+    )]
+    GpuBusy {
+        path: String,
+        holder: Box<GpuLeaseRecord>,
+    },
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;

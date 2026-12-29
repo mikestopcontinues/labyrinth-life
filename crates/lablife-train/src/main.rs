@@ -288,8 +288,42 @@ fn parse_csv_usize(raw: &str, label: &str) -> Result<Vec<usize>> {
         .collect()
 }
 
+#[cfg(all(feature = "metal-train", target_os = "macos"))]
+fn acquire_metal_gpu_lease(command: &Commands) -> Result<Option<lablife_store::GpuLease>> {
+    let cmd_name = match command {
+        Commands::Train { .. } => Some("lablife-az train"),
+        Commands::Arena { .. } => Some("lablife-az arena"),
+        Commands::AshaSweep { .. } => Some("lablife-az asha-sweep"),
+        Commands::BayesWorker { .. } => Some("lablife-az bayes-worker"),
+        Commands::BayesExplore { dry_run: false, .. } => Some("lablife-az bayes-explore"),
+        Commands::DualGate { .. } => Some("lablife-az dual-gate"),
+        Commands::WaveBDiag { .. } => Some("lablife-az wave-b-diag"),
+        Commands::BayesExplore { dry_run: true, .. }
+        | Commands::Calibrate { .. }
+        | Commands::Sweep { .. }
+        | Commands::ExportWeights { .. }
+        | Commands::Study { .. }
+        | Commands::Bench { .. }
+        | Commands::Variants { .. }
+        | Commands::Diagnose { .. }
+        | Commands::Swa { .. }
+        | Commands::BalanceLab { .. }
+        | Commands::CalibrateRules { .. }
+        | Commands::RulesLab { .. } => None,
+    };
+    let Some(name) = cmd_name else {
+        return Ok(None);
+    };
+    let lease = lablife_store::GpuLease::acquire("ll-multi-rules", name)
+        .with_context(|| format!("acquire Metal GPU lease for `{name}`"))?;
+    Ok(Some(lease))
+}
+
 fn main() -> Result<()> {
+    lablife_store::io::init_tracing("lablife_az=info,lablife_store=info");
     let cli = Cli::parse();
+    #[cfg(all(feature = "metal-train", target_os = "macos"))]
+    let _gpu_lease = acquire_metal_gpu_lease(&cli.command)?;
     match cli.command {
         #[cfg(feature = "metal-train")]
         Commands::Train {

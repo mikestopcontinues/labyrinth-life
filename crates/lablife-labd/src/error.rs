@@ -45,7 +45,8 @@ impl From<lablife_store::StoreError> for LabdError {
             | lablife_store::StoreError::MissingData(_)
             | lablife_store::StoreError::InvalidData(_)
             | lablife_store::StoreError::Signal(_)
-            | lablife_store::StoreError::WriteCallback { .. }) => {
+            | lablife_store::StoreError::WriteCallback { .. }
+            | lablife_store::StoreError::GpuBusy { .. }) => {
                 Self::Internal(anyhow::anyhow!("{other}"))
             }
         }

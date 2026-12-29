@@ -758,3 +758,187 @@ async fn solo_strict_store_embeds_run_metadata_validates_floats_and_reads_legacy
     tx.rollback().await.expect("rollback");
     missing_eval_ro.close().await;
 }
+
+#[test]
+fn gpu_lease_acquire_busy_stale_recovery_and_drop_ownership() {
+    use lablife_store::{
+        GpuLease, GpuLeaseRecord, StoreError, inspect_gpu_lease, is_pid_alive_os, write_json_atomic,
+    };
+
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-gpu-lock-test-")
+        .tempdir()
+        .expect("temp dir");
+    let lock_path = dir.path().join("gpu.lock");
+
+    // 1. Clean acquisition writes valid JSON and cleans up on drop.
+    {
+        let lease = GpuLease::acquire_with_liveness(
+            &lock_path,
+            "ll-multi-rules",
+            "lablife-az train",
+            |_| true,
+        )
+        .expect("initial acquire");
+        assert_eq!(lease.record().owner, "ll-multi-rules");
+        assert_eq!(lease.record().pid, std::process::id());
+        let inspected = inspect_gpu_lease(&lock_path)
+            .expect("inspect")
+            .expect("present");
+        assert_eq!(inspected, *lease.record());
+
+        // 2. Concurrent acquisition while holder is live MUST fail with GpuBusy.
+        let busy = GpuLease::acquire_with_liveness(
+            &lock_path,
+            "ll-solo-rules",
+            "lablife-solo-az train",
+            |_| true,
+        )
+        .expect_err("second acquire must fail with GpuBusy");
+        let StoreError::GpuBusy { holder, .. } = busy else {
+            panic!("expected GpuBusy, got {busy:?}");
+        };
+        assert_eq!(holder.owner, "ll-multi-rules");
+        assert_eq!(holder.pid, std::process::id());
+    }
+    assert!(
+        inspect_gpu_lease(&lock_path)
+            .expect("inspect after drop")
+            .is_none(),
+        "dropping GpuLease must remove the lock file"
+    );
+
+    // 3. Stale lease from an exited PID on the same host is recovered automatically.
+    let probe = GpuLease::acquire_with_liveness(&lock_path, "probe", "probe", |_| false)
+        .expect("probe lease");
+    let host = probe.record().host.clone();
+    probe.release().expect("release probe");
+
+    let stale_pid = std::process::id().wrapping_add(10_000).max(2);
+    let stale_record = GpuLeaseRecord {
+        owner: "ll-multi-rules".to_owned(),
+        pid: stale_pid,
+        command: "lablife-az bayes-explore".to_owned(),
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        host: host.clone(),
+    };
+    write_json_atomic(&lock_path, &stale_record, true).expect("write stale record");
+
+    let recovered = GpuLease::acquire_with_liveness(
+        &lock_path,
+        "ll-solo-rules",
+        "lablife-solo-az train",
+        |pid| pid != stale_pid,
+    )
+    .expect("stale lease must be recovered");
+    assert_eq!(recovered.record().owner, "ll-solo-rules");
+
+    // 4. Drop MUST NOT delete a lease if the file was replaced by another holder.
+    let foreign_record = GpuLeaseRecord {
+        owner: "other-host-owner".to_owned(),
+        pid: 4242,
+        command: "lablife-az train".to_owned(),
+        started_at: "2026-12-29T00:00:00Z".to_owned(),
+        host: "other-host".to_owned(),
+    };
+    write_json_atomic(&lock_path, &foreign_record, true).expect("write foreign record");
+    drop(recovered);
+    let surviving = inspect_gpu_lease(&lock_path)
+        .expect("inspect surviving")
+        .expect("foreign lock must survive stale drop");
+    assert_eq!(surviving, foreign_record);
+
+    // 5. Remote-host lease MUST NOT be evicted even if local PID liveness says false.
+    let remote_err =
+        GpuLease::acquire_with_liveness(&lock_path, "ll-multi-rules", "lablife-az train", |_| {
+            false
+        })
+        .expect_err("remote-host lease must not be evicted");
+    assert!(matches!(remote_err, StoreError::GpuBusy { .. }));
+
+    // 6. Corrupt lock file MUST fail loud instead of silently overwriting.
+    std::fs::write(&lock_path, "{corrupt json").expect("write corrupt");
+    let corrupt_err =
+        GpuLease::acquire_with_liveness(&lock_path, "ll-multi-rules", "lablife-az train", |_| {
+            false
+        })
+        .expect_err("corrupt lock must fail loud");
+    assert!(matches!(corrupt_err, StoreError::InvalidData(_)));
+
+    // 7. OS PID liveness checks: pid 0 and > i32::MAX are rejected; current process is alive.
+    assert!(!is_pid_alive_os(0));
+    assert!(!is_pid_alive_os(u32::MAX));
+    assert!(is_pid_alive_os(std::process::id()));
+
+    // 8. "unknown-host" stale lock MUST NOT be evicted across hosts.
+    let unknown_host_record = GpuLeaseRecord {
+        owner: "unknown-owner".to_owned(),
+        pid: stale_pid,
+        command: "lablife-az train".to_owned(),
+        started_at: "2026-12-29T00:00:00Z".to_owned(),
+        host: "unknown-host".to_owned(),
+    };
+    write_json_atomic(&lock_path, &unknown_host_record, true).expect("write unknown-host");
+    let unknown_err =
+        GpuLease::acquire_with_liveness(&lock_path, "ll-multi-rules", "lablife-az train", |_| {
+            false
+        })
+        .expect_err("unknown-host lock must not be evicted");
+    assert!(matches!(unknown_err, StoreError::GpuBusy { .. }));
+
+    // 9. Multi-threaded Barrier contention over a stale lock: strictly 1 winner, N-1 GpuBusy.
+    let race_dir = tempfile::Builder::new()
+        .prefix("lablife-gpu-lock-race-")
+        .tempdir()
+        .expect("race temp dir");
+    let race_lock = race_dir.path().join("gpu.lock");
+    write_json_atomic(&race_lock, &stale_record, true).expect("seed stale race lock");
+
+    let n_threads = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(n_threads));
+    let mut handles = Vec::with_capacity(n_threads);
+    for idx in 0..n_threads {
+        let bar = std::sync::Arc::clone(&barrier);
+        let lp = race_lock.clone();
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            GpuLease::acquire_with_liveness(
+                &lp,
+                format!("worker-{idx}"),
+                "lablife-az train",
+                |pid| pid != stale_pid,
+            )
+        }));
+    }
+
+    let mut winners = Vec::new();
+    let mut busy_count = 0usize;
+    for handle in handles {
+        match handle.join().expect("thread join") {
+            Ok(lease) => winners.push(lease),
+            Err(err) => {
+                if matches!(err, StoreError::GpuBusy { .. }) {
+                    busy_count += 1;
+                } else {
+                    panic!("unexpected contention error: {err:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one contender must win stale-lock recovery"
+    );
+    assert_eq!(busy_count, n_threads - 1);
+    let active = inspect_gpu_lease(&race_lock)
+        .expect("inspect race winner")
+        .expect("winner lease present");
+    assert_eq!(active, *winners[0].record());
+    winners.pop().expect("winner").release().expect("release");
+    assert!(
+        inspect_gpu_lease(&race_lock)
+            .expect("inspect after race release")
+            .is_none()
+    );
+}

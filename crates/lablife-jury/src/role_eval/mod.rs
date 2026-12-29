@@ -479,6 +479,7 @@ pub fn write_json_atomically<T: Serialize>(target: &Path, value: &T) -> JuryResu
         | lablife_store::StoreError::MissingData(_)
         | lablife_store::StoreError::InvalidData(_)
         | lablife_store::StoreError::Signal(_)
-        | lablife_store::StoreError::WriteCallback { .. }) => JuryError::Store(other),
+        | lablife_store::StoreError::WriteCallback { .. }
+        | lablife_store::StoreError::GpuBusy { .. }) => JuryError::Store(other),
     })
 }

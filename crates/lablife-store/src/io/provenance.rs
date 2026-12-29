@@ -85,20 +85,24 @@ fn probe_git_state() -> (String, bool) {
     (sha, dirty)
 }
 
-fn probe_hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
+pub(super) const UNKNOWN_HOST: &str = "unknown-host";
+
+pub(super) fn probe_hostname() -> String {
+    Command::new("hostname")
+        .output()
         .ok()
-        .filter(|s| !s.trim().is_empty())
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
         .or_else(|| {
-            Command::new("hostname")
-                .output()
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
                 .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| String::from_utf8(o.stdout).ok())
                 .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
         })
-        .unwrap_or_else(|| "unknown-host".to_owned())
+        .unwrap_or_else(|| UNKNOWN_HOST.to_owned())
 }
 
 /// Initializes structured `tracing` with `RUST_LOG` filtering (defaults to `default_filter`).

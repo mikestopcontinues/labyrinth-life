@@ -2,8 +2,13 @@
 //! connection helpers, universal `RunMetadata` provenance, structured `tracing`, and graceful
 //! shutdown helpers.
 
+mod gpu_lock;
 mod provenance;
 
+pub use gpu_lock::{
+    DEFAULT_GPU_LOCK_FILENAME, GpuLease, GpuLeaseRecord, default_gpu_lock_path, inspect_gpu_lease,
+    is_pid_alive_os,
+};
 pub use provenance::{
     RunMetadata, ShutdownGuard, init_tracing, spawn_shutdown_signal_listener,
     wal_checkpoint_truncate,
