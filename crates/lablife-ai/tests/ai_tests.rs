@@ -1434,7 +1434,7 @@ fn probe_mcts_transposition_and_clinch() {
     fn block_on_ready<F: core::future::Future>(f: F) -> F::Output {
         use core::task::{Context, Poll, Waker};
         let mut cx = Context::from_waker(Waker::noop());
-        let mut pinned = Box::pin(f);
+        let mut pinned = core::pin::pin!(f);
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("expected immediate future"),
@@ -2434,7 +2434,7 @@ fn mcts_session_invalidates_cached_subtree_on_state_and_auto_step_divergences() 
     fn block_on_ready<F: core::future::Future>(f: F) -> F::Output {
         use core::task::{Context, Poll, Waker};
         let mut cx = Context::from_waker(Waker::noop());
-        let mut pinned = Box::pin(f);
+        let mut pinned = core::pin::pin!(f);
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("expected immediate future"),
