@@ -55,8 +55,8 @@ jobs:
       - name: Format check (rustfmt)
         run: cargo fmt --all -- --check
 
-      - name: Clippy (Linux-compatible workspace crates)
-        run: cargo clippy --workspace --exclude lablife-train --all-targets -- -D warnings
+      - name: Clippy (all 16 workspace crates, CPU default)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Clippy (lablife-wasm, wasm32 + simd128)
         env:
@@ -70,13 +70,13 @@ jobs:
         run: cargo clippy -p lablife-worker --target wasm32-unknown-unknown -- -D warnings
 
       - name: Supply-chain & license policy (cargo-deny)
-        run: cargo deny --exclude lablife-train check
+        run: cargo deny check
 
       - name: Unused direct dependencies (cargo-machete)
         run: cargo machete
 
-      - name: Test workspace (release)
-        run: cargo test --release --workspace --exclude lablife-train
+      - name: Test workspace (release, all 16 crates)
+        run: cargo test --release --workspace
 
       - name: Verify @lablife/contract codegen parity
         run: pnpm codegen:check

@@ -50,7 +50,7 @@ if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   if [ "$(uname -s)" = "Darwin" ]; then
-    cargo clippy -p lablife-solo-train --features metal-train --all-targets -- -D warnings
+    cargo clippy -p lablife-train -p lablife-solo-train --features metal-train --all-targets -- -D warnings
   fi
 
   if printf '%s\n' "$changed_files" | grep -Eq '^(crates/(lablife-nn|lablife-core|lablife-rules|lablife-solo|lablife-ai|lablife-solo-ai|lablife-wasm|lablife-worker)/|Cargo\.toml$|Cargo\.lock$|clippy\.toml$)'; then
@@ -59,7 +59,7 @@ if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.
   fi
 
   if command -v cargo-deny >/dev/null 2>&1; then
-    cargo deny --exclude lablife-train check
+    cargo deny check
   else
     echo "warn: cargo-deny not installed; skipping supply-chain check (brew install cargo-deny)" >&2
   fi
@@ -74,5 +74,5 @@ if printf '%s\n' "$changed_files" | grep -Eq '^(crates/.*\.rs$|crates/.*/Cargo\.
     pnpm codegen:check
   fi
 
-  cargo test --release --workspace --exclude lablife-train --quiet
+  cargo test --release --workspace --quiet
 fi

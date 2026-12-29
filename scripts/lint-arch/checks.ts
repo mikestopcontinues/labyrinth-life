@@ -90,12 +90,13 @@ export function collectSizedFiles(repoRoot: string): string[] {
       return true;
     }),
     ...walkFiles(repoRoot, path.join(repoRoot, 'apps'), (rel) => {
-      if (!rel.includes('/src/')) return false;
+      if (!rel.includes('/src/') && !rel.includes('/e2e/')) return false;
       if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
       if (
         rel.endsWith('.d.ts') ||
         rel.endsWith('.test.ts') ||
         rel.endsWith('.test.tsx') ||
+        rel.endsWith('.spec.ts') ||
         rel.endsWith('.mock.ts')
       ) {
         return false;
