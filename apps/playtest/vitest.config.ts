@@ -16,12 +16,7 @@ export default defineConfig({
       reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'lcov' : 'html'],
       reportsDirectory: '.test/unit',
       include: ['src/**/*.ts'],
-      exclude: [
-        '**/*.{config,test,spec,mock}.*',
-        '**/*.d.ts',
-        'src/server/index.ts',
-        'src/worker/aiWorker.ts',
-      ],
+      exclude: ['**/*.{config,test,spec,mock}.*', '**/*.d.ts', 'src/worker/aiWorker.ts'],
       thresholds: {
         statements: 85,
         branches: 80,

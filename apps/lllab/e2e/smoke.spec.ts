@@ -117,12 +117,12 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   const bggUrl = page.url();
   expect(decodeURIComponent(bggUrl)).toContain(FIXTURE_KEYS.bestBgg);
   expect(bggUrl).not.toBe(aiUrl);
-  // Verify Wave-A/B Playtest deep-link carries Open Market & Twin Explorers cleanly
+  // Verify Wave-A/B Playtest deep-link carries compact Open Market & Twin Explorers params cleanly
   const playtestLink = page.getByRole('link', { name: /Playtest/i }).first();
   await expect(playtestLink).toBeVisible();
   const playtestHref = (await playtestLink.getAttribute('href')) ?? '';
-  expect(playtestHref).toContain('marketMode%3Aopen3');
-  expect(playtestHref).toContain('twoPlayerMode%3Atwin-explorers-sum');
+  expect(playtestHref).toContain('mk=open-3');
+  expect(playtestHref).toContain('tp=twin-explorers-sum');
   expect(playtestHref).toContain('players=2');
 
   await bestTradeoffBtn.click();

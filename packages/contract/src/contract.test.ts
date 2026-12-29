@@ -13,10 +13,14 @@ import {
   CARD_DEFAULT_OUTER_RADIUS,
   CARD_INNER_R,
   CARD_OUTER_R,
+  COMPACT_AXIS_SHORT_KEYS,
   corridorsForKey,
   decodeCompactRulesetParams,
+  decodeRulesetUrlDiff,
   EIGHT_SHOWCASE_PAIRS,
   encodeCompactRulesetParams,
+  encodeRulesetUrlDiff,
+  extractRulesetAxisValues,
   getAxisOption,
   getPowerThemeMeta,
   getStaticCardCorridorPaths,
@@ -32,6 +36,7 @@ import {
   RULESET_SCHEMA_VERSION,
   STANDARD_CARD_LAYOUT,
   SWEEP_AXIS_OPTION_VALUES,
+  type RulesetTunableDefaults,
 } from './index';
 
 describe('@lablife/contract generated single-source-of-truth', () => {
@@ -232,5 +237,167 @@ describe('@lablife/contract generated single-source-of-truth', () => {
         overrides: {},
       },
     );
+  });
+
+  test('round-trips EVERY one of the 23 active axes plus target and residual wire overrides losslessly', () => {
+    expect(COMPACT_AXIS_SHORT_KEYS).toHaveLength(AXIS_CATALOG.axes.length);
+    expect(new Set(COMPACT_AXIS_SHORT_KEYS)).toEqual(
+      new Set(AXIS_CATALOG.axes.map((axis) => axis.shortKey)),
+    );
+
+    // 1. Every single axis option + target round-trips through encodeCompactRulesetParams / decodeCompactRulesetParams
+    for (const axis of AXIS_CATALOG.axes) {
+      for (const opt of axis.options) {
+        const params = encodeCompactRulesetParams(
+          {
+            kit: 'pm9',
+            overrides: { [axis.id]: opt.value },
+            target: 24,
+          },
+          { defaultKit: 'kit1' },
+        );
+        expect(params.get(axis.shortKey)).toBe(opt.value);
+        expect(params.get('target')).toBe('24');
+
+        const decoded = decodeCompactRulesetParams(params, 'kit1');
+        expect(decoded.kit).toBe('pm9');
+        expect(decoded.overrides[axis.id]).toBe(opt.value);
+        expect(decoded.target).toBe(24);
+      }
+    }
+
+    // omitDefaultKit omits `kit` when matching defaultKit, and target rejects invalid numbers
+    const omitted = encodeCompactRulesetParams(
+      { kit: 'kit1', overrides: { chapters: 'midlife-50' }, target: 19 },
+      { omitDefaultKit: true },
+    );
+    expect(omitted.get('kit')).toBeNull();
+    expect(omitted.get('ch')).toBe('midlife-50');
+    expect(omitted.get('target')).toBe('19');
+    expect(decodeCompactRulesetParams(new URLSearchParams('ch=midlife-50&target=999'))).toEqual({
+      kit: 'kit1',
+      overrides: { chapters: 'midlife-50' },
+    });
+
+    // 2. Full 23-axis + residual wire-field round-trip via encodeRulesetUrlDiff / decodeRulesetUrlDiff
+    const kit1Base: RulesetTunableDefaults = {
+      ...CANONICAL_RULESET_DEFAULTS,
+      matchPoints: 3,
+      mismatchPoints: 0,
+      deadEndPenalty: -1,
+      voidPoints: -1,
+      commandSteps: 5,
+      turnOrderMode: 'choice-per-turn',
+      voidBehavior: 'optional-swap',
+      hazardMoveMode: 'stop-on-hazard',
+      commandMode: 'canonical',
+      devianceMode: 'sanctuary',
+      knowHowMode: 'remove-only',
+      sanctuaryMode: 'perimeter-and-inhabitants',
+      luckMode: 'draw3-keep3',
+    };
+
+    const customized: RulesetTunableDefaults = {
+      ...kit1Base,
+      infinitePlaymat: true,
+      boardRadiusLimit: 3,
+      playmatRimMode: 'half9-loops',
+      turnOrderMode: 'play-then-move',
+      optionalPower: true,
+      freshHexMode: 'once-per-turn',
+      mismatchPoints: -1,
+      deadEndPenalty: -1,
+      voidPoints: -1,
+      hazardMoveMode: 'ricochet',
+      voidBehavior: 'optional-swap',
+      goalSwapMode: 'draw2-pick1',
+      deckExhaustionMode: 'no-reshuffle-draw',
+      devianceMode: 'swap-cards',
+      knowHowMode: 'remove-and-draw',
+      luckMode: 'sanctuary',
+      sanctuaryMode: 'self-and-perimeter',
+      commandMode: 'hijack-score',
+      commandSteps: 3,
+      midStridePlay: true,
+      twoPlayerMode: 'twin-explorers-sum',
+      marketMode: 'open3',
+      sideHustleMode: 'greed-only',
+      greedReinvention: true,
+      creativityMode: 'board-or-market',
+      faithMode: 'table-goal-fallback',
+      chaptersMode: 'three-act-33-66',
+      lastLapFinale: true,
+    };
+
+    const encoded23 = encodeRulesetUrlDiff(customized, kit1Base);
+    // Pure 23-axis customization needs ZERO `rx` residual param!
+    expect(encoded23.extraParam).toBeUndefined();
+    expect(encoded23.axisParams).toEqual({
+      bd: 'pm9',
+      to: 'play-then-move',
+      pu: 'optional',
+      fh: 'once-per-turn',
+      hz: 'all-three',
+      hm: 'ricochet',
+      gs: 'draw2-pick1',
+      de: 'no-reshuffle-draw',
+      cm: 'hijack3',
+      ss: 'luck',
+      sm: 'self-and-perim',
+      kh: 'remove-and-draw',
+      ms: 'on',
+      tp: 'twin-explorers-sum',
+      mk: 'open-3',
+      sh: 'greed-only',
+      gr: 'on',
+      cr: 'board-or-market',
+      fa: 'table-goal-fallback',
+      ch: 'three-act-33-66',
+      ll: 'on',
+    });
+
+    const decoded23 = decodeRulesetUrlDiff(encoded23, kit1Base);
+    expect(decoded23.invalidTokens).toEqual([]);
+    expect({ ...kit1Base, ...decoded23.patch }).toEqual(customized);
+    expect(extractRulesetAxisValues(customized)['sanctuary-slot']).toBe('luck');
+
+    // Residual low-level overrides outside the 23 axes round-trip losslessly via `extraParam`
+    const withResiduals: RulesetTunableDefaults = {
+      ...kit1Base,
+      optionalPower: true,
+      overdriveMode: 'bonus-match-point',
+      disabledPowers: ['charm', 'greed'],
+      boardRadiusLimit: 2,
+    };
+    const encodedRes = encodeRulesetUrlDiff(withResiduals, kit1Base);
+    expect(encodedRes.axisParams).toEqual({ pu: 'optional' });
+    expect(encodedRes.extraParam).toBe(
+      'overdriveMode:bonus-match-point,disabledPowers:charm+greed,boardRadiusLimit:2',
+    );
+    const decodedRes = decodeRulesetUrlDiff(encodedRes, kit1Base);
+    expect(decodedRes.invalidTokens).toEqual([]);
+    expect({ ...kit1Base, ...decodedRes.patch }).toEqual(withResiduals);
+
+    // Invalid compact & residual tokens are reported cleanly without throwing
+    const bad = decodeRulesetUrlDiff(
+      {
+        axisParams: { bd: 'bogus', pu: 'optional', ch: '' },
+        extraParam:
+          'badToken,unknownKey:1,commandSteps:99,commandSteps:0x3,boardRadiusLimit:1e1,disabledPowers:notapower,optionalPower:maybe',
+      },
+      kit1Base,
+    );
+    expect(bad.patch.optionalPower).toBe(true);
+    expect(bad.invalidTokens).toEqual([
+      'bd=bogus',
+      'ch=',
+      'badToken',
+      'unknownKey:1',
+      'commandSteps:99',
+      'commandSteps:0x3',
+      'boardRadiusLimit:1e1',
+      'disabledPowers:notapower',
+      'optionalPower:maybe',
+    ]);
   });
 });

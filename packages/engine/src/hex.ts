@@ -1,3 +1,4 @@
+import type { PlaymatRimMode } from '@lablife/contract';
 import type { CoordKey, EdgeIdx, HexCoord } from './types';
 
 export const SQRT3 = Math.sqrt(3);
@@ -121,8 +122,6 @@ const clockwiseAngleFromNorth = (c: HexCoord): number => {
 };
 
 const SIDE_LOOP_COLOR_CYCLE: readonly PlaymatColorIndex[] = [1, 2, 3, 5, 6, 7];
-
-export type PlaymatRimMode = 'full18-loops' | 'half9-loops' | 'six-loops';
 
 const resolveRawPlaymatRimExit = (
   coord: HexCoord,

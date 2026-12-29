@@ -1,11 +1,14 @@
-import { CANONICAL_SEAT_COLORS } from '@lablife/contract';
+import {
+  CANONICAL_SEAT_COLORS,
+  COMPACT_AXIS_SHORT_KEYS,
+  decodeRulesetUrlDiff,
+  encodeRulesetUrlDiff,
+  type CompactAxisShortKey,
+} from '@lablife/contract';
 import {
   CANONICAL_ONLINE_RULESET,
   createRuleset,
-  decodeRulesetOverridesParam,
-  encodeRulesetOverridesParam,
   getDefaultTargetPoints,
-  INFINITE_PLAYMAT_RADIUS,
   ONLINE_RULESET_POLICY,
   RULESET_PRESETS,
   validateOnlineRuleset,
@@ -128,8 +131,30 @@ const optionalTrimmedString = (maxLength: number) =>
 export const playSearchSchema = v.object({
   seed: optionalTrimmedString(128),
   kit: optionalTrimmedString(64),
-  rules: optionalTrimmedString(1024),
-  playmat: optionalBool,
+  bd: optionalTrimmedString(48),
+  to: optionalTrimmedString(48),
+  pu: optionalTrimmedString(48),
+  fh: optionalTrimmedString(48),
+  hz: optionalTrimmedString(48),
+  hm: optionalTrimmedString(48),
+  vr: optionalTrimmedString(48),
+  gs: optionalTrimmedString(48),
+  de: optionalTrimmedString(48),
+  lk: optionalTrimmedString(48),
+  cm: optionalTrimmedString(48),
+  ss: optionalTrimmedString(48),
+  sm: optionalTrimmedString(48),
+  kh: optionalTrimmedString(48),
+  ms: optionalTrimmedString(48),
+  tp: optionalTrimmedString(48),
+  mk: optionalTrimmedString(48),
+  sh: optionalTrimmedString(48),
+  gr: optionalTrimmedString(48),
+  cr: optionalTrimmedString(48),
+  fa: optionalTrimmedString(48),
+  ch: optionalTrimmedString(48),
+  ll: optionalTrimmedString(48),
+  rx: optionalTrimmedString(1024),
   players: optionalIntInRange(2, 6),
   ai: v.fallback(v.optional(aiTierSchema), undefined),
   seats: optionalTrimmedString(256),
@@ -158,9 +183,28 @@ const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
 
 const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
 
+const KIT_ALIAS_TO_PRESET_ID: Readonly<Record<string, string>> = {
+  kit1: 'v8-kit1-double-crown',
+  kit2: 'v8-kit2-simpler-ring',
+  kit3: 'v8-kit3-max-bgg-open',
+  kit4: 'v8-kit4-purist-1edit',
+  pm9: 'v8-kit1-playmat-pm9',
+};
+
+const PRESET_ID_TO_KIT_ALIAS: Readonly<Record<string, string>> = {
+  'v8-kit1-double-crown': 'kit1',
+  'v8-kit2-simpler-ring': 'kit2',
+  'v8-kit3-max-bgg-open': 'kit3',
+  'v8-kit4-purist-1edit': 'kit4',
+  'v8-kit1-playmat-pm9': 'pm9',
+};
+
 const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
   if (!kitId) return DEFAULT_RULESET;
-  return RULESET_PRESETS.find((r) => r.id === kitId) ?? DEFAULT_RULESET;
+  const resolvedId = Object.hasOwn(KIT_ALIAS_TO_PRESET_ID, kitId)
+    ? KIT_ALIAS_TO_PRESET_ID[kitId]!
+    : kitId;
+  return RULESET_PRESETS.find((r) => r.id === resolvedId) ?? DEFAULT_RULESET;
 };
 
 export type ResolvedSearchRuleset = {
@@ -209,30 +253,31 @@ export const collectResolvedViolations = (
   return [...coherence, ...policy];
 };
 
+export type RulesetSearchSlice = Pick<PlaySearch, 'kit' | 'rx' | CompactAxisShortKey>;
+
 export const resolveRulesetFromSearch = (
-  search: Pick<PlaySearch, 'kit' | 'rules' | 'playmat'>,
+  search: RulesetSearchSlice,
   policy: OnlineRulesetPolicy = ONLINE_RULESET_POLICY,
 ): ResolvedSearchRuleset => {
   const basePreset = resolveRulesetPreset(search.kit);
-  let effectiveBase = basePreset;
-
-  if (search.playmat !== undefined && search.playmat !== basePreset.infinitePlaymat) {
-    effectiveBase = createRuleset({
-      ...basePreset,
-      infinitePlaymat: search.playmat,
-      playmatRimMode: search.playmat ? (basePreset.playmatRimMode ?? 'half9-loops') : undefined,
-      boardRadiusLimit: search.playmat ? INFINITE_PLAYMAT_RADIUS : null,
-      placementOverflowMode: 'replace-to-discard',
-    });
-  }
-
-  const decoded = decodeRulesetOverridesParam(search.rules, effectiveBase);
-  const policyValidation = validateOnlineRuleset(decoded.ruleset, policy, DEFAULT_RULESET);
-  const coherenceValidation = validateRulesetCoherence(decoded.ruleset);
+  const decoded = decodeRulesetUrlDiff({ axisParams: search, extraParam: search.rx }, basePreset);
+  const hasPatch = Object.keys(decoded.patch).length > 0;
+  const ruleset = hasPatch
+    ? createRuleset({
+        ...basePreset,
+        ...decoded.patch,
+        id: basePreset.id,
+        name: basePreset.name,
+        description: basePreset.description,
+        targetPointsByPlayerCount: basePreset.targetPointsByPlayerCount,
+      })
+    : basePreset;
+  const policyValidation = validateOnlineRuleset(ruleset, policy, DEFAULT_RULESET);
+  const coherenceValidation = validateRulesetCoherence(ruleset);
 
   return {
     basePreset,
-    ruleset: decoded.ruleset,
+    ruleset,
     invalidTokens: decoded.invalidTokens,
     policyValidation,
     coherenceValidation,
@@ -364,32 +409,24 @@ export const serializePlaySearch = (params: {
     params.players.slice(1).every((p) => p.control === uniformAi);
   const defaultTarget = getDefaultTargetPoints(params.players.length, params.ruleset);
 
-  const onlyPlaymatDiffers =
-    basePreset.id === DEFAULT_RULESET.id &&
-    !basePreset.infinitePlaymat &&
-    params.ruleset.infinitePlaymat &&
-    params.ruleset.playmatRimMode === 'half9-loops' &&
-    params.ruleset.boardRadiusLimit === INFINITE_PLAYMAT_RADIUS &&
-    encodeRulesetOverridesParam(
-      params.ruleset,
-      createRuleset({
-        ...basePreset,
-        infinitePlaymat: true,
-        playmatRimMode: 'half9-loops',
-        boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
-        placementOverflowMode: 'replace-to-discard',
-      }),
-    ) === undefined;
+  const encoded = encodeRulesetUrlDiff(params.ruleset, basePreset);
+  const axisFields: Partial<Record<CompactAxisShortKey, string | undefined>> = {};
+  for (const shortKey of COMPACT_AXIS_SHORT_KEYS) {
+    axisFields[shortKey] = encoded.axisParams[shortKey];
+  }
 
-  const encodedRules = onlyPlaymatDiffers
-    ? undefined
-    : encodeRulesetOverridesParam(params.ruleset, basePreset);
+  const kitValue =
+    basePreset.id !== DEFAULT_RULESET.id
+      ? Object.hasOwn(PRESET_ID_TO_KIT_ALIAS, basePreset.id)
+        ? PRESET_ID_TO_KIT_ALIAS[basePreset.id]
+        : basePreset.id
+      : undefined;
 
   return {
     seed: params.seed,
-    kit: basePreset.id !== DEFAULT_RULESET.id ? basePreset.id : undefined,
-    playmat: onlyPlaymatDiffers ? true : undefined,
-    rules: encodedRules,
+    kit: kitValue,
+    ...axisFields,
+    rx: encoded.extraParam,
     players:
       params.players.length !== 3 || !isStandardHumanPlusUniformAi
         ? params.players.length
@@ -405,20 +442,62 @@ export const serializePlaySearch = (params: {
   };
 };
 
+export const snapshotPlaySearch = (search: PlaySearch): PlaySearch => ({
+  seed: search.seed,
+  kit: search.kit,
+  bd: search.bd,
+  to: search.to,
+  pu: search.pu,
+  fh: search.fh,
+  hz: search.hz,
+  hm: search.hm,
+  vr: search.vr,
+  gs: search.gs,
+  de: search.de,
+  lk: search.lk,
+  cm: search.cm,
+  ss: search.ss,
+  sm: search.sm,
+  kh: search.kh,
+  ms: search.ms,
+  tp: search.tp,
+  mk: search.mk,
+  sh: search.sh,
+  gr: search.gr,
+  cr: search.cr,
+  fa: search.fa,
+  ch: search.ch,
+  ll: search.ll,
+  rx: search.rx,
+  players: search.players,
+  ai: search.ai,
+  seats: search.seats,
+  names: search.names,
+  target: search.target,
+  speed: search.speed,
+  goals: search.goals,
+});
+
 export const getPlayConfigKey = (params: {
   readonly seed: string;
   readonly ruleset: RulesetConfig;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
-}): string =>
-  JSON.stringify([
+}): string => {
+  const diff = encodeRulesetUrlDiff(params.ruleset, DEFAULT_RULESET);
+  const diffEntries = COMPACT_AXIS_SHORT_KEYS.flatMap((k) =>
+    diff.axisParams[k] !== undefined ? [[k, diff.axisParams[k]]] : [],
+  );
+  return JSON.stringify([
     params.seed,
     params.ruleset.id,
-    encodeRulesetOverridesParam(params.ruleset, DEFAULT_RULESET) ?? 'canonical',
+    diffEntries,
+    diff.extraParam ?? '',
     params.targetPoints,
     params.players.map((p) => p.control),
     encodeNamesParam(params.players) ?? '',
   ]);
+};
 
 export const toEdgeIdx = (n: number): EdgeIdx => {
   const mod = ((n % 6) + 6) % 6;

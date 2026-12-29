@@ -1,3 +1,4 @@
+use crate::error::{WasmError, WasmResult};
 use crate::wire::{WireCardDef, WirePlacedCard, parse_coord_key};
 use lablife_core::{CardDef, CardId, EdgeIdx, PlayerId, Power, RulesetSpec};
 use lablife_rules::types::{
@@ -11,87 +12,99 @@ use std::sync::Arc;
 pub const MAX_WIRE_DECK_CARDS: usize = 256;
 
 #[inline]
-pub fn validate_rotation(rotation: EdgeIdx, label: &str) -> Result<EdgeIdx, String> {
+pub fn validate_rotation(rotation: EdgeIdx, label: &str) -> WasmResult<EdgeIdx> {
     if rotation >= 6 {
-        return Err(format!("{label} out of range 0..6: {rotation}"));
+        return Err(WasmError::Validation(format!(
+            "{label} out of range 0..6: {rotation}"
+        )));
     }
     Ok(rotation)
 }
 
 #[inline]
-pub fn validate_world_edge(edge: EdgeIdx, label: &str) -> Result<EdgeIdx, String> {
+pub fn validate_world_edge(edge: EdgeIdx, label: &str) -> WasmResult<EdgeIdx> {
     if edge >= 6 {
-        return Err(format!("{label} out of range 0..6: {edge}"));
+        return Err(WasmError::Validation(format!(
+            "{label} out of range 0..6: {edge}"
+        )));
     }
     Ok(edge)
 }
 
 #[inline]
-pub fn validate_nonzero_card_id(id: CardId, label: &str) -> Result<CardId, String> {
+pub fn validate_nonzero_card_id(id: CardId, label: &str) -> WasmResult<CardId> {
     if id == 0 {
-        return Err(format!("{label} must be >= 1, got 0"));
+        return Err(WasmError::Validation(format!(
+            "{label} must be >= 1, got 0"
+        )));
     }
     Ok(id)
 }
 
 #[inline]
-pub fn validate_card_id(id: CardId, total_cards: usize, label: &str) -> Result<CardId, String> {
+pub fn validate_card_id(id: CardId, total_cards: usize, label: &str) -> WasmResult<CardId> {
     if id == 0 || (id as usize) > total_cards {
-        return Err(format!(
+        return Err(WasmError::Validation(format!(
             "{label} cardId {id} out of valid range 1..={total_cards}"
-        ));
+        )));
     }
     Ok(id)
 }
 
 #[inline]
-pub fn validate_player_id(
-    id: PlayerId,
-    player_count: usize,
-    label: &str,
-) -> Result<PlayerId, String> {
+pub fn validate_player_id(id: PlayerId, player_count: usize, label: &str) -> WasmResult<PlayerId> {
     if (id as usize) >= player_count {
-        return Err(format!(
+        return Err(WasmError::Validation(format!(
             "{label} playerId {id} out of valid range 0..{player_count}"
-        ));
+        )));
     }
     Ok(id)
 }
 
 pub fn wire_cards_to_slice(
     cards_by_id: &BTreeMap<String, WireCardDef>,
-) -> Result<Arc<[CardDef]>, String> {
+) -> WasmResult<Arc<[CardDef]>> {
     let count = cards_by_id.len();
     if count > MAX_WIRE_DECK_CARDS {
-        return Err(format!(
+        return Err(WasmError::Validation(format!(
             "cardsById has {count} cards, exceeding maximum {MAX_WIRE_DECK_CARDS}"
-        ));
+        )));
     }
     for (key, wc) in cards_by_id {
         validate_nonzero_card_id(wc.id, "cardsById.id")?;
         if key != &wc.id.to_string() {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "cardsById key '{key}' does not match card.id {}",
                 wc.id
-            ));
+            )));
         }
         if (wc.id as usize) > count {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "cardsById has sparse or out-of-range card id {} for deck size {count} (expected contiguous 1..={count})",
                 wc.id
-            ));
+            )));
         }
     }
     let mut vec = Vec::with_capacity(count);
     for id in 1u16..=(count as u16) {
         let key = id.to_string();
         let wc = cards_by_id.get(&key).ok_or_else(|| {
-            format!("cardsById is missing card id {id} (expected contiguous 1..={count})")
+            WasmError::Validation(format!(
+                "cardsById is missing card id {id} (expected contiguous 1..={count})"
+            ))
         })?;
-        let p0 = Power::from_id(&wc.powers[0])
-            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
-        let p1 = Power::from_id(&wc.powers[1])
-            .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
+        let p0 = Power::from_id(&wc.powers[0]).ok_or_else(|| {
+            WasmError::Validation(format!(
+                "Unknown power ID '{}' on card {}",
+                wc.powers[0], wc.id
+            ))
+        })?;
+        let p1 = Power::from_id(&wc.powers[1]).ok_or_else(|| {
+            WasmError::Validation(format!(
+                "Unknown power ID '{}' on card {}",
+                wc.powers[1], wc.id
+            ))
+        })?;
         vec.push(CardDef {
             id: wc.id,
             powers: [p0, p1],
@@ -103,19 +116,21 @@ pub fn wire_cards_to_slice(
 
 pub type WireDeckParts = (Arc<[CardDef]>, BTreeMap<String, WireCardDef>);
 
-pub fn wire_deck_to_map_and_slice(deck: Vec<WireCardDef>) -> Result<WireDeckParts, String> {
+pub fn wire_deck_to_map_and_slice(deck: Vec<WireCardDef>) -> WasmResult<WireDeckParts> {
     if deck.len() > MAX_WIRE_DECK_CARDS {
-        return Err(format!(
+        return Err(WasmError::Validation(format!(
             "deck has {} cards, exceeding maximum {MAX_WIRE_DECK_CARDS}",
             deck.len()
-        ));
+        )));
     }
     let mut by_id = BTreeMap::new();
     for card in deck {
         validate_nonzero_card_id(card.id, "deck.cardId")?;
         let key = card.id.to_string();
         if by_id.insert(key, card).is_some() {
-            return Err("deck contains duplicate card id".to_owned());
+            return Err(WasmError::Validation(
+                "deck contains duplicate card id".to_owned(),
+            ));
         }
     }
     let arr = wire_cards_to_slice(&by_id)?;
@@ -124,7 +139,7 @@ pub fn wire_deck_to_map_and_slice(deck: Vec<WireCardDef>) -> Result<WireDeckPart
 
 pub fn wire_board_to_core(
     board: &BTreeMap<String, WirePlacedCard>,
-) -> Result<lablife_rules::BoardMap, String> {
+) -> WasmResult<lablife_rules::BoardMap> {
     let mut out = lablife_rules::BoardMap::with_capacity(board.len());
     for (k, v) in board {
         let coord = parse_coord_key(k)?;
@@ -133,10 +148,7 @@ pub fn wire_board_to_core(
     Ok(out)
 }
 
-pub fn validate_board_cards(
-    board: &lablife_rules::BoardMap,
-    total_cards: usize,
-) -> Result<(), String> {
+pub fn validate_board_cards(board: &lablife_rules::BoardMap, total_cards: usize) -> WasmResult<()> {
     for placed in board.values() {
         validate_card_id(placed.card_id, total_cards, "board.cardId")?;
         validate_rotation(placed.rotation, "board.rotation")?;
@@ -152,7 +164,7 @@ fn validate_move_context(
     player_count: usize,
     total_cards: usize,
     label: &str,
-) -> Result<(), String> {
+) -> WasmResult<()> {
     validate_player_id(mv.target_player_id, player_count, label)?;
     validate_player_id(mv.controller_player_id, player_count, label)?;
     if let AfterMove::ChoosePower { played_card_id, .. } = mv.after_move {
@@ -165,7 +177,7 @@ fn validate_exhaustion_resume(
     resume: ExhaustionResume,
     player_count: usize,
     total_cards: usize,
-) -> Result<(), String> {
+) -> WasmResult<()> {
     if let ExhaustionResume::VoidGoal { player_id, mv } = resume {
         validate_player_id(player_id, player_count, "resume.voidGoal.playerId")?;
         validate_move_context(mv, player_count, total_cards, "resume.voidGoal.move")?;
@@ -173,7 +185,7 @@ fn validate_exhaustion_resume(
     Ok(())
 }
 
-fn validate_source_key(src: PowerSourceKey, total_cards: usize, label: &str) -> Result<(), String> {
+fn validate_source_key(src: PowerSourceKey, total_cards: usize, label: &str) -> WasmResult<()> {
     match src {
         PowerSourceKey::Played(id)
         | PowerSourceKey::Faith(id)
@@ -186,18 +198,20 @@ fn validate_source_key(src: PowerSourceKey, total_cards: usize, label: &str) -> 
     Ok(())
 }
 
-pub fn validate_core_state(state: &GameState) -> Result<(), String> {
+pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
     let total_cards = state.cards.len();
     let player_count = state.players.len();
     if !(2..=6).contains(&player_count) {
-        return Err(format!("players count must be 2..=6, got {player_count}"));
+        return Err(WasmError::Validation(format!(
+            "players count must be 2..=6, got {player_count}"
+        )));
     }
     if state.is_twin_explorers && player_count != 4 {
-        return Err(format!(
+        return Err(WasmError::Validation(format!(
             "isTwinExplorers requires exactly 4 seats, got {player_count}"
-        ));
+        )));
     }
-    RulesetSpec::try_from_config(&state.ruleset).map_err(|e| format!("invalid ruleset: {e}"))?;
+    RulesetSpec::try_from_config(&state.ruleset)?;
     validate_player_id(state.active_player_index, player_count, "activePlayerIndex")?;
     validate_board_cards(&state.board, total_cards)?;
 
@@ -215,10 +229,10 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
     }
     for (seat_idx, p) in state.players.iter().enumerate() {
         if usize::from(p.id) != seat_idx {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "player at seat index {seat_idx} has mismatched id {}",
                 p.id
-            ));
+            )));
         }
         if let Some(gid) = p.goal_card_id {
             validate_card_id(gid, total_cards, "player.goalCardId")?;
@@ -234,9 +248,9 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
         validate_card_id(cid, total_cards, "sideHustleFollowup")?;
         let card = state.card(cid);
         if !card.has_power(other_power) {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "sideHustleFollowup power {other_power:?} is not on card {cid}"
-            ));
+            )));
         }
         let first_power = if card.powers[0] == other_power {
             card.powers[1]
@@ -244,9 +258,9 @@ pub fn validate_core_state(state: &GameState) -> Result<(), String> {
             card.powers[0]
         };
         if first_mask != first_power.bit() {
-            return Err(format!(
+            return Err(WasmError::Validation(format!(
                 "sideHustleFollowup mask 0x{first_mask:04x} does not match paired power {first_power:?} on card {cid}"
-            ));
+            )));
         }
     }
     for &(pid, _) in &state.turn_scored_coords {

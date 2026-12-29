@@ -22,7 +22,7 @@ import {
 import { clearResumeSummary, writeResumeSummary } from '../prefs';
 import { paths } from '../routes';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
-import { serializePlaySearch, type AiSpeed } from '../search';
+import { serializePlaySearch, snapshotPlaySearch, type AiSpeed } from '../search';
 import { getAiWorkerClient } from '../worker/aiWorkerClient';
 import {
   derivePlayInteractionMode,
@@ -297,19 +297,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   createEffect(
-    () => ({
-      seed: search.seed,
-      kit: search.kit,
-      rules: search.rules,
-      playmat: search.playmat,
-      players: search.players,
-      ai: search.ai,
-      seats: search.seats,
-      names: search.names,
-      target: search.target,
-      speed: search.speed,
-      goals: search.goals,
-    }),
+    () => snapshotPlaySearch(search),
     (urlSearch) => {
       const nextSpeed: AiSpeed = urlSearch.speed ?? 'normal';
       if (nextSpeed !== latestAiSpeed) {

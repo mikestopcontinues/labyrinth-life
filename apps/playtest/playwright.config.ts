@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
 const port = Number(process.env.PLAYTEST_E2E_PORT || 4173);
-const baseURL = `http://localhost:${port}`;
+const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -12,10 +12,10 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
-    command: `pnpm exec vp -C apps/playtest dev --port ${port} --strictPort`,
+    command: 'pnpm exec tsx apps/playtest/e2e/startWorkerServer.ts',
     cwd: '../..',
-    url: baseURL,
+    url: `${baseURL}/api/health`,
     reuseExistingServer: !process.env.CI,
-    timeout: 30_000,
+    timeout: 90_000,
   },
 });

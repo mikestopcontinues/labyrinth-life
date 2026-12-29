@@ -5,6 +5,16 @@ use lablife_rules::engine::{
 };
 use lablife_rules::{DeckExhaustionMode, GamePhase, Power, RulesetConfig, resolve_deck_cards};
 
+fn load_test_fast_net() -> Result<lablife_ai::fast_net::FastNet, String> {
+    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
+    if let Ok(bytes) = std::fs::read(&v12_path) {
+        lablife_ai::fast_net::FastNet::from_bytes(&bytes)
+    } else {
+        Ok(lablife_ai::fast_net::FastNet::deterministic_random(2026))
+    }
+}
+
 #[test]
 fn full_games_preserve_invariants_across_modes_and_subset_decks() {
     let configs = vec![
@@ -843,7 +853,6 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
     use lablife_ai::encoder::{
         encode_actions, encode_state, encode_state_and_actions, get_candidate_actions,
     };
-    use lablife_ai::fast_net::FastNet;
     use lablife_ai::heuristic::{
         evaluate_move_outlook, measure_safe_runway, opponent_threat_weight,
     };
@@ -1148,9 +1157,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
     // 4. MctsSession root-eval skip parity: `record_features: false` must produce identical
     //    `chosen_action`, `visit_policy`, and `root_value` as `record_features: true` across
     //    multi-phase turns (`ChooseTurnOrder -> PlayCard -> ChoosePower -> ResolvePower`)!
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
+    let net = load_test_fast_net().expect("load test FastNet");
     let mut rs = RulesetConfig::canonical();
     rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
     rs.hazard_move_mode = HazardMoveMode::Ricochet;
@@ -1241,14 +1248,11 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
 
 #[test]
 fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
-    use lablife_ai::fast_net::FastNet;
     use lablife_ai::mcts::{MctsConfig, MctsSession, SessionPrevMeta, run_mcts_with_session};
     use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
     use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
 
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
+    let net = load_test_fast_net().expect("load test FastNet");
 
     let mut rs = RulesetConfig::canonical();
     rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
@@ -1441,9 +1445,7 @@ fn probe_mcts_transposition_and_clinch() {
         }
     }
 
-    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v11.laz")
-        .expect("read alphazero-generalist-v11.laz");
-    let net = FastNet::from_bytes(&laz_bytes).expect("decode v11.laz");
+    let net = load_test_fast_net().expect("load test FastNet");
 
     let mut rs = RulesetConfig::canonical();
     rs.match_points = 3;
@@ -3007,7 +3009,6 @@ fn bench_m3_fast_net_and_cpu_mcts() {
     use lablife_ai::encoder::{
         ACTION_DIM, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
     };
-    use lablife_ai::fast_net::FastNet;
     use lablife_ai::mcts::{
         MctsConfig, MctsSession, SearchStrategy, SessionPrevMeta, run_mcts, run_mcts_with_session,
     };
@@ -3015,14 +3016,9 @@ fn bench_m3_fast_net_and_cpu_mcts() {
     use lablife_rules::engine::create_game;
     use lablife_rules::types::RulesetConfig;
     use std::hint::black_box;
-    use std::path::PathBuf;
     use std::time::Instant;
 
-    let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/playtest/public/models/alphazero-generalist-v11.laz");
-    let bytes = std::fs::read(&model_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", model_path.display()));
-    let net = FastNet::from_bytes(&bytes).expect("decode alphazero-generalist-v11.laz");
+    let net = load_test_fast_net().expect("load test FastNet");
 
     // Generate realistic encoded state & action features from a live board.
     let rs = RulesetConfig::canonical();
@@ -3267,7 +3263,7 @@ fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
     use lablife_ai::encoder::{
         ACTION_DIM, RULE_DIM, STATE_DIM, encode_state_and_actions_legal, get_candidate_actions,
     };
-    use lablife_ai::fast_net::{FastNet, MpFastWorkspace};
+    use lablife_ai::fast_net::MpFastWorkspace;
     use lablife_ai::mcts::{
         CachedFastNet, MctsConfig, SearchStrategy, run_mcts_with_cached_net,
         run_mcts_with_session_async,
@@ -3276,15 +3272,8 @@ fn mp_rule_cache_and_shared_film_batch_parity_across_rulesets_and_all_k() {
     use lablife_rules::types::{
         MarketMode, OverdriveMode, RulesetConfig, TurnOrderMode, TwoPlayerMode,
     };
-    use std::path::PathBuf;
 
-    let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/playtest/public/models/alphazero-generalist-v11.laz");
-    let net = if let Ok(bytes) = std::fs::read(&model_path) {
-        FastNet::from_bytes(&bytes).expect("decode v11.laz")
-    } else {
-        FastNet::deterministic_random(2026)
-    };
+    let net = load_test_fast_net().expect("load test FastNet");
 
     let argmax = |xs: &[f32]| -> usize {
         xs.iter()

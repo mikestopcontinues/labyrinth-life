@@ -353,11 +353,21 @@ describe('playtest AI worker', () => {
       },
     }));
 
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     client.warmUp();
     expect(posted[0]).toEqual({ type: 'warm-up', requestId: 0 });
     messageListener!({
-      data: { type: 'warm-up-ready', requestId: 0 },
+      data: {
+        type: 'warm-up-ready',
+        requestId: 0,
+        hasAlphaZeroWeights: false,
+        weightLoadError: '404 Not Found from /api/models/mp.alphazero.active',
+      },
     } as MessageEvent<AiWorkerResponse>);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/models/mp.alphazero.active'),
+    );
+    warnSpy.mockRestore();
 
     const preAborted = new AbortController();
     preAborted.abort();

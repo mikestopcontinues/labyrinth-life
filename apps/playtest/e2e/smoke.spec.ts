@@ -15,11 +15,11 @@ test('splash screen -> play tabletop flow, on-board staging, card inspect, and h
     pageErrors.push(err.message);
   });
 
-  // 1. Verify Hono /api/health and /api/decks endpoints directly
+  // 1. Verify Cloudflare Worker (workerd) /api/health and /api/decks endpoints directly
   const healthRes = await page.request.get('/api/health');
   expect(healthRes.status()).toBe(200);
   const health: unknown = await healthRes.json();
-  expect(health).toMatchObject({ ok: true });
+  expect(health).toMatchObject({ ok: true, service: 'lablife-worker' });
 
   const apiRes = await page.request.get('/api/decks/smoke-az-1');
   expect(apiRes.status()).toBe(200);
@@ -145,18 +145,19 @@ test('advanced settings page syncs engine variations, shows online policy gate, 
 
   // Launch custom game directly from Settings
   await page.getByRole('button', { name: 'Start Game' }).click();
-  await expect(page).toHaveURL(/\/play\?.*rules=optionalPower%3Atrue/);
+  await expect(page).toHaveURL(/\/play\?.*pu=optional/);
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
 
-test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balance Lab with zero errors', async ({
+test('enforces online policy on gated shared URLs and runs AlphaZero v12 via R2 /api/models with zero errors', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
+  const modelResponses: { readonly path: string; readonly status: number }[] = [];
 
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -164,9 +165,15 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
   });
+  page.on('response', (res) => {
+    const parsed = new URL(res.url());
+    if (parsed.pathname.startsWith('/api/models/')) {
+      modelResponses.push({ path: parsed.pathname, status: res.status() });
+    }
+  });
 
   // 1. Direct navigation to a gated variation URL alerts clearly and recovers via 1-click button
-  await page.goto('/play?seed=gated-check&rules=sabotageCooldownTurns:2');
+  await page.goto('/play?seed=gated-check&rx=sabotageCooldownTurns:2');
   const alert = page.getByRole('alert');
   await expect(alert).toBeVisible();
   await expect(alert).toContainText('Sabotage cooldown');
@@ -194,9 +201,7 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   expect(svgTexts).toContain('SANCTUARY');
 
   // 3. AlphaZero Club (48 Gumbel sims) executes in Web Worker without blocking UI
-  await page.goto(
-    '/play?seed=smoke-az-club&kit=v8-kit3-max-bgg-open&players=2&ai=az-club&speed=fast',
-  );
+  await page.goto('/play?seed=smoke-az-club&kit=kit3&players=2&ai=az-club&speed=fast');
   await expect(page.getByText('Choose your Goal')).toBeVisible();
   const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
     has: page.locator('svg'),
@@ -204,6 +209,11 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balan
   await handButtons.first().click();
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 30_000 });
 
+  expect(
+    modelResponses.some(
+      (r) => r.path === '/api/models/mp.alphazero.active' && (r.status === 200 || r.status === 304),
+    ),
+  ).toBe(true);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
@@ -222,7 +232,7 @@ test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play wit
   });
 
   await page.goto(
-    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&rules=turnOrderMode:move-then-play,optionalPower:true,marketMode:open3,midStridePlay:true,greedReinvention:true,creativityMode:board-or-market',
+    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&to=move-first&pu=optional&mk=open-3&ms=on&gr=on&cr=board-or-market',
   );
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
@@ -269,13 +279,13 @@ test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play wit
   expect(pageErrors).toEqual([]);
 });
 
-test('loads zero .wasm/.laz assets on Splash (/) and zero .laz weights on heuristic easy /play', async ({
+test('loads zero .wasm/model assets on Splash (/) and zero /api/models weights on heuristic easy /play', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   const wasmUrls: string[] = [];
-  const lazUrls: string[] = [];
+  const modelUrls: string[] = [];
 
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -289,8 +299,8 @@ test('loads zero .wasm/.laz assets on Splash (/) and zero .laz weights on heuris
     if (parsed.pathname.endsWith('.wasm') && !parsed.searchParams.has('url')) {
       wasmUrls.push(parsed.pathname);
     }
-    if (parsed.pathname.startsWith('/models/') && parsed.pathname.endsWith('.laz')) {
-      lazUrls.push(parsed.pathname);
+    if (parsed.pathname.startsWith('/api/models/') || parsed.pathname.startsWith('/models/')) {
+      modelUrls.push(parsed.pathname);
     }
   });
 
@@ -298,10 +308,10 @@ test('loads zero .wasm/.laz assets on Splash (/) and zero .laz weights on heuris
   await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
   await expect(page.getByText('Canonical rules')).toBeVisible();
   expect(wasmUrls).toEqual([]);
-  expect(lazUrls).toEqual([]);
+  expect(modelUrls).toEqual([]);
 
-  // Heuristic-only /play loads WASM for game rules + bot worker, but NEVER fetches /models/*.laz
-  await page.goto('/play?seed=heuristic-no-laz&players=2&ai=easy&speed=fast');
+  // Heuristic-only /play loads WASM for game rules + bot worker, but NEVER fetches /api/models/*
+  await page.goto('/play?seed=heuristic-no-model&players=2&ai=easy&speed=fast');
   await expect(page.getByText('Choose your Goal')).toBeVisible();
   const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
     has: page.locator('svg'),
@@ -310,7 +320,7 @@ test('loads zero .wasm/.laz assets on Splash (/) and zero .laz weights on heuris
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 
   expect(wasmUrls.length).toBeGreaterThan(0);
-  expect(lazUrls).toEqual([]);
+  expect(modelUrls).toEqual([]);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
@@ -329,7 +339,7 @@ test('recovers safely from incoherent shared URLs on canonical fallback and clea
   });
 
   // 1. Duplicate Sanctuary slot (deviance is already sanctuary in Canonical + knowHowMode:sanctuary)
-  await page.goto('/play?seed=incoherent-sanctuary&players=2&ai=easy&rules=knowHowMode:sanctuary');
+  await page.goto('/play?seed=incoherent-sanctuary&players=2&ai=easy&rx=knowHowMode:sanctuary');
   const sanctuaryAlert = page.getByRole('alert');
   await expect(sanctuaryAlert).toBeVisible();
   await expect(sanctuaryAlert).toContainText('Ruleset Coherence');
@@ -338,9 +348,7 @@ test('recovers safely from incoherent shared URLs on canonical fallback and clea
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
   // 2. Creativity board-or-market without Open Market
-  await page.goto(
-    '/play?seed=incoherent-creativity&players=2&ai=easy&rules=creativityMode:board-or-market',
-  );
+  await page.goto('/play?seed=incoherent-creativity&players=2&ai=easy&cr=board-or-market');
   const creativityAlert = page.getByRole('alert');
   await expect(creativityAlert).toBeVisible();
   await expect(creativityAlert).toContainText('Ruleset Coherence');

@@ -1,4 +1,5 @@
 use super::{WireTilePos, coord_key, parse_coord_key, validate_nonzero_card_id, validate_rotation};
+use crate::error::WasmResult;
 use lablife_core::{CardId, EdgeIdx, Portal};
 use lablife_rules::types::{
     ExhaustionChoice, Facing, GameAction, HexCoord, PlayerId, Power, TurnOrderChoice,
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireExhaustionModeChoice {
     SuddenDeath,
     Armageddon,
@@ -14,6 +16,7 @@ pub enum WireExhaustionModeChoice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
     SetupGoal {
@@ -38,6 +41,7 @@ pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
     StepMove {
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         branch: Option<Portal>,
     },
     #[serde(rename_all = "camelCase")]
@@ -273,7 +277,7 @@ impl WireGameAction {
         }
     }
 
-    pub fn to_core(&self) -> Result<GameAction, String> {
+    pub fn to_core(&self) -> WasmResult<GameAction> {
         Ok(match self {
             Self::SetupGoal { card_id } => GameAction::SetupGoal {
                 card_id: validate_nonzero_card_id(*card_id, "setupGoal.cardId")?,

@@ -4356,6 +4356,8 @@ dependencies = [
  "lablife-rules",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "ts-rs",
  "wasm-bindgen",
 ]
 

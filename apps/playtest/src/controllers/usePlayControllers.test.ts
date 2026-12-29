@@ -33,8 +33,30 @@ const pendingAiCalls: DeferredAiCall[] = [];
 type MockSearchState = {
   seed?: string;
   kit?: string;
-  rules?: string;
-  playmat?: boolean;
+  bd?: string;
+  to?: string;
+  pu?: string;
+  fh?: string;
+  hz?: string;
+  hm?: string;
+  vr?: string;
+  gs?: string;
+  de?: string;
+  lk?: string;
+  cm?: string;
+  ss?: string;
+  sm?: string;
+  kh?: string;
+  ms?: string;
+  tp?: string;
+  mk?: string;
+  sh?: string;
+  gr?: string;
+  cr?: string;
+  fa?: string;
+  ch?: string;
+  ll?: string;
+  rx?: string;
   players?: number;
   ai?: string;
   seats?: string;
@@ -396,7 +418,7 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
         seed: 'policy-blocked-seed',
         players: 2,
         seats: 'human,human',
-        rules: 'sabotageCooldownTurns:2',
+        rx: 'sabotageCooldownTurns:2',
       });
       mockSearchGetter = searchState;
       mockSetSearch = (patch) => setSearch((prev) => ({ ...prev, ...patch }));
@@ -427,7 +449,7 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
         seed: 'canonical-swap-seed',
         players: 2,
         seats: 'human,human',
-        rules: undefined,
+        rx: undefined,
       });
       flush();
 

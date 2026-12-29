@@ -624,7 +624,16 @@ fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
     let wire_err = wire_replay_to_canonical_json(&huge_malformed)
         .expect_err("oversized wire replay must fail before JSON parsing");
     assert!(
-        wire_err.contains("exceeds maximum size"),
+        matches!(
+            wire_err,
+            lablife_wasm::WasmError::ReplayValidation(
+                lablife_core::ReplayValidationError::PayloadTooLarge { .. }
+            )
+        ),
+        "expected typed PayloadTooLarge error, got: {wire_err:?}"
+    );
+    assert!(
+        wire_err.to_string().contains("exceeds maximum size"),
         "expected size error before JSON parse, got: {wire_err}"
     );
 
@@ -632,7 +641,16 @@ fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
         .err()
         .expect("oversized session replay must fail before JSON parsing");
     assert!(
-        session_err.contains("exceeds maximum size"),
+        matches!(
+            session_err,
+            lablife_wasm::WasmError::ReplayValidation(
+                lablife_core::ReplayValidationError::PayloadTooLarge { .. }
+            )
+        ),
+        "expected typed PayloadTooLarge error, got: {session_err:?}"
+    );
+    assert!(
+        session_err.to_string().contains("exceeds maximum size"),
         "expected size error before JSON parse, got: {session_err}"
     );
 }
@@ -1001,11 +1019,16 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
     // 1. Invalid magic bytes are rejected, leave slot unloaded, and populate wasm_last_weight_load_error.
     let bad_err = load_model_slot_inner(slot_a, b"NOPE-INVALID-MAGIC-BYTES")
         .expect_err("invalid magic bytes must be rejected");
-    assert_ne!(bad_err, "", "expected descriptive invalid-magic error");
+    assert!(
+        matches!(bad_err, lablife_wasm::WasmError::Weights(_)),
+        "expected WasmError::Weights, got: {bad_err:?}"
+    );
+    let bad_msg = bad_err.to_string();
+    assert_ne!(bad_msg, "", "expected descriptive invalid-magic error");
     assert!(!wasm_has_model_slot(slot_a));
     assert_eq!(
         wasm_last_weight_load_error().as_deref(),
-        Some(bad_err.as_str())
+        Some(bad_msg.as_str())
     );
 
     // 2. Valid LLNN bytes load into slot A via wasm_load_model_slot and clear last_weight_load_error.
@@ -1044,9 +1067,10 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
 
     let bad_b_err =
         load_model_slot_inner(slot_b, b"BAD!").expect_err("corrupt reload on slot B must fail");
+    let bad_b_msg = bad_b_err.to_string();
     assert_eq!(
         wasm_last_weight_load_error().as_deref(),
-        Some(bad_b_err.as_str())
+        Some(bad_b_msg.as_str())
     );
     assert!(
         wasm_has_model_slot(slot_b),
@@ -1071,4 +1095,52 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
         .expect("AZ action on overwritten slot A");
     assert!(get_legal_actions(&live_core, 64).contains(&chosen_a2));
     assert!(model_slot_has_rule_cache(slot_a));
+}
+
+#[test]
+fn wasm_error_taxonomy_maps_structured_variants_cleanly() {
+    use lablife_wasm::wire::parse_coord_key;
+    use lablife_wasm::{WasmError, parse_playmat_spec_inner};
+
+    assert!(matches!(
+        parse_coord_key("1,2,3"),
+        Err(WasmError::InvalidCoord(_))
+    ));
+    assert!(matches!(
+        parse_playmat_spec_inner(3, Some("bogus")),
+        Err(WasmError::InvalidPlaymat(_))
+    ));
+    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let core = wire_state_to_core(&ws).expect("core");
+    let mut rng = 1u32;
+    assert!(matches!(
+        choose_ai_action_checked(&core, "bogus-tier", &mut rng, 0, "default"),
+        Err(WasmError::InvalidDifficulty(_))
+    ));
+    let mut over = core;
+    over.phase = GamePhase::GameOver {
+        winner_ids: vec![0],
+        reason: GameOverReason::TargetReached,
+    };
+    assert!(matches!(
+        choose_ai_action_checked(&over, "hard", &mut rng, 0, "default"),
+        Err(WasmError::AiUnavailable(_))
+    ));
+}
+
+#[cfg(feature = "ts")]
+#[test]
+fn wasm_wire_types_ts_matches_generated_contract() {
+    let generated = lablife_wasm::wire::render_wasm_types_ts();
+    let target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/contract/src/generated/wasmTypes.ts");
+    if std::env::var("UPDATE_WASM_TYPES").as_deref() == Ok("1") {
+        std::fs::write(&target, &generated).expect("write wasmTypes.ts");
+    }
+    let on_disk = std::fs::read_to_string(&target)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", target.display()));
+    assert_eq!(
+        on_disk, generated,
+        "packages/contract/src/generated/wasmTypes.ts drifted from lablife-wasm wire DTOs; rerun with UPDATE_WASM_TYPES=1"
+    );
 }

@@ -1,5 +1,4 @@
 import { ensureWasmReady } from '#wasm-runtime';
-import type { PlaymatRimMode } from './hex';
 import { parseWasmJson } from './wasmJson';
 import type {
   CardDef,
@@ -8,6 +7,7 @@ import type {
   ExplorerState,
   Facing,
   PlacedCard,
+  PlaymatRimMode,
   Portal,
   RulesetConfig,
   TilePos,

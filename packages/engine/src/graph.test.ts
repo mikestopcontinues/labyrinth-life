@@ -34,9 +34,8 @@ import {
   parseCoordKey,
   pixelToHex,
   worldToLocalEdge,
-  type PlaymatRimMode,
 } from './hex';
-import type { CardDef, CoordKey, PlacedCard } from './types';
+import type { CardDef, CoordKey, PlacedCard, PlaymatRimMode } from './types';
 
 const makeCard = (
   id: number,

@@ -25,6 +25,7 @@ export type ChooseAiActionResult = {
   readonly action: GameAction;
   readonly elapsedMs: number;
   readonly hasAlphaZeroWeights: boolean;
+  readonly weightLoadError?: string | null;
 };
 
 type BalanceBatchParams = {
@@ -105,7 +106,14 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
     const w = createWorker();
     w.addEventListener('message', (event) => {
       const msg = event.data;
-      if (msg.type === 'warm-up-ready') return;
+      if (msg.type === 'warm-up-ready') {
+        if (!msg.hasAlphaZeroWeights && msg.weightLoadError) {
+          console.warn(
+            `[lablife-playtest] AlphaZero weights unavailable (${msg.weightLoadError}); falling back to heuristic search.`,
+          );
+        }
+        return;
+      }
 
       const entry = pending.get(msg.requestId);
       if (!entry) return;
@@ -133,6 +141,7 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
           action: msg.action,
           elapsedMs: msg.elapsedMs,
           hasAlphaZeroWeights: msg.hasAlphaZeroWeights,
+          weightLoadError: msg.weightLoadError ?? null,
         });
         return;
       }

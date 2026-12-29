@@ -20,6 +20,34 @@ export {
   type SweepAxisKey,
 };
 
+export const COMPACT_AXIS_SHORT_KEYS = [
+  'bd',
+  'to',
+  'pu',
+  'fh',
+  'hz',
+  'hm',
+  'vr',
+  'gs',
+  'de',
+  'lk',
+  'cm',
+  'ss',
+  'sm',
+  'kh',
+  'ms',
+  'tp',
+  'mk',
+  'sh',
+  'gr',
+  'cr',
+  'fa',
+  'ch',
+  'll',
+] as const;
+
+export type CompactAxisShortKey = (typeof COMPACT_AXIS_SHORT_KEYS)[number];
+
 export const AXIS_BY_ID: Readonly<Record<string, AxisSpec>> = Object.fromEntries(
   AXIS_CATALOG.axes.map((axis) => [axis.id, axis]),
 );
@@ -84,6 +112,7 @@ export function resolveAxisOptionOrDefault(axisKey: SweepAxisKey, raw: string | 
 export type CompactRulesetDiff = {
   readonly kit: string;
   readonly overrides: Readonly<Partial<Record<AxisId, string>>>;
+  readonly target?: number;
 };
 
 export type CompactRulesetEncodeOptions = {
@@ -96,6 +125,8 @@ export type CompactRulesetEncodeOptions = {
    */
   readonly baselineDefaults?: Readonly<Partial<Record<AxisId, string>>>;
   readonly defaultKit?: string;
+  /** When `true`, omits the `kit` query param when `diff.kit === defaultKit`. */
+  readonly omitDefaultKit?: boolean;
 };
 
 const kitSchema = v.pipe(
@@ -106,18 +137,30 @@ const kitSchema = v.pipe(
   v.regex(/^[a-z0-9-]+$/i),
 );
 
+const STRICT_INT_RE = /^-?\d+$/;
+
+function parseTargetPoints(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!STRICT_INT_RE.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 3 && n <= 100 ? n : undefined;
+}
+
 /**
- * Encodes a preset kit + sparse axis overrides into compact, human-readable URL query params
- * (e.g. `?kit=pm9&ch=midlife-50`), normalizing aliases and eliding overrides only when they match
- * the kit's baseline default.
+ * Encodes a preset kit + sparse axis overrides (+ optional `target`) into compact, human-readable
+ * URL query params (e.g. `?kit=pm9&ch=midlife-50&target=20`), normalizing aliases and eliding
+ * overrides only when they match the kit's baseline default.
  */
 export function encodeCompactRulesetParams(
   diff: CompactRulesetDiff,
   options?: CompactRulesetEncodeOptions,
 ): URLSearchParams {
   const params = new URLSearchParams();
-  params.set('kit', diff.kit);
   const defaultKit = options?.defaultKit ?? 'kit1';
+  if (!options?.omitDefaultKit || diff.kit !== defaultKit) {
+    params.set('kit', diff.kit);
+  }
   const baselineDefaults = options?.baselineDefaults;
   for (const axis of AXIS_CATALOG.axes) {
     const rawVal = diff.overrides[axis.id];
@@ -139,11 +182,19 @@ export function encodeCompactRulesetParams(
     }
     params.set(axis.shortKey, val);
   }
+  if (
+    diff.target !== undefined &&
+    Number.isSafeInteger(diff.target) &&
+    diff.target >= 3 &&
+    diff.target <= 100
+  ) {
+    params.set('target', String(diff.target));
+  }
   return params;
 }
 
 /**
- * Decodes and Valibot-validates compact URL query params (`?kit=pm9&ch=midlife-50`),
+ * Decodes and Valibot-validates compact URL query params (`?kit=pm9&ch=midlife-50&target=20`),
  * normalizing legacy aliases cleanly and dropping unknown keys or out-of-domain values without throwing.
  */
 export function decodeCompactRulesetParams(
@@ -155,7 +206,7 @@ export function decodeCompactRulesetParams(
   const overrides: Partial<Record<AxisId, string>> = {};
 
   for (const [key, val] of params.entries()) {
-    if (key === 'kit') continue;
+    if (key === 'kit' || key === 'target') continue;
     const axis = resolveAxisSpec(key);
     if (!axis) continue;
     const canonical = normalizeAxisOption(axis.id, val);
@@ -164,5 +215,6 @@ export function decodeCompactRulesetParams(
     }
   }
 
-  return { kit, overrides };
+  const target = parseTargetPoints(params.get('target'));
+  return target !== undefined ? { kit, overrides, target } : { kit, overrides };
 }

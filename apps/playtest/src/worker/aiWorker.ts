@@ -1,9 +1,15 @@
-import { GameSessionClient, hasAlphaZeroWeights, initEngine, runSimulation } from '@lablife/engine';
+import {
+  GameSessionClient,
+  hasAlphaZeroWeights,
+  initEngine,
+  lastWeightLoadError,
+  runSimulation,
+} from '@lablife/engine';
 import { createAiWorkerHandler } from './handler';
 import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
 import { createEngineReadiness } from './readiness';
 
-const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v11.laz';
+const ALPHAZERO_WEIGHTS_URL = '/api/models/mp.alphazero.active';
 
 const ensureEngineReady = createEngineReadiness({
   initWasm: () => initEngine(),
@@ -18,6 +24,7 @@ const postWorkerResponse = (response: AiWorkerResponse): void => {
 const handler = createAiWorkerHandler({
   ensureEngineReady,
   hasWeights: hasAlphaZeroWeights,
+  getWeightLoadError: lastWeightLoadError,
   chooseAction: (replayJson, difficulty, rngSeed) => {
     const session = GameSessionClient.fromReplay(replayJson);
     try {

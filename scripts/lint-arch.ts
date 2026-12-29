@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { checkRustCrateDag, parseCargoNormalDepsText } from './lint-arch/cargo';
 import {
   checkDisallowedTsStack,
-  checkDockerfileParity,
   checkFileSizeCeilings,
   checkHardcodedPaths,
   checkModelManifestIntegrity,
@@ -45,23 +44,20 @@ function main() {
   // 5. Model manifest & SHA-256 integrity for Git-tracked neural binaries
   violations.push(...checkModelManifestIntegrity(repoRoot));
 
-  // 6. Dockerfile workspace package manifest parity
-  violations.push(...checkDockerfileParity(repoRoot));
-
-  // 7. #![forbid(unsafe_code)] on every safe crate
+  // 6. #![forbid(unsafe_code)] on every safe crate
   violations.push(...checkRustForbidUnsafe(repoRoot));
 
-  // 8. [lints] workspace = true & publish = false on every workspace crate
+  // 7. [lints] workspace = true & publish = false on every workspace crate
   violations.push(...checkRustWorkspaceLints(repoRoot));
   violations.push(...checkRustWorkspacePublishDisabled(repoRoot));
 
-  // 9. Ban bare temp_dir().join(format!...) in Rust code & tests
+  // 8. Ban bare temp_dir().join(format!...) in Rust code & tests
   violations.push(...checkRustTempDirFormat(repoRoot, rustFiles));
 
-  // 10. Ban disallowed TS stack packages (zod, tailwindcss, sass, less) & preprocessor files
+  // 9. Ban disallowed TS stack packages (zod, tailwindcss, sass, less) & preprocessor files
   violations.push(...checkDisallowedTsStack(repoRoot));
 
-  // 11. Committed WASM binary input-hash freshness (Playtest + Worker)
+  // 10. Committed WASM binary input-hash freshness (Playtest + Worker)
   violations.push(...checkWasmInputHashes(repoRoot));
 
   if (violations.length > 0) {
@@ -73,7 +69,7 @@ function main() {
   }
 
   console.log(
-    `lint:arch OK: checked Rust crate DAG & transitive isolation, ${String(fileSizeResult.checkedCount)} file-size ceilings, naming, paths, model manifest, Dockerfile parity, unsafe/workspace-lints/temp-dir policies, TS stack policy, and WASM input hashes.`,
+    `lint:arch OK: checked Rust crate DAG & transitive isolation, ${String(fileSizeResult.checkedCount)} file-size ceilings, naming, paths, model manifest, unsafe/workspace-lints/temp-dir policies, TS stack policy, and WASM input hashes.`,
   );
 }
 

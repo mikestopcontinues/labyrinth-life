@@ -2,6 +2,7 @@ use super::{
     WireActiveMoveContext, WireCardDef, WireExplorerState, WireGameEvent, WireGamePhase,
     WireRulesetConfig, state::core_phase_to_wire,
 };
+use crate::error::WasmResult;
 use lablife_core::{CardId, EdgeIdx};
 use lablife_rules::BoardMap;
 use lablife_rules::types::{AvatarAbility, GameState, HexCoord, PlacedCard, PlayerId, Power};
@@ -265,12 +266,12 @@ pub fn serialize_wire_state_with_cached_events(
     cached_events_json: &str,
     extra_events: &[WireGameEvent],
     wrap_ok: bool,
-) -> Result<String, String> {
+) -> WasmResult<String> {
     const EMPTY_EVENTS: &[WireGameEvent] = &[];
     const TRAILING_EMPTY_EVENTS: &str = ",\"events\":[]}";
 
     let view = core_state_to_wire_view(core, seed, ruleset, player_meta, cards_by_id, EMPTY_EVENTS);
-    let mut base = serde_json::to_string(&view).map_err(|e| e.to_string())?;
+    let mut base = serde_json::to_string(&view)?;
     if base.ends_with(TRAILING_EMPTY_EVENTS) {
         let extra_est = extra_events.len().saturating_mul(128);
         let suffix_len = cached_events_json.len() + extra_est + 4;
@@ -284,7 +285,7 @@ pub fn serialize_wire_state_with_cached_events(
                 if need_comma {
                     out.push(',');
                 }
-                let encoded = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+                let encoded = serde_json::to_string(ev)?;
                 out.push_str(&encoded);
                 need_comma = true;
             }
@@ -299,7 +300,7 @@ pub fn serialize_wire_state_with_cached_events(
             if need_comma {
                 base.push(',');
             }
-            let encoded = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+            let encoded = serde_json::to_string(ev)?;
             base.push_str(&encoded);
             need_comma = true;
         }
@@ -317,12 +318,11 @@ pub fn serialize_wire_state_with_cached_events(
         ChainedEvents(cached_events, extra_events),
     );
     if wrap_ok {
-        serde_json::to_string(&crate::WireResult::Ok {
+        Ok(serde_json::to_string(&crate::WireResult::Ok {
             ok: true,
             value: fallback_view,
-        })
-        .map_err(|e| e.to_string())
+        })?)
     } else {
-        serde_json::to_string(&fallback_view).map_err(|e| e.to_string())
+        Ok(serde_json::to_string(&fallback_view)?)
     }
 }
