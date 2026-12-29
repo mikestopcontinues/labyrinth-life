@@ -219,4 +219,22 @@ impl SoloModeHooks for PatronTourMode {
             }
         }
     }
+
+    fn cumulative_score(state: &SoloState) -> i32 {
+        match &state.mode {
+            ArchetypeState::PatronTour(pt) => i32::from(pt.points),
+            ArchetypeState::OtherYou(_)
+            | ArchetypeState::ShadowHunt(_)
+            | ArchetypeState::UsurpersWake(_) => 0,
+        }
+    }
+
+    fn target_points(config: &SoloConfig) -> u32 {
+        match &config.archetype {
+            SoloArchetypeConfig::PatronTour { target_points, .. } => (*target_points).max(1) as u32,
+            SoloArchetypeConfig::TheOtherYou { .. }
+            | SoloArchetypeConfig::ShadowHunt { .. }
+            | SoloArchetypeConfig::UsurpersWake { .. } => 1,
+        }
+    }
 }

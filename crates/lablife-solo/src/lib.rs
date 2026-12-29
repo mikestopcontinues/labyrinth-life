@@ -32,7 +32,7 @@ pub use error::SoloError;
 pub use invariants::assert_solo_invariants;
 pub use modes::{SoloMode, SoloModeHooks};
 pub use session::{
-    SoloEvent, SoloSession, SoloTurnDelta, solo_target_points, synthesize_solo_events,
+    SoloEvent, SoloReplay, SoloSession, SoloTurnDelta, solo_target_points, synthesize_solo_events,
 };
 pub use types::{
     AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloDefeatReason, SoloOutcome,

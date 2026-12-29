@@ -1,12 +1,12 @@
-use crate::config::{RulesetToSoloAdapter, SoloArchetypeConfig, SoloConfig};
-use crate::engine::{create_solo_game, get_legal_actions};
+use crate::config::{RulesetToSoloAdapter, SoloConfig};
+use crate::engine::{create_solo_game, get_all_legal_actions, get_legal_actions};
 use crate::error::SoloError;
-use crate::modes::lead_actor;
+use crate::modes::{cumulative_score, lead_actor, target_points};
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState};
 use lablife_core::replay::MAX_REPLAY_TARGET_POINTS;
-use lablife_core::{GameReplay, RULESET_SCHEMA_VERSION, RulesetSpec, Seed};
+use lablife_core::{RULESET_SCHEMA_VERSION, RulesetSpec, Seed};
 use lablife_rules::types::{CardDef, Power};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
 
 /// Canonical human-readable 1P solo event synthesized deterministically by `SoloSession`.
@@ -35,8 +35,82 @@ pub struct SoloTurnDelta {
     pub is_game_over: bool,
 }
 
-/// Pure Sans-I/O 1P solo game session owning live `SoloState`, deterministic event synthesis,
-/// and complete `SoloAction` history for `GameReplay<SoloAction>` round-tripping.
+/// Self-contained 1P solo wire replay carrying its full `SoloConfig`, schema version, seed,
+/// scalar `target_points`, aligned `mp_ruleset_hint`, and validated action log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoloReplay {
+    pub ruleset_schema_version: u32,
+    pub seed: Seed,
+    pub config: SoloConfig,
+    pub target_points: i16,
+    pub mp_ruleset_hint: RulesetSpec,
+    pub actions: Vec<SoloAction>,
+}
+
+impl<'de> Deserialize<'de> for SoloReplay {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawSoloReplay {
+            ruleset_schema_version: u32,
+            seed: Seed,
+            config: SoloConfig,
+            target_points: i16,
+            mp_ruleset_hint: RulesetSpec,
+            actions: Vec<SoloAction>,
+        }
+        let raw = RawSoloReplay::deserialize(deserializer)?;
+        let replay = Self {
+            ruleset_schema_version: raw.ruleset_schema_version,
+            seed: raw.seed,
+            config: raw.config,
+            target_points: raw.target_points,
+            mp_ruleset_hint: raw.mp_ruleset_hint,
+            actions: raw.actions,
+        };
+        replay.validate().map_err(serde::de::Error::custom)?;
+        Ok(replay)
+    }
+}
+
+impl SoloReplay {
+    /// Validates schema version, `SoloConfig`, target consistency, and `mp_ruleset_hint` parity.
+    pub fn validate(&self) -> Result<(), SoloError> {
+        if self.ruleset_schema_version != RULESET_SCHEMA_VERSION {
+            return Err(SoloError::InvalidReplay(format!(
+                "ruleset schema version {} does not match {RULESET_SCHEMA_VERSION}",
+                self.ruleset_schema_version
+            )));
+        }
+        self.config.validate()?;
+        if !(1..=MAX_REPLAY_TARGET_POINTS).contains(&self.target_points) {
+            return Err(SoloError::InvalidReplay(format!(
+                "solo replay target_points {} out of valid range 1..={MAX_REPLAY_TARGET_POINTS}",
+                self.target_points
+            )));
+        }
+        let expected_target = solo_target_points(&self.config);
+        if self.target_points != expected_target {
+            return Err(SoloError::InvalidReplay(format!(
+                "solo replay target_points {} does not match config target {expected_target}",
+                self.target_points
+            )));
+        }
+        let expected_hint =
+            RulesetSpec::try_from_config(&RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config))
+                .map_err(|e| SoloError::InvalidReplay(e.to_string()))?;
+        if self.mp_ruleset_hint != expected_hint {
+            return Err(SoloError::InvalidReplay(
+                "mp_ruleset_hint does not match SoloConfig".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Pure Sans-I/O 1P solo game session owning live `SoloState`, strict legality checking,
+/// deterministic event synthesis, and self-contained `SoloReplay` round-tripping.
 #[derive(Debug, Clone)]
 pub struct SoloSession {
     seed: Seed,
@@ -65,44 +139,11 @@ impl SoloSession {
         })
     }
 
-    /// Reconstructs a `SoloSession` deterministically by replaying every `SoloAction` in `replay`
-    /// under `config`.
-    ///
-    /// Note: `lablife_core::GameReplay::validate()` currently enforces `player_count` in `2..=6`
-    /// for multiplayer wire replays, so this method validates `ruleset_schema_version`,
-    /// `player_count == 1`, and `target_points` directly.
-    pub fn replay_from(
-        replay: &GameReplay<SoloAction>,
-        config: SoloConfig,
-        cards: Arc<[CardDef]>,
-    ) -> Result<Self, SoloError> {
-        if replay.ruleset_schema_version != RULESET_SCHEMA_VERSION {
-            return Err(SoloError::InvalidReplay(format!(
-                "ruleset schema version {} does not match {RULESET_SCHEMA_VERSION}",
-                replay.ruleset_schema_version
-            )));
-        }
-        if replay.player_count != 1 {
-            return Err(SoloError::InvalidReplay(format!(
-                "expected player_count == 1 for solo replay, got {}",
-                replay.player_count
-            )));
-        }
-        if !(1..=MAX_REPLAY_TARGET_POINTS).contains(&replay.target_points) {
-            return Err(SoloError::InvalidReplay(format!(
-                "solo replay target_points {} out of valid range 1..={MAX_REPLAY_TARGET_POINTS}",
-                replay.target_points
-            )));
-        }
-        let expected_target = solo_target_points(&config);
-        if replay.target_points != expected_target {
-            return Err(SoloError::InvalidReplay(format!(
-                "solo replay target_points {} does not match config target {expected_target}",
-                replay.target_points
-            )));
-        }
-
-        let mut session = Self::new(replay.seed.clone(), config, cards)?;
+    /// Reconstructs a `SoloSession` deterministically from a self-contained `SoloReplay`,
+    /// re-validating both the replay envelope and the legality of every recorded `SoloAction`.
+    pub fn replay_from(replay: &SoloReplay, cards: Arc<[CardDef]>) -> Result<Self, SoloError> {
+        replay.validate()?;
+        let mut session = Self::new(replay.seed.clone(), replay.config.clone(), cards)?;
         for &action in &replay.actions {
             session.apply(action)?;
         }
@@ -167,23 +208,32 @@ impl SoloSession {
         }
     }
 
-    /// Exports a compact `GameReplay<SoloAction>` (`player_count: 1`) reproducing this session
-    /// deterministically when paired with `self.config()`.
-    pub fn to_replay(&self) -> Result<GameReplay<SoloAction>, SoloError> {
+    /// Exports a self-contained, JSON-serializable `SoloReplay` reproducing this session bit-for-bit.
+    pub fn to_replay(&self) -> Result<SoloReplay, SoloError> {
         let mp_hint = RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config);
         let spec = RulesetSpec::try_from_config(&mp_hint)
             .map_err(|e| SoloError::InvalidReplay(e.to_string()))?;
-        Ok(GameReplay::new(
-            self.seed.clone(),
-            1,
-            solo_target_points(&self.config),
-            spec,
-            self.action_log.clone(),
-        ))
+        let replay = SoloReplay {
+            ruleset_schema_version: RULESET_SCHEMA_VERSION,
+            seed: self.seed.clone(),
+            config: self.config.clone(),
+            target_points: solo_target_points(&self.config),
+            mp_ruleset_hint: spec,
+            actions: self.action_log.clone(),
+        };
+        replay.validate()?;
+        Ok(replay)
     }
 
-    /// Applies `action` atomically, appends synthesized `SoloEvent`s, and records the action log.
+    /// Strictly validates `action` against the full legal-action set before applying it,
+    /// appending deterministic `SoloEvent`s and recording the action log atomically.
     pub fn apply(&mut self, action: SoloAction) -> Result<SoloTurnDelta, SoloError> {
+        if self.is_game_over() {
+            return Err(SoloError::GameOver);
+        }
+        if !get_all_legal_actions(&self.state).contains(&action) {
+            return Err(SoloError::IllegalAction { action });
+        }
         let next_state = crate::engine::apply_action(&self.state, action)?;
         let delta_events =
             synthesize_solo_events(&self.state, &next_state, action, &mut self.next_seq);
@@ -197,27 +247,14 @@ impl SoloSession {
     }
 }
 
-/// Canonical scalar target points for a `SoloConfig` (stored in `GameReplay::target_points`).
+/// Canonical scalar target points for a `SoloConfig` (dispatched via `SoloModeHooks::target_points`).
 #[must_use]
 pub fn solo_target_points(config: &SoloConfig) -> i16 {
-    let raw = match config.archetype {
-        SoloArchetypeConfig::TheOtherYou {
-            goal_entries_to_bank,
-            goal_quota_each,
-            ..
-        } => i16::from(goal_entries_to_bank).saturating_mul(i16::from(goal_quota_each)),
-        SoloArchetypeConfig::ShadowHunt { target_points, .. }
-        | SoloArchetypeConfig::PatronTour { target_points, .. } => target_points,
-        SoloArchetypeConfig::UsurpersWake {
-            net_target,
-            win_race_target,
-            ..
-        } => win_race_target.map_or(net_target, i16::from),
-    };
-    raw.clamp(1, MAX_REPLAY_TARGET_POINTS)
+    target_points(config).clamp(1, MAX_REPLAY_TARGET_POINTS as u32) as i16
 }
 
-/// Pure event synthesizer comparing `(prev, next, action)` deterministically.
+/// Pure event synthesizer comparing `(prev, next, action)` deterministically using persistent
+/// `cumulative_score` so turn-rollover resets never emit bogus negative `points_delta` values.
 pub fn synthesize_solo_events(
     prev: &SoloState,
     next: &SoloState,
@@ -254,6 +291,9 @@ pub fn synthesize_solo_events(
         | SoloPhase::ChooseLuckDiscard { .. }
         | SoloPhase::GameOver { .. } => lead_actor(prev),
     };
+    let cum_delta = cumulative_score(next) - cumulative_score(prev);
+    let score_delta_opt =
+        (cum_delta != 0).then(|| cum_delta.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
 
     match action {
         SoloAction::ChooseLead { primary } => {
@@ -264,7 +304,7 @@ pub fn synthesize_solo_events(
                 format!("Selected {label} Twin to lead."),
                 None,
                 None,
-                None,
+                score_delta_opt,
             );
         }
         SoloAction::ChooseTurnOrder { play_first } => {
@@ -279,7 +319,7 @@ pub fn synthesize_solo_events(
                 format!("Chose {order} this turn."),
                 None,
                 None,
-                None,
+                score_delta_opt,
             );
         }
         SoloAction::PlayCard { card_id, coord, .. } => {
@@ -289,7 +329,7 @@ pub fn synthesize_solo_events(
                 format!("Placed card #{card_id} at ({}, {}).", coord.q, coord.r),
                 None,
                 None,
-                None,
+                score_delta_opt,
             );
         }
         SoloAction::PassSealedPlacement => {
@@ -299,13 +339,20 @@ pub fn synthesize_solo_events(
                 "No legal placement remained — maze sealed.".into(),
                 None,
                 None,
-                None,
+                score_delta_opt,
             );
         }
         SoloAction::ChoosePower { .. } => {}
         SoloAction::DeclinePower => {
             if matches!(prev.phase, SoloPhase::ChoosePower { .. }) {
-                push(actor, "power", "Declined power.".into(), None, None, None);
+                push(
+                    actor,
+                    "power",
+                    "Declined power.".into(),
+                    None,
+                    None,
+                    score_delta_opt,
+                );
             }
         }
         SoloAction::PowerFizzle => {
@@ -316,12 +363,11 @@ pub fn synthesize_solo_events(
                     format!("{power:?} fizzled."),
                     Some(power),
                     Some(true),
-                    None,
+                    score_delta_opt,
                 );
             }
         }
         SoloAction::StepMove { .. } => {
-            let score_delta = next.turn_score_gained - prev.turn_score_gained;
             if next.telemetry.dead_ends > prev.telemetry.dead_ends {
                 push(
                     actor,
@@ -329,7 +375,7 @@ pub fn synthesize_solo_events(
                     format!("{actor:?} hit a dead-end and reoriented."),
                     None,
                     None,
-                    (score_delta != 0).then_some(score_delta),
+                    score_delta_opt,
                 );
             } else if next.telemetry.voids > prev.telemetry.voids {
                 push(
@@ -338,7 +384,7 @@ pub fn synthesize_solo_events(
                     format!("{actor:?} entered the void and reoriented."),
                     None,
                     None,
-                    (score_delta != 0).then_some(score_delta),
+                    score_delta_opt,
                 );
             } else {
                 let pc = crate::engine::get_actor_explorer(prev, actor).pos.coord;
@@ -349,22 +395,22 @@ pub fn synthesize_solo_events(
                     } else {
                         "enter-card"
                     };
-                    let summary = if score_delta != 0 {
-                        let sign = if score_delta > 0 { "+" } else { "" };
-                        format!(
-                            "{actor:?} entered ({},{}) ({sign}{score_delta}).",
-                            nc.q, nc.r
-                        )
+                    let summary = if let Some(sd) = score_delta_opt {
+                        let sign = if sd > 0 { "+" } else { "" };
+                        format!("{actor:?} entered ({},{}) ({sign}{sd}).", nc.q, nc.r)
                     } else {
                         format!("{actor:?} entered ({},{}).", nc.q, nc.r)
                     };
+                    push(actor, kind, summary, None, None, score_delta_opt);
+                } else if let Some(sd) = score_delta_opt {
+                    let sign = if sd > 0 { "+" } else { "" };
                     push(
                         actor,
-                        kind,
-                        summary,
+                        "score-update",
+                        format!("{actor:?} score changed ({sign}{sd})."),
                         None,
                         None,
-                        (score_delta != 0).then_some(score_delta),
+                        Some(sd),
                     );
                 }
             }
@@ -375,7 +421,7 @@ pub fn synthesize_solo_events(
             } else {
                 format!("{actor:?} kept current Goal.")
             };
-            push(actor, "swap-goal", summary, None, None, None);
+            push(actor, "swap-goal", summary, None, None, score_delta_opt);
         }
         SoloAction::DiscardLuckCard { card_id } => {
             push(
@@ -384,7 +430,7 @@ pub fn synthesize_solo_events(
                 format!("Discarded card #{card_id} for Luck."),
                 Some(Power::Luck),
                 None,
-                None,
+                score_delta_opt,
             );
         }
         SoloAction::PowerCuriosity { .. }
@@ -409,14 +455,13 @@ pub fn synthesize_solo_events(
         | SoloAction::PowerGreed
         | SoloAction::PowerLust { .. } => {
             if let SoloPhase::ResolvePower { power, .. } = prev.phase {
-                let score_delta = next.turn_score_gained - prev.turn_score_gained;
                 push(
                     actor,
                     "power",
                     format!("Used {power:?}."),
                     Some(power),
                     None,
-                    (score_delta != 0).then_some(score_delta),
+                    score_delta_opt,
                 );
             }
         }

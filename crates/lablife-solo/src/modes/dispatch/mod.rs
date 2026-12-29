@@ -128,6 +128,8 @@ pub trait SoloModeHooks {
         playmat: Option<PlaymatSpec>,
         tier1: &mut CoordSet8,
     );
+    fn cumulative_score(state: &SoloState) -> i32;
+    fn target_points(config: &SoloConfig) -> u32;
 }
 
 #[inline]
@@ -351,4 +353,14 @@ pub fn append_tier1_placement_anchors(
     dispatch_solo_mode!(SoloMode::from_state(&state.mode), M => {
         M::append_tier1_placement_anchors(state, playmat, tier1);
     });
+}
+
+#[must_use]
+pub fn cumulative_score(state: &SoloState) -> i32 {
+    dispatch_solo_mode!(SoloMode::from_state(&state.mode), M => M::cumulative_score(state))
+}
+
+#[must_use]
+pub fn target_points(config: &SoloConfig) -> u32 {
+    dispatch_solo_mode!(SoloMode::from_config(&config.archetype), M => M::target_points(config))
 }

@@ -246,4 +246,22 @@ impl SoloModeHooks for ShadowHuntMode {
             }
         }
     }
+
+    fn cumulative_score(state: &SoloState) -> i32 {
+        match &state.mode {
+            ArchetypeState::ShadowHunt(sh) => i32::from(sh.points),
+            ArchetypeState::OtherYou(_)
+            | ArchetypeState::UsurpersWake(_)
+            | ArchetypeState::PatronTour(_) => 0,
+        }
+    }
+
+    fn target_points(config: &SoloConfig) -> u32 {
+        match &config.archetype {
+            SoloArchetypeConfig::ShadowHunt { target_points, .. } => (*target_points).max(1) as u32,
+            SoloArchetypeConfig::TheOtherYou { .. }
+            | SoloArchetypeConfig::UsurpersWake { .. }
+            | SoloArchetypeConfig::PatronTour { .. } => 1,
+        }
+    }
 }

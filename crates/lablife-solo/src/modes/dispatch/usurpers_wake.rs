@@ -373,4 +373,34 @@ impl SoloModeHooks for UsurpersWakeMode {
             }
         }
     }
+
+    fn cumulative_score(state: &SoloState) -> i32 {
+        let (
+            SoloArchetypeConfig::UsurpersWake {
+                win_race_target, ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) = (&state.config.archetype, &state.mode)
+        else {
+            return 0;
+        };
+        if win_race_target.is_some() {
+            i32::from(uw.score_points)
+        } else {
+            uw.player_claimed.len() as i32 - i32::from(uw.hazard_debt)
+        }
+    }
+
+    fn target_points(config: &SoloConfig) -> u32 {
+        match &config.archetype {
+            SoloArchetypeConfig::UsurpersWake {
+                net_target,
+                win_race_target,
+                ..
+            } => win_race_target.map_or((*net_target).max(1) as u32, |wt| u32::from(wt).max(1)),
+            SoloArchetypeConfig::TheOtherYou { .. }
+            | SoloArchetypeConfig::ShadowHunt { .. }
+            | SoloArchetypeConfig::PatronTour { .. } => 1,
+        }
+    }
 }

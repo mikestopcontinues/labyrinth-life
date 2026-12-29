@@ -370,4 +370,36 @@ impl SoloModeHooks for TheOtherYouMode {
             }
         }
     }
+
+    fn cumulative_score(state: &SoloState) -> i32 {
+        let (
+            SoloArchetypeConfig::TheOtherYou {
+                goal_entries_to_bank,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) = (&state.config.archetype, &state.mode)
+        else {
+            return 0;
+        };
+        let banked_total = (oy.banked_a.len() + oy.banked_b.len()) as i32;
+        banked_total * i32::from(*goal_entries_to_bank)
+            + i32::from(oy.hits_a)
+            + i32::from(oy.hits_b)
+    }
+
+    fn target_points(config: &SoloConfig) -> u32 {
+        let SoloArchetypeConfig::TheOtherYou {
+            goal_entries_to_bank,
+            goal_quota_each,
+            ..
+        } = &config.archetype
+        else {
+            return 1;
+        };
+        u32::from(*goal_entries_to_bank)
+            .saturating_mul(u32::from(*goal_quota_each))
+            .saturating_mul(2)
+            .max(1)
+    }
 }

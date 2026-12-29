@@ -19,6 +19,12 @@ impl SoloConfig {
             )));
         }
 
+        if self.common.greed_chain_limit == Some(0) {
+            return Err(invalid_cfg(
+                "greed_chain_limit must be None or >= 1, got Some(0)",
+            ));
+        }
+
         match self.common.clock {
             ClockCoupling::DeckAsClock { deck_size } => {
                 if deck_size < 6 {
