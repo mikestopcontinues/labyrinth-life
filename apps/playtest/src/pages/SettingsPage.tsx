@@ -286,8 +286,8 @@ function SettingsPage() {
           <div class={styles.sectionHead}>
             <h2>1P Solo Modes</h2>
             <span>
-              Launch any of the 4 crowned solo variants using the seed above (deep-links via{' '}
-              <code>?mode=solo&amp;solo=&lt;id&gt;</code>).
+              Launch any of the 4 solo modes (Wave 1 Simpler or v7 Classic) using the seed above
+              (deep-links via <code>?mode=solo&amp;solo=&lt;id&gt;</code>).
             </span>
           </div>
           <SoloModePicker value={soloPreset()} onChange={setSoloPreset} />

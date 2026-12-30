@@ -228,6 +228,30 @@ describe('useSoloSession', () => {
     }
   });
 
+  it('skips /api/models fetch and uses ismcts32 directly for Wave 1 OOD presets', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('should not fetch')));
+    vi.stubGlobal('fetch', fetchSpy);
+    let disposeRoot: (() => void) | undefined;
+    try {
+      let api!: ReturnType<typeof useSoloSession>;
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        api = useSoloSession({
+          presetId: () => 'shadow-hunt-clean',
+          seed: () => 'wave1-skip-fetch',
+        });
+      });
+      flush();
+      await api.handleRequestHint();
+      flush();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(api.hintEngine()).toBe('ismcts32');
+      expect(api.hintLabel()?.startsWith('Hint:')).toBe(true);
+    } finally {
+      disposeRoot?.();
+    }
+  });
+
   it('exercises listed solo model fetch fallback and plays through all 4 solo presets deterministically', async () => {
     const fetchMock = vi.fn((input: string | URL | Request) => {
       const url =

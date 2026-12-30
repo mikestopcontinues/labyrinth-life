@@ -323,4 +323,39 @@ describe('soloAdapters', () => {
       client.dispose();
     }
   });
+
+  it('uses dynamic rivalTarget and goalQuotaEach for Wave 1 presets', () => {
+    const uwRes = SoloSessionClient.create('usurpers-wake-clean', 'wave1-uw-hud');
+    const twRes = SoloSessionClient.create('the-other-you-cross-twin', 'wave1-tw-hud');
+    expect(uwRes.ok && twRes.ok).toBe(true);
+    if (!uwRes.ok || !twRes.ok) return;
+    try {
+      const uwSt = uwRes.value.getState();
+      const twSt = twRes.value.getState();
+      if (!uwSt.ok || !twSt.ok) return;
+
+      const uwHud = buildSoloHudSummary(uwSt.value);
+      expect(uwHud.chips.find((c) => c.label === 'Rival')?.value).toBe('0/5');
+      expect(
+        formatSoloOutcomeLabel({
+          ...uwSt.value,
+          outcome: { kind: 'defeat', reason: 'rival-beat-target' },
+        }),
+      ).toBe('Defeat — Auditor claimed 5 cards');
+
+      if (twSt.value.mode.archetype === 'the-other-you') {
+        expect(twSt.value.mode.goalQuotaEach).toBe(5);
+        const twHud = buildSoloHudSummary({
+          ...twSt.value,
+          mode: { ...twSt.value.mode, bankedA: [1, 2], bankedB: [3] },
+        });
+        const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
+        expect(bankedChip?.value).toBe('3/10');
+        expect(bankedChip?.popoverValue).toBe('A 2/5 · B 1/5');
+      }
+    } finally {
+      uwRes.value.dispose();
+      twRes.value.dispose();
+    }
+  });
 });

@@ -3,6 +3,7 @@ import {
   createRuleset,
   INFINITE_PLAYMAT_RADIUS,
   RULESET_PRESETS,
+  SOLO_PRESET_IDS,
 } from '@lablife/engine';
 import * as v from 'valibot';
 import { describe, expect, test, vi } from 'vitest';
@@ -360,5 +361,17 @@ describe('playtest URL search schemas & helpers', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  test('parses all 8 solo preset IDs and falls back cleanly on invalid solo values', () => {
+    expect(SOLO_PRESET_IDS).toHaveLength(8);
+    for (const id of SOLO_PRESET_IDS) {
+      const parsed = v.parse(playSearchSchema, { mode: 'solo', solo: id });
+      expect(parsed.mode).toBe('solo');
+      expect(parsed.solo).toBe(id);
+    }
+    const invalid = v.parse(playSearchSchema, { mode: 'bogus', solo: 'not-a-preset' });
+    expect(invalid.mode).toBeUndefined();
+    expect(invalid.solo).toBeUndefined();
   });
 });

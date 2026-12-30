@@ -4,6 +4,7 @@ import {
   DEFAULT_SOLO_MODEL_SLOT,
   hasSoloModelSlot,
   loadSoloModelSlot,
+  SOLO_MODE_PRESETS,
   SoloSessionClient,
   tilePosEqual,
   type CoordKey,
@@ -240,8 +241,11 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     const startActionCount = activeClient.actionCount();
     setHintLoading(true);
     setErrorMsg(null);
+    const preset = SOLO_MODE_PRESETS.find((p) => p.id === options.presetId());
+    const wantsAz =
+      preset?.recommendedHintEngine === 'az' || preset?.recommendedHintEngine === 'alphazero';
     try {
-      if (!soloModelChecked && !hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT)) {
+      if (wantsAz && !soloModelChecked && !hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT)) {
         soloModelChecked = true;
         await tryLoadSoloModelBytes();
       }
@@ -254,7 +258,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       ) {
         return;
       }
-      const useAz = hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
+      const useAz = wantsAz && hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
       const engineKind = useAz ? 'az' : 'ismcts32';
       const res = activeClient.chooseHintAction(
         engineKind,
