@@ -3,10 +3,10 @@ use crate::wire::WireCardDef;
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{CardDef, default_canonical_deck};
 use lablife_solo::config::{
-    CharmCommandTreatment, ClockCoupling, DualCadence, ErosionRule, HunterMotion, HunterRelocation,
-    OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode, ShadowPredatorMode,
-    SoloArchetypeConfig, SoloConfig, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
-    UsurperCoupRule, UsurperObsession,
+    CharmCommandTreatment, ClockCoupling, CommonSoloAxes, DualCadence, ErosionRule, HunterMotion,
+    HunterRelocation, OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode, RivalMotion,
+    RivalSanctuaryMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig, StalkerBountyMode,
+    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
 };
 use lablife_solo::solo_target_points;
 use serde::{Deserialize, Serialize};
@@ -18,20 +18,32 @@ pub const SOLO_PRESET_USURPERS_WAKE: &str = "usurpers-wake";
 pub const SOLO_PRESET_PATRON_TOUR: &str = "patron-tour";
 pub const SOLO_PRESET_THE_OTHER_YOU: &str = "the-other-you";
 
-pub const ALL_SOLO_PRESET_IDS: [&str; 4] = [
+pub const SOLO_PRESET_SHADOW_HUNT_CLEAN: &str = "shadow-hunt-clean";
+pub const SOLO_PRESET_USURPERS_WAKE_CLEAN: &str = "usurpers-wake-clean";
+pub const SOLO_PRESET_PATRON_TOUR_DUAL_LENS: &str = "patron-tour-dual-lens";
+pub const SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN: &str = "the-other-you-cross-twin";
+
+pub const ALL_SOLO_PRESET_IDS: [&str; 8] = [
     SOLO_PRESET_SHADOW_HUNT,
     SOLO_PRESET_USURPERS_WAKE,
-    SOLO_PRESET_PATRON_TOUR,
     SOLO_PRESET_THE_OTHER_YOU,
+    SOLO_PRESET_PATRON_TOUR,
+    SOLO_PRESET_SHADOW_HUNT_CLEAN,
+    SOLO_PRESET_USURPERS_WAKE_CLEAN,
+    SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN,
+    SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
 ];
 
-/// Serializable metadata describing one crowned 1P solo mode preset.
+/// Serializable metadata describing one playable 1P solo mode preset (`v7` baseline or `wave1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WireSoloPresetMeta {
     pub id: String,
     pub archetype: String,
+    pub variant: String,
+    pub config_id: String,
+    pub recommended_hint_engine: String,
     pub title: String,
     pub description: String,
     pub config_label: String,
@@ -44,13 +56,17 @@ pub struct WireSoloPresetMeta {
     pub rival_target: Option<u8>,
 }
 
-/// Builds the exact crowned `solo-v7` `SoloConfig` for one of the 4 canonical preset IDs.
+/// Builds the exact `SoloConfig` for one of the 8 playable solo presets (`v7` + `wave1`).
 pub fn build_solo_preset_config(preset_id: &str) -> WasmResult<SoloConfig> {
     let cfg = match preset_id {
         SOLO_PRESET_SHADOW_HUNT => build_shadow_hunt_v7(),
         SOLO_PRESET_USURPERS_WAKE => build_usurpers_wake_v7(),
         SOLO_PRESET_PATRON_TOUR => build_patron_tour_v7(),
         SOLO_PRESET_THE_OTHER_YOU => build_the_other_you_v7(),
+        SOLO_PRESET_SHADOW_HUNT_CLEAN => build_shadow_hunt_clean(),
+        SOLO_PRESET_USURPERS_WAKE_CLEAN => build_usurpers_wake_clean(),
+        SOLO_PRESET_PATRON_TOUR_DUAL_LENS => build_patron_tour_dual_lens(),
+        SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN => build_the_other_you_cross_twin(),
         other => {
             return Err(WasmError::Validation(format!(
                 "Unknown solo preset id '{other}'. Expected one of: {}",
@@ -75,11 +91,13 @@ pub fn detect_solo_preset_id(config: &SoloConfig) -> String {
     config.archetype.key().to_owned()
 }
 
-/// Returns metadata for all 4 crowned `solo-v7` presets.
+/// Returns metadata for all 8 playable solo presets (4 `v7` baselines + 4 `wave1` winners).
 pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
     let entries = [
         (
             SOLO_PRESET_SHADOW_HUNT,
+            "v7",
+            "az",
             "Shadow Hunt",
             "Score 11 points across 3 open goals while dodging the stalking Hunter's Gaze.",
             "Torches",
@@ -88,6 +106,8 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
         ),
         (
             SOLO_PRESET_USURPERS_WAKE,
+            "v7",
+            "az",
             "Auditor's Spotlight",
             "Out-score the roaming Rival to 12 points before it steals 4 market cards.",
             "Deck",
@@ -96,6 +116,8 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
         ),
         (
             SOLO_PRESET_THE_OTHER_YOU,
+            "v7",
+            "az",
             "Twin Sightline",
             "Guide two linked explorers to bank 4 goals each before the 30-card deck runs dry.",
             "Deck",
@@ -104,16 +126,69 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
         ),
         (
             SOLO_PRESET_PATRON_TOUR,
+            "v7",
+            "az",
             "The Grand Tour",
             "Score 14 points along the wandering Celebrity Patron's open commission sightlines.",
             "Deck",
             30u8,
             None,
         ),
+        (
+            SOLO_PRESET_SHADOW_HUNT_CLEAN,
+            "wave1",
+            "ismcts32",
+            "Shadow Hunt",
+            "Score 12 points (2 entries/goal) with 4 torches — cleaner rules with Stalker Stun removed.",
+            "Torches",
+            4u8,
+            None,
+        ),
+        (
+            SOLO_PRESET_USURPERS_WAKE_CLEAN,
+            "wave1",
+            "ismcts32",
+            "Auditor's Spotlight",
+            "Race the advancing Auditor to 11 points before 5 claims — cleaner rules with Obsession removed.",
+            "Deck",
+            28u8,
+            Some(5u8),
+        ),
+        (
+            SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN,
+            "wave1",
+            "ismcts32",
+            "Twin Sightline",
+            "Bank 5 goals per twin via Cross-Twin Resonance — cleaner rules with Muse and Death Burn removed.",
+            "Deck",
+            32u8,
+            None,
+        ),
+        (
+            SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
+            "wave1",
+            "ismcts32",
+            "The Grand Tour",
+            "Score 14 points with the rotating Patron's Dual Lens & Taste Persona — no Diva Selfie burn.",
+            "Deck",
+            28u8,
+            None,
+        ),
     ];
     let mut out = Vec::with_capacity(entries.len());
-    for (id, title, description, resource_label, resource_count, rival_target) in entries {
+    for (
+        id,
+        variant,
+        recommended_hint_engine,
+        title,
+        description,
+        resource_label,
+        resource_count,
+        rival_target,
+    ) in entries
+    {
         let cfg = build_solo_preset_config(id)?;
+        let config_id = cfg.config_id();
         let deck_size = match cfg.common.clock {
             ClockCoupling::DeckAsClock { deck_size } => deck_size,
             ClockCoupling::SeparateClock { clock_turns } => clock_turns,
@@ -121,6 +196,9 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
         out.push(WireSoloPresetMeta {
             id: id.to_owned(),
             archetype: cfg.archetype.key().to_owned(),
+            variant: variant.to_owned(),
+            config_id,
+            recommended_hint_engine: recommended_hint_engine.to_owned(),
             title: title.to_owned(),
             description: description.to_owned(),
             target_points: solo_target_points(&cfg),
@@ -291,4 +369,102 @@ fn build_the_other_you_v7() -> SoloConfig {
         *muse_on_bank = true;
     }
     oy
+}
+
+fn wave1_common(deck_size: u8, erosion: ErosionRule) -> CommonSoloAxes {
+    let mut common =
+        CommonSoloAxes::default_with_deck(deck_size, CharmCommandTreatment::VerbatimPawn);
+    common.erosion = erosion;
+    common.restless_labyrinth = true;
+    common
+}
+
+fn build_shadow_hunt_clean() -> SoloConfig {
+    SoloConfig {
+        label: "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=12|torches=4".into(),
+        is_control: false,
+        common: wave1_common(32, ErosionRule::None),
+        archetype: SoloArchetypeConfig::ShadowHunt {
+            hunter_count: 1,
+            hunter_motion: HunterMotion::AlwaysOneHexToward,
+            hunger_ambush: false,
+            strike_severity: StrikeSeverity::OneTorchOnly,
+            torches: 4,
+            target_points: 12,
+            goal_entries_to_bank: 2,
+            strike_relocation: HunterRelocation::StayPutStun1,
+            stalker_signature: false,
+            predator_mode: ShadowPredatorMode::TheGaze,
+            dare_bonus: false,
+            open_goal_count: 3,
+            stalker_bounty: StalkerBountyMode::None,
+            gaze_dare: true,
+            stalker_stun_on_match: false,
+        },
+    }
+}
+
+fn build_patron_tour_dual_lens() -> SoloConfig {
+    SoloConfig {
+        label: "bx/patron-tour:deck_size=28|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=1|scoring=dual-lens|target_points=14|taste_persona=true".into(),
+        is_control: false,
+        common: wave1_common(28, ErosionRule::None),
+        archetype: SoloArchetypeConfig::PatronTour {
+            open_commissions: 3,
+            target_points: 14,
+            motion: PatronMotion::Rotate60Cw,
+            scoring: PatronScoring::DualLens,
+            taste_persona: true,
+            taste_bonus_pts: 1,
+            restless_burn_cards: 1,
+            diva_selfie: false,
+        },
+    }
+}
+
+fn build_usurpers_wake_clean() -> SoloConfig {
+    SoloConfig {
+        label: "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|win_race_target=11".into(),
+        is_control: false,
+        common: wave1_common(28, ErosionRule::WakeCollapse),
+        archetype: SoloArchetypeConfig::UsurpersWake {
+            market_width: 3,
+            rival_motion: RivalMotion::Bounce,
+            claim_cap_per_turn: Some(1),
+            rival_sanctuary: RivalSanctuaryMode::Embargo,
+            net_target: 10,
+            obsession: UsurperObsession::None,
+            coup: UsurperCoupRule::None,
+            rival_starting_claims: 0,
+            rival_board_mode: RivalBoardMode::ClockworkAdvance,
+            auditor_spotlight: true,
+            win_race_target: Some(11),
+            rival_race_target: Some(5),
+            restless_burn_cards: 1,
+        },
+    }
+}
+
+fn build_the_other_you_cross_twin() -> SoloConfig {
+    SoloConfig {
+        label: "bx/the-other-you:collision_rule=swap-goals|deck_size=32|follow_steps=3|goal_quota_each=5|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0".into(),
+        is_control: false,
+        common: wave1_common(32, ErosionRule::None),
+        archetype: SoloArchetypeConfig::TheOtherYou {
+            tether_radius: None,
+            max_sync_gap: None,
+            cadence: DualCadence::Both5,
+            goal_entries_to_bank: 2,
+            goal_quota_each: 5,
+            lives: 3,
+            choose_lead: true,
+            synergy: OtherYouSynergy::CrossTwinResonance,
+            collision_rule: TwinCollisionRule::SwapGoals,
+            follow_steps: 3,
+            mentor_persona: false,
+            spent_reunion: false,
+            zero_death_burn_cards: 0,
+            muse_on_bank: false,
+        },
+    }
 }

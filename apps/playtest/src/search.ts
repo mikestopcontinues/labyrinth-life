@@ -11,6 +11,7 @@ import {
   getDefaultTargetPoints,
   ONLINE_RULESET_POLICY,
   RULESET_PRESETS,
+  SOLO_PRESET_IDS,
   validateOnlineRuleset,
   validateRulesetCoherence,
   type AiDifficulty,
@@ -129,7 +130,6 @@ const optionalTrimmedString = (maxLength: number) =>
   );
 
 const PLAY_MODES = ['mp', 'solo'] as const;
-const SOLO_PRESET_IDS = ['shadow-hunt', 'usurpers-wake', 'the-other-you', 'patron-tour'] as const;
 
 export const playSearchSchema = v.object({
   mode: v.fallback(v.optional(v.picklist(PLAY_MODES)), undefined),

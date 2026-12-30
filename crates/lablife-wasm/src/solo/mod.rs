@@ -8,9 +8,11 @@ pub use models::{
     wasm_has_solo_model_slot, wasm_last_solo_weight_load_error, wasm_load_solo_model_slot,
 };
 pub use presets::{
-    ALL_SOLO_PRESET_IDS, SOLO_PRESET_PATRON_TOUR, SOLO_PRESET_SHADOW_HUNT,
-    SOLO_PRESET_THE_OTHER_YOU, SOLO_PRESET_USURPERS_WAKE, WireSoloPresetMeta, all_solo_preset_meta,
-    build_solo_deck, build_solo_preset_config, detect_solo_preset_id,
+    ALL_SOLO_PRESET_IDS, SOLO_PRESET_PATRON_TOUR, SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
+    SOLO_PRESET_SHADOW_HUNT, SOLO_PRESET_SHADOW_HUNT_CLEAN, SOLO_PRESET_THE_OTHER_YOU,
+    SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN, SOLO_PRESET_USURPERS_WAKE,
+    SOLO_PRESET_USURPERS_WAKE_CLEAN, WireSoloPresetMeta, all_solo_preset_meta, build_solo_deck,
+    build_solo_preset_config, detect_solo_preset_id,
 };
 pub use wire::{
     WireSoloAction, WireSoloActor, WireSoloAfterMove, WireSoloDefeatReason, WireSoloEvent,
