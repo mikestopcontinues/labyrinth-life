@@ -22,6 +22,7 @@ pub mod coalition;
 pub mod cqr;
 pub mod error;
 pub mod solo;
+mod solo_portfolio;
 
 pub use axes::{
     BoardKind, EffectiveKnowHow, INFINITE_PLAYMAT_RADIUS, RulesetAxes, SanctuarySlotKind,
@@ -47,7 +48,9 @@ pub use cqr::{
 };
 pub use error::{AudienceError, AudienceResult};
 pub use solo::{
-    PpiEstimate, SharedBoxUplift, SoloAudienceResult, SoloModeProfile, compute_ppi_estimate,
-    evaluate_shared_box_uplift, evaluate_solo_mode_bgg, try_evaluate_shared_box_uplift,
-    try_evaluate_solo_mode_bgg,
+    DEFAULT_PAIR_RULES_OVERHEAD_BGG, PpiEstimate, SharedBoxPairUplift, SharedBoxPortfolioSummary,
+    SharedBoxUplift, SoloAudienceResult, SoloEvalAudienceBundle, SoloEvalProfileInput,
+    SoloModeProfile, SoloPortfolioEntry, build_solo_mode_profile, compute_ppi_estimate,
+    evaluate_shared_box_uplift, evaluate_solo_mode_bgg, try_evaluate_shared_box_portfolio,
+    try_evaluate_shared_box_uplift, try_evaluate_solo_eval_profile, try_evaluate_solo_mode_bgg,
 };
