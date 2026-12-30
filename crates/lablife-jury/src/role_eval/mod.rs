@@ -5,15 +5,14 @@ mod scoring;
 mod types;
 
 pub use scoring::{
-    SetFitScoreInput, compute_peer_set_harmony_pts, compute_syntactic_compression_gate_z,
-    compute_unified_set_fit_score_100,
+    SetFitScoreInput, compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
 };
 pub use types::{
-    AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,
-    DEFAULT_POOLED_582_STATS, Decision2SingleEvaluation, EvaluatedWritersRoomOption,
-    FiveModelPanelResult, ModelStatPair, PanelModelIds, PooledModelStats, QueuedGenRequest,
-    QueuedGenStatus, RawModelScores10, RawWriterSeed, SingleCriticEvaluation, WritersRoomCardEntry,
-    WritersRoomPayload,
+    All120Audit, All120AuditRow, CriticNotes, Decision2SingleEvaluation,
+    EvaluatedWritersRoomOption, FiveModelPanelResult, ModelStatPair,
+    PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PROMPT_V2_SCORING_WEIGHTS, PanelModelIds, PooledModelStats,
+    QueuedGenRequest, QueuedGenStatus, RawModelScores10, RawWriterSeed, SingleCriticEvaluation,
+    UNIFIED_191_PROMPT_V2_STATS, WritersRoomCardEntry, WritersRoomPayload,
 };
 
 use crate::clearance::FormattedCustomRoleText;
@@ -50,7 +49,7 @@ impl UpsertOptionMetadata<'static> {
     }
 }
 
-fn majority_vote<T: Copy + Eq + std::hash::Hash>(votes: &[T; 4]) -> T {
+pub(crate) fn majority_vote<T: Copy + Eq + std::hash::Hash>(votes: &[T; 4]) -> T {
     let mut counts: HashMap<T, usize> = HashMap::new();
     for &v in votes {
         *counts.entry(v).or_insert(0) += 1;

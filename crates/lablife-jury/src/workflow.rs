@@ -29,7 +29,7 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-const WRITER_POD_CHUNK_SIZE: usize = 5;
+const WRITER_POD_CHUNK_SIZE: usize = 3;
 const WRITER_POD_CONCURRENCY: usize = 4;
 const SEED_SCORING_CONCURRENCY: usize = 6;
 
@@ -498,8 +498,8 @@ async fn collect_writer_seeds(
                     .to_owned(),
                 user_prompt: writer_prompt,
                 json_schema: None,
-                max_tokens: ((chunk.len() * target_per_card * 140) as u32).clamp(2048, 8192),
-                timeout_secs: 120,
+                max_tokens: ((chunk.len() * target_per_card * 320) as u32).clamp(8192, 16_384),
+                timeout_secs: 180,
             },
         ));
     }

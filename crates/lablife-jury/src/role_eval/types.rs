@@ -30,74 +30,40 @@ pub struct PooledModelStats {
     pub decision2: ModelStatPair,
 }
 
-pub const DEFAULT_POOLED_582_STATS: PooledModelStats = PooledModelStats {
+/// Unified 191-card Prompt-v2 normalization table (`grok-4.7`, `claude-fable-5-2`,
+/// `openai/gpt-6.3-astra`, `gemini-4-helium`, `gemini-decision-2`), eliminating the legacy
+/// Prompt-v1 canonical-vs-AI stratum split.
+pub const UNIFIED_191_PROMPT_V2_STATS: PooledModelStats = PooledModelStats {
     grok: ModelStatPair {
-        mean10: 7.9253,
-        sd10: 1.2745,
+        mean10: 6.0564,
+        sd10: 1.9483,
     },
     fable: ModelStatPair {
-        mean10: 7.5886,
-        sd10: 1.0527,
+        mean10: 6.1189,
+        sd10: 1.5949,
     },
     astra: ModelStatPair {
-        mean10: 8.2815,
-        sd10: 1.0816,
+        mean10: 6.0716,
+        sd10: 1.9874,
     },
     carbon: ModelStatPair {
-        mean10: 7.9442,
-        sd10: 1.0952,
+        mean10: 5.7147,
+        sd10: 1.9489,
     },
     decision2: ModelStatPair {
-        mean10: 6.5013,
-        sd10: 1.0796,
+        mean10: 5.8906,
+        sd10: 1.5000,
     },
 };
 
-pub const CANONICAL_120_POOLED_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair {
-        mean10: 6.5368,
-        sd10: 1.8201,
-    },
-    fable: ModelStatPair {
-        mean10: 7.1738,
-        sd10: 1.3075,
-    },
-    astra: ModelStatPair {
-        mean10: 7.9428,
-        sd10: 1.3795,
-    },
-    carbon: ModelStatPair {
-        mean10: 7.5260,
-        sd10: 1.3575,
-    },
-    decision2: ModelStatPair {
-        mean10: 5.1388,
-        sd10: 1.3339,
-    },
-};
+/// Unified `lambda = 0.25` 3-family frontier diversification simplex weights:
+/// `(grok, fable, astra, carbon/helium, decision2)` summing to `1.0`.
+pub const PROMPT_V2_SCORING_WEIGHTS: (f64, f64, f64, f64, f64) = (0.0, 0.357, 0.125, 0.0, 0.518);
 
-pub const AI_1222_POOLED_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair {
-        mean10: 8.1422,
-        sd10: 0.9888,
-    },
-    fable: ModelStatPair {
-        mean10: 7.5567,
-        sd10: 1.0616,
-    },
-    astra: ModelStatPair {
-        mean10: 8.3583,
-        sd10: 1.0305,
-    },
-    carbon: ModelStatPair {
-        mean10: 7.9225,
-        sd10: 1.0682,
-    },
-    decision2: ModelStatPair {
-        mean10: 6.6760,
-        sd10: 0.8303,
-    },
-};
+/// The 6 non-pool canonical `base.json` cards used as positive voice anchors in Prompt-v2.
+pub const PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS: [&str; 6] = [
+    "base-070", "base-106", "base-050", "base-039", "base-014", "base-074",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

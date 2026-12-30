@@ -9,6 +9,7 @@ pub mod error;
 pub mod icons;
 pub mod linguistics;
 pub mod provider;
+pub mod publish;
 pub mod recalibrate;
 pub mod rescore;
 pub mod role_eval;
@@ -55,6 +56,12 @@ pub use provider::{
     AnthropicJudgeProvider, GeminiDecisionProvider, GeminiJudgeProvider, OpenRouterJudgeProvider,
     build_anthropic_request_body, build_openrouter_request_body, ensure_pq_tls_provider,
 };
+pub use publish::{
+    AuditMethodology, AuditSummary, CategoryPpiShiftOut, PUBLISHED_AUDIT_STUDY_ID,
+    PUBLISHED_PPI_STUDY_ID, PUBLISHED_PROMPT_COMMIT, PublishAuditInput, PublishAuditOutput,
+    PublishedAuditDocument, PublishedAuditRow, PublishedPpiDocument, PublishedPpiSummary,
+    PublishedRaterSummary, ScoringWeightsMap, run_publish_audit,
+};
 pub use recalibrate::{
     EqualWeightBaselineSummary, PanelCoverageSummary, RecalibrateAlignArg, RecalibratePanelInput,
     RecalibratePanelReport, RecalibratePoolEntry, RecalibratePoolFile, format_recalibrate_summary,
@@ -69,15 +76,15 @@ pub use rescore::{
     run_rescore_120_with_panel, run_rescore_120_workflow,
 };
 pub use role_eval::{
-    AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,
-    DEFAULT_POOLED_582_STATS, Decision2SingleEvaluation, EvaluatedWritersRoomOption,
-    FiveModelPanelResult, ModelStatPair, PanelModelIds, PooledModelStats, QueuedGenRequest,
-    QueuedGenStatus, RawModelScores10, RawWriterSeed, SetFitScoreInput, SingleCriticEvaluation,
-    UpsertOptionMetadata, WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
-    compute_peer_set_harmony_pts, compute_syntactic_compression_gate_z,
-    compute_unified_set_fit_score_100, evaluate_single_role_with_providers,
-    interleave_seeds_across_writers, upsert_evaluated_option, upsert_evaluated_option_in_place,
-    write_json_atomically,
+    All120Audit, All120AuditRow, CriticNotes, Decision2SingleEvaluation,
+    EvaluatedWritersRoomOption, FiveModelPanelResult, ModelStatPair,
+    PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PROMPT_V2_SCORING_WEIGHTS, PanelModelIds, PooledModelStats,
+    QueuedGenRequest, QueuedGenStatus, RawModelScores10, RawWriterSeed, SetFitScoreInput,
+    SingleCriticEvaluation, UNIFIED_191_PROMPT_V2_STATS, UpsertOptionMetadata,
+    WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
+    compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
+    evaluate_single_role_with_providers, interleave_seeds_across_writers, upsert_evaluated_option,
+    upsert_evaluated_option_in_place, write_json_atomically,
 };
 pub use role_prompts::{
     FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_CRITIC_SYSTEM_PROMPT, SINGLE_ROLE_BIBLE,

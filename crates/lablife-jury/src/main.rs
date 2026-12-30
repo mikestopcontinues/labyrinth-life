@@ -4,11 +4,11 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
-    AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput,
+    AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput, PublishAuditInput,
     RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput, Rescore120Input,
     default_rescore_out_path, evaluate_canonical_icon_system, format_recalibrate_summary,
     load_queued_gen_request, resolve_custom_role_formatting, run_calibrate_files,
-    run_eval_role_workflow, run_gen_roles_workflow, run_recalibrate_panel,
+    run_eval_role_workflow, run_gen_roles_workflow, run_publish_audit, run_recalibrate_panel,
     run_rescore_120_workflow, write_json_atomically,
 };
 use std::path::PathBuf;
@@ -118,6 +118,30 @@ enum Command {
         mike_weight: f64,
         #[arg(long, default_value_t = false)]
         allow_partial: bool,
+    },
+    /// Publish Prompt-v2 canonical audit and 2-human PPI++ study JSON files atomically.
+    #[command(name = "publish-audit")]
+    PublishAudit {
+        #[arg(long)]
+        raw: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+        #[arg(long)]
+        ratings: PathBuf,
+        #[arg(long)]
+        pool: PathBuf,
+        #[arg(long)]
+        pilot: PathBuf,
+        #[arg(long, default_value = "data/roles/base.json")]
+        roles: PathBuf,
+        #[arg(long)]
+        existing_audit: Option<PathBuf>,
+        #[arg(long)]
+        existing_ppi: Option<PathBuf>,
+        #[arg(long)]
+        out_audit: PathBuf,
+        #[arg(long)]
+        out_ppi: PathBuf,
     },
 }
 
@@ -246,6 +270,33 @@ async fn main() -> Result<()> {
                 allow_partial,
             })?;
             print!("{}", format_recalibrate_summary(&report));
+            Ok(())
+        }
+        Command::PublishAudit {
+            raw,
+            report,
+            ratings,
+            pool,
+            pilot,
+            roles,
+            existing_audit,
+            existing_ppi,
+            out_audit,
+            out_ppi,
+        } => {
+            let out = run_publish_audit(&PublishAuditInput {
+                raw_path: raw,
+                report_path: report,
+                ratings_path: ratings,
+                pool_path: pool,
+                pilot_path: pilot,
+                roles_path: roles,
+                existing_audit_path: existing_audit,
+                existing_ppi_path: existing_ppi,
+                out_audit_path: out_audit,
+                out_ppi_path: out_ppi,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
             Ok(())
         }
     }

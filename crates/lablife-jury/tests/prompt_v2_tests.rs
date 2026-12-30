@@ -177,3 +177,68 @@ fn prompt_hash_is_deterministic_and_sensitive_to_every_template_component() {
         )
     );
 }
+
+#[test]
+fn unified_set_fit_applies_agency_gate_symmetrically_at_low_agency() {
+    use lablife_jury::{
+        RawModelScores10, RoleComedicDevice, RoleOntology, RoleRegister, SetFitScoreInput,
+        compute_unified_set_fit_score_100,
+    };
+
+    let raw10 = RawModelScores10 {
+        grok: 6.0,
+        fable: 7.0,
+        astra: 6.8,
+        carbon: 5.5,
+        decision2: 6.9,
+    };
+    for ontology in RoleOntology::ALL {
+        let low_canon = compute_unified_set_fit_score_100(&SetFitScoreInput {
+            flat_name: "low agency role",
+            raw10,
+            powers: [Power::Logic, Power::Wit],
+            inhabitable_agency10: 4.0,
+            ontology: Some(ontology),
+            register: Some(RoleRegister::DeadpanMetaRestraint),
+            comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
+            is_canonical_original: true,
+            set_harmony_pts: 0.0,
+            plackett_luce_log_worth: 0.0,
+            pooled_stats: None,
+        });
+        let low_ai = compute_unified_set_fit_score_100(&SetFitScoreInput {
+            flat_name: "low agency role",
+            raw10,
+            powers: [Power::Logic, Power::Wit],
+            inhabitable_agency10: 4.0,
+            ontology: Some(ontology),
+            register: Some(RoleRegister::DeadpanMetaRestraint),
+            comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
+            is_canonical_original: false,
+            set_harmony_pts: 0.0,
+            plackett_luce_log_worth: 0.0,
+            pooled_stats: None,
+        });
+        let high = compute_unified_set_fit_score_100(&SetFitScoreInput {
+            flat_name: "high agency role",
+            raw10,
+            powers: [Power::Logic, Power::Wit],
+            inhabitable_agency10: 9.0,
+            ontology: Some(ontology),
+            register: Some(RoleRegister::DeadpanMetaRestraint),
+            comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
+            is_canonical_original: true,
+            set_harmony_pts: 0.0,
+            plackett_luce_log_worth: 0.0,
+            pooled_stats: None,
+        });
+        assert_eq!(
+            low_canon, low_ai,
+            "agency gate must not exempt canonical originals for {ontology:?}"
+        );
+        assert!(
+            high > low_canon + 5.0,
+            "low agency (4.0) must be penalized relative to high agency (9.0) for {ontology:?}: high={high} vs low={low_canon}"
+        );
+    }
+}
