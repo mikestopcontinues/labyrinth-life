@@ -244,13 +244,14 @@ async fn overview_emits_release_convergence_on_minimal_and_full_fixtures() -> Te
             "cvdAudits": [
                 { "mode": "normal", "pairsUnder6Indistinguishable": 0 },
                 { "mode": "deuteranopia", "pairsUnder6Indistinguishable": 15 },
-                { "mode": "protanopia", "pairsUnder6Indistinguishable": 10 }
+                { "mode": "protanopia", "pairsUnder6Indistinguishable": 10 },
+                { "mode": "tritanopia", "pairsUnder6Indistinguishable": 6 }
             ],
             "typographyAudit": {
                 "rolesWith4PlusLines": 34,
-                "linesExceedingSafeHexChord": 26,
-                "powerBlurbBelowSnellen2020Limit": true,
-                "table4To6PlayerRedGreenCvdIncidencePct": 26.6
+                "powerTitleArcminutesTilted": 5.3401,
+                "roleArcminutesTilted": 5.2539,
+                "powerBlurbXHeightMm": 1.2765
             }
         }),
     )?;
@@ -276,7 +277,10 @@ async fn overview_emits_release_convergence_on_minimal_and_full_fixtures() -> Te
         gaps.iter()
             .any(|g| g["id"] == json!("role_concordance_low"))
     );
-    assert!(gaps.iter().any(|g| g["id"] == json!("craft_cvd")));
+    assert!(gaps.iter().any(|g| g["id"] == json!("craft_severe_rg_cvd")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_icon_iou")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_snellen")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_role_chord")));
     Ok(())
 }
 
@@ -306,6 +310,21 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
         .and_then(|arr| arr.iter().find(|p| p["pillar"] == json!("role_deck")))
         .ok_or("missing role_deck pillar")?;
     assert_eq!(role_pillar["bggContribution"], json!(0.0));
+    // Visual craft drag must reflect population-weighted residual friction (not distorted -0.123 BGG).
+    let craft_pillar = rc["pillars"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["pillar"] == json!("visual_print_craft"))
+        })
+        .ok_or("missing visual_print_craft pillar")?;
+    let craft_drag = craft_pillar["bggContribution"]
+        .as_f64()
+        .ok_or("craft bggContribution")?;
+    assert!(
+        (-0.015..=0.0).contains(&craft_drag),
+        "unexpected live craft drag {craft_drag}"
+    );
     Ok(())
 }
 

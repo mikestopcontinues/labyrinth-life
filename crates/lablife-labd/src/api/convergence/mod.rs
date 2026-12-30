@@ -300,20 +300,48 @@ fn cvd_indistinguishable(visual_leg: Option<&Value>, mode_name: &str) -> usize {
         .unwrap_or(0) as usize
 }
 
+fn count_hard_clipped_roles(cfg: &LabdConfig) -> (usize, usize) {
+    let path = cfg.repo_root.join("data/roles/base.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (0, 0);
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+        return (0, 0);
+    };
+    let Some(roles) = doc.get("roles").and_then(Value::as_array) else {
+        return (0, 0);
+    };
+    let mut total = 0usize;
+    let mut clipped = 0usize;
+    for role in roles {
+        if let Some(name) = role.get("name").and_then(Value::as_str) {
+            total += 1;
+            if lablife_jury::measure_multiline_role_clearance_mm(name) < 0.0 {
+                clipped += 1;
+            }
+        }
+    }
+    (clipped, total)
+}
+
 fn build_craft_input(
     icon_audit: Option<&Value>,
     visual_leg: Option<&Value>,
     micro_round: Option<&Value>,
+    hard_clipped_roles: usize,
+    total_roles_audited: usize,
 ) -> Option<VisualCraftConvergenceInput> {
-    if icon_audit.is_none() && visual_leg.is_none() {
-        return None;
-    }
-    let typo = visual_leg.and_then(|v| v.get("typographyAudit"));
+    let typo = visual_leg?.get("typographyAudit")?;
+    let power_title_table_arcminutes = f64_at(typo, "powerTitleArcminutesTilted")?;
+    let role_table_arcminutes = f64_at(typo, "roleArcminutesTilted")?;
+    let power_blurb_x_height_mm = f64_at(typo, "powerBlurbXHeightMm")?;
     let geometry_composite100 = micro_round
         .and_then(|m| m.get("rankedCardAndSetArms"))
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|arm| f64_at(arm, "composite100"));
+    let severe_rg_cvd_indistinguishable_pairs = cvd_indistinguishable(visual_leg, "deuteranopia")
+        .max(cvd_indistinguishable(visual_leg, "protanopia"));
 
     Some(VisualCraftConvergenceInput {
         geometry_locked: true,
@@ -339,24 +367,18 @@ fn build_craft_input(
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),
         roles_with_4plus_lines: typo
-            .and_then(|t| t.get("rolesWith4PlusLines"))
+            .get("rolesWith4PlusLines")
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize,
-        lines_exceeding_safe_chord: typo
-            .and_then(|t| t.get("linesExceedingSafeHexChord"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize,
-        power_blurb_below_snellen_20_20: typo
-            .and_then(|t| t.get("powerBlurbBelowSnellen2020Limit"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        deuteranopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "deuteranopia"),
-        protanopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "protanopia"),
+        hard_clipped_roles,
+        total_roles_audited,
+        power_title_table_arcminutes,
+        role_table_arcminutes,
+        power_blurb_x_height_mm,
         normal_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "normal"),
-        table_rg_cvd_incidence_pct: typo
-            .and_then(|t| f64_at(t, "table4To6PlayerRedGreenCvdIncidencePct"))
-            .unwrap_or(0.0)
-            .clamp(0.0, 100.0),
+        mild_rg_cvd_indistinguishable_pairs: 0,
+        severe_rg_cvd_indistinguishable_pairs,
+        tritanopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "tritanopia"),
         release_gates: PhysicalReleaseGates::default(),
         human_playtest_games_completed: 0,
     })
@@ -396,10 +418,13 @@ pub(super) async fn load_release_convergence_cached(
         human_ppi.as_ref().map(|(v, _, _)| v.as_ref()),
         rater_stats,
     );
+    let (hard_clipped_roles, total_roles_audited) = count_hard_clipped_roles(cfg);
     let craft = build_craft_input(
         icon_audit.as_ref().map(|(v, _, _)| v.as_ref()),
         visual_leg.as_ref().map(|(v, _, _)| v.as_ref()),
         micro_round.as_ref().map(|(v, _, _)| v.as_ref()),
+        hard_clipped_roles,
+        total_roles_audited,
     );
 
     let input = ReleaseConvergenceInput {

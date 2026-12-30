@@ -64,12 +64,15 @@ fn studio_snapshot_input() -> ReleaseConvergenceInput {
             pairs_above_iou_060: 5,
             max_cvd_pair_rotational_iou: 0.5708,
             roles_with_4plus_lines: 34,
-            lines_exceeding_safe_chord: 26,
-            power_blurb_below_snellen_20_20: true,
-            deuteranopia_indistinguishable_pairs: 15,
-            protanopia_indistinguishable_pairs: 10,
+            hard_clipped_roles: 1,
+            total_roles_audited: 120,
+            power_title_table_arcminutes: 5.3401,
+            role_table_arcminutes: 5.2539,
+            power_blurb_x_height_mm: 1.2765,
             normal_indistinguishable_pairs: 0,
-            table_rg_cvd_incidence_pct: 26.61,
+            mild_rg_cvd_indistinguishable_pairs: 0,
+            severe_rg_cvd_indistinguishable_pairs: 15,
+            tritanopia_indistinguishable_pairs: 6,
             release_gates: PhysicalReleaseGates::default(),
             human_playtest_games_completed: 2,
         }),
@@ -230,14 +233,13 @@ fn pair_overhead_monotonicity_and_strict_validation_guards() {
     let r_oh = try_compute_release_convergence(&higher_oh, &cfg).expect("higher oh");
     assert!(r_oh.expected_box_bgg < r_base.expected_box_bgg);
 
-    // Cleaning craft defects reaches 100% readiness and zero drag
+    // Cleaning real ergonomic defects reaches 100% readiness and zero drag
     let mut clean_craft = base.clone();
     if let Some(c) = clean_craft.craft.as_mut() {
-        c.pairs_above_iou_060 = 0;
-        c.lines_exceeding_safe_chord = 0;
-        c.power_blurb_below_snellen_20_20 = false;
-        c.deuteranopia_indistinguishable_pairs = 0;
-        c.protanopia_indistinguishable_pairs = 0;
+        c.hard_clipped_roles = 0;
+        c.severe_rg_cvd_indistinguishable_pairs = 0;
+        c.mild_rg_cvd_indistinguishable_pairs = 0;
+        c.tritanopia_indistinguishable_pairs = 0;
         c.release_gates = PhysicalReleaseGates {
             print_proof_verified: true,
             rulebook_verified: true,
@@ -287,9 +289,120 @@ fn pair_overhead_monotonicity_and_strict_validation_guards() {
     }
     assert!(try_compute_release_convergence(&bad_conc, &cfg).is_err());
 
-    let mut bad_cvd = base;
-    if let Some(c) = bad_cvd.craft.as_mut() {
-        c.table_rg_cvd_incidence_pct = -1.0;
+    let mut bad_blurb = base.clone();
+    if let Some(c) = bad_blurb.craft.as_mut() {
+        c.power_blurb_x_height_mm = -0.5;
     }
-    assert!(try_compute_release_convergence(&bad_cvd, &cfg).is_err());
+    assert!(try_compute_release_convergence(&bad_blurb, &cfg).is_err());
+
+    let mut bad_cohort_cfg = cfg;
+    bad_cohort_cfg.vision_cohort.mild_rg_cvd_share = 0.25; // sum > 1.0
+    assert!(try_compute_release_convergence(&base, &bad_cohort_cfg).is_err());
+}
+
+#[test]
+fn population_weighted_vision_protects_normal_majority_and_ignores_pixel_iou() {
+    let cfg = ReleaseConvergenceConfig::default();
+    let base = studio_snapshot_input();
+    let rep_base = try_compute_release_convergence(&base, &cfg).expect("base");
+    let base_drag = rep_base
+        .contributions
+        .iter()
+        .find(|c| c.pillar == ReleasePillarId::VisualPrintCraft)
+        .expect("craft contrib")
+        .delta_bgg;
+
+    // Canonical deck: 15 triple-coded severe R-G pairs (-0.0020) + 1/120 clipped role (-0.0020).
+    assert!(
+        (-0.006..=-0.002).contains(&base_drag),
+        "expected realistic ~-0.004 BGG drag, got {base_drag}"
+    );
+
+    // (b) Binary 32x32 pixel IoU has ZERO effect on BGG drag or readiness.
+    let mut high_iou = base.clone();
+    if let Some(c) = high_iou.craft.as_mut() {
+        c.pairs_above_iou_060 = 120;
+        c.max_pairwise_rotational_iou = 0.99;
+        c.roles_with_4plus_lines = 120;
+    }
+    let rep_iou = try_compute_release_convergence(&high_iou, &cfg).expect("high iou");
+    let iou_drag = rep_iou
+        .contributions
+        .iter()
+        .find(|c| c.pillar == ReleasePillarId::VisualPrintCraft)
+        .expect("iou contrib")
+        .delta_bgg;
+    assert_eq!(iou_drag, base_drag);
+    assert_eq!(
+        rep_iou
+            .pillars
+            .iter()
+            .find(|p| p.pillar == ReleasePillarId::VisualPrintCraft)
+            .and_then(|p| p.current_value),
+        rep_base
+            .pillars
+            .iter()
+            .find(|p| p.pillar == ReleasePillarId::VisualPrintCraft)
+            .and_then(|p| p.current_value),
+    );
+
+    // (c) Degrading normal-vision palette (1 pair) dwarfs eliminating all 15 triple-coded CVD pairs.
+    let mut muddy = base.clone();
+    if let Some(c) = muddy.craft.as_mut() {
+        c.severe_rg_cvd_indistinguishable_pairs = 0;
+        c.normal_indistinguishable_pairs = 1;
+    }
+    let rep_muddy = try_compute_release_convergence(&muddy, &cfg).expect("muddy");
+    let muddy_drag = rep_muddy
+        .contributions
+        .iter()
+        .find(|c| c.pillar == ReleasePillarId::VisualPrintCraft)
+        .expect("muddy contrib")
+        .delta_bgg;
+    assert!(
+        muddy_drag < base_drag - 0.04,
+        "1 normal collision ({muddy_drag}) must vastly outweigh 15 triple-coded CVD pairs ({base_drag})"
+    );
+
+    // (d) Dropping WCAG contrast below 7.0 removes triple-coding relief AND triggers majority drag.
+    let mut low_wcag = base.clone();
+    if let Some(c) = low_wcag.craft.as_mut() {
+        c.min_wcag_contrast = 3.5;
+    }
+    let rep_wcag = try_compute_release_convergence(&low_wcag, &cfg).expect("low wcag");
+    let wcag_drag = rep_wcag
+        .contributions
+        .iter()
+        .find(|c| c.pillar == ReleasePillarId::VisualPrintCraft)
+        .expect("wcag contrib")
+        .delta_bgg;
+    assert!(wcag_drag < base_drag - 0.04, "got {wcag_drag}");
+    assert!(rep_wcag.gaps.iter().any(|g| g.id == "craft_wcag_contrast"));
+
+    // (e) Genuine in-hand blurb unreadability (0.4 mm -> 3.44' at 400 mm) IS caught.
+    let mut tiny_blurb = base;
+    if let Some(c) = tiny_blurb.craft.as_mut() {
+        c.power_blurb_x_height_mm = 0.4;
+    }
+    let rep_blurb = try_compute_release_convergence(&tiny_blurb, &cfg).expect("tiny blurb");
+    let blurb_drag = rep_blurb
+        .contributions
+        .iter()
+        .find(|c| c.pillar == ReleasePillarId::VisualPrintCraft)
+        .expect("blurb contrib")
+        .delta_bgg;
+    assert!(blurb_drag < base_drag - 0.015, "got {blurb_drag}");
+    assert!(rep_blurb.gaps.iter().any(|g| g.id == "craft_hand_acuity"));
+
+    // Non-destructive wording check on canonical CVD gap & opportunity lever.
+    let cvd_gap = rep_base
+        .gaps
+        .iter()
+        .find(|g| g.id == "craft_severe_rg_cvd")
+        .expect("severe cvd gap");
+    assert!(
+        cvd_gap
+            .metric_evidence
+            .contains("preserve normal-vision palette vibrancy")
+    );
 }

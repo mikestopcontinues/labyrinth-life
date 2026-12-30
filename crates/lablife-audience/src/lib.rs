@@ -63,7 +63,8 @@ pub use release_convergence::{
     EvidenceTier, GapAttributionItem, MAX_SOLO_VOTER_SHARE, MultiRulesConvergenceInput,
     OpportunityLever, PhysicalReleaseGates, PillarScorecard, ReleaseConvergenceConfig,
     ReleaseConvergenceInput, ReleaseConvergenceReport, ReleasePillarId, RoleDeckConvergenceInput,
-    SoloConvergenceInput, VisualCraftConvergenceInput, try_compute_release_convergence,
+    SoloConvergenceInput, VisionCohortWeights, VisualCraftConvergenceInput,
+    try_compute_release_convergence,
 };
 pub use solo::{
     DEFAULT_PAIR_RULES_OVERHEAD_BGG, PpiEstimate, SharedBoxPairUplift, SharedBoxPortfolioSummary,
