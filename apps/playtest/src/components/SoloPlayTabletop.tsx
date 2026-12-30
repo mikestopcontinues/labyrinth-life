@@ -116,8 +116,9 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
 
   const handInteractionResetKey = createMemo(() => {
     const st = solo.state();
-    if (!st) return `${props.presetId}|${props.seed}|loading`;
-    return `${props.presetId}|${props.seed}|${String(st.turn)}|${String(st.actionCount)}|${st.phase.kind}`;
+    const epoch = String(solo.sessionEpoch());
+    if (!st) return `${epoch}|${props.presetId}|${props.seed}|loading`;
+    return `${epoch}|${props.presetId}|${props.seed}|${String(st.turn)}|${String(st.actionCount)}|${st.phase.kind}`;
   });
 
   const isHandElevated = createMemo(() => {

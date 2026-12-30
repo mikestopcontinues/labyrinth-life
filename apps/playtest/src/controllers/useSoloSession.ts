@@ -39,7 +39,7 @@ import {
   computeSoloPlacementPreviews,
   resolveSoloStagedOverlay,
 } from './soloStaging';
-import { cycleRotation } from './stagingHelpers';
+import { cycleRotation, preserveOrFirstRotation } from './stagingHelpers';
 
 const modelsListSchema = v.object({
   models: v.optional(v.array(v.object({ id: v.optional(v.string()) }))),
@@ -103,6 +103,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const [hintEngine, setHintEngine] = createSignal<'az' | 'ismcts32' | null>(null);
   const [hintLoading, setHintLoading] = createSignal(false);
   const [savedReplayId, setSavedReplayId] = createSignal<string | null>(null);
+  const [sessionEpoch, setSessionEpoch] = createSignal(0);
 
   const [rawSelectedHandId, setSelectedHandId] = createSignal<number | null>(null);
   const [rawPhilosophySlot, setPhilosophySlot] = createSignal<number | null>(null);
@@ -139,6 +140,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
 
   const boot = (presetId: SoloPresetId, seed: string) => {
     hintReqSeq += 1;
+    setSessionEpoch((n) => n + 1);
     setHintLoading(false);
     client?.dispose();
     client = null;
@@ -365,8 +367,8 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const handleSelectSlot = (coord: HexCoord) => {
     setSelectedSlot(coord);
     const rots = placementInfo().validRotationsFor(coord);
-    if (rots.length > 0 && !rots.includes(selectedRotation())) {
-      setSelectedRotation(rots[0]!);
+    if (rots.length > 0) {
+      setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
     }
   };
 
@@ -415,7 +417,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
             a.type === 'power-creativity' && a.handCardId === cardId && coordKey(a.target) === key,
         )
         .map((a) => toEdgeIdx(a.rotation));
-      if (rots.length > 0) setSelectedRotation(rots[0]!);
+      if (rots.length > 0) setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
       else setSelectedBoardKey1(null);
       return;
     }
@@ -440,7 +442,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
             a.type === 'power-logic' && coordKey(a.coord) === key,
         )
         .map((a) => toEdgeIdx(a.rotation));
-      if (rots.length > 0) setSelectedRotation(rots[0]!);
+      if (rots.length > 0) setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
       return;
     }
     if (p === 'brawn') {
@@ -457,7 +459,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
             a.type === 'power-creativity' && coordKey(a.target) === key && a.handCardId === handId,
         )
         .map((a) => toEdgeIdx(a.rotation));
-      if (rots.length > 0) setSelectedRotation(rots[0]!);
+      if (rots.length > 0) setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
       return;
     }
     if (p === 'deviance') {
@@ -557,6 +559,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     hintLoading,
     savedReplayId,
     setSavedReplayId,
+    sessionEpoch,
     selectedHandCardId,
     selectedRotation,
     philosophySlots,

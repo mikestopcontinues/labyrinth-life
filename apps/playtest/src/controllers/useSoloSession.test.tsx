@@ -98,6 +98,7 @@ describe('useSoloSession', () => {
       expect(api.hasRotatableDraft()).toBe(false);
       api.rotateDraft(1);
       api.rotateDraft(-1);
+      const epochBeforeRestart = api.sessionEpoch();
       api.confirmStagedDraft();
       api.handleUndo();
       api.handleSelectBoardCard('99,99');
@@ -114,6 +115,9 @@ describe('useSoloSession', () => {
         api.clearDrafts();
         flush();
       }
+      api.handleRestart();
+      flush();
+      expect(api.sessionEpoch()).toBe(epochBeforeRestart + 1);
 
       // Advance a few deterministic legal steps to cover move/tileHighlights/choose-power branches
       for (let i = 0; i < 8; i++) {

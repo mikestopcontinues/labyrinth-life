@@ -107,6 +107,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
     if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       if (liftedCardId() !== null) {
+        e.preventDefault();
         e.stopImmediatePropagation();
         returnCardToHand();
         return;
@@ -130,10 +131,10 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
 
   onSettled(() => {
     window.addEventListener('pointerdown', onOutsidePointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => {
       window.removeEventListener('pointerdown', onOutsidePointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
   });
 

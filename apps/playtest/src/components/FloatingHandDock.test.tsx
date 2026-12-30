@@ -213,6 +213,9 @@ describe('FloatingHandDock lifted selected card', () => {
     const [selectedId, setSelectedId] = createSignal<number | null>(player.hand[0] ?? null);
     const onRotate = vi.fn();
     const siblingListener = vi.fn();
+    // Register pre-existing bubble-phase page listener BEFORE mounting FloatingHandDock
+    window.addEventListener('keydown', siblingListener);
+    disposers.push(() => window.removeEventListener('keydown', siblingListener));
 
     const host = mount(() => (
       <FloatingHandDock
@@ -231,9 +234,6 @@ describe('FloatingHandDock lifted selected card', () => {
         onInspectCard={vi.fn()}
       />
     ));
-
-    window.addEventListener('keydown', siblingListener);
-    disposers.push(() => window.removeEventListener('keydown', siblingListener));
 
     host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
     flush();
@@ -264,10 +264,11 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(onRotate).toHaveBeenLastCalledWith(-1);
     expect(siblingListener).not.toHaveBeenCalled();
 
-    // Escape closes lifted card and stops propagation before sibling window listeners
+    // Escape closes lifted card in capture phase and stops pre-registered page listener
     const keyEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     window.dispatchEvent(keyEsc);
     flush();
+    expect(keyEsc.defaultPrevented).toBe(true);
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(siblingListener).not.toHaveBeenCalled();
   });

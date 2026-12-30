@@ -29,6 +29,11 @@ const EMPTY_PLACEMENT_INFO: PlacementInfo = {
   validRotationsFor: () => [],
 };
 
+export const preserveOrFirstRotation = (valid: readonly EdgeIdx[], current: EdgeIdx): EdgeIdx => {
+  if (valid.includes(current)) return current;
+  return valid[0] ?? current;
+};
+
 export const cycleRotation = (
   valid: readonly EdgeIdx[],
   current: EdgeIdx,

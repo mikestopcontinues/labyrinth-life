@@ -138,6 +138,10 @@ describe('useTabletopStaging', () => {
       staging.handleSelectSlot(firstCoord);
       flush();
       expect(staging.selectedRotation()).toBe(1);
+      // Tapping/lifting the same hand card while a slot is selected preserves legal rotation
+      staging.handleSelectHandCard(firstHand);
+      flush();
+      expect(staging.selectedRotation()).toBe(1);
       expect(staging.hasRotatableDraft()).toBe(true);
       expect(staging.placementPreviews()).toHaveLength(1);
       const cardOverlay = staging.stagedOverlay();

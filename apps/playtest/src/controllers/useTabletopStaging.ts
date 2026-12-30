@@ -26,6 +26,7 @@ import {
   computeStagedDeviancePairs,
   computeTargetableBoardKeys,
   cycleRotation,
+  preserveOrFirstRotation,
   resolveConfirmStagedAction,
   type PlacementInfo,
 } from './stagingHelpers';
@@ -312,8 +313,8 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       const next = options.dispatch({ type: 'choose-turn-order', order: 'play-first' });
       if (next) {
         setSelectedSlot(coord);
-        if (valid.length > 0 && !valid.includes(selectedRotation())) {
-          setSelectedRotation(valid[0]!);
+        if (valid.length > 0) {
+          setSelectedRotation(preserveOrFirstRotation(valid, selectedRotation()));
         }
       }
       return;
@@ -321,8 +322,8 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
     setSelectedSlot(coord);
     const valid = placementInfo().validRotationsFor(coord);
-    if (valid.length > 0 && !valid.includes(selectedRotation())) {
-      setSelectedRotation(valid[0]!);
+    if (valid.length > 0) {
+      setSelectedRotation(preserveOrFirstRotation(valid, selectedRotation()));
     }
   };
 
@@ -345,7 +346,9 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
             a.type === 'power-logic' && a.cardKey === key,
         )
         .map((a) => a.rotation);
-      if (validRots.length > 0) setSelectedRotation(validRots[0]!);
+      if (validRots.length > 0) {
+        setSelectedRotation(preserveOrFirstRotation(validRots, selectedRotation()));
+      }
       return;
     }
     if (power === 'brawn') {
@@ -363,7 +366,9 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
             a.type === 'power-creativity' && a.targetKey === key && a.handCardId === handId,
         )
         .map((a) => a.rotation);
-      if (validRots.length > 0) setSelectedRotation(validRots[0]!);
+      if (validRots.length > 0) {
+        setSelectedRotation(preserveOrFirstRotation(validRots, selectedRotation()));
+      }
       return;
     }
     if (power === 'deviance') {
@@ -410,7 +415,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
         )
         .map((a) => a.rotation);
       if (rots.length > 0) {
-        setSelectedRotation(rots[0]!);
+        setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
       } else {
         setSelectedSlot(null);
       }
@@ -428,7 +433,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
         )
         .map((a) => a.rotation);
       if (rots.length > 0) {
-        setSelectedRotation(rots[0]!);
+        setSelectedRotation(preserveOrFirstRotation(rots, selectedRotation()));
       } else {
         setSelectedBoardKey1(null);
       }
