@@ -1,12 +1,8 @@
 import { ExternalLink } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
-import {
-  formatSoloVariantLabel,
-  type SoloDatasetKey,
-  type SoloRulesModeSpec,
-} from '~/lib/domain/solo';
+import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
+import { formatSoloVariantLabel, type SoloRulesModeSpec } from '~/lib/domain/solo';
 import {
   Badge,
   Cluster,
@@ -22,18 +18,15 @@ import styles from './SoloRulesModeCard.module.css';
 export interface SoloRulesModeCardProps {
   readonly number?: string;
   readonly mode: SoloRulesModeSpec;
-  readonly configId?: string;
-  readonly dataset?: SoloDatasetKey;
   readonly headerAction?: JSX.Element;
 }
 
+/**
+ * Displays documented `v7` rules from `solo-rules-report.json`. Its Play link is intentionally
+ * pinned to the matching `v7` preset so viewing `bayes` never contradicts the printed rules.
+ */
 export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
-  const playHref = createMemo(() =>
-    buildSoloPlaytestHref(props.mode.archetype, {
-      configId: props.configId,
-      dataset: props.dataset,
-    }),
-  );
+  const playTarget = createMemo(() => resolveSoloPlaytestTarget(props.mode.archetype));
 
   return (
     <Plate aria-label={`${props.mode.name} rules`}>
@@ -45,15 +38,16 @@ export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
             <Show when={props.mode.currentChampionLabel}>
               {(champ) => <Badge tone="accent">{formatSoloVariantLabel(champ())}</Badge>}
             </Show>
-            <Show when={playHref()}>
-              {(href) => (
+            <Show when={playTarget()}>
+              {(target) => (
                 <LinkButton
-                  href={href()}
+                  href={target().href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`Play ${props.mode.name} in Playtest`}
+                  title="Open the v7 preset matching these documented rules in Playtest"
+                  aria-label={`Play ${props.mode.name} (v7) in Playtest`}
                 >
-                  <span>Play Solo</span>
+                  <span>Play v7 Solo</span>
                   <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" />
                 </LinkButton>
               )}

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   COMPACT_AXIS_SHORT_KEYS,
   decodeCompactRulesetParams,
@@ -9,7 +12,12 @@ import {
   CANONICAL_ONLINE_RULESET,
   createRuleset,
 } from '../../../../../packages/engine/src/ruleset';
-import { buildPlaytestHref, buildSoloPlaytestHref } from './playtestLink';
+import {
+  buildPlaytestHref,
+  buildSoloPlaytestHref,
+  resolveSoloPlaytestTarget,
+  SOLO_PRESETS_BY_CONFIG_ID,
+} from './playtestLink';
 import type { ConfigAxes } from './schemas';
 
 const BASE_AXES: ConfigAxes = {
@@ -248,42 +256,112 @@ describe('buildPlaytestHref round-trip with @lablife/contract compact codec', ()
   });
 });
 
-describe('buildSoloPlaytestHref', () => {
-  it('maps the 4 playable solo archetypes (kebab-case and PascalCase) to /play?mode=solo&solo=<preset>', () => {
-    expect(buildSoloPlaytestHref('shadow-hunt', 'http://localhost:4173')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+describe('resolveSoloPlaytestTarget and buildSoloPlaytestHref', () => {
+  it('pins all 8 (presetId, variant, configId) pairs against Rust and engine sources', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
+    const rustPresetsSrc = readFileSync(
+      path.join(repoRoot, 'crates/lablife-wasm/src/solo/presets.rs'),
+      'utf8',
     );
-    expect(buildSoloPlaytestHref('ShadowHunt', 'http://localhost:4173/')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+    const rustPresetIds = new Set(
+      [...rustPresetsSrc.matchAll(/pub const SOLO_PRESET_[A-Z0-9_]+: &str = "([^"]+)";/g)].map(
+        (m) => m[1]!,
+      ),
     );
-    expect(buildSoloPlaytestHref('usurpers-wake', 'https://playtest.example')).toBe(
-      'https://playtest.example/play?mode=solo&solo=usurpers-wake',
+    expect(rustPresetIds.size).toBe(8);
+
+    const rustWireTestsSrc = readFileSync(
+      path.join(repoRoot, 'crates/lablife-wasm/tests/wire_tests.rs'),
+      'utf8',
     );
-    expect(buildSoloPlaytestHref('UsurpersWake', 'https://playtest.example/')).toBe(
-      'https://playtest.example/play?mode=solo&solo=usurpers-wake',
+    const wave1Pairs = [
+      ...rustWireTestsSrc.matchAll(
+        /\("(shadow-hunt-clean|patron-tour-dual-lens|usurpers-wake-clean|the-other-you-cross-twin)",\s*"([^"]+)"\)/g,
+      ),
+    ];
+    expect(wave1Pairs).toHaveLength(4);
+    for (const [, presetId, configId] of wave1Pairs) {
+      expect(SOLO_PRESETS_BY_CONFIG_ID[configId!]).toEqual({ presetId, variant: 'wave1' });
+    }
+
+    const engineSoloSrc = readFileSync(path.join(repoRoot, 'packages/engine/src/solo.ts'), 'utf8');
+    const engineEntries = [
+      ...engineSoloSrc.matchAll(
+        /id:\s*'([^']+)',\s*archetype:\s*'[^']+',\s*variant:\s*'(v7|wave1)',\s*configId:\s*'([^']+)'/g,
+      ),
+    ];
+    expect(engineEntries).toHaveLength(8);
+    const expectedFromEngine = Object.fromEntries(
+      engineEntries.map(([, presetId, variant, configId]) => [configId!, { presetId, variant }]),
     );
-    expect(buildSoloPlaytestHref('the-other-you', 'http://localhost:4173')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=the-other-you',
-    );
-    expect(buildSoloPlaytestHref('TheOtherYou', 'http://localhost:4173')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=the-other-you',
-    );
-    expect(buildSoloPlaytestHref('patron-tour', 'http://localhost:4173')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=patron-tour',
-    );
-    expect(buildSoloPlaytestHref('PatronTour', 'http://localhost:4173')).toBe(
-      'http://localhost:4173/play?mode=solo&solo=patron-tour',
-    );
+    expect(SOLO_PRESETS_BY_CONFIG_ID).toEqual(expectedFromEngine);
+    for (const ref of Object.values(SOLO_PRESETS_BY_CONFIG_ID)) {
+      expect(rustPresetIds.has(ref.presetId)).toBe(true);
+    }
   });
 
-  it('prefers exact Wave 1 Bayes winner configIds regardless of dataset or legacy archetype spelling', () => {
+  it('resolves all 8 exact configIds before any dataset fallback (including v7 anchors inside bayes)', () => {
     expect(
-      buildSoloPlaytestHref('shadow-hunt', {
+      resolveSoloPlaytestTarget('shadow-hunt', {
+        configId: 'shadow-hunt-f5af78d6e2ae5c7b',
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+      presetId: 'shadow-hunt',
+      variant: 'v7',
+      exactMatch: true,
+    });
+    expect(
+      resolveSoloPlaytestTarget('usurpers-wake', {
+        configId: 'usurpers-wake-c776b361aa183094',
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=usurpers-wake',
+      presetId: 'usurpers-wake',
+      variant: 'v7',
+      exactMatch: true,
+    });
+    expect(
+      resolveSoloPlaytestTarget('the-other-you', {
+        configId: 'the-other-you-c288091ce52b1ad0',
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=the-other-you',
+      presetId: 'the-other-you',
+      variant: 'v7',
+      exactMatch: true,
+    });
+    expect(
+      resolveSoloPlaytestTarget('patron-tour', {
+        configId: 'patron-tour-7d01d4510851ac77',
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=patron-tour',
+      presetId: 'patron-tour',
+      variant: 'v7',
+      exactMatch: true,
+    });
+
+    expect(
+      resolveSoloPlaytestTarget('shadow-hunt', {
         configId: 'shadow-hunt-e174b6cf154cd1c3',
         dataset: 'v7',
         origin: 'http://localhost:4173',
       }),
-    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean');
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean',
+      presetId: 'shadow-hunt-clean',
+      variant: 'wave1',
+      exactMatch: true,
+    });
     expect(
       buildSoloPlaytestHref('usurpers-wake', {
         configId: 'usurpers-wake-b9c6fe4962a0e7fa',
@@ -305,14 +383,19 @@ describe('buildSoloPlaytestHref', () => {
     ).toBe('https://playtest.example/play?mode=solo&solo=patron-tour-dual-lens');
   });
 
-  it('falls back to Wave 1 presets on dataset=bayes and v7 defaults otherwise', () => {
+  it('marks non-preset cells as exactMatch=false fallbacks (wave1 on bayes, v7 otherwise)', () => {
     expect(
-      buildSoloPlaytestHref('shadow-hunt', {
+      resolveSoloPlaytestTarget('shadow-hunt', {
         configId: 'shadow-hunt-other',
         dataset: 'bayes',
         origin: 'http://localhost:4173',
       }),
-    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean');
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean',
+      presetId: 'shadow-hunt-clean',
+      variant: 'wave1',
+      exactMatch: false,
+    });
     expect(
       buildSoloPlaytestHref('UsurpersWake', {
         dataset: 'bayes',
@@ -333,28 +416,54 @@ describe('buildSoloPlaytestHref', () => {
     ).toBe('http://localhost:4173/play?mode=solo&solo=patron-tour-dual-lens');
 
     expect(
-      buildSoloPlaytestHref('shadow-hunt', {
+      resolveSoloPlaytestTarget('shadow-hunt', {
         configId: 'shadow-hunt-other',
         dataset: 'v7',
         origin: 'http://localhost:4173',
       }),
-    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt');
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+      presetId: 'shadow-hunt',
+      variant: 'v7',
+      exactMatch: false,
+    });
+    expect(buildSoloPlaytestHref('ShadowHunt', { origin: 'http://localhost:4173/' })).toBe(
+      'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+    );
+    expect(buildSoloPlaytestHref('usurpers-wake', { origin: 'https://playtest.example' })).toBe(
+      'https://playtest.example/play?mode=solo&solo=usurpers-wake',
+    );
+    expect(buildSoloPlaytestHref('TheOtherYou', { origin: 'http://localhost:4173' })).toBe(
+      'http://localhost:4173/play?mode=solo&solo=the-other-you',
+    );
+    expect(buildSoloPlaytestHref('PatronTour', { origin: 'http://localhost:4173' })).toBe(
+      'http://localhost:4173/play?mode=solo&solo=patron-tour',
+    );
   });
 
-  it('returns null for legacy/non-playable archetypes and unknown strings', () => {
-    expect(buildSoloPlaytestHref('devils-arithmetic', 'http://localhost:4173')).toBeNull();
-    expect(buildSoloPlaytestHref('no-honor-among-thieves', 'http://localhost:4173')).toBeNull();
-    expect(buildSoloPlaytestHref('the-ferryman', 'http://localhost:4173')).toBeNull();
-    expect(buildSoloPlaytestHref('ouroboros-hex', 'http://localhost:4173')).toBeNull();
+  it('returns null for legacy/non-playable archetypes and prototype keys', () => {
+    expect(
+      buildSoloPlaytestHref('devils-arithmetic', { origin: 'http://localhost:4173' }),
+    ).toBeNull();
+    expect(
+      buildSoloPlaytestHref('no-honor-among-thieves', { origin: 'http://localhost:4173' }),
+    ).toBeNull();
+    expect(buildSoloPlaytestHref('the-ferryman', { origin: 'http://localhost:4173' })).toBeNull();
+    expect(buildSoloPlaytestHref('ouroboros-hex', { origin: 'http://localhost:4173' })).toBeNull();
     expect(
       buildSoloPlaytestHref('toString', { dataset: 'bayes', origin: 'http://localhost:4173' }),
     ).toBeNull();
     expect(
-      buildSoloPlaytestHref('shadow-hunt', {
+      resolveSoloPlaytestTarget('shadow-hunt', {
         configId: 'constructor',
         origin: 'http://localhost:4173',
       }),
-    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt');
-    expect(buildSoloPlaytestHref('', 'http://localhost:4173')).toBeNull();
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt',
+      presetId: 'shadow-hunt',
+      variant: 'v7',
+      exactMatch: false,
+    });
+    expect(buildSoloPlaytestHref('', { origin: 'http://localhost:4173' })).toBeNull();
   });
 });

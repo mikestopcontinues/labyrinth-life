@@ -1,7 +1,7 @@
 import { ExternalLink } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
+import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
 import {
   formatSoloVariantLabel,
   getOracleEvalTier,
@@ -258,25 +258,38 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                     <Show when={props.showPlayAction}>
                       <td class="num">
                         <Show
-                          when={buildSoloPlaytestHref(cfg().archetype, {
+                          when={resolveSoloPlaytestTarget(cfg().archetype, {
                             configId: cfg().configId,
                             dataset: props.dataset,
                           })}
                           fallback="—"
                         >
-                          {(href) => (
-                            <a
-                              href={href()}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              class={styles.inlinePlayLink}
-                              aria-label={`Play ${humanSoloArchetype(cfg().archetype)} in Playtest`}
-                              onClick={(ev) => ev.stopPropagation()}
-                            >
-                              <span>Play</span>
-                              <ExternalLink size={11} strokeWidth={1.8} aria-hidden="true" />
-                            </a>
-                          )}
+                          {(target) => {
+                            const variantLabel = () =>
+                              target().variant === 'wave1' ? 'Wave 1' : 'v7';
+                            const label = () =>
+                              target().exactMatch
+                                ? `Play ${variantLabel()}`
+                                : `Play ${variantLabel()} preset`;
+                            const title = () =>
+                              target().exactMatch
+                                ? `Open this exact ${variantLabel()} solo preset in Playtest`
+                                : `This evaluated cell is not a compiled Playtest preset; opens the closest ${variantLabel()} preset for this mode`;
+                            return (
+                              <a
+                                href={target().href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class={styles.inlinePlayLink}
+                                title={title()}
+                                aria-label={`Play ${humanSoloArchetype(cfg().archetype)} (${variantLabel()}${target().exactMatch ? '' : ' preset'}) in Playtest`}
+                                onClick={(ev) => ev.stopPropagation()}
+                              >
+                                <span>{label()}</span>
+                                <ExternalLink size={11} strokeWidth={1.8} aria-hidden="true" />
+                              </a>
+                            );
+                          }}
                         </Show>
                       </td>
                     </Show>

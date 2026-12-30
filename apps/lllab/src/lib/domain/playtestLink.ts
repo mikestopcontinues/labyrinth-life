@@ -10,11 +10,27 @@ import type { SoloDatasetKey } from './soloSchemas';
 
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
 
-const WAVE1_SOLO_PRESETS_BY_CONFIG_ID: Readonly<Record<string, string>> = {
-  'shadow-hunt-e174b6cf154cd1c3': 'shadow-hunt-clean',
-  'usurpers-wake-b9c6fe4962a0e7fa': 'usurpers-wake-clean',
-  'the-other-you-0a7e937b617cd12a': 'the-other-you-cross-twin',
-  'patron-tour-2387fa4a1f9bff0b': 'patron-tour-dual-lens',
+type SoloPresetVariant = 'v7' | 'wave1';
+
+interface SoloPresetRef {
+  readonly presetId: string;
+  readonly variant: SoloPresetVariant;
+}
+
+/**
+ * Canonical mapping of all 8 compiled Playtest solo preset `configId`s (4 `v7` + 4 `wave1`).
+ * Checked BEFORE any dataset/archetype fallback because `solo-bayes.sqlite` includes `v7`
+ * anchor configs verbatim. Pinned against Rust/engine sources in `playtestLink.test.ts`.
+ */
+export const SOLO_PRESETS_BY_CONFIG_ID: Readonly<Record<string, SoloPresetRef>> = {
+  'shadow-hunt-f5af78d6e2ae5c7b': { presetId: 'shadow-hunt', variant: 'v7' },
+  'usurpers-wake-c776b361aa183094': { presetId: 'usurpers-wake', variant: 'v7' },
+  'the-other-you-c288091ce52b1ad0': { presetId: 'the-other-you', variant: 'v7' },
+  'patron-tour-7d01d4510851ac77': { presetId: 'patron-tour', variant: 'v7' },
+  'shadow-hunt-e174b6cf154cd1c3': { presetId: 'shadow-hunt-clean', variant: 'wave1' },
+  'usurpers-wake-b9c6fe4962a0e7fa': { presetId: 'usurpers-wake-clean', variant: 'wave1' },
+  'the-other-you-0a7e937b617cd12a': { presetId: 'the-other-you-cross-twin', variant: 'wave1' },
+  'patron-tour-2387fa4a1f9bff0b': { presetId: 'patron-tour-dual-lens', variant: 'wave1' },
 };
 
 const WAVE1_SOLO_PRESETS_BY_ARCHETYPE: Readonly<Record<string, string>> = {
@@ -28,7 +44,7 @@ const WAVE1_SOLO_PRESETS_BY_ARCHETYPE: Readonly<Record<string, string>> = {
   PatronTour: 'patron-tour-dual-lens',
 };
 
-const PLAYABLE_SOLO_PRESETS: Readonly<Record<string, string>> = {
+const V7_SOLO_PRESETS_BY_ARCHETYPE: Readonly<Record<string, string>> = {
   'shadow-hunt': 'shadow-hunt',
   ShadowHunt: 'shadow-hunt',
   'usurpers-wake': 'usurpers-wake',
@@ -38,6 +54,19 @@ const PLAYABLE_SOLO_PRESETS: Readonly<Record<string, string>> = {
   'patron-tour': 'patron-tour',
   PatronTour: 'patron-tour',
 };
+
+export interface SoloPlaytestHrefOptions {
+  readonly configId?: string;
+  readonly dataset?: SoloDatasetKey;
+  readonly origin?: string;
+}
+
+export interface SoloPlaytestTarget {
+  readonly href: string;
+  readonly presetId: string;
+  readonly variant: SoloPresetVariant;
+  readonly exactMatch: boolean;
+}
 
 function resolvePlaytestBase(origin?: string): string {
   const envUrl: unknown =
@@ -51,36 +80,55 @@ function resolvePlaytestBase(origin?: string): string {
   return base.replace(/\/$/, '');
 }
 
-export interface SoloPlaytestHrefOptions {
-  readonly configId?: string;
-  readonly dataset?: SoloDatasetKey;
-  readonly origin?: string;
+/**
+ * Resolves the target Playtest solo preset link and whether it is an exact compiled preset match
+ * or the closest fallback preset for that mode. All 8 canonical `configId`s (`4 v7 + 4 wave1`)
+ * take strict precedence over dataset/archetype fallbacks.
+ */
+export function resolveSoloPlaytestTarget(
+  archetype: string,
+  options?: SoloPlaytestHrefOptions,
+): SoloPlaytestTarget | null {
+  const exact = options?.configId
+    ? ownLookup(SOLO_PRESETS_BY_CONFIG_ID, options.configId)
+    : undefined;
+  let presetId: string | undefined;
+  let variant: SoloPresetVariant;
+  let exactMatch: boolean;
+
+  if (exact) {
+    presetId = exact.presetId;
+    variant = exact.variant;
+    exactMatch = true;
+  } else if (options?.dataset === 'bayes') {
+    presetId = ownLookup(WAVE1_SOLO_PRESETS_BY_ARCHETYPE, archetype);
+    variant = 'wave1';
+    exactMatch = false;
+  } else {
+    presetId = ownLookup(V7_SOLO_PRESETS_BY_ARCHETYPE, archetype);
+    variant = 'v7';
+    exactMatch = false;
+  }
+
+  if (!presetId) return null;
+  const params = new URLSearchParams({ mode: 'solo', solo: presetId });
+  return {
+    href: `${resolvePlaytestBase(options?.origin)}/play?${params.toString()}`,
+    presetId,
+    variant,
+    exactMatch,
+  };
 }
 
 /**
  * Builds a 1-click deep link into `apps/playtest` (`/play?mode=solo&solo=<presetId>`).
- * Resolves exact Wave 1 Cross-Mode Solo Bayes winner `configId`s first, falls back to Wave 1
- * presets when browsing the `bayes` dataset, and otherwise uses the 4 `v7` solo presets.
  * Returns `null` for non-playable/legacy historical modes.
  */
 export function buildSoloPlaytestHref(
   archetype: string,
-  originOrOptions?: string | SoloPlaytestHrefOptions,
+  options?: SoloPlaytestHrefOptions,
 ): string | null {
-  const opts: SoloPlaytestHrefOptions =
-    typeof originOrOptions === 'string' ? { origin: originOrOptions } : (originOrOptions ?? {});
-  const wave1ByConfig = opts.configId
-    ? ownLookup(WAVE1_SOLO_PRESETS_BY_CONFIG_ID, opts.configId)
-    : undefined;
-  const presetId =
-    wave1ByConfig ??
-    (opts.dataset === 'bayes'
-      ? ownLookup(WAVE1_SOLO_PRESETS_BY_ARCHETYPE, archetype)
-      : undefined) ??
-    ownLookup(PLAYABLE_SOLO_PRESETS, archetype);
-  if (!presetId) return null;
-  const params = new URLSearchParams({ mode: 'solo', solo: presetId });
-  return `${resolvePlaytestBase(opts.origin)}/play?${params.toString()}`;
+  return resolveSoloPlaytestTarget(archetype, options)?.href ?? null;
 }
 
 /**
