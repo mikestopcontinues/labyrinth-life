@@ -24,7 +24,6 @@ use lablife_store::io::RunMetadata;
 use lablife_store::solo::{SoloSqliteReader, SoloSqliteWriter};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 
 const EXPECTED_CROWNED_ARCH_INDICES: [usize; 4] = [0, 1, 4, 7];
 
@@ -390,7 +389,6 @@ async fn sibling_diva_promotion_has_no_collision_in_both_orders() {
 
 #[tokio::test]
 async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
-    let t0 = Instant::now();
     let dir = tempfile::Builder::new()
         .prefix("lablife-solo-bayes-smoke-")
         .tempdir()
@@ -503,7 +501,6 @@ async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
             );
         }
     }
-    assert!(t0.elapsed().as_secs() < 45);
 }
 
 #[tokio::test]

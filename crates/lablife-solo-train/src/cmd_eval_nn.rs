@@ -1,5 +1,7 @@
 use crate::cmd_sweep::{BaseEvalBundle, eval_tier_parallel};
 use crate::matrix;
+use crate::provenance::capture_run_metadata_exact;
+use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
 use crate::store;
 use anyhow::{Context, Result};
 use lablife_core::DeckGenerationConfig;
@@ -11,7 +13,6 @@ use lablife_solo_ai::{
     measure_identity_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_seed_with_net,
     play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results,
 };
-use lablife_store::io::RunMetadata;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -111,7 +112,7 @@ pub async fn run_eval_nn(
         ),
     };
 
-    let run_meta = RunMetadata::capture(
+    let run_meta = capture_run_metadata_exact(
         format!("lablife-solo-az eval-nn --matrix {matrix_name}"),
         &format!(
             "model={};matrix={matrix_name};games={games_per_tier};az_sims={az_sims}",
@@ -155,9 +156,8 @@ pub async fn run_eval_nn(
         let jobs: Vec<(String, u64)> = (0..n_games)
             .map(|i| {
                 let seed = format!("p2:{i}");
-                let act_seed = 0x717C_C1B7_2722_0A95u64
-                    .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                    .wrapping_add(u64::from(search_cfg.sims as u32));
+                let act_seed =
+                    derive_solo_action_seed("p2", i, SoloRngPurpose::NeuralEval, tier.as_str());
                 (seed, act_seed)
             })
             .collect();

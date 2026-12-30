@@ -5,9 +5,12 @@ mod bayes;
 mod cmd_diagnose;
 mod cmd_eval_nn;
 mod cmd_sweep;
+mod confirm;
 mod matrix;
 #[cfg(feature = "metal-train")]
 mod nn_model;
+mod provenance;
+mod rng_seed;
 mod selfplay;
 mod store;
 #[cfg(feature = "metal-train")]
@@ -179,6 +182,8 @@ enum Command {
         #[arg(long, default_value_t = 2026)]
         seed: u64,
     },
+    /// Run an isolated fixed-manifest confirmation suite across all 5 tiers and independent ablations.
+    Confirm(confirm::ConfirmArgs),
     /// Print top-ranked configs stored in a solo sweep SQLite DB.
     Summary {
         /// Source SQLite DB path (defaults to `~/.local/share/lablife/solo-sweep.sqlite`).
@@ -393,6 +398,11 @@ async fn main() -> Result<()> {
                 seed_anchors: true,
             };
             bayes::run_bayes_explore(args, &stop_flag).await?;
+        }
+        Command::Confirm(args) => {
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            spawn_shutdown_signal_listener(Arc::clone(&stop_flag))?;
+            confirm::run_confirm(args, &stop_flag).await?;
         }
         Command::Summary { db } => {
             let db = db.unwrap_or_else(|| default_solo_db("solo-sweep.sqlite"));

@@ -206,9 +206,9 @@ pub fn solo_config_to_cell(
 }
 
 /// Returns paired 120-card CRN ablations for a promoted High-fidelity cell (`dead-charm-command-120`
-/// plus one mode-specific signature ablation when active).
+/// plus every enabled mode-specific rule toggle evaluated independently).
 pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
-    let mut out = Vec::with_capacity(2);
+    let mut out = Vec::with_capacity(4);
     if matches!(
         cfg.common.charm_command,
         CharmCommandTreatment::VerbatimPawn | CharmCommandTreatment::ModeVerb
@@ -220,6 +220,17 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
         out.push(BayesAblationSpec {
             kind: "dead-charm-command-120",
             ablated: dead_cc,
+        });
+    }
+
+    if cfg.common.erosion == ErosionRule::WakeCollapse {
+        let mut no_er = cfg.clone();
+        no_er.label = format!("{}#no-erosion", cfg.label);
+        no_er.is_control = true;
+        no_er.common.erosion = ErosionRule::None;
+        out.push(BayesAblationSpec {
+            kind: "no-erosion",
+            ablated: no_er,
         });
     }
 
@@ -244,36 +255,37 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
             });
         }
         SoloArchetypeConfig::UsurpersWake {
-            rival_board_mode: RivalBoardMode::ClockworkAdvanceGapPause,
+            rival_board_mode,
+            obsession,
             ..
         } => {
-            let mut c = cfg.clone();
-            c.label = format!("{}#no-gap-pause", cfg.label);
-            c.is_control = true;
-            if let SoloArchetypeConfig::UsurpersWake {
-                rival_board_mode, ..
-            } = &mut c.archetype
-            {
-                *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+            if *rival_board_mode == RivalBoardMode::ClockworkAdvanceGapPause {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-gap-pause", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::UsurpersWake {
+                    rival_board_mode, ..
+                } = &mut c.archetype
+                {
+                    *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-gap-pause",
+                    ablated: c,
+                });
             }
-            out.push(BayesAblationSpec {
-                kind: "no-gap-pause",
-                ablated: c,
-            });
-        }
-        SoloArchetypeConfig::UsurpersWake { obsession, .. }
-            if *obsession != UsurperObsession::None =>
-        {
-            let mut c = cfg.clone();
-            c.label = format!("{}#no-obsession", cfg.label);
-            c.is_control = true;
-            if let SoloArchetypeConfig::UsurpersWake { obsession, .. } = &mut c.archetype {
-                *obsession = UsurperObsession::None;
+            if *obsession != UsurperObsession::None {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-obsession", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::UsurpersWake { obsession, .. } = &mut c.archetype {
+                    *obsession = UsurperObsession::None;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-obsession",
+                    ablated: c,
+                });
             }
-            out.push(BayesAblationSpec {
-                kind: "no-obsession",
-                ablated: c,
-            });
         }
         SoloArchetypeConfig::TheOtherYou {
             muse_on_bank: true, ..
@@ -332,9 +344,7 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
                 });
             }
         }
-        SoloArchetypeConfig::ShadowHunt { .. }
-        | SoloArchetypeConfig::UsurpersWake { .. }
-        | SoloArchetypeConfig::TheOtherYou { .. } => {}
+        SoloArchetypeConfig::ShadowHunt { .. } | SoloArchetypeConfig::TheOtherYou { .. } => {}
     }
 
     out

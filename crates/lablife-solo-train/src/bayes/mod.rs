@@ -17,14 +17,17 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+pub use eval_cell::{
+    DEFAULT_SOLO_VOTER_SHARE, evaluate_audience_bundle, to_config_row, to_eval_row, to_score_row,
+};
 use space::{build_solo_multi_mode_space, cell_to_solo_config};
+pub use space_map::signature_ablations_for;
 use space_map::{crowned_v7_anchor_configs, solo_config_to_cell};
 pub use status::BayesStatusSnapshot;
 
+use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
 use anyhow::{Context, Result};
-use eval_cell::{
-    DEFAULT_SOLO_VOTER_SHARE, EvalStageParams, evaluate_cell_high, evaluate_cell_screen,
-};
+use eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
 use lablife_core::DeckGenerationConfig;
 use lablife_lab::surrogate::{
     MultiModeBatchConfig, MultiModeCellId, MultiModeSurrogateConfig, fit_multi_mode_surrogate,
@@ -32,12 +35,10 @@ use lablife_lab::surrogate::{
 };
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo_ai::SoloFastNet;
-use lablife_store::io::RunMetadata;
 use lablife_store::solo::{SoloEvalRow, SoloSqliteReader, SoloSqliteWriter};
 use snapshot::{archive_screen_rows, archive_screen_rows_from_dataset, reconstruct_from_snapshot};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -104,25 +105,6 @@ impl BayesExploreArgs {
     }
 }
 
-fn compute_file_sha256(path: &Path) -> Result<String> {
-    let candidates: [(&str, &[&str]); 2] = [("shasum", &["-a", "256"]), ("sha256sum", &[])];
-    for (bin, args) in candidates {
-        if let Ok(output) = Command::new(bin).args(args).arg(path).output()
-            && output.status.success()
-            && let Ok(text) = String::from_utf8(output.stdout)
-            && let Some(hex) = text.split_whitespace().next()
-            && hex.len() == 64
-            && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Ok(hex.to_ascii_lowercase());
-        }
-    }
-    anyhow::bail!(
-        "failed to compute SHA-256 for {} (neither `shasum -a 256` nor `sha256sum` succeeded)",
-        path.display()
-    )
-}
-
 /// Runs the resumable 2-stage multi-fidelity cross-mode solo Bayesian explorer (CPU/Rayon only).
 pub async fn run_bayes_explore(
     args: BayesExploreArgs,
@@ -158,7 +140,7 @@ pub async fn run_bayes_explore(
 
     // Reuse existing `bayes-explore` run_id on resume so `read_dataset_snapshot` keeps seeing
     // all previously screened & promoted cells across restarts.
-    let run_meta = RunMetadata::capture(
+    let run_meta = capture_run_metadata_exact(
         "lablife-solo-az bayes-explore",
         &format!(
             "engine={engine_mode};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};oracle={};az_sims={}",
