@@ -6420,3 +6420,201 @@ async fn overview_and_role_studio_refresh_canonical_tile_loops_and_fingerprints_
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation() {
+    use lablife_labd::cache::LabdCache;
+    use lablife_labd::config::write_json_atomic;
+    use lablife_labd::solo::{get_solo_fingerprint, load_solo_dataset_bytes_cached};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = make_tempdir("lablife-solo-wave-b");
+    let aud_dir = tmp.path().join("audience");
+    std::fs::create_dir_all(&aud_dir).unwrap();
+
+    let bayes_db = tmp.path().join("solo-bayes.sqlite");
+    let cosmo_db = tmp.path().join("solo-v7b-llnn-cosmo.sqlite");
+    let v7_db = tmp.path().join("solo-v7-final.sqlite");
+    seed_minimal_solo_db(&cosmo_db).await;
+    seed_minimal_solo_db(&v7_db).await;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&bayes_db)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    for stmt in [
+        "PRAGMA journal_mode = WAL;",
+        "CREATE TABLE solo_runs (run_id TEXT, started_at TEXT, git_sha TEXT, host TEXT, games_per_tier INTEGER, notes TEXT)",
+        "CREATE TABLE solo_configs (config_id TEXT, archetype TEXT, label TEXT, is_control INTEGER, config_json TEXT)",
+        "CREATE TABLE solo_scores (run_id TEXT, config_id TEXT, total REAL, sk REAL, dr REAL, tn REAL, ae REAL, sf REAL, mn REAL, pass_phase0 INTEGER, notes TEXT)",
+        "CREATE TABLE solo_evaluations (run_id TEXT, config_id TEXT, agent_tier TEXT, num_games INTEGER, win_rate REAL, avg_turns REAL, avg_progress_norm REAL, zero_exit_rate REAL, pure_rotary_rate REAL, stall_rotary_rate REAL, unique_coord_ratio REAL, charm_cmd_pick_rate REAL, charm_cmd_offer_rate REAL, sanctuary_use_rate REAL, clutch_rate REAL, walking_dead_frac REAL, avg_q_gap REAL, avg_max_no_progress REAL, min_power_pick_rate REAL, defeat_reasons_json TEXT, power_offered_json TEXT, power_picked_json TEXT, mode_metrics_json TEXT)",
+        "INSERT INTO solo_runs VALUES ('r1', '2026-12-29T12:00:00Z', 'abc1234', 'cosmo', 64, 'bayes-test')",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+
+    let sh_a_json = r#"{"common":{"board":"open-table","charm_command":"verbatim-pawn","clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"shadow-hunt","torches":4,"target_points":9}}"#;
+    let sh_b_json = r#"{"common":{"board":"open-table","charm_command":"verbatim-pawn","clock":{"deck-as-clock":{"deck_size":32}}},"archetype":{"archetype":"shadow-hunt","torches":4,"target_points":9}}"#;
+    let pt_json = r#"{"common":{"board":"open-table","charm_command":"verbatim-pawn","clock":{"deck-as-clock":{"deck_size":32}}},"archetype":{"archetype":"patron-tour","target_points":13}}"#;
+    for (id, arch, label, cfg_json, total, sk, sf, avg_turns, win_rate) in [
+        (
+            "sh-a",
+            "shadow-hunt",
+            "sh/a",
+            sh_a_json,
+            86.0,
+            90.0,
+            88.0,
+            30.0,
+            0.44,
+        ),
+        (
+            "sh-b",
+            "shadow-hunt",
+            "sh/b",
+            sh_b_json,
+            84.0,
+            86.0,
+            84.0,
+            28.0,
+            0.42,
+        ),
+        (
+            "pt-a",
+            "patron-tour",
+            "pt/a",
+            pt_json,
+            82.0,
+            76.0,
+            78.0,
+            12.0,
+            0.43,
+        ),
+    ] {
+        sqlx::query("INSERT INTO solo_configs VALUES (?, ?, ?, 0, ?)")
+            .bind(id)
+            .bind(arch)
+            .bind(label)
+            .bind(cfg_json)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO solo_scores VALUES ('r1', ?, ?, ?, 84.0, 92.0, 90.0, ?, 90.0, 1, 'ok')",
+        )
+        .bind(id)
+        .bind(total)
+        .bind(sk)
+        .bind(sf)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO solo_evaluations VALUES ('r1', ?, 'az', 64, ?, ?, 0.85, 0.0, 0.02, 0.0, 0.9, 0.3, 0.4, 0.2, 0.4, 0.02, 0.1, 2.0, 0.1, '{}', '[]', '[]', '{}')")
+            .bind(id)
+            .bind(win_rate)
+            .bind(avg_turns)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    pool.close().await;
+
+    let status_path = tmp.path().join("solo-bayes-status.json");
+    write_json_atomic(
+        &status_path,
+        &json!({
+            "state": "running",
+            "iteration": 2,
+            "completedConfigs": 3,
+            "host": "cosmo"
+        }),
+    )
+    .unwrap();
+
+    let cfg = LabdConfig {
+        data_dir: tmp.path().to_path_buf(),
+        audience_dir: aud_dir,
+        solo_dir: tmp.path().to_path_buf(),
+        repo_root: tmp.path().to_path_buf(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    let fp1 = get_solo_fingerprint(&cfg);
+    assert!(fp1.contains("bayes-status:"));
+
+    let first_bytes = load_solo_dataset_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&first_bytes).unwrap();
+    assert_eq!(payload["dataset"], "bayes");
+    assert_eq!(
+        payload["availableDatasets"],
+        json!(["bayes", "v7b-cosmo", "v7"])
+    );
+    assert_eq!(payload["bayesStatus"]["iteration"], 2);
+
+    // Canonical livePortfolio across the two distinct non-control archetypes (brisk 12-turn Patron Tour leads soloBgg)
+    assert_eq!(payload["livePortfolio"]["candidatesEvaluated"], 3);
+    assert_eq!(payload["livePortfolio"]["bestSingle"]["configId"], "pt-a");
+    assert_eq!(
+        payload["livePortfolio"]["bestSingle"]["configId"],
+        payload["liveSharedBoxSummary"]["bestConfigId"]
+    );
+    let pair = &payload["livePortfolio"]["bestPair"];
+    assert!(pair.is_object());
+    assert_ne!(pair["firstArchetype"], pair["secondArchetype"]);
+    assert!(pair["pairSoloBgg"].as_f64().is_some_and(f64::is_finite));
+    assert!(
+        pair["pairCombinedBoxBgg"]
+            .as_f64()
+            .is_some_and(f64::is_finite)
+    );
+    assert!(
+        pair["pairIncrementalUplift"]
+            .as_f64()
+            .is_some_and(f64::is_finite)
+    );
+    assert_eq!(pair["pairRulesOverheadBgg"], 0.06);
+
+    // Exact 1-knob swap connects sh-a <-> sh-b, excluding pt-a
+    let sh_a_swaps = payload["singleKnobSwapsByConfig"]["sh-a"]
+        .as_array()
+        .unwrap();
+    assert_eq!(sh_a_swaps.len(), 1);
+    assert_eq!(sh_a_swaps[0]["neighborConfigId"], "sh-b");
+    assert_eq!(
+        sh_a_swaps[0]["axis"],
+        "common.clock.deck-as-clock.deck_size"
+    );
+    assert_eq!(sh_a_swaps[0]["fromValue"], "30");
+    assert_eq!(sh_a_swaps[0]["toValue"], "32");
+    assert_eq!(sh_a_swaps[0]["deltaSoloScore"], -2.0);
+    assert!(payload["singleKnobSwapsByConfig"].get("pt-a").is_none());
+
+    // Mutating solo-bayes-status.json advances liveSync fingerprint and invalidates cache
+    write_json_atomic(
+        &status_path,
+        &json!({
+            "state": "complete",
+            "iteration": 4,
+            "completedConfigs": 12,
+            "host": "cosmo"
+        }),
+    )
+    .unwrap();
+    let fp2 = get_solo_fingerprint(&cfg);
+    assert_ne!(fp1, fp2);
+    let second_bytes = load_solo_dataset_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    assert_ne!(first_bytes.as_ptr(), second_bytes.as_ptr());
+    let payload2: Value = serde_json::from_slice(&second_bytes).unwrap();
+    assert_eq!(payload2["bayesStatus"]["state"], "complete");
+    assert_eq!(payload2["bayesStatus"]["iteration"], 4);
+}

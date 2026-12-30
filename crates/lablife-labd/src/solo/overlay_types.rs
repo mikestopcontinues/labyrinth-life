@@ -29,6 +29,7 @@ pub struct SoloDatasetDbSnap {
     pub updated_at: Option<String>,
     pub run: Option<Value>,
     pub configs: Vec<Value>,
+    pub config_jsons: HashMap<String, String>,
     pub ablations: Vec<Value>,
 }
 

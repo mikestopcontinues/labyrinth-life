@@ -1,0 +1,14 @@
+.emptyNote {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.transitionCell {
+  white-space: nowrap;
+}
+
+.arrow {
+  margin-inline: 6px;
+  color: var(--ink-muted);
+}

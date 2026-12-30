@@ -363,6 +363,27 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/rules/solo');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Rules' })).toBeVisible();
   await expect(page.locator('main details')).toHaveCount(0);
+  await expect(page.locator('#solo-all-modes-pareto')).toBeVisible();
+  await expect(page.locator('#solo-all-modes-pareto canvas').first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    page.locator('#solo-all-modes-pareto').getByText('Best 2-Mode Box Pair'),
+  ).toBeVisible();
+  await expect(page.locator('#solo-single-knob-swaps')).toBeVisible();
+  const deckSwapRow = page
+    .locator('#solo-single-knob-swaps tbody tr', { hasText: 'Deck Clock Size' })
+    .first();
+  await expect(deckSwapRow).toBeVisible();
+  await deckSwapRow.click();
+  await expect(page).toHaveURL(
+    new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.usurperTight)}`),
+  );
+  await expect(page.getByRole('heading', { level: 2, name: /e2e-tight-clock/i })).toBeVisible();
+  await page.locator('#solo-single-knob-swaps tbody tr', { hasText: 'Deck Clock Size' }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.usurper)}`),
+  );
   await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'Deep Diagnostics' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveAttribute(

@@ -119,6 +119,7 @@ pub(crate) async fn load_solo_dataset_db_snap(
             updated_at: None,
             run: None,
             configs: Vec::new(),
+            config_jsons: HashMap::new(),
             ablations: Vec::new(),
         })
     };
@@ -129,7 +130,12 @@ pub(crate) async fn load_solo_dataset_db_snap(
         return Ok(hit);
     }
 
-    let Some((_, post_wal_stamp, mtime_iso, (pre_wal_stamp, run_json, configs, ablations))) = cache
+    let Some((
+        _,
+        post_wal_stamp,
+        mtime_iso,
+        (pre_wal_stamp, run_json, configs, config_jsons, ablations),
+    )) = cache
         .pools
         .open_consistent(db_path, 2, |cp| async move {
             let pre_wal = stat_sqlite_wal(db_path).map(|(w, _)| w);
@@ -176,8 +182,12 @@ pub(crate) async fn load_solo_dataset_db_snap(
             }
 
             let mut configs = Vec::with_capacity(snap.configs.len());
+            let mut config_jsons = HashMap::with_capacity(snap.configs.len());
             for c in snap.configs {
                 let common_axes = extract_common_solo_chips(&c.config_json);
+                if !c.config_json.is_empty() {
+                    config_jsons.insert(c.config_id.clone(), c.config_json);
+                }
                 let mut tiers = evals_by_cfg.remove(&c.config_id).unwrap_or_default();
                 tiers.sort_by_key(|t| {
                     let k = t.get("agentTier").and_then(Value::as_str).unwrap_or("");
@@ -223,7 +233,7 @@ pub(crate) async fn load_solo_dataset_db_snap(
                 })
                 .collect();
 
-            Ok((pre_wal, run_json, configs, ablations))
+            Ok((pre_wal, run_json, configs, config_jsons, ablations))
         })
         .await?
     else {
@@ -234,6 +244,7 @@ pub(crate) async fn load_solo_dataset_db_snap(
         updated_at: Some(mtime_iso),
         run: run_json,
         configs,
+        config_jsons,
         ablations,
     });
     if pre_wal_stamp == Some(post_wal_stamp) {

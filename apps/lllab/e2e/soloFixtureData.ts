@@ -2,8 +2,26 @@ import { DatabaseSync } from 'node:sqlite';
 
 export const FIXTURE_SOLO_CONFIG_IDS = {
   usurper: 'solo-e2e-usurper',
+  usurperTight: 'solo-e2e-usurper-tight',
   thieves: 'solo-e2e-thieves',
 } as const;
+
+function makeCommonJson(deckSize: number): string {
+  return JSON.stringify({
+    common: {
+      board: 'playmat-r3-pm9',
+      turn_order: 'Choice',
+      clock: { 'deck-as-clock': { deck_size: deckSize } },
+      defense_slot: 'sanctuary',
+      erosion: 'wake-collapse',
+      charm_command: 'mode-verb',
+      luck_mode: 'draw2-keep3-return-bottom',
+    },
+    archetype: {
+      target_points: 10,
+    },
+  });
+}
 
 export function buildFixtureSoloSqlite(dbPath: string): void {
   const db = new DatabaseSync(dbPath);
@@ -97,18 +115,6 @@ export function buildFixtureSoloSqlite(dbPath: string): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  const commonJson = JSON.stringify({
-    common: {
-      board: 'playmat-r3-pm9',
-      turn_order: 'Choice',
-      clock: { 'deck-as-clock': { deck_size: 40 } },
-      defense_slot: 'sanctuary',
-      erosion: 'wake-collapse',
-      charm_command: 'mode-verb',
-      luck_mode: 'draw2-keep3-return-bottom',
-    },
-  });
-
   const soloSpecs = [
     {
       configId: FIXTURE_SOLO_CONFIG_IDS.usurper,
@@ -116,6 +122,15 @@ export function buildFixtureSoloSqlite(dbPath: string): void {
       label: 'uw/e2e-champion',
       total: 86.4,
       winAz: 0.54,
+      deckSize: 40,
+    },
+    {
+      configId: FIXTURE_SOLO_CONFIG_IDS.usurperTight,
+      archetype: 'usurpers-wake',
+      label: 'uw/e2e-tight-clock',
+      total: 84.8,
+      winAz: 0.48,
+      deckSize: 36,
     },
     {
       configId: FIXTURE_SOLO_CONFIG_IDS.thieves,
@@ -123,11 +138,12 @@ export function buildFixtureSoloSqlite(dbPath: string): void {
       label: 'nhat/e2e-contender',
       total: 83.2,
       winAz: 0.49,
+      deckSize: 40,
     },
   ] as const;
 
   for (const s of soloSpecs) {
-    insertCfg.run(s.configId, s.archetype, s.label, 0, commonJson);
+    insertCfg.run(s.configId, s.archetype, s.label, 0, makeCommonJson(s.deckSize));
     insertScore.run(runId, s.configId, s.total, 85.0, 84.0, 86.0, 88.0, 82.0, 87.0, 1, 'e2e');
     for (const [tier, wr, prog] of [
       ['rnd', 0.05, 0.28],
