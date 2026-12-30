@@ -104,11 +104,18 @@ pub fn extract_decision2_expected_score_1_to_5(
     if let Some(obj) = ans.get("probabilities").and_then(Value::as_object) {
         let mut collected = BTreeMap::new();
         for (k, v) in obj {
-            if let Some(p) = v.as_f64()
-                && p.is_finite()
-            {
-                collected.insert(k.clone(), p);
+            let Some(p) = v.as_f64() else {
+                continue;
+            };
+            if !p.is_finite() || p < 0.0 || p > 1.0 + 1e-6 {
+                return Err(JuryError::ProviderFailed {
+                    provider: "gemini-decision-2".to_owned(),
+                    detail: format!(
+                        "decision answer `{question_key}` contained out-of-range probability `{k}`={p}"
+                    ),
+                });
             }
+            collected.insert(k.clone(), p);
         }
         if !collected.is_empty() {
             let mut exp = 0.0;
@@ -119,7 +126,16 @@ pub fn extract_decision2_expected_score_1_to_5(
                 exp += f64::from(i + 1) * p;
             }
             if sum > 0.5 {
-                return Ok((round4(exp / sum), Some(collected)));
+                let expected = round4(exp / sum);
+                if !(1.0..=5.0).contains(&expected) {
+                    return Err(JuryError::ProviderFailed {
+                        provider: "gemini-decision-2".to_owned(),
+                        detail: format!(
+                            "decision answer `{question_key}` produced out-of-range expected score {expected}"
+                        ),
+                    });
+                }
+                return Ok((expected, Some(collected)));
             }
             probs_map = Some(collected);
         }
@@ -128,8 +144,15 @@ pub fn extract_decision2_expected_score_1_to_5(
     if let Some(raw_score) = ans.get("score").and_then(Value::as_f64)
         && raw_score.is_finite()
     {
-        let normalized = (raw_score / 4.0).clamp(0.0, 1.0) * 4.0 + 1.0;
-        return Ok((round4(normalized), probs_map));
+        if !(0.0..=4.0).contains(&raw_score) {
+            return Err(JuryError::ProviderFailed {
+                provider: "gemini-decision-2".to_owned(),
+                detail: format!(
+                    "decision answer `{question_key}` returned out-of-range score {raw_score} (expected 0..=4)"
+                ),
+            });
+        }
+        return Ok((round4(raw_score + 1.0), probs_map));
     }
 
     Err(JuryError::ProviderFailed {

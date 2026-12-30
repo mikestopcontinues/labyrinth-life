@@ -190,11 +190,26 @@ fn decision2_request_and_pmf_parser_match_wire_contract_and_fail_loud() {
     assert!((fallback.agency1_to5 - 3.0).abs() < 1e-6);
     assert!((fallback.score10_equiv - 7.75).abs() < 1e-6);
 
-    // Missing answers or missing score+PMF must fail loudly (never fabricate 3.0!)
+    // Missing answers, missing score+PMF, out-of-range scores, or negative PMF weights must fail loudly
     assert!(parse_decision2_response(&json!({})).is_err());
     assert!(
         parse_decision2_response(&json!({
             "answers": { "labyrinth_highbrow_wit": {}, "inhabitable_human_agency": { "score": 2.0 } }
+        }))
+        .is_err()
+    );
+    assert!(
+        parse_decision2_response(&json!({
+            "answers": { "labyrinth_highbrow_wit": { "score": 100.0 }, "inhabitable_human_agency": { "score": 2.0 } }
+        }))
+        .is_err()
+    );
+    assert!(
+        parse_decision2_response(&json!({
+            "answers": {
+                "labyrinth_highbrow_wit": { "probabilities": { "0": -0.5, "4": 1.5 } },
+                "inhabitable_human_agency": { "score": 2.0 }
+            }
         }))
         .is_err()
     );
