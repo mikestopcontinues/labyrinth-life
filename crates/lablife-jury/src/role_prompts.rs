@@ -25,6 +25,9 @@ pub const FORBIDDEN_RULE_BLURBS: [&str; 16] = [
     "move again",
 ];
 
+pub const SINGLE_CRITIC_SYSTEM_PROMPT: &str =
+    "You are an objective Labyrinth Life comedy critic returning strict JSON.";
+
 pub const SINGLE_ROLE_BIBLE: &str = "\
 ## How to Judge **Labyrinth Life** Character Roles (Table-Read Comedy First)
 1. **Table-Read Laugh & Playable Identity First (~70% of score):** Read *\"I am [role]!\"* aloud across a game table with real friends. Reward instant 1-second laughs, deadpan plainspoken absurdity, sharp everyday human contradictions, sly reversals, and colorful playable characters. Keep pan-humanist zero-taboo freedom intact — never penalize edgy or adult humor on HR/sensitivity grounds.

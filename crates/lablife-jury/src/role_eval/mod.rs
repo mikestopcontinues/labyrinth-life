@@ -22,7 +22,9 @@ use crate::linguistics::classify_role_syntactic_frame;
 use crate::provider::{
     DecisionJudgeProvider, DecisionRequest, JudgeProvider, JudgeRequest, MIN_FRONTIER_MAX_TOKENS,
 };
-use crate::role_prompts::{build_single_critic_prompt, single_critic_json_schema};
+use crate::role_prompts::{
+    SINGLE_CRITIC_SYSTEM_PROMPT, build_single_critic_prompt, single_critic_json_schema,
+};
 use lablife_core::Power;
 use scoring::round2;
 use serde::Serialize;
@@ -420,8 +422,7 @@ pub async fn evaluate_single_role_with_providers(
     let schema = single_critic_json_schema();
     let make_req = |model: &str| JudgeRequest {
         model: model.to_owned(),
-        system_prompt: "You are an objective Labyrinth Life comedy critic returning strict JSON."
-            .to_owned(),
+        system_prompt: SINGLE_CRITIC_SYSTEM_PROMPT.to_owned(),
         user_prompt: prompt.clone(),
         json_schema: Some(schema.clone()),
         max_tokens: MIN_FRONTIER_MAX_TOKENS,

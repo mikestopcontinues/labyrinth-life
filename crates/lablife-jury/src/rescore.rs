@@ -3,15 +3,14 @@
 
 use crate::clearance::resolve_custom_role_formatting;
 use crate::error::{JuryError, JuryResult};
-use crate::provider::{
-    AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_INPUT_PREAMBLE,
-    DECISION2_VOICE_INSTRUCTIONS, VOICE_RUBRIC,
-};
+use crate::provider::{DecisionRequest, build_decision2_request_body};
 use crate::role_eval::{
     FiveModelPanelResult, PanelModelIds, RawModelScores10, SingleCriticEvaluation,
     write_json_atomically,
 };
-use crate::role_prompts::SINGLE_ROLE_BIBLE;
+use crate::role_prompts::{
+    SINGLE_CRITIC_SYSTEM_PROMPT, build_single_critic_prompt, single_critic_json_schema,
+};
 use crate::workflow::{CriticPanelConfig, resolve_default_data_dir};
 use jiff::Timestamp;
 use lablife_core::{Power, fnv1a_64_bytes};
@@ -144,22 +143,56 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64_bytes(bytes))
 }
 
-/// Computes the deterministic provenance hash over the active critic prompt bible and Decision2 rubrics.
+const PROMPT_HASH_PLACEHOLDER: &str = "__PROMPT_HASH_PLACEHOLDER__";
+
+/// Combines all rendered prompt/schema/wrapper components into a deterministic FNV-1a 64-bit hex digest.
 #[must_use]
-pub fn compute_rescore_prompt_fnv1a64() -> String {
-    let mut buf = String::with_capacity(4096);
-    buf.push_str(SINGLE_ROLE_BIBLE);
-    buf.push('\n');
-    buf.push_str(DECISION2_INPUT_PREAMBLE);
-    buf.push('\n');
-    buf.push_str(DECISION2_VOICE_INSTRUCTIONS);
-    buf.push('\n');
-    buf.push_str(DECISION2_AGENCY_INSTRUCTIONS);
-    for line in VOICE_RUBRIC.iter().chain(AGENCY_RUBRIC.iter()) {
+pub fn hash_rescore_prompt_components(
+    system_prompt: &str,
+    critic_prompt: &str,
+    critic_schema_json: &str,
+    decision2_body_json: &str,
+) -> String {
+    let mut buf = String::with_capacity(
+        system_prompt.len()
+            + critic_prompt.len()
+            + critic_schema_json.len()
+            + decision2_body_json.len()
+            + 16,
+    );
+    for (tag, part) in [
+        ("sys:", system_prompt),
+        ("critic:", critic_prompt),
+        ("schema:", critic_schema_json),
+        ("d2:", decision2_body_json),
+    ] {
+        buf.push_str(tag);
+        buf.push_str(part);
         buf.push('\n');
-        buf.push_str(line);
     }
     fnv1a64_hex(buf.as_bytes())
+}
+
+/// Computes the deterministic provenance hash over the exact built critic system prompt,
+/// critic prompt template (bible + wrapper), critic JSON schema, and Decision2 request body
+/// (preamble + wrapper + instructions + rubrics) so any single-byte edit invalidates the cache.
+pub fn compute_rescore_prompt_fnv1a64() -> JuryResult<String> {
+    let critic_prompt =
+        build_single_critic_prompt([Power::Logic, Power::Wit], PROMPT_HASH_PLACEHOLDER)?;
+    let critic_schema_json = serde_json::to_string(&single_critic_json_schema())?;
+    let decision2_body = build_decision2_request_body(&DecisionRequest {
+        model: String::new(),
+        powers: [Power::Logic, Power::Wit],
+        flat_name: PROMPT_HASH_PLACEHOLDER.to_owned(),
+        timeout_secs: 0,
+    })?;
+    let decision2_body_json = serde_json::to_string(&decision2_body)?;
+    Ok(hash_rescore_prompt_components(
+        SINGLE_CRITIC_SYSTEM_PROMPT,
+        &critic_prompt,
+        &critic_schema_json,
+        &decision2_body_json,
+    ))
 }
 
 #[must_use]
@@ -401,7 +434,7 @@ pub async fn run_rescore_120_with_panel(
         targets.truncate(lim);
     }
 
-    let prompt_hash = compute_rescore_prompt_fnv1a64();
+    let prompt_hash = compute_rescore_prompt_fnv1a64()?;
     let panel_models = panel_cfg.model_ids();
     let mut checkpoint = load_or_init_checkpoint(
         &input.out_path,

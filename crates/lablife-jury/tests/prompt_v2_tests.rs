@@ -5,7 +5,31 @@ use lablife_jury::provider::{
     AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_INPUT_PREAMBLE,
     DECISION2_VOICE_INSTRUCTIONS, DecisionRequest, VOICE_RUBRIC, build_decision2_request_body,
 };
-use lablife_jury::{SINGLE_ROLE_BIBLE, build_single_critic_prompt};
+use lablife_jury::{
+    QueuedCardPromptSpec, SINGLE_CRITIC_SYSTEM_PROMPT, SINGLE_ROLE_BIBLE,
+    build_queued_writer_pod_prompt, build_single_critic_prompt, compute_rescore_prompt_fnv1a64,
+    hash_rescore_prompt_components, single_critic_json_schema,
+};
+
+const FORBIDDEN_POOL_TITLES: [&str; 17] = [
+    "the maze pope",
+    "maze pope",
+    "minotaur jackson",
+    "mata hari seldon",
+    "sole parishioner of st. near miss",
+    "bursar of the windfall viaduct",
+    "cupid, licensed and bonded",
+    "one really determined mailman",
+    "a sentient can of whipped cream",
+    "the creator of labyrinth life",
+    "a sugar daddy who splits the check",
+    "a mentor who charges by the epiphany",
+    "sisyphus, on a winning streak",
+    "the goalpost mover, night shift",
+    "a tooth fairy with pliers",
+    "a generic scientist",
+    "a landscape photographer",
+];
 
 #[test]
 fn prompt_v2_excludes_calibration_pool_anchors_and_enforces_anti_slop_rubric() {
@@ -24,25 +48,7 @@ fn prompt_v2_excludes_calibration_pool_anchors_and_enforces_anti_slop_rubric() {
     let lower = all_prompt_text.to_ascii_lowercase();
 
     // Must never leak calibration-pool titles into prompt templates.
-    for forbidden in [
-        "the maze pope",
-        "maze pope",
-        "minotaur jackson",
-        "mata hari seldon",
-        "sole parishioner of st. near miss",
-        "bursar of the windfall viaduct",
-        "cupid, licensed and bonded",
-        "one really determined mailman",
-        "a sentient can of whipped cream",
-        "the creator of labyrinth life",
-        "a sugar daddy who splits the check",
-        "a mentor who charges by the epiphany",
-        "sisyphus, on a winning streak",
-        "the goalpost mover, night shift",
-        "a tooth fairy with pliers",
-        "a generic scientist",
-        "a landscape photographer",
-    ] {
+    for forbidden in FORBIDDEN_POOL_TITLES {
         assert!(
             !lower.contains(forbidden),
             "Prompt-v2 leaked calibration pool role `{forbidden}`"
@@ -85,4 +91,89 @@ fn prompt_v2_excludes_calibration_pool_anchors_and_enforces_anti_slop_rubric() {
     .unwrap();
     let d2_input = d2_body["input"][0]["text"].as_str().unwrap();
     assert!(d2_input.contains("NOT a literal checklist"));
+
+    // Queued writer-pod prompt must also pass zero-rule-blurb & zero-pool-anchor checks.
+    let pod_prompt = build_queued_writer_pod_prompt(
+        &[QueuedCardPromptSpec {
+            card_id: "base-001".to_owned(),
+            powers: [Power::Logic, Power::Wit],
+            current_active_flat_name: "a synthetic placeholder role".to_owned(),
+            existing_option_flats: Vec::new(),
+        }],
+        &["a synthetic placeholder role".to_owned()],
+        "pilot-check",
+        3,
+    )
+    .unwrap();
+    let pod_lower = pod_prompt.to_ascii_lowercase();
+    for forbidden in FORBIDDEN_POOL_TITLES {
+        assert!(
+            !pod_lower.contains(forbidden),
+            "writer-pod prompt leaked calibration pool role `{forbidden}`"
+        );
+    }
+}
+
+#[test]
+fn prompt_hash_is_deterministic_and_sensitive_to_every_template_component() {
+    let h1 = compute_rescore_prompt_fnv1a64().unwrap();
+    let h2 = compute_rescore_prompt_fnv1a64().unwrap();
+    assert_eq!(h1, h2);
+    assert_eq!(h1.len(), 16);
+
+    let critic =
+        build_single_critic_prompt([Power::Logic, Power::Wit], "__PROMPT_HASH_PLACEHOLDER__")
+            .unwrap();
+    let schema = serde_json::to_string(&single_critic_json_schema()).unwrap();
+    let d2 = serde_json::to_string(
+        &build_decision2_request_body(&DecisionRequest {
+            model: String::new(),
+            powers: [Power::Logic, Power::Wit],
+            flat_name: "__PROMPT_HASH_PLACEHOLDER__".to_owned(),
+            timeout_secs: 0,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let base = hash_rescore_prompt_components(SINGLE_CRITIC_SYSTEM_PROMPT, &critic, &schema, &d2);
+    assert_eq!(base, h1);
+
+    // Mutating ANY single wrapper/system/schema/decision2 component changes the hash.
+    assert_ne!(
+        base,
+        hash_rescore_prompt_components(
+            &format!("{SINGLE_CRITIC_SYSTEM_PROMPT}!"),
+            &critic,
+            &schema,
+            &d2
+        )
+    );
+    assert_ne!(
+        base,
+        hash_rescore_prompt_components(
+            SINGLE_CRITIC_SYSTEM_PROMPT,
+            &format!("{critic} "),
+            &schema,
+            &d2
+        )
+    );
+    assert_ne!(
+        base,
+        hash_rescore_prompt_components(
+            SINGLE_CRITIC_SYSTEM_PROMPT,
+            &critic,
+            &format!("{schema} "),
+            &d2
+        )
+    );
+    assert_ne!(
+        base,
+        hash_rescore_prompt_components(
+            SINGLE_CRITIC_SYSTEM_PROMPT,
+            &critic,
+            &schema,
+            &format!("{d2} ")
+        )
+    );
 }

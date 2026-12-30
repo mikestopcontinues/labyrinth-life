@@ -64,8 +64,9 @@ pub use rescore::{
     RESCORE_DEFAULT_CONCURRENCY, RESCORE_DEFAULT_FILENAME, RESCORE_DEFAULT_STUDY_ID,
     RESCORE_RAW10_FORMULA, RESCORE_SCHEMA_VERSION, Rescore120CardResult, Rescore120Checkpoint,
     Rescore120Input, Rescore120Output, RescoreSourceProvenance, RescoreTargetRole,
-    compute_rescore_prompt_fnv1a64, default_rescore_out_path, load_rescore_targets_from_base_json,
-    load_rescore_targets_from_pool_json, run_rescore_120_with_panel, run_rescore_120_workflow,
+    compute_rescore_prompt_fnv1a64, default_rescore_out_path, hash_rescore_prompt_components,
+    load_rescore_targets_from_base_json, load_rescore_targets_from_pool_json,
+    run_rescore_120_with_panel, run_rescore_120_workflow,
 };
 pub use role_eval::{
     AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,
@@ -79,8 +80,9 @@ pub use role_eval::{
     write_json_atomically,
 };
 pub use role_prompts::{
-    FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_ROLE_BIBLE, assert_zero_rule_blurbs,
-    build_queued_writer_pod_prompt, build_single_critic_prompt, single_critic_json_schema,
+    FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_CRITIC_SYSTEM_PROMPT, SINGLE_ROLE_BIBLE,
+    assert_zero_rule_blurbs, build_queued_writer_pod_prompt, build_single_critic_prompt,
+    single_critic_json_schema,
 };
 pub use workflow::{
     AudienceArtifactPaths, CriticPanelConfig, EvalRoleWorkflowInput, EvalRoleWorkflowOutput,
