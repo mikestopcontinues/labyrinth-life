@@ -188,6 +188,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           onRestartSeed={solo.handleRestart}
           onNewSeed={handleNewSeed}
           onOpenHowToPlay={() => setShowHowToPlay(true)}
+          onOpenFeedback={() => setFeedbackOpen(true)}
         />
 
         <SoloPromptBar

@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+  initSync as initEngineWasmSync,
+  WasmSoloSession,
+} from '../../../packages/engine/dist-wasm/lablife_wasm.js';
+import {
   default_deck_max_tries,
   initSync,
   is_immutable_model_id,
@@ -298,6 +302,10 @@ let originalTimingSafeEqual: PropertyDescriptor | undefined;
 beforeAll(() => {
   const wasmBytes = readFileSync(new URL('../pkg/lablife_worker_bg.wasm', import.meta.url));
   initSync({ module: wasmBytes });
+  const engineWasmBytes = readFileSync(
+    new URL('../../../packages/engine/dist-wasm/lablife_wasm_bg.wasm', import.meta.url),
+  );
+  initEngineWasmSync({ module: engineWasmBytes });
 });
 
 beforeEach(() => {
@@ -582,6 +590,62 @@ describe('worker/routes health, decks, models, and replays', () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  test('validates, stores, deduplicates, and rejects solo replays via Worker WASM', async () => {
+    const { env, replays } = createFakeEnv();
+    const session = new WasmSoloSession('routes-solo-seed', 'the-other-you-cross-twin');
+    let soloPayload: string;
+    try {
+      const legal = JSON.parse(session.legal_actions_json(4)) as unknown[];
+      expect(legal.length).toBeGreaterThan(0);
+      session.apply_action_json(JSON.stringify(legal[0]));
+      soloPayload = session.to_replay_json();
+    } finally {
+      session.free();
+    }
+
+    const createdRes = await callRoute(env, '/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: soloPayload,
+    });
+    expect(createdRes.status).toBe(201);
+    const meta = await createdRes.json<{
+      id: string;
+      rulesetSchemaVersion: number;
+      actionCount: number;
+    }>();
+    expect(meta.id).toMatch(/^srpl-[0-9a-f]{16}$/);
+    expect(meta.actionCount).toBe(1);
+
+    const dupRes = await callRoute(env, '/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: soloPayload,
+    });
+    expect(dupRes.status).toBe(201);
+
+    const stored = replays.get(meta.id);
+    expect(stored).toBeDefined();
+    stored!.replay_json = '{"tampered":true}';
+    const conflictRes = await callRoute(env, '/api/replays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: soloPayload,
+    });
+    expect(conflictRes.status).toBe(409);
+
+    // Syntactically valid SoloAction that is illegal in ChooseLead/opening state -> WASM 400
+    const badObj = JSON.parse(soloPayload) as Record<string, unknown>;
+    badObj.actions = ['PassSealedPlacement'];
+    await expect(
+      callRoute(env, '/api/replays', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(badObj),
+      }),
+    ).rejects.toMatch(/"status":400.*illegal action|illegal action.*"status":400/i);
   });
 
   test('validates, persists, upserts, and retrieves /api/replays/:id/feedback cleanly', async () => {

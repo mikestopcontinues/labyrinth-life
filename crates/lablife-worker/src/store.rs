@@ -1,7 +1,7 @@
 use crate::error::WorkerResult;
-use lablife_core::{GameReplay, GeneratedDeck, ModelManifest};
+use crate::replay::ValidatedReplay;
+use lablife_core::{GeneratedDeck, ModelManifest};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Summary metadata row returned by `GET /api/decks`.
@@ -21,7 +21,7 @@ pub struct StoredDeckSummary {
 pub struct StoredReplayRecord {
     pub id: String,
     pub created_at: String,
-    pub replay: GameReplay<Value>,
+    pub replay: ValidatedReplay,
 }
 
 /// Binary model asset delivered from R2 with immutable cache semantics.

@@ -5,6 +5,7 @@
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
 pub mod error;
+pub mod replay;
 pub mod room;
 pub mod router;
 pub mod store;
@@ -12,6 +13,9 @@ pub mod store;
 pub mod wasm;
 
 pub use error::{WorkerError, WorkerResult};
+pub use replay::{
+    SOLO_REPLAY_ID_PREFIX, ValidatedReplay, ValidatedReplaySummary, validate_replay_bytes,
+};
 pub use room::{
     DEFAULT_ROOM_TARGET_POINTS, MAX_PLAYER_NAME_LEN, MAX_ROOM_ID_LEN, RoomActionRecord, RoomEvent,
     RoomGameValidator, RoomMeta, RoomMutation, RoomSeat, RoomSnapshot, acting_seat_for_state,

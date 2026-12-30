@@ -10,8 +10,38 @@ import {
   initSync,
   room_legal_actions_json,
 } from '../../crates/lablife-worker/pkg/lablife_worker.js';
+import {
+  initSync as initEngineWasmSync,
+  WasmSoloSession,
+} from '../../packages/engine/dist-wasm/lablife_wasm.js';
 
 let workerWasmInitialized = false;
+let engineWasmInitialized = false;
+
+export function generateSoloReplayJson(
+  presetId: string,
+  seed: string,
+  steps = 2,
+): { readonly json: string; readonly actionCount: number } {
+  if (!engineWasmInitialized) {
+    const wasmPath = path.join(repoRoot, 'packages/engine/dist-wasm/lablife_wasm_bg.wasm');
+    initEngineWasmSync({ module: fs.readFileSync(wasmPath) });
+    engineWasmInitialized = true;
+  }
+  const session = new WasmSoloSession(seed, presetId);
+  try {
+    for (let i = 0; i < steps; i += 1) {
+      if (session.is_game_over()) break;
+      const legal = v.parse(v.array(v.unknown()), JSON.parse(session.legal_actions_json(4)));
+      const first = legal[0];
+      assert.ok(first !== undefined, `Expected legal action for solo preset ${presetId}`);
+      session.apply_action_json(JSON.stringify(first));
+    }
+    return { json: session.to_replay_json(), actionCount: session.action_count() };
+  } finally {
+    session.free();
+  }
+}
 
 export function getRoomLegalActions(
   seed: string,
@@ -88,6 +118,17 @@ export const replayRecordSchema = v.object({
       deck: v.object({ market: v.string() }),
       powers: v.object({ creativity: v.string() }),
     }),
+  }),
+});
+
+export const soloReplayRecordSchema = v.object({
+  id: v.string(),
+  createdAt: v.string(),
+  replay: v.object({
+    seed: v.string(),
+    config: v.record(v.string(), v.unknown()),
+    mpRulesetHint: v.record(v.string(), v.unknown()),
+    actions: v.array(v.unknown()),
   }),
 });
 
