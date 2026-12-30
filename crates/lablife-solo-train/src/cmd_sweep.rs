@@ -7,9 +7,9 @@ use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{CardDef, default_canonical_deck};
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
-    SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary, compute_solo_score,
-    measure_identity_policy_jsd_seed, measure_paired_crn_policy_jsd_seed, play_solo_game,
-    reduce_jsd_samples, summarize_results,
+    SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary, SoloGameResult,
+    compute_solo_score, measure_identity_policy_jsd_seed, measure_paired_crn_policy_jsd_seed,
+    paired_win_delta_se, play_solo_game, reduce_jsd_samples, summarize_results,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -57,15 +57,16 @@ pub(crate) struct BaseEvalBundle {
     pub clb: SoloEvalSummary,
     pub exp: Option<SoloEvalSummary>,
     pub orc: Option<SoloEvalSummary>,
+    pub primary_results: Vec<SoloGameResult>,
 }
 
-pub(crate) fn eval_tier_parallel(
+pub(crate) fn eval_tier_parallel_raw(
     cfg: &SoloConfig,
     cards: &Arc<[CardDef]>,
     tier: SoloAgentTier,
     games: u32,
     run_seed: &str,
-) -> Result<SoloEvalSummary> {
+) -> Result<(SoloEvalSummary, Vec<SoloGameResult>)> {
     let agent = SoloAgentConfig::for_tier(tier);
     let results: Result<Vec<_>, _> = (0..games)
         .into_par_iter()
@@ -77,7 +78,18 @@ pub(crate) fn eval_tier_parallel(
         })
         .collect();
     let results = results.map_err(|e| anyhow::anyhow!("eval error on {}: {e}", cfg.label))?;
-    Ok(summarize_results(cfg, tier, &results))
+    let summary = summarize_results(cfg, tier, &results);
+    Ok((summary, results))
+}
+
+pub(crate) fn eval_tier_parallel(
+    cfg: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    tier: SoloAgentTier,
+    games: u32,
+    run_seed: &str,
+) -> Result<SoloEvalSummary> {
+    Ok(eval_tier_parallel_raw(cfg, cards, tier, games, run_seed)?.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -216,18 +228,19 @@ async fn run_sweep(
 
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p15")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p15")?;
-        let mut clb =
-            eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
-        let mut exp = if include_exp128 {
-            Some(eval_tier_parallel(
+        let (mut clb, clb_results) =
+            eval_tier_parallel_raw(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
+        let (mut exp, exp_results) = if include_exp128 {
+            let (s, r) = eval_tier_parallel_raw(
                 cfg,
                 &cards,
                 SoloAgentTier::Ismcts128,
                 games_per_tier,
                 "p15",
-            )?)
+            )?;
+            (Some(s), Some(r))
         } else {
-            None
+            (None, None)
         };
         let orc = if include_oracle128 {
             Some(eval_tier_parallel(
@@ -312,6 +325,7 @@ async fn run_sweep(
                 clb,
                 exp,
                 orc,
+                primary_results: exp_results.unwrap_or(clb_results),
             },
         );
     }
@@ -335,12 +349,14 @@ async fn run_sweep(
         } else {
             SoloAgentTier::Ismcts32
         };
-        let abl_eval = eval_tier_parallel(&abl.ablated, &cards, eval_tier, games_per_tier, "p15")?;
+        let (abl_eval, abl_results) =
+            eval_tier_parallel_raw(&abl.ablated, &cards, eval_tier, games_per_tier, "p15")?;
         store::insert_eval(&pool, &run_id, &abl_eval).await?;
 
         if let Some(bundle) = base_evals.get(&abl.base_label) {
             let base_ref = bundle.exp.as_ref().unwrap_or(&bundle.clb);
             let win_delta = base_ref.win_rate - abl_eval.win_rate;
+            let win_delta_se = paired_win_delta_se(&bundle.primary_results, &abl_results);
             let prog_delta = base_ref.avg_progress_norm - abl_eval.avg_progress_norm;
             let jsd = measure_paired_crn_policy_jsd_parallel(
                 &bundle.cfg,
@@ -371,6 +387,7 @@ async fn run_sweep(
                 .push(SoloAblationSignal {
                     kind: abl.kind.clone(),
                     win_delta,
+                    win_delta_se,
                     prog_delta,
                     play_card_jsd: jsd,
                 });

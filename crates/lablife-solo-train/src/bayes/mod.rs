@@ -21,19 +21,18 @@ pub use eval_cell::{
     DEFAULT_SOLO_VOTER_SHARE, evaluate_audience_bundle, to_config_row, to_eval_row, to_score_row,
 };
 use space::{build_solo_multi_mode_space, cell_to_solo_config};
-pub use space_map::signature_ablations_for;
 use space_map::{crowned_v7_anchor_configs, solo_config_to_cell};
+pub use space_map::{signature_ablations_for, wave6_champion_seed_configs};
 pub use status::BayesStatusSnapshot;
 
+use crate::deck_mode::{SoloDeckMode, build_canonical_cards};
 use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
 use anyhow::{Context, Result};
 use eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
-use lablife_core::DeckGenerationConfig;
 use lablife_lab::surrogate::{
     MultiModeBatchConfig, MultiModeCellId, MultiModeSurrogateConfig, fit_multi_mode_surrogate,
     select_multi_mode_batch,
 };
-use lablife_rules::types::default_canonical_deck;
 use lablife_solo_ai::SoloFastNet;
 use lablife_store::solo::{SoloEvalRow, SoloSqliteReader, SoloSqliteWriter};
 use snapshot::{archive_screen_rows, archive_screen_rows_from_dataset, reconstruct_from_snapshot};
@@ -61,7 +60,9 @@ pub struct BayesExploreArgs {
     pub base_mp_bgg: f64,
     pub solo_voter_share: f64,
     pub seed: u64,
+    pub deck_mode: SoloDeckMode,
     pub seed_anchors: bool,
+    pub seed_champions: bool,
 }
 
 impl BayesExploreArgs {
@@ -84,7 +85,9 @@ impl BayesExploreArgs {
             base_mp_bgg: 7.40,
             solo_voter_share: DEFAULT_SOLO_VOTER_SHARE,
             seed: 2026,
+            deck_mode: SoloDeckMode::Canonical,
             seed_anchors: true,
+            seed_champions: false,
         }
     }
 
@@ -127,9 +130,9 @@ pub async fn run_bayes_explore(
         (None, None)
     };
     let engine_mode = if net.is_some() { "neural" } else { "heuristic" };
+    let deck_mode_str = args.deck_mode.as_str();
 
-    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
-        .map_err(|e| anyhow::anyhow!("canonical deck error: {e}"))?;
+    let canonical_cards = build_canonical_cards(args.deck_mode)?;
     let space = build_solo_multi_mode_space()?;
     let writer = SoloSqliteWriter::open(&args.db).await?;
 
@@ -141,9 +144,9 @@ pub async fn run_bayes_explore(
     // Reuse existing `bayes-explore` run_id on resume so `read_dataset_snapshot` keeps seeing
     // all previously screened & promoted cells across restarts.
     let run_meta = capture_run_metadata_exact(
-        "lablife-solo-az bayes-explore",
+        format!("lablife-solo-az bayes-explore --deck-mode {deck_mode_str}"),
         &format!(
-            "engine={engine_mode};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};oracle={};az_sims={}",
+            "engine={engine_mode};deck={deck_mode_str};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};oracle={};az_sims={}",
             space.enumerate_coherent_cells().len(),
             args.frontier_alpha,
             args.screen_budget,
@@ -163,7 +166,7 @@ pub async fn run_bayes_explore(
         .filter(|id| id.starts_with("bayes-explore"))
         .unwrap_or_else(|| format!("bayes-explore-{}", run_meta.run_id));
     let notes = format!(
-        "Cross-Mode Solo Bayes Explorer | engine={engine_mode} | model={} | cells={} | screen={}x{} | promote={}x{} | oracle={} | az_sims={}",
+        "Cross-Mode Solo Bayes Explorer | engine={engine_mode} | deck={deck_mode_str} | model={} | cells={} | screen={}x{} | promote={}x{} | oracle={} | az_sims={}",
         args.model
             .as_ref()
             .map_or("none(heuristic)", |p| p.to_str().unwrap_or("custom")),
@@ -217,10 +220,22 @@ pub async fn run_bayes_explore(
     let mut stopped_by_signal = false;
 
     // Batch-0 anchor & control wave on fresh DBs (prevents cold-start corner bias and mode starvation).
-    if observations.is_empty() && args.seed_anchors && !stop_flag.load(Ordering::SeqCst) {
-        let anchor_cells: Vec<MultiModeCellId> = crowned_v7_anchor_configs()
+    if observations.is_empty()
+        && (args.seed_anchors || args.seed_champions)
+        && !stop_flag.load(Ordering::SeqCst)
+    {
+        let mut seed_cfgs = Vec::new();
+        if args.seed_anchors {
+            seed_cfgs.extend(crowned_v7_anchor_configs());
+        }
+        if args.seed_champions {
+            seed_cfgs.extend(wave6_champion_seed_configs());
+        }
+        let mut seen_cells = std::collections::HashSet::new();
+        let anchor_cells: Vec<MultiModeCellId> = seed_cfgs
             .into_iter()
             .filter_map(|c| solo_config_to_cell(&space, &c))
+            .filter(|cell| seen_cells.insert(*cell))
             .collect();
         iter += 1;
         let bt0 = Instant::now();
@@ -237,7 +252,7 @@ pub async fn run_bayes_explore(
                 base_mp_bgg: args.base_mp_bgg,
                 solo_voter_share: args.solo_voter_share,
             };
-            let scr = evaluate_cell_screen(&space, cell, &cards, &screen_params)?;
+            let scr = evaluate_cell_screen(&space, cell, canonical_cards.as_ref(), &screen_params)?;
             let arch = archive_screen_rows(&scr.eval_rows);
             writer
                 .upsert_cell_atomic(&scr.config_row, &scr.eval_rows, &scr.score_row, &[])
@@ -262,7 +277,14 @@ pub async fn run_bayes_explore(
                 base_mp_bgg: args.base_mp_bgg,
                 solo_voter_share: args.solo_voter_share,
             };
-            let hi = evaluate_cell_high(&space, cell, &cards, net.as_ref(), &arch, &high_params)?;
+            let hi = evaluate_cell_high(
+                &space,
+                cell,
+                canonical_cards.as_ref(),
+                net.as_ref(),
+                &arch,
+                &high_params,
+            )?;
             writer
                 .upsert_cell_atomic(
                     &hi.config_row,
@@ -294,6 +316,7 @@ pub async fn run_bayes_explore(
             run_id: &run_id,
             state: state_label,
             engine_mode,
+            deck_mode: deck_mode_str,
             host: &run_meta.host,
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,
@@ -351,7 +374,7 @@ pub async fn run_bayes_explore(
                 base_mp_bgg: args.base_mp_bgg,
                 solo_voter_share: args.solo_voter_share,
             };
-            let out = evaluate_cell_screen(&space, cell, &cards, &screen_params)?;
+            let out = evaluate_cell_screen(&space, cell, canonical_cards.as_ref(), &screen_params)?;
             let arch = archive_screen_rows(&out.eval_rows);
             writer
                 .upsert_cell_atomic(&out.config_row, &out.eval_rows, &out.score_row, &[])
@@ -376,6 +399,7 @@ pub async fn run_bayes_explore(
                     run_id: &run_id,
                     state: "stopped",
                     engine_mode,
+                    deck_mode: deck_mode_str,
                     host: &run_meta.host,
                     iteration: iter,
                     base_mp_bgg: args.base_mp_bgg,
@@ -413,7 +437,14 @@ pub async fn run_bayes_explore(
                 base_mp_bgg: args.base_mp_bgg,
                 solo_voter_share: args.solo_voter_share,
             };
-            let out = evaluate_cell_high(&space, cell, &cards, net.as_ref(), arch, &high_params)?;
+            let out = evaluate_cell_high(
+                &space,
+                cell,
+                canonical_cards.as_ref(),
+                net.as_ref(),
+                arch,
+                &high_params,
+            )?;
             writer
                 .upsert_cell_atomic(
                     &out.config_row,
@@ -452,6 +483,7 @@ pub async fn run_bayes_explore(
             run_id: &run_id,
             state: state_label,
             engine_mode,
+            deck_mode: deck_mode_str,
             host: &run_meta.host,
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,
@@ -481,6 +513,7 @@ pub async fn run_bayes_explore(
             run_id: &run_id,
             state: final_state,
             engine_mode,
+            deck_mode: deck_mode_str,
             host: &run_meta.host,
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,

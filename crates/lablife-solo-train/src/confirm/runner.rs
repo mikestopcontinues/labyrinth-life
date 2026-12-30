@@ -17,48 +17,28 @@ use crate::bayes::{
     DEFAULT_SOLO_VOTER_SHARE, evaluate_audience_bundle, signature_ablations_for, to_config_row,
     to_eval_row, to_score_row,
 };
+use crate::deck_mode::{
+    SoloDeckMode, build_canonical_cards, cards_for_deal, measure_paired_crn_jsd_for_deck_mode,
+};
 use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
 use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
 use anyhow::{Context, Result};
-use clap::{Args, ValueEnum};
+use clap::Args;
 use jiff::Timestamp;
-use lablife_core::DeckGenerationConfig;
-use lablife_rules::types::{CardDef, default_canonical_deck};
+use lablife_rules::types::CardDef;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
     SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary, SoloGameResult,
-    compute_solo_score, measure_paired_crn_policy_jsd_seed, play_solo_game, reduce_jsd_samples,
-    summarize_results,
+    compute_solo_score, paired_win_delta_se, play_solo_game, summarize_results,
 };
 use lablife_store::io::write_json_atomic;
 use lablife_store::solo::{SoloAblationRow, SoloSqliteWriter};
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-
-/// Deck generation strategy for confirmation runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ConfirmDeckMode {
-    /// Fixed `solo-canonical-v1` deck matching research waves for controlled replication.
-    Canonical,
-    /// Per-seed deck matching Playtest's `presets.rs` distribution for transfer verification.
-    PerSeed,
-}
-
-impl ConfirmDeckMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Canonical => "canonical",
-            Self::PerSeed => "per-seed",
-        }
-    }
-}
 
 /// CLI arguments for `lablife-solo-az confirm`.
 #[derive(Debug, Clone, Args)]
@@ -75,8 +55,8 @@ pub struct ConfirmArgs {
     #[arg(long, default_value_t = 6)]
     pub threads: usize,
     /// Deck generation mode: `canonical` (research replication) or `per-seed` (Playtest transfer).
-    #[arg(long, value_enum, default_value_t = ConfirmDeckMode::Canonical)]
-    pub deck_mode: ConfirmDeckMode,
+    #[arg(long, value_enum, default_value_t = SoloDeckMode::Canonical)]
+    pub deck_mode: SoloDeckMode,
     /// Fresh deal namespace (must not collide with `solo-bayes-high` or `solo-bayes-screen`).
     #[arg(long, default_value = "solo-confirm-v1")]
     pub seed_namespace: String,
@@ -110,10 +90,12 @@ struct TierEvalCtx<'a> {
     ablation_tag: Option<&'a str>,
     games: u32,
     ns: &'a str,
-    deck_mode: ConfirmDeckMode,
+    deck_mode: SoloDeckMode,
 }
 
-fn eval_tier_with_records(ctx: TierEvalCtx<'_>) -> Result<(SoloEvalSummary, Vec<PerSeedRecord>)> {
+fn eval_tier_with_records(
+    ctx: TierEvalCtx<'_>,
+) -> Result<(SoloEvalSummary, Vec<SoloGameResult>, Vec<PerSeedRecord>)> {
     let TierEvalCtx {
         entry_id,
         cfg,
@@ -133,13 +115,7 @@ fn eval_tier_with_records(ctx: TierEvalCtx<'_>) -> Result<(SoloEvalSummary, Vec<
         .into_par_iter()
         .map(|i| {
             let deal_seed = format!("{ns}:{i}");
-            let cards = if let Some(c) = canonical_cards {
-                Arc::clone(c)
-            } else {
-                default_canonical_deck(&deal_seed, DeckGenerationConfig::default())
-                    .map_err(|e| anyhow::anyhow!("per-seed deck `{deal_seed}`: {e}"))?
-                    .0
-            };
+            let cards = cards_for_deal(canonical_cards, &deal_seed)?;
             let act_seed = derive_solo_action_seed(ns, i, SoloRngPurpose::GameAction, tier_str);
             let res = play_solo_game(&deal_seed, cfg.clone(), cards, agent, act_seed)
                 .map_err(|e| anyhow::anyhow!("eval `{}` ({tier_str}) seed {i}: {e}", cfg.label))?;
@@ -171,34 +147,7 @@ fn eval_tier_with_records(ctx: TierEvalCtx<'_>) -> Result<(SoloEvalSummary, Vec<
         })
         .collect();
     reconcile_per_seed_summary(&records, &summary)?;
-    Ok((summary, records))
-}
-
-fn measure_confirm_jsd(
-    base: &SoloConfig,
-    ablated: &SoloConfig,
-    canonical_cards: Option<&Arc<[CardDef]>>,
-    jsd_seeds: u32,
-    ns: &str,
-) -> Result<f32> {
-    let ablated_arc = Arc::new(ablated.clone());
-    let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
-    let per_seed: Result<Vec<(f32, u32)>, _> = (0..jsd_seeds)
-        .into_par_iter()
-        .map(|i| {
-            let deal_seed = format!("{ns}:{i}");
-            let cards = if let Some(c) = canonical_cards {
-                Arc::clone(c)
-            } else {
-                default_canonical_deck(&deal_seed, DeckGenerationConfig::default())
-                    .map_err(|e| anyhow::anyhow!("per-seed JSD deck `{deal_seed}`: {e}"))?
-                    .0
-            };
-            measure_paired_crn_policy_jsd_seed(base, &ablated_arc, &cards, agent, i, ns)
-                .map_err(|e| anyhow::anyhow!("confirm JSD seed {i}: {e}"))
-        })
-        .collect();
-    Ok(reduce_jsd_samples(&per_seed?))
+    Ok((summary, results, records))
 }
 
 fn check_identity_control(
@@ -208,9 +157,9 @@ fn check_identity_control(
     games: u32,
     jsd_seeds: u32,
     ns: &str,
-    deck_mode: ConfirmDeckMode,
+    deck_mode: SoloDeckMode,
 ) -> Result<IdentityControlResult> {
-    let (base_ev, base_rec) = eval_tier_with_records(TierEvalCtx {
+    let (base_ev, _base_res, base_rec) = eval_tier_with_records(TierEvalCtx {
         entry_id,
         cfg,
         canonical_cards,
@@ -220,7 +169,7 @@ fn check_identity_control(
         ns,
         deck_mode,
     })?;
-    let (copy_ev, copy_rec) = eval_tier_with_records(TierEvalCtx {
+    let (copy_ev, _copy_res, copy_rec) = eval_tier_with_records(TierEvalCtx {
         entry_id,
         cfg,
         canonical_cards,
@@ -233,7 +182,7 @@ fn check_identity_control(
     let win_delta = f64::from(base_ev.win_rate - copy_ev.win_rate);
     let prog_delta = f64::from(base_ev.avg_progress_norm - copy_ev.avg_progress_norm);
     let (b_only, c_only) = discordant_counts(&base_rec, &copy_rec);
-    let jsd = measure_confirm_jsd(cfg, cfg, canonical_cards, jsd_seeds, ns)?;
+    let jsd = measure_paired_crn_jsd_for_deck_mode(cfg, cfg, canonical_cards, jsd_seeds, ns)?;
     let passed = b_only == 0
         && c_only == 0
         && win_delta.abs() < 1e-6
@@ -276,14 +225,7 @@ pub async fn run_confirm(
     std::fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("create confirm out_dir {}", args.out_dir.display()))?;
     let db_path = args.out_dir.join("confirm.sqlite");
-    let canonical_cards = match args.deck_mode {
-        ConfirmDeckMode::Canonical => Some(
-            default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
-                .map_err(|e| anyhow::anyhow!("canonical deck error: {e}"))?
-                .0,
-        ),
-        ConfirmDeckMode::PerSeed => None,
-    };
+    let canonical_cards = build_canonical_cards(args.deck_mode)?;
 
     let run_meta = capture_run_metadata_exact(
         format!(
@@ -371,20 +313,20 @@ pub async fn run_confirm(
             ns: &ns,
             deck_mode: args.deck_mode,
         };
-        let (rnd, r_rec) = eval_tier_with_records(base_ctx)?;
-        let (grd, g_rec) = eval_tier_with_records(TierEvalCtx {
+        let (rnd, _r_res, r_rec) = eval_tier_with_records(base_ctx)?;
+        let (grd, _g_res, g_rec) = eval_tier_with_records(TierEvalCtx {
             tier: SoloAgentTier::Greedy,
             ..base_ctx
         })?;
-        let (clb, c_rec) = eval_tier_with_records(TierEvalCtx {
+        let (clb, _c_res, c_rec) = eval_tier_with_records(TierEvalCtx {
             tier: SoloAgentTier::Ismcts32,
             ..base_ctx
         })?;
-        let (exp, e_rec) = eval_tier_with_records(TierEvalCtx {
+        let (exp, e_res, e_rec) = eval_tier_with_records(TierEvalCtx {
             tier: SoloAgentTier::Ismcts128,
             ..base_ctx
         })?;
-        let (orc, o_rec) = eval_tier_with_records(TierEvalCtx {
+        let (orc, _o_res, o_rec) = eval_tier_with_records(TierEvalCtx {
             tier: SoloAgentTier::Oracle128,
             ..base_ctx
         })?;
@@ -410,15 +352,21 @@ pub async fn run_confirm(
         let config_id = cfg.config_id();
 
         for abl in abls {
-            let (abl_ev, abl_rec) = eval_tier_with_records(TierEvalCtx {
+            let (abl_ev, abl_res, abl_rec) = eval_tier_with_records(TierEvalCtx {
                 cfg: &abl.ablated,
                 tier: SoloAgentTier::Ismcts128,
                 ablation_tag: Some(abl.kind),
                 ..base_ctx
             })?;
-            let jsd =
-                measure_confirm_jsd(cfg, &abl.ablated, canonical_cards.as_ref(), jsd_seeds, &ns)?;
+            let jsd = measure_paired_crn_jsd_for_deck_mode(
+                cfg,
+                &abl.ablated,
+                canonical_cards.as_ref(),
+                jsd_seeds,
+                &ns,
+            )?;
             let wr_delta = exp.win_rate - abl_ev.win_rate;
+            let wr_delta_se = paired_win_delta_se(&e_res, &abl_res);
             let prog_delta = exp.avg_progress_norm - abl_ev.avg_progress_norm;
             let (b_only, a_only) = discordant_counts(&e_rec, &abl_rec);
             let expected_sign = ablation_expected_sign(abl.kind);
@@ -438,6 +386,7 @@ pub async fn run_confirm(
             signals.push(SoloAblationSignal {
                 kind: abl.kind.to_owned(),
                 win_delta: wr_delta,
+                win_delta_se: wr_delta_se,
                 prog_delta,
                 play_card_jsd: jsd,
             });

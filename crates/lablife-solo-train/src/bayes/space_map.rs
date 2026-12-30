@@ -65,6 +65,8 @@ pub fn solo_config_to_cell(
             ]
         }
         SoloArchetypeConfig::UsurpersWake {
+            market_width,
+            rival_starting_claims,
             rival_board_mode,
             win_race_target,
             rival_race_target,
@@ -97,10 +99,12 @@ pub fn solo_config_to_cell(
             vec![
                 ("deck_size", deck_size.to_string()),
                 ("erosion", er.into()),
+                ("market_width", market_width.to_string()),
                 ("obsession", obs.into()),
                 ("restless_burn_cards", restless_burn_cards.to_string()),
                 ("rival_board_mode", rbm.into()),
                 ("rival_race_target", (*rival_race_target)?.to_string()),
+                ("rival_starting_claims", rival_starting_claims.to_string()),
                 ("win_race_target", (*win_race_target)?.to_string()),
             ]
         }
@@ -169,6 +173,7 @@ pub fn solo_config_to_cell(
             let sc = match scoring {
                 PatronScoring::StrictSightline => "strict",
                 PatronScoring::DualLens => "dual-lens",
+                PatronScoring::DistanceScaled { cap: 2 } => "panorama-2",
                 PatronScoring::DistanceScaled { cap: 3 } => "panorama-3",
                 PatronScoring::DistanceScaled { .. } => return None,
             };
@@ -380,4 +385,97 @@ pub fn crowned_v7_anchor_configs() -> Vec<SoloConfig> {
         out.push(nodiva);
     }
     out
+}
+
+/// Confirmed Wave-2 per-seed champion configs (`shadow-4`, `tour-3`, `auditor-4`, `twin-4`)
+/// seeded into Wave-6 Batch 0 when `--seed-champions` is enabled.
+#[must_use]
+pub fn wave6_champion_seed_configs() -> Vec<SoloConfig> {
+    let mut shadow4 = SoloConfig::shadow_hunt_baseline();
+    shadow4.label = "w6-seed/shadow-4".into();
+    shadow4.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    shadow4.common.erosion = ErosionRule::None;
+    shadow4.common.restless_labyrinth = true;
+    shadow4.common.clock = ClockCoupling::DeckAsClock { deck_size: 26 };
+    shadow4.archetype = SoloArchetypeConfig::ShadowHunt {
+        hunter_count: 1,
+        hunter_motion: HunterMotion::AlwaysOneHexToward,
+        hunger_ambush: false,
+        strike_severity: StrikeSeverity::OneTorchOnly,
+        torches: 3,
+        target_points: 9,
+        goal_entries_to_bank: 1,
+        strike_relocation: lablife_solo::config::HunterRelocation::StayPutStun1,
+        stalker_signature: false,
+        predator_mode: lablife_solo::config::ShadowPredatorMode::TheGaze,
+        dare_bonus: false,
+        open_goal_count: 3,
+        stalker_bounty: lablife_solo::config::StalkerBountyMode::None,
+        gaze_dare: true,
+        stalker_stun_on_match: false,
+    };
+
+    let mut tour3 = SoloConfig::patron_tour_baseline();
+    tour3.label = "w6-seed/tour-3".into();
+    tour3.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    tour3.common.erosion = ErosionRule::None;
+    tour3.common.restless_labyrinth = true;
+    tour3.common.clock = ClockCoupling::DeckAsClock { deck_size: 26 };
+    tour3.archetype = SoloArchetypeConfig::PatronTour {
+        open_commissions: 3,
+        target_points: 13,
+        motion: PatronMotion::WanderingCelebrity,
+        scoring: PatronScoring::DistanceScaled { cap: 3 },
+        taste_persona: false,
+        taste_bonus_pts: 1,
+        restless_burn_cards: 1,
+        diva_selfie: false,
+    };
+
+    let mut auditor4 = SoloConfig::usurpers_wake_baseline();
+    auditor4.label = "w6-seed/auditor-4".into();
+    auditor4.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    auditor4.common.erosion = ErosionRule::None;
+    auditor4.common.restless_labyrinth = true;
+    auditor4.common.clock = ClockCoupling::DeckAsClock { deck_size: 28 };
+    auditor4.archetype = SoloArchetypeConfig::UsurpersWake {
+        market_width: 3,
+        rival_motion: lablife_solo::config::RivalMotion::Bounce,
+        claim_cap_per_turn: Some(1),
+        rival_sanctuary: lablife_solo::config::RivalSanctuaryMode::Embargo,
+        net_target: 10,
+        obsession: UsurperObsession::None,
+        coup: lablife_solo::config::UsurperCoupRule::None,
+        rival_starting_claims: 0,
+        rival_board_mode: RivalBoardMode::ClockworkAdvance,
+        auditor_spotlight: true,
+        win_race_target: Some(11),
+        rival_race_target: Some(4),
+        restless_burn_cards: 1,
+    };
+
+    let mut twin4 = SoloConfig::other_you_baseline();
+    twin4.label = "w6-seed/twin-4".into();
+    twin4.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    twin4.common.erosion = ErosionRule::None;
+    twin4.common.restless_labyrinth = true;
+    twin4.common.clock = ClockCoupling::DeckAsClock { deck_size: 29 };
+    twin4.archetype = SoloArchetypeConfig::TheOtherYou {
+        tether_radius: None,
+        max_sync_gap: None,
+        cadence: lablife_solo::config::DualCadence::Both5,
+        goal_entries_to_bank: 2,
+        goal_quota_each: 5,
+        lives: 3,
+        choose_lead: true,
+        synergy: OtherYouSynergy::CrossTwinResonance,
+        collision_rule: TwinCollisionRule::SwapGoals,
+        follow_steps: 3,
+        mentor_persona: false,
+        spent_reunion: false,
+        zero_death_burn_cards: 0,
+        muse_on_bank: true,
+    };
+
+    vec![shadow4, tour3, auditor4, twin4]
 }

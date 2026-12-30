@@ -29,8 +29,9 @@ pub use eval::{
     measure_identity_policy_jsd_seed, measure_identity_policy_jsd_seed_with_net,
     measure_identity_policy_jsd_with_net, measure_paired_crn_policy_jsd,
     measure_paired_crn_policy_jsd_seed, measure_paired_crn_policy_jsd_seed_with_net,
-    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
-    play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results,
+    measure_paired_crn_policy_jsd_with_net, paired_win_delta_se, play_solo_game,
+    play_solo_game_with_net, play_solo_games_with_net_batched, reduce_jsd_samples,
+    summarize_results,
 };
 pub use fast_net::{
     FastActionSetBlock, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEAD_DIM, SOLO_ATTN_HEADS,

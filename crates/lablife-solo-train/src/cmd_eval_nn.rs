@@ -9,8 +9,9 @@ use lablife_rules::types::default_canonical_deck;
 use lablife_solo::config::SoloConfig;
 use lablife_solo_ai::{
     MAX_SOLO_TRUNK_BATCH, SoloAblationSignal, SoloAgentTier, SoloEvalSummary, SoloFastNet,
-    SoloFastWorkspace, SoloGumbelConfig, compute_solo_score, encode_solo_rule_features,
-    measure_identity_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_seed_with_net,
+    SoloFastWorkspace, SoloGameResult, SoloGumbelConfig, compute_solo_score,
+    encode_solo_rule_features, measure_identity_policy_jsd_seed_with_net,
+    measure_paired_crn_policy_jsd_seed_with_net, paired_win_delta_se,
     play_solo_games_with_net_batched, reduce_jsd_samples, summarize_results,
 };
 use rayon::prelude::*;
@@ -148,11 +149,11 @@ pub async fn run_eval_nn(
         abls.len()
     );
 
-    let eval_net_tier = |cfg: &SoloConfig,
-                         tier: SoloAgentTier,
-                         search_cfg: SoloGumbelConfig,
-                         n_games: u32|
-     -> Result<SoloEvalSummary> {
+    let eval_net_tier_raw = |cfg: &SoloConfig,
+                             tier: SoloAgentTier,
+                             search_cfg: SoloGumbelConfig,
+                             n_games: u32|
+     -> Result<(SoloEvalSummary, Vec<SoloGameResult>)> {
         let jobs: Vec<(String, u64)> = (0..n_games)
             .map(|i| {
                 let seed = format!("p2:{i}");
@@ -174,7 +175,15 @@ pub async fn run_eval_nn(
             .into_iter()
             .flatten()
             .collect();
-        Ok(summarize_results(cfg, tier, &results))
+        let summary = summarize_results(cfg, tier, &results);
+        Ok((summary, results))
+    };
+    let eval_net_tier = |cfg: &SoloConfig,
+                         tier: SoloAgentTier,
+                         search_cfg: SoloGumbelConfig,
+                         n_games: u32|
+     -> Result<SoloEvalSummary> {
+        Ok(eval_net_tier_raw(cfg, tier, search_cfg, n_games)?.0)
     };
 
     let orc_games = (games_per_tier / 2).max(24).min(games_per_tier);
@@ -199,7 +208,7 @@ pub async fn run_eval_nn(
             SoloGumbelConfig::policy_only(),
             games_per_tier,
         )?;
-        let mut az = eval_net_tier(
+        let (mut az, az_results) = eval_net_tier_raw(
             cfg,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(az_sims),
@@ -267,6 +276,7 @@ pub async fn run_eval_nn(
                 clb,
                 exp: Some(az),
                 orc: Some(az_orc),
+                primary_results: az_results,
             },
         );
     }
@@ -283,7 +293,7 @@ pub async fn run_eval_nn(
         }
         let ct0 = Instant::now();
         store::upsert_config(&pool, &abl.ablated).await?;
-        let abl_eval = eval_net_tier(
+        let (abl_eval, abl_results) = eval_net_tier_raw(
             &abl.ablated,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(az_sims),
@@ -295,6 +305,7 @@ pub async fn run_eval_nn(
             && let Some(ref base_az) = bundle.exp
         {
             let win_delta = base_az.win_rate - abl_eval.win_rate;
+            let win_delta_se = paired_win_delta_se(&bundle.primary_results, &abl_results);
             let prog_delta = base_az.avg_progress_norm - abl_eval.avg_progress_norm;
             let jsd = measure_paired_crn_policy_jsd_with_net_parallel(
                 &bundle.cfg,
@@ -326,6 +337,7 @@ pub async fn run_eval_nn(
                 .push(SoloAblationSignal {
                     kind: abl.kind.clone(),
                     win_delta,
+                    win_delta_se,
                     prog_delta,
                     play_card_jsd: jsd,
                 });

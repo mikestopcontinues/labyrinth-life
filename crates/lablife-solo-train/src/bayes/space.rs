@@ -27,19 +27,21 @@ pub struct BayesAblationSpec {
     pub ablated: SoloConfig,
 }
 
-/// Builds the unified 4-mode [`MultiModeFactorSpace`] (`4,248` coherent cells total).
+/// Builds the Wave-6 unified 4-mode [`MultiModeFactorSpace`] (`18,288` coherent cells total).
 ///
-/// Shared axes (`deck_size`, `restless_burn_cards`) pool statistical strength across modes while
-/// every mode-specific knob maps strictly onto non-colliding slots of `RULE_DIM = 64`.
+/// Expands every boundary axis hit by our confirmed per-seed champions (`shadow-4`, `tour-3`,
+/// `auditor-4`, `twin-4`) and unlocks already-encoded `UsurpersWake` rival-threat knobs
+/// (`rival_starting_claims`, `market_width`, tighter `rival_race_target = 3`, `deck_size = 34`)
+/// while leaving `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`) bit-identical.
 pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
     let shadow_hunt = ModeSliceSpec {
         mode_id: MODE_SHADOW_HUNT.to_owned(),
         space: SoloFactorSpaceSpec {
             axes: vec![
-                FactorAxisSpec::new("deck_size", ["26", "28", "30", "32"]),
+                FactorAxisSpec::new("deck_size", ["24", "26", "28", "30", "32"]),
                 FactorAxisSpec::new("hunter_motion", ["always-1", "clockwork-pursue", "score-1"]),
-                FactorAxisSpec::new("target_points", ["9", "11", "12"]),
-                FactorAxisSpec::new("torches", ["3", "4"]),
+                FactorAxisSpec::new("target_points", ["7", "8", "9", "11", "12"]),
+                FactorAxisSpec::new("torches", ["2", "3", "4"]),
                 FactorAxisSpec::new("goal_entries_to_bank", ["1", "2"]),
                 FactorAxisSpec::new("open_goal_count", ["2", "3"]),
                 FactorAxisSpec::new("stalker_stun_on_match", ["false", "true"]),
@@ -51,7 +53,13 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
                     "target_points".into(),
                     "12".into(),
                     "deck_size".into(),
-                    "26".into(),
+                    "24".into(),
+                ),
+                (
+                    "target_points".into(),
+                    "7".into(),
+                    "torches".into(),
+                    "2".into(),
                 ),
                 (
                     "goal_entries_to_bank".into(),
@@ -67,15 +75,23 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
         mode_id: MODE_USURPERS_WAKE.to_owned(),
         space: SoloFactorSpaceSpec {
             axes: vec![
-                FactorAxisSpec::new("deck_size", ["26", "28", "30", "32"]),
+                FactorAxisSpec::new("deck_size", ["28", "30", "32", "34"]),
                 FactorAxisSpec::new("erosion", ["none", "wake-collapse"]),
                 FactorAxisSpec::new("rival_board_mode", ["gap-pause", "advance", "seek-fast"]),
-                FactorAxisSpec::new("win_race_target", ["10", "11", "12"]),
-                FactorAxisSpec::new("rival_race_target", ["4", "5", "6"]),
+                FactorAxisSpec::new("win_race_target", ["9", "10", "11", "12"]),
+                FactorAxisSpec::new("rival_race_target", ["3", "4", "5", "6"]),
+                FactorAxisSpec::new("rival_starting_claims", ["0", "1", "2"]),
+                FactorAxisSpec::new("market_width", ["3", "4"]),
                 FactorAxisSpec::new("obsession", ["fixed-stun", "none"]),
                 FactorAxisSpec::new("restless_burn_cards", ["1", "2"]),
             ],
-            forbidden_pairs: vec![],
+            // Prevent trivial 1-steal instant-loss races (`starting = 2` vs `target = 3`).
+            forbidden_pairs: vec![(
+                "rival_starting_claims".into(),
+                "2".into(),
+                "rival_race_target".into(),
+                "3".into(),
+            )],
             interactions: vec![
                 (
                     "erosion".into(),
@@ -84,10 +100,22 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
                     "gap-pause".into(),
                 ),
                 (
+                    "market_width".into(),
+                    "4".into(),
+                    "rival_board_mode".into(),
+                    "seek-fast".into(),
+                ),
+                (
+                    "rival_starting_claims".into(),
+                    "1".into(),
+                    "rival_race_target".into(),
+                    "4".into(),
+                ),
+                (
                     "win_race_target".into(),
                     "12".into(),
                     "rival_race_target".into(),
-                    "4".into(),
+                    "3".into(),
                 ),
             ],
         },
@@ -97,13 +125,13 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
         mode_id: MODE_THE_OTHER_YOU.to_owned(),
         space: SoloFactorSpaceSpec {
             axes: vec![
-                FactorAxisSpec::new("deck_size", ["26", "29", "30", "32", "34"]),
+                FactorAxisSpec::new("deck_size", ["24", "26", "29", "30", "32"]),
                 FactorAxisSpec::new("synergy", ["twin-sightline", "cross-twin"]),
                 FactorAxisSpec::new("collision_rule", ["swap-goals", "lose-life"]),
                 FactorAxisSpec::new("zero_death_burn_cards", ["0", "1", "2"]),
-                FactorAxisSpec::new("follow_steps", ["3", "4", "5"]),
+                FactorAxisSpec::new("follow_steps", ["2", "3", "4", "5"]),
                 FactorAxisSpec::new("muse_on_bank", ["false", "true"]),
-                FactorAxisSpec::new("goal_quota_each", ["3", "4", "5"]),
+                FactorAxisSpec::new("goal_quota_each", ["3", "4", "5", "6"]),
             ],
             forbidden_pairs: vec![],
             interactions: vec![
@@ -112,6 +140,12 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
                     "swap-goals".into(),
                     "muse_on_bank".into(),
                     "true".into(),
+                ),
+                (
+                    "follow_steps".into(),
+                    "2".into(),
+                    "goal_quota_each".into(),
+                    "6".into(),
                 ),
                 (
                     "zero_death_burn_cards".into(),
@@ -127,12 +161,15 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
         mode_id: MODE_PATRON_TOUR.to_owned(),
         space: SoloFactorSpaceSpec {
             axes: vec![
-                FactorAxisSpec::new("deck_size", ["26", "28", "30", "32"]),
+                FactorAxisSpec::new("deck_size", ["22", "24", "26", "28", "30", "32"]),
                 FactorAxisSpec::new("motion", ["wandering", "rotate-60"]),
                 FactorAxisSpec::new("diva_selfie", ["false", "true"]),
-                FactorAxisSpec::new("scoring", ["strict", "dual-lens", "panorama-3"]),
-                FactorAxisSpec::new("open_commissions", ["2", "3"]),
-                FactorAxisSpec::new("target_points", ["11", "13", "14", "15"]),
+                FactorAxisSpec::new(
+                    "scoring",
+                    ["strict", "dual-lens", "panorama-2", "panorama-3"],
+                ),
+                FactorAxisSpec::new("open_commissions", ["2", "3", "4"]),
+                FactorAxisSpec::new("target_points", ["10", "11", "13", "14", "15"]),
                 FactorAxisSpec::new("taste_persona", ["false", "true"]),
                 FactorAxisSpec::new("restless_burn_cards", ["1", "2"]),
             ],
@@ -149,6 +186,12 @@ pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
                     "panorama-3".into(),
                     "diva_selfie".into(),
                     "true".into(),
+                ),
+                (
+                    "scoring".into(),
+                    "panorama-2".into(),
+                    "open_commissions".into(),
+                    "4".into(),
                 ),
                 (
                     "scoring".into(),
@@ -265,14 +308,14 @@ pub fn cell_to_solo_config(
                 other => anyhow::bail!("unknown usurpers-wake obsession `{other}`"),
             };
             c.archetype = SoloArchetypeConfig::UsurpersWake {
-                market_width: 3,
+                market_width: parse_u8(&lvls, "market_width")?,
                 rival_motion: RivalMotion::Bounce,
                 claim_cap_per_turn: Some(1),
                 rival_sanctuary: RivalSanctuaryMode::Embargo,
                 net_target: 10,
                 obsession,
                 coup: UsurperCoupRule::None,
-                rival_starting_claims: 0,
+                rival_starting_claims: parse_u8(&lvls, "rival_starting_claims")?,
                 rival_board_mode,
                 auditor_spotlight: true,
                 win_race_target: Some(parse_u8(&lvls, "win_race_target")?),
@@ -330,6 +373,7 @@ pub fn cell_to_solo_config(
             let scoring = match get_level(&lvls, "scoring")? {
                 "strict" => PatronScoring::StrictSightline,
                 "dual-lens" => PatronScoring::DualLens,
+                "panorama-2" => PatronScoring::DistanceScaled { cap: 2 },
                 "panorama-3" => PatronScoring::DistanceScaled { cap: 3 },
                 other => anyhow::bail!("unknown patron-tour scoring `{other}`"),
             };

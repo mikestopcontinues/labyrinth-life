@@ -10,8 +10,31 @@ use std::collections::BTreeMap;
 pub struct SoloAblationSignal {
     pub kind: String,
     pub win_delta: f32,
+    /// Paired `McNemar` standard error of `win_delta` (`sqrt(discordant_count / n^2)`).
+    pub win_delta_se: f32,
     pub prog_delta: f32,
     pub play_card_jsd: f32,
+}
+
+/// Computes the conservative paired `McNemar` standard error of `base_win_rate - ablated_win_rate`
+/// from matched seed-ordered game results (`sqrt(discordant_count / n^2)`).
+#[must_use]
+pub fn paired_win_delta_se(base: &[SoloGameResult], ablated: &[SoloGameResult]) -> f32 {
+    let n = base.len().min(ablated.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let mut discordant = 0usize;
+    for (b, a) in base.iter().zip(ablated.iter()) {
+        if b.won != a.won {
+            discordant += 1;
+        }
+    }
+    if discordant == 0 {
+        0.0
+    } else {
+        ((discordant as f32).sqrt() / n as f32).max(0.0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,19 +387,30 @@ pub fn compute_solo_score(
         (best.win_rate * 50.0).clamp(0.0, 50.0)
     };
 
-    // MN (10%): mean causal impact across ALL tested ablations (zero free pass if un-ablated,
-    // and 50/50 outcome-shift + PlayCard JSD so pure numeric nerfs with JSD=0 never score 100!).
+    // MN (10%): variance-stabilized Empirical-Bayes + smooth JSD causal impact across ALL tested
+    // ablations (70% smooth non-saturating `PlayCard` JSD + 30% James-Stein shrunk `win_delta` and
+    // continuous `prog_delta`). Eliminates the 0.12 binary cliff and 0.05 JSD saturation that caused
+    // `r = 0.38` / `MAD = 7.66` across canonical vs. per-seed decks.
     let mn = if ablations.is_empty() {
         0.0
     } else {
         let sum_sig: f32 = ablations
             .iter()
             .map(|a| {
-                let outcome = (a.win_delta.abs() / 0.12)
-                    .max(a.prog_delta.abs() / 0.10)
-                    .clamp(0.0, 1.0);
-                let causal_jsd = (a.play_card_jsd / 0.05).clamp(0.0, 1.0);
-                (0.50 * outcome + 0.50 * causal_jsd) * 100.0
+                let wd = a.win_delta;
+                let wd_abs = wd.abs();
+                let se = a.win_delta_se.max(0.0);
+                let win_shrink = if wd_abs == 0.0 {
+                    0.0
+                } else if se <= 0.0 {
+                    1.0
+                } else {
+                    (wd * wd) / (wd * wd + 2.0 * se * se)
+                };
+                let out_w = ((wd_abs * win_shrink) / 0.12).tanh();
+                let out_p = (a.prog_delta.abs() / 0.06).tanh();
+                let causal_jsd = 1.0 - (-a.play_card_jsd.max(0.0) / 0.10).exp();
+                (0.70 * causal_jsd + 0.30 * (0.50 * out_w + 0.50 * out_p)) * 100.0
             })
             .sum();
         (sum_sig / ablations.len() as f32).clamp(0.0, 100.0)
@@ -388,11 +422,11 @@ pub fn compute_solo_score(
         && clb.win_rate >= 0.20
         && rnd.win_rate <= 0.18;
     let notes = if orc.is_some() && !ablations.is_empty() {
-        "v2-audited: SK(gated)+DR(Q_cons+entropy)+TN(dual-band+hopeless)+AE(agg)+SF(matched-orc)+MN(mean-CRN)".into()
+        "v3-stabilized: SK(gated)+DR(Q_cons+entropy)+TN(dual-band+hopeless)+AE(agg)+SF(matched-orc)+MN(EB-JSD)".into()
     } else if !ablations.is_empty() {
-        "v2-audited: SK+DR+TN+AE+MN(mean-CRN) [matched-oracle pending]".into()
+        "v3-stabilized: SK+DR+TN+AE+MN(EB-JSD) [matched-oracle pending]".into()
     } else {
-        "v2-audited: preliminary [ablations & matched-oracle pending]".into()
+        "v3-stabilized: preliminary [ablations & matched-oracle pending]".into()
     };
 
     SoloScoreBreakdown {
@@ -528,5 +562,89 @@ mod tests {
         assert_eq!(r3.sf, 0.0);
         assert_eq!(r3.mn, 0.0);
         assert!(r3.tn > r1_cozy.tn);
+    }
+
+    #[test]
+    fn mn_eb_jsd_shrinks_null_noise_and_distinguishes_jsd_scale() {
+        let rnd = summary_fixture("rnd", 0.02, 0.22);
+        let grd = summary_fixture("grd", 0.16, 0.48);
+        let clb = summary_fixture("clb32", 0.42, 0.68);
+        let exp = summary_fixture("exp128", 0.72, 0.85);
+        let orc = summary_fixture("orc128", 0.88, 0.94);
+
+        let mn_of = |sig: super::SoloAblationSignal| {
+            super::compute_solo_score(&rnd, &grd, &clb, Some(&exp), Some(&orc), &[sig]).mn
+        };
+        let identity = mn_of(super::SoloAblationSignal {
+            kind: "id".into(),
+            win_delta: 0.0,
+            win_delta_se: 0.0,
+            prog_delta: 0.0,
+            play_card_jsd: 0.0,
+        });
+        assert_eq!(identity, 0.0);
+
+        let noisy_null = mn_of(super::SoloAblationSignal {
+            kind: "null".into(),
+            win_delta: 0.06,
+            win_delta_se: 0.06,
+            prog_delta: 0.015,
+            play_card_jsd: 0.0,
+        });
+        assert!(
+            noisy_null < 10.0,
+            "1-SE null rule must shrink well below 10, got {noisy_null:.2}"
+        );
+
+        let numeric_only = mn_of(super::SoloAblationSignal {
+            kind: "num".into(),
+            win_delta: 0.18,
+            win_delta_se: 0.036,
+            prog_delta: 0.10,
+            play_card_jsd: 0.0,
+        });
+        assert!(
+            (20.0..=32.0).contains(&numeric_only),
+            "strong pure-numeric nerf must still register cleanly (20..=32), got {numeric_only:.2}"
+        );
+
+        let weak_jsd = mn_of(super::SoloAblationSignal {
+            kind: "weak".into(),
+            win_delta: 0.08,
+            win_delta_se: 0.04,
+            prog_delta: 0.03,
+            play_card_jsd: 0.055,
+        });
+        let strong_jsd = mn_of(super::SoloAblationSignal {
+            kind: "strong".into(),
+            win_delta: 0.12,
+            win_delta_se: 0.04,
+            prog_delta: 0.03,
+            play_card_jsd: 0.35,
+        });
+        assert!(
+            strong_jsd > weak_jsd + 35.0,
+            "smooth JSD scale must separate weak ({weak_jsd:.1}) from strong ({strong_jsd:.1})"
+        );
+    }
+
+    #[test]
+    fn paired_win_delta_se_computes_exact_mcnemar_se() {
+        let mut a = dummy_result(0, 0);
+        let mut b = dummy_result(0, 0);
+        a.won = true;
+        b.won = false;
+        let base = vec![a.clone(), a.clone(), b.clone(), b.clone()];
+        let same = base.clone();
+        assert_eq!(super::paired_win_delta_se(&base, &same), 0.0);
+
+        // 1 discordant pair out of 4 -> sqrt(1) / 4 = 0.25
+        let one_flip = vec![a.clone(), b.clone(), b.clone(), b.clone()];
+        assert!((super::paired_win_delta_se(&base, &one_flip) - 0.25).abs() < 1e-6);
+
+        // 4 discordant pairs out of 4 -> sqrt(4) / 4 = 0.5
+        let all_flip = vec![b.clone(), b.clone(), a.clone(), a.clone()];
+        assert!((super::paired_win_delta_se(&base, &all_flip) - 0.5).abs() < 1e-6);
+        assert_eq!(super::paired_win_delta_se(&[], &[]), 0.0);
     }
 }

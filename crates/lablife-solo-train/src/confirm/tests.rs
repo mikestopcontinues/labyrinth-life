@@ -5,13 +5,14 @@ use super::manifest::{
     load_confirm_manifest, validate_confirm_manifest,
 };
 use super::report::{ConfirmSummaryReport, build_contrasts};
-use super::runner::{ConfirmArgs, ConfirmDeckMode, mode_confirm_namespace, run_confirm};
+use super::runner::{ConfirmArgs, mode_confirm_namespace, run_confirm};
 use super::stats::{
     PerSeedRecord, ablation_expected_sign, bootstrap_quantile_indices,
     compute_mn_neutralized_total, holm_bonferroni, mcnemar_exact_two_sided_p,
     paired_bootstrap_diff_ci, unpaired_two_proportion_p, wilson_interval_95,
 };
 use crate::bayes::signature_ablations_for;
+use crate::deck_mode::SoloDeckMode;
 use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
 use lablife_solo::config::{
     ErosionRule, RivalBoardMode, SoloArchetypeConfig, SoloConfig, UsurperObsession,
@@ -377,7 +378,7 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
         out_dir: dir.path().join("out-bad"),
         games: 4,
         threads: 4,
-        deck_mode: ConfirmDeckMode::Canonical,
+        deck_mode: SoloDeckMode::Canonical,
         seed_namespace: "solo-bayes-high".to_owned(),
         jsd_seeds: 2,
         base_mp_bgg: 7.40,
@@ -397,7 +398,7 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
             out_dir: sentinel_dir,
             games: 4,
             threads: 4,
-            deck_mode: ConfirmDeckMode::Canonical,
+            deck_mode: SoloDeckMode::Canonical,
             seed_namespace: "solo-confirm-smoke".to_owned(),
             jsd_seeds: 2,
             base_mp_bgg: 7.40,
@@ -416,7 +417,7 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
         out_dir: stop_dir.clone(),
         games: 4,
         threads: 4,
-        deck_mode: ConfirmDeckMode::Canonical,
+        deck_mode: SoloDeckMode::Canonical,
         seed_namespace: "solo-confirm-smoke".to_owned(),
         jsd_seeds: 2,
         base_mp_bgg: 7.40,
@@ -437,8 +438,8 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
     assert!(partial.completed_at.is_none());
 
     for (mode, sub) in [
-        (ConfirmDeckMode::Canonical, "out-canon"),
-        (ConfirmDeckMode::PerSeed, "out-per-seed"),
+        (SoloDeckMode::Canonical, "out-canon"),
+        (SoloDeckMode::PerSeed, "out-per-seed"),
     ] {
         let out_dir = dir.path().join(sub);
         let args = ConfirmArgs {

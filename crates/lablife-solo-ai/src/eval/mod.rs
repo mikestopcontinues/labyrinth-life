@@ -25,7 +25,7 @@ pub use jsd::{
 };
 pub use score::{
     SoloAblationSignal, SoloScoreBreakdown, compute_solo_score, compute_solo_screen_score,
-    summarize_results,
+    paired_win_delta_se, summarize_results,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

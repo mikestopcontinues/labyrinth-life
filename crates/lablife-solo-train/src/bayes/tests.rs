@@ -9,17 +9,23 @@ use super::space::{
     MODE_PATRON_TOUR, MODE_SHADOW_HUNT, MODE_THE_OTHER_YOU, MODE_USURPERS_WAKE,
     build_solo_multi_mode_space, cell_to_solo_config,
 };
-use super::space_map::{crowned_v7_anchor_configs, signature_ablations_for, solo_config_to_cell};
+use super::space_map::{
+    crowned_v7_anchor_configs, signature_ablations_for, solo_config_to_cell,
+    wave6_champion_seed_configs,
+};
 use super::status::{BayesStatusSnapshot, status_path_for_db};
 use super::{BayesExploreArgs, run_bayes_explore};
+use crate::deck_mode::{SoloDeckMode, build_canonical_cards};
 use lablife_core::DeckGenerationConfig;
 use lablife_lab::surrogate::EvalFidelity;
 use lablife_rules::types::default_canonical_deck;
 use lablife_solo::config::{
-    DefenseSlot, ErosionRule, PatronScoring, SoloArchetypeConfig, SoloConfig, UsurperCoupRule,
-    UsurperObsession,
+    CharmCommandTreatment, ClockCoupling, DefenseSlot, ErosionRule, PatronScoring, RivalBoardMode,
+    SoloArchetypeConfig, SoloConfig, UsurperCoupRule, UsurperObsession,
 };
-use lablife_solo_ai::{SOLO_ENCODER_HASH, encode_solo_rule_features};
+use lablife_solo_ai::{
+    SOLO_ENCODER_HASH, SoloAgentConfig, SoloAgentTier, encode_solo_rule_features, play_solo_game,
+};
 use lablife_store::io::RunMetadata;
 use lablife_store::solo::{SoloSqliteReader, SoloSqliteWriter};
 use std::collections::{HashMap, HashSet};
@@ -47,11 +53,11 @@ fn space_counts_validation_no_rule_collisions_and_encoder_hash() {
     );
 
     let cells = space.enumerate_coherent_cells();
-    assert_eq!(cells.len(), 4_248);
+    assert_eq!(cells.len(), 18_288);
     let per_mode: Vec<usize> = (0..4)
         .map(|i| space.enumerate_mode_cells(i).len())
         .collect();
-    assert_eq!(per_mode, vec![1_152, 864, 1_080, 1_152]);
+    assert_eq!(per_mode, vec![3_600, 8_448, 1_920, 4_320]);
 
     let mut seen_config_ids = HashSet::with_capacity(cells.len());
     let mut seen_rule_vecs: HashSet<Vec<u32>> = HashSet::with_capacity(cells.len());
@@ -129,11 +135,11 @@ fn solo_config_to_cell_rejects_unmapped_structural_differences() {
         .expect("rival anchor")
         .clone();
     if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut rw.archetype {
-        *market_width = 4;
+        *market_width = 2;
     }
     assert!(
         solo_config_to_cell(&space, &rw).is_none(),
-        "unmapped market_width must reject"
+        "unmapped market_width=2 must reject"
     );
 
     let mut pt = anchors
@@ -296,9 +302,10 @@ async fn sibling_diva_promotion_has_no_collision_in_both_orders() {
         };
 
         // Screen BOTH siblings, then promote only one (`nodiva` stays Screen-only when diva promoted!).
-        let scr_diva = evaluate_cell_screen(&space, cell_diva, &cards, &params).expect("scr diva");
+        let scr_diva =
+            evaluate_cell_screen(&space, cell_diva, Some(&cards), &params).expect("scr diva");
         let scr_nodiva =
-            evaluate_cell_screen(&space, cell_nodiva, &cards, &params).expect("scr nodiva");
+            evaluate_cell_screen(&space, cell_nodiva, Some(&cards), &params).expect("scr nodiva");
         writer
             .upsert_cell_atomic(
                 &scr_diva.config_row,
@@ -331,8 +338,8 @@ async fn sibling_diva_promotion_has_no_collision_in_both_orders() {
                 cell_diva,
             )
         };
-        let hi =
-            evaluate_cell_high(&space, promo_cell, &cards, None, &promo_arch, &params).expect("hi");
+        let hi = evaluate_cell_high(&space, promo_cell, Some(&cards), None, &promo_arch, &params)
+            .expect("hi");
         writer
             .upsert_cell_atomic(
                 &hi.config_row,
@@ -407,6 +414,7 @@ async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
     args.promote_games = 2;
     args.oracle_games = 2;
     args.seed = 42;
+    args.deck_mode = SoloDeckMode::PerSeed;
     args.seed_anchors = false;
 
     let st1 = run_bayes_explore(args.clone(), &stop)
@@ -416,9 +424,10 @@ async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
     assert_eq!(st1.iteration, 1);
     assert_eq!(st1.state, "completed");
     assert_eq!(st1.engine_mode, "heuristic");
+    assert_eq!(st1.deck_mode, "per-seed");
     assert_ne!(st1.host, "");
     assert_ne!(st1.updated_at, "");
-    assert_eq!(st1.total_coherent_cells, 4_248);
+    assert_eq!(st1.total_coherent_cells, 18_288);
     let screened_1: usize = st1.modes.iter().map(|m| m.screened).sum();
     let promoted_1: usize = st1.modes.iter().map(|m| m.promoted).sum();
     assert_eq!(screened_1, 4);
@@ -530,4 +539,61 @@ async fn batch0_anchor_wave_seeds_all_seven_configs() {
     assert_eq!(st.state, "completed");
     assert_eq!(st.modes.iter().map(|m| m.screened).sum::<usize>(), 7);
     assert_eq!(st.modes.iter().map(|m| m.promoted).sum::<usize>(), 7);
+}
+
+#[test]
+fn wave6_champions_round_trip_and_auditor_threat_produces_rival_defeats() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let champs = wave6_champion_seed_configs();
+    assert_eq!(champs.len(), 4);
+    for cfg in &champs {
+        let cell = solo_config_to_cell(&space, cfg)
+            .unwrap_or_else(|| panic!("champion `{}` missing from Wave-6 space", cfg.label));
+        let mut rt = cell_to_solo_config(&space, cell).expect("decode champion");
+        rt.label.clone_from(&cfg.label);
+        assert_eq!(rt.config_id(), cfg.config_id());
+    }
+
+    // Positive control: confirm Wave-6 Auditor rival-threat knobs generate genuine RivalBeatTarget defeats.
+    let mut threat = champs
+        .into_iter()
+        .find(|c| c.archetype.key() == MODE_USURPERS_WAKE)
+        .expect("auditor champ");
+    threat.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    threat.common.erosion = ErosionRule::None;
+    threat.common.clock = ClockCoupling::DeckAsClock { deck_size: 34 };
+    if let SoloArchetypeConfig::UsurpersWake {
+        market_width,
+        rival_starting_claims,
+        rival_race_target,
+        rival_board_mode,
+        ..
+    } = &mut threat.archetype
+    {
+        *market_width = 4;
+        *rival_starting_claims = 1;
+        *rival_race_target = Some(3);
+        *rival_board_mode = RivalBoardMode::HexArrowSeekFast;
+    }
+    assert!(solo_config_to_cell(&space, &threat).is_some());
+    let canonical = build_canonical_cards(SoloDeckMode::Canonical).expect("cards");
+    let cards = canonical.expect("canonical cards");
+    let mut rival_defeats = 0usize;
+    for i in 0..24u64 {
+        let res = play_solo_game(
+            &format!("w6-auditor-threat:{i}"),
+            threat.clone(),
+            cards.clone(),
+            SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+            0x5EED_0000 + i,
+        )
+        .expect("play");
+        if res.defeat_reason.as_deref() == Some("RivalBeatTarget") {
+            rival_defeats += 1;
+        }
+    }
+    assert!(
+        rival_defeats >= 3,
+        "expected >=3/24 RivalBeatTarget defeats with Wave-6 threat knobs, got {rival_defeats}"
+    );
 }

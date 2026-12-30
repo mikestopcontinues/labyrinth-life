@@ -6,6 +6,7 @@ mod cmd_diagnose;
 mod cmd_eval_nn;
 mod cmd_sweep;
 mod confirm;
+mod deck_mode;
 mod matrix;
 #[cfg(feature = "metal-train")]
 mod nn_model;
@@ -159,6 +160,15 @@ enum Command {
         /// Number of adaptive batches to execute after Batch-0 anchors (`0` = run continuously until `SIGINT`/`SIGTERM`).
         #[arg(long, default_value_t = 0)]
         batches: usize,
+        /// Explicit alias for `--batches 0` (run continuously until `SIGINT`/`SIGTERM`). Errors if combined with `--batches > 0`.
+        #[arg(long, default_value_t = false)]
+        continuous: bool,
+        /// Deck generation mode: `canonical` (fixed research deck) or `per-seed` (Playtest transfer distribution).
+        #[arg(long, value_enum, default_value_t = deck_mode::SoloDeckMode::Canonical)]
+        deck_mode: deck_mode::SoloDeckMode,
+        /// Also seed confirmed Wave-2 per-seed champions (`shadow-4`, `tour-3`, `auditor-4`, `twin-4`) in Batch 0.
+        #[arg(long, default_value_t = false)]
+        seed_champions: bool,
         #[arg(long, default_value_t = 12)]
         screen_budget: usize,
         #[arg(long, default_value_t = 4)]
@@ -362,6 +372,9 @@ async fn main() -> Result<()> {
             model,
             threads,
             batches,
+            continuous,
+            deck_mode,
+            seed_champions,
             screen_budget,
             promote_budget,
             screen_games,
@@ -374,6 +387,9 @@ async fn main() -> Result<()> {
             base_mp_bgg,
             seed,
         } => {
+            if continuous && batches > 0 {
+                anyhow::bail!("cannot combine --continuous with --batches {batches}");
+            }
             let db = db.unwrap_or_else(|| default_solo_db("solo-bayes.sqlite"));
             let stop_flag = Arc::new(AtomicBool::new(false));
             spawn_shutdown_signal_listener(Arc::clone(&stop_flag))?;
@@ -381,7 +397,7 @@ async fn main() -> Result<()> {
                 db,
                 model,
                 threads,
-                batches,
+                batches: if continuous { 0 } else { batches },
                 screen_budget,
                 promote_budget,
                 screen_games,
@@ -395,7 +411,9 @@ async fn main() -> Result<()> {
                 solo_voter_share: bayes::BayesExploreArgs::with_defaults(PathBuf::new(), None)
                     .solo_voter_share,
                 seed,
+                deck_mode,
                 seed_anchors: true,
+                seed_champions,
             };
             bayes::run_bayes_explore(args, &stop_flag).await?;
         }

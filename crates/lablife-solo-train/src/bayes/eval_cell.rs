@@ -3,9 +3,11 @@
 
 use super::space::cell_to_solo_config;
 use super::space_map::signature_ablations_for;
-use crate::cmd_eval_nn::measure_paired_crn_policy_jsd_with_net_parallel;
-use crate::cmd_sweep::{eval_tier_parallel, measure_paired_crn_policy_jsd_parallel};
-use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
+use crate::deck_mode::{
+    eval_net_tier_raw_for_deck_mode as eval_net_tier_raw,
+    eval_tier_raw_for_deck_mode as eval_tier_raw, measure_paired_crn_jsd_for_deck_mode,
+    measure_paired_crn_jsd_with_net_for_deck_mode,
+};
 use anyhow::Result;
 use lablife_audience::solo::{
     SoloAudienceResult, SoloEvalAudienceBundle, SoloEvalProfileInput,
@@ -20,12 +22,10 @@ use lablife_solo::config::{
     UsurperObsession,
 };
 use lablife_solo_ai::{
-    MAX_SOLO_TRUNK_BATCH, SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary,
-    SoloFastNet, SoloGumbelConfig, SoloScoreBreakdown, compute_solo_score,
-    compute_solo_screen_score, play_solo_games_with_net_batched, summarize_results,
+    SoloAblationSignal, SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
+    SoloScoreBreakdown, compute_solo_score, compute_solo_screen_score, paired_win_delta_se,
 };
 use lablife_store::solo::{SoloAblationRow, SoloConfigRow, SoloEvalRow, SoloScoreRow};
-use rayon::prelude::*;
 use std::sync::Arc;
 
 /// Shared `lablife-labd` solo audience voter share (`DEFAULT_SOLO_VOTER_SHARE`).
@@ -214,39 +214,6 @@ fn mode_seed_prefix(stage: &str, mode_id: &str) -> String {
     format!("solo-bayes-{stage}-{mode_id}")
 }
 
-fn eval_net_tier(
-    cfg: &SoloConfig,
-    cards: &Arc<[CardDef]>,
-    net: &SoloFastNet,
-    tier: SoloAgentTier,
-    search_cfg: SoloGumbelConfig,
-    n_games: u32,
-    seed_prefix: &str,
-) -> Result<SoloEvalSummary> {
-    let jobs: Vec<(String, u64)> = (0..n_games)
-        .map(|i| {
-            let seed = format!("{seed_prefix}:{i}");
-            let act_seed =
-                derive_solo_action_seed(seed_prefix, i, SoloRngPurpose::NeuralEval, tier.as_str());
-            (seed, act_seed)
-        })
-        .collect();
-    let chunk_sz = (n_games as usize)
-        .div_ceil(rayon::current_num_threads().max(1))
-        .clamp(1, MAX_SOLO_TRUNK_BATCH);
-    let chunks: Vec<&[(String, u64)]> = jobs.chunks(chunk_sz).collect();
-    let nested: Result<Vec<Vec<_>>, _> = chunks
-        .into_par_iter()
-        .map(|chunk| play_solo_games_with_net_batched(chunk, cfg, cards, net, search_cfg))
-        .collect();
-    let results: Vec<_> = nested
-        .map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?
-        .into_iter()
-        .flatten()
-        .collect();
-    Ok(summarize_results(cfg, tier, &results))
-}
-
 pub fn to_config_row(cfg: &SoloConfig) -> Result<SoloConfigRow> {
     Ok(SoloConfigRow {
         config_id: cfg.config_id(),
@@ -305,14 +272,32 @@ pub fn to_score_row(run_id: &str, config_id: &str, sc: &SoloScoreBreakdown) -> S
 pub fn evaluate_cell_screen(
     space: &MultiModeFactorSpace,
     cell: MultiModeCellId,
-    cards: &Arc<[CardDef]>,
+    canonical_cards: Option<&Arc<[CardDef]>>,
     params: &EvalStageParams<'_>,
 ) -> Result<CellEvalOutcome> {
     let cfg = cell_to_solo_config(space, cell)?;
     let prefix = mode_seed_prefix("screen", cfg.archetype.key());
-    let rnd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Random, params.games, &prefix)?;
-    let grd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Greedy, params.games, &prefix)?;
-    let clb = eval_tier_parallel(&cfg, cards, SoloAgentTier::Ismcts32, params.games, &prefix)?;
+    let (rnd, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Random,
+        params.games,
+        &prefix,
+    )?;
+    let (grd, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Greedy,
+        params.games,
+        &prefix,
+    )?;
+    let (clb, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Ismcts32,
+        params.games,
+        &prefix,
+    )?;
 
     let score = compute_solo_screen_score(&rnd, &grd, &clb);
     let bundle = evaluate_audience_bundle(
@@ -381,30 +366,48 @@ pub fn evaluate_cell_screen(
 pub fn evaluate_cell_high(
     space: &MultiModeFactorSpace,
     cell: MultiModeCellId,
-    cards: &Arc<[CardDef]>,
+    canonical_cards: Option<&Arc<[CardDef]>>,
     net: Option<&SoloFastNet>,
     screen_archive: &[SoloEvalRow],
     params: &EvalStageParams<'_>,
 ) -> Result<CellEvalOutcome> {
     let cfg = cell_to_solo_config(space, cell)?;
     let prefix = mode_seed_prefix("high", cfg.archetype.key());
-    let rnd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Random, params.games, &prefix)?;
-    let grd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Greedy, params.games, &prefix)?;
-    let clb = eval_tier_parallel(&cfg, cards, SoloAgentTier::Ismcts32, params.games, &prefix)?;
+    let (rnd, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Random,
+        params.games,
+        &prefix,
+    )?;
+    let (grd, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Greedy,
+        params.games,
+        &prefix,
+    )?;
+    let (clb, _) = eval_tier_raw(
+        &cfg,
+        canonical_cards,
+        SoloAgentTier::Ismcts32,
+        params.games,
+        &prefix,
+    )?;
 
-    let (high, orc) = if let Some(n) = net {
-        let az = eval_net_tier(
+    let ((high, high_results), orc) = if let Some(n) = net {
+        let az = eval_net_tier_raw(
             &cfg,
-            cards,
+            canonical_cards,
             n,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(params.az_sims),
             params.games,
             &prefix,
         )?;
-        let az_orc = eval_net_tier(
+        let (az_orc, _) = eval_net_tier_raw(
             &cfg,
-            cards,
+            canonical_cards,
             n,
             SoloAgentTier::AlphaZeroOracle,
             SoloGumbelConfig::eval_az_oracle(params.az_sims),
@@ -413,10 +416,16 @@ pub fn evaluate_cell_high(
         )?;
         (az, az_orc)
     } else {
-        let exp = eval_tier_parallel(&cfg, cards, SoloAgentTier::Ismcts128, params.games, &prefix)?;
-        let o = eval_tier_parallel(
+        let exp = eval_tier_raw(
             &cfg,
-            cards,
+            canonical_cards,
+            SoloAgentTier::Ismcts128,
+            params.games,
+            &prefix,
+        )?;
+        let (o, _) = eval_tier_raw(
+            &cfg,
+            canonical_cards,
             SoloAgentTier::Oracle128,
             params.oracle_games,
             &prefix,
@@ -452,10 +461,10 @@ pub fn evaluate_cell_high(
     eval_rows.push(to_eval_row(params.run_id, &orc)?);
 
     for abl in abls {
-        let abl_eval = if let Some(n) = net {
-            eval_net_tier(
+        let (abl_eval, abl_results) = if let Some(n) = net {
+            eval_net_tier_raw(
                 &abl.ablated,
-                cards,
+                canonical_cards,
                 n,
                 SoloAgentTier::AlphaZero,
                 SoloGumbelConfig::eval_az(params.az_sims),
@@ -463,37 +472,35 @@ pub fn evaluate_cell_high(
                 &prefix,
             )?
         } else {
-            eval_tier_parallel(
+            eval_tier_raw(
                 &abl.ablated,
-                cards,
+                canonical_cards,
                 SoloAgentTier::Ismcts128,
                 params.games,
                 &prefix,
             )?
         };
         let jsd = if let Some(n) = net {
-            measure_paired_crn_policy_jsd_with_net_parallel(
+            measure_paired_crn_jsd_with_net_for_deck_mode(
                 &cfg,
                 &abl.ablated,
-                cards,
+                canonical_cards,
                 n,
                 SoloGumbelConfig::eval_az(params.az_sims.clamp(4, 32)),
                 jsd_seeds,
                 &prefix,
-            )
-            .map_err(|e| anyhow::anyhow!("nn paired JSD error on {}: {e}", abl.ablated.label))?
+            )?
         } else {
-            measure_paired_crn_policy_jsd_parallel(
+            measure_paired_crn_jsd_for_deck_mode(
                 &cfg,
                 &abl.ablated,
-                cards,
-                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+                canonical_cards,
                 jsd_seeds,
                 &prefix,
-            )
-            .map_err(|e| anyhow::anyhow!("paired JSD error on {}: {e}", abl.ablated.label))?
+            )?
         };
         let wr_delta = high.win_rate - abl_eval.win_rate;
+        let wr_delta_se = paired_win_delta_se(&high_results, &abl_results);
         let prog_delta = high.avg_progress_norm - abl_eval.avg_progress_norm;
         // Namespace ablation IDs so 1-edit sibling configs never collide in `solo_configs` or
         // inject stray rows into `solo_evaluations`.
@@ -511,6 +518,7 @@ pub fn evaluate_cell_high(
         signals.push(SoloAblationSignal {
             kind: abl.kind.to_owned(),
             win_delta: wr_delta,
+            win_delta_se: wr_delta_se,
             prog_delta,
             play_card_jsd: jsd,
         });
