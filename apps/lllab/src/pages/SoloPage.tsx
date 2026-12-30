@@ -10,7 +10,7 @@ import {
   SoloUpcomingVariationsPlate,
 } from '~/lib/components/SoloVariationsPlates';
 import { ownLookup } from '~/lib/domain/narrow';
-import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
+import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
 import {
   getOracleEvalTier,
   getPrimaryEvalTier,
@@ -68,9 +68,14 @@ export default function SoloPage() {
     return champions()[0] ?? all[0] ?? null;
   });
 
-  const soloPlayHref = createMemo(() => {
+  const soloPlayTarget = createMemo(() => {
     const sel = selectedConfig();
-    return sel ? buildSoloPlaytestHref(sel.archetype) : null;
+    return sel
+      ? resolveSoloPlaytestTarget(sel.archetype, {
+          configId: sel.configId,
+          dataset: data().dataset,
+        })
+      : null;
   });
 
   const modeOptions = createMemo(() =>
@@ -203,18 +208,29 @@ export default function SoloPage() {
                 </For>
               </Select>
             </Show>
-            <Show when={soloPlayHref()}>
-              {(href) => (
-                <a
-                  class={buttonClassName('primary')}
-                  href={href()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Open this solo mode in the interactive Playtest browser app"
-                >
-                  Play in Playtest
-                </a>
-              )}
+            <Show when={soloPlayTarget()}>
+              {(target) => {
+                const variantLabel = () => (target().variant === 'wave1' ? 'Wave 1' : 'v7');
+                const btnLabel = () =>
+                  target().exactMatch
+                    ? `Play ${variantLabel()} in Playtest`
+                    : `Play ${variantLabel()} preset`;
+                const btnTitle = () =>
+                  target().exactMatch
+                    ? `Open this exact ${variantLabel()} solo preset in the interactive Playtest browser app`
+                    : `This evaluated cell is not a compiled Playtest preset; opens the closest ${variantLabel()} preset for this mode`;
+                return (
+                  <a
+                    class={buttonClassName('primary')}
+                    href={target().href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={btnTitle()}
+                  >
+                    {btnLabel()}
+                  </a>
+                );
+              }}
             </Show>
           </>
         }
@@ -277,6 +293,7 @@ export default function SoloPage() {
               mode="champions"
               distilled
               showPlayAction
+              dataset={data().dataset}
               title="Archetype Champions"
               configs={champions()}
               selectedConfigId={sel().configId}
