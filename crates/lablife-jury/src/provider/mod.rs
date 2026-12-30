@@ -9,9 +9,9 @@ mod http;
 
 pub use cli::CliJudgeProvider;
 pub use decision::{
-    AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_VOICE_INSTRUCTIONS,
-    DecisionJudgeProvider, DecisionRequest, MockDecisionProvider, VOICE_RUBRIC,
-    build_decision2_request_body, extract_decision2_expected_score_1_to_5,
+    AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_INPUT_PREAMBLE,
+    DECISION2_VOICE_INSTRUCTIONS, DecisionJudgeProvider, DecisionRequest, MockDecisionProvider,
+    VOICE_RUBRIC, build_decision2_request_body, extract_decision2_expected_score_1_to_5,
     parse_decision2_response,
 };
 #[cfg(feature = "http")]

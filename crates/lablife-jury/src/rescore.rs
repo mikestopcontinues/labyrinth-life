@@ -4,7 +4,8 @@
 use crate::clearance::resolve_custom_role_formatting;
 use crate::error::{JuryError, JuryResult};
 use crate::provider::{
-    AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_VOICE_INSTRUCTIONS, VOICE_RUBRIC,
+    AGENCY_RUBRIC, DECISION2_AGENCY_INSTRUCTIONS, DECISION2_INPUT_PREAMBLE,
+    DECISION2_VOICE_INSTRUCTIONS, VOICE_RUBRIC,
 };
 use crate::role_eval::{
     FiveModelPanelResult, PanelModelIds, RawModelScores10, SingleCriticEvaluation,
@@ -148,6 +149,8 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
 pub fn compute_rescore_prompt_fnv1a64() -> String {
     let mut buf = String::with_capacity(4096);
     buf.push_str(SINGLE_ROLE_BIBLE);
+    buf.push('\n');
+    buf.push_str(DECISION2_INPUT_PREAMBLE);
     buf.push('\n');
     buf.push_str(DECISION2_VOICE_INSTRUCTIONS);
     buf.push('\n');

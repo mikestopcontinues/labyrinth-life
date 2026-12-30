@@ -26,11 +26,17 @@ pub const FORBIDDEN_RULE_BLURBS: [&str; 16] = [
 ];
 
 pub const SINGLE_ROLE_BIBLE: &str = "\
-## High-Level Direction & Pan-Humanist Philosophy of **Labyrinth Life**
-1. **Pan-Humanist Humor (No HR / Sensitivity-Reader Taboos):** Judge every role strictly as a human comedy audience would: vivid mental image, spoken rhythm, cultural/phonetic mashup, and dual-attribute fit.
-2. **16 Elastic Character Attributes (Zero Board-Game Mechanic References):** Evaluate ONLY how the character embodies its two elastic attributes — NEVER guess, reference, or reward puns on board-game rules, card actions, turns, hands, decks, tiles, or tabletop mechanics.
-3. **Cosmopolitan Pop-Mythic Labyrinth Setting:** Characters live in a satirical postmodern civilization inside an endless labyrinth — blending pop-mythic mashups, fresh diegetic civic institutions, compact visual portraits, and intellectual paradoxes.
-4. **Sentient Agency Direction:** Score wit and appeal purely on comedic craft, and record ontology + inhabitable agency separately (`8.0-10.0` sentient characters, `3.5-5.8` low-agency animals, `1.0-3.0` inanimate props).";
+## How to Judge **Labyrinth Life** Character Roles (Table-Read Comedy First)
+1. **Table-Read Laugh & Playable Identity First (~70% of score):** Read *\"I am [role]!\"* aloud across a game table with real friends. Reward instant 1-second laughs, deadpan plainspoken absurdity, sharp everyday human contradictions, sly reversals, and colorful playable characters. Keep pan-humanist zero-taboo freedom intact — never penalize edgy or adult humor on HR/sensitivity grounds.
+2. **Elastic Attributes as Loose Flavor, NOT a Literal Crossword Check (~30% of score):** Treat the two elastic attributes as loose thematic vibe or energy — NOT a mandatory literal synonym checklist. If a genuinely funny, vivid character hits one attribute clearly and evokes the other loosely, ironically, or through pure attitude, do NOT dock it 2–4 points for skipping a literal synonym. Only penalize fit when a role feels bland, flat, or totally unrelated. NEVER guess, reference, or reward puns on board-game rules, card actions, turns, hands, decks, tiles, or tabletop mechanics.
+3. **Anti-AI-Slop Penalties (cap `labyrinthWit10` and `deckFitAndAppeal10` at `2.0–4.5 / 10`):**
+   - *Proper-noun / historical-figure syllable splices & trivia-team portmanteaus:* mashing two famous names (or a famous name + pun) merely to signal cleverness without an actual playable character laugh.
+   - *Twee invented Victorian/Dickensian streets, parishes, wards, boroughs, alleys, viaducts, or gazettes:* formulaic whimsical worldbuilding wallpaper that sounds exhausting read aloud.
+   - *Hollow poetic/whimsical first-name vignettes:* `\"[Name], who [precious cliché]\"` or lyrical mood-board lines with no real punchline.
+   - *Stock contractor/bureaucratic boilerplate pinned onto a mythic name:* `\"[God/Legend], [dry credential/title]\"` when it reads like an automated mad-lib rather than a genuine laugh.
+   - *Flat, un-ironic plain job titles:* literal occupations with zero comedic twist, irony, or edge (`3.0–4.5 / 10`).
+4. **Full-Scale Calibration Anchors (Use `1.0–10.0` Honestly):** Reserve `8.0–10.0` for memorable, effortless table-read hits — whether sharp contradiction, deadpan framing, or sly portrait — on par with *\"the adventure capitalist\"*, *\"a pacifist conquistador\"*, *\"the mayor (by default)\"*, *\"a truly original elvis impersonator\"*, *\"a cleaning lady with something to hide\"*, or *\"a stealer of candy from babies\"*. Place try-hard cleverness and AI-slop formulas firmly at `2.0–4.5`, NOT `8.0+`.
+5. **Orthogonal Sentient Agency (`inhabitableAgency10`):** Score `labyrinthWit10` and `deckFitAndAppeal10` purely on comedic craft — never dock a funny absurdist role just because it is unusual, non-human, or surreal. Record ontology and intentional agency separately (`8.0–10.0` sentient characters, `3.5–5.8` low-agency ordinary animals, `1.0–3.0` inanimate props).";
 
 /// Enforces the hard invariant that zero tabletop rule blurbs ever leak into LLM prompts.
 pub fn assert_zero_rule_blurbs(prompt_text: &str, context: &str) -> JuryResult<()> {
@@ -52,8 +58,9 @@ pub fn build_single_critic_prompt(powers: [Power; 2], flat_name: &str) -> JuryRe
     let prompt = format!(
         "{SINGLE_ROLE_BIBLE}\n\n\
          ## Evaluate Candidate Character Role\n\
-         - **Elastic Character Attributes**: {attr_pair}\n\
-         - **Candidate Role Title**: \"{flat_name}\"\n\n\
+         - **Loose Thematic Flavor Attributes (NOT a literal crossword checklist)**: {attr_pair}\n\
+         - **Candidate Role Title (read aloud as *\"I am {flat_name}!\"*)**: \"{flat_name}\"\n\n\
+         Use the full `1..10` scale honestly (table-read laugh first; cap try-hard AI slop and flat plain jobs at `2.0–4.5`). \
          Return a strict JSON object with fields: `note`, `labyrinthWit10` (1..10), \
          `deckFitAndAppeal10` (1..10), `inhabitableAgency10` (1..10), `ontology`, \
          `worldLayer`, `register`, `humanDomain`, `comedicDevice`."

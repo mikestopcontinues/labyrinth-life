@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const VOICE_RUBRIC: [&str; 5] = [
-    "1 — Flat or broken: bland literal synonym restatement, unfunny shock-prop mad-lib, or fails to connect to its two attributes.",
-    "2 — Serviceable but thin: coherent concept for the two attributes, but stock cliché without a vivid image, twist, or spoken spark.",
-    "3 — Solid Labyrinth citizen: clear, vivid character image or double-life contrast uniting both elastic attributes.",
-    "4 — Labyrinth Life standout: sharp intellectual, situational, visual, diegetic, or pop-mythic twist with memorable phrasing and strong dual-attribute synthesis.",
-    "5 — Canonical classic: unforgettable archetype or mashup on par with \"the maze pope\", \"minotaur jackson\", \"the adventure capitalist\", \"a pacifist conquistador\", or \"the mayor (by default)\".",
+    "1 — AI slop, unfunny try-hard, or dead on arrival: proper-noun/historical syllable splices or trivia portmanteaus with no playable joke; twee invented Victorian/Dickensian streets, parishes, wards, boroughs, alleys, viaducts, or gazettes; hollow poetic first-name vignettes (\"[Name], who [precious cliché]\"); stock contractor/bureaucratic boilerplate pinned onto a mythic name like a mad-lib; or totally random nonsense.",
+    "2 — Flat plain job or thin stock line: an un-ironic literal occupation with zero twist/edge, or a mild cliché / overwrought cleverness that fails to get an actual laugh when read aloud (cap plain jobs and forced AI wordplay here).",
+    "3 — Solid table-read character: clear, playable identity with a genuine smile, wry contrast, or vivid deadpan energy, hitting at least one attribute clearly and the other loosely or ironically (do not penalize missing literal synonyms).",
+    "4 — Big table-read laugh: effortless, sharp, memorable phrasing — deadpan plainspoken absurdity, sly everyday reversal, or colorful playable voice — with strong loose thematic energy.",
+    "5 — Instant classic: unforgettable, laugh-out-loud playable identity on par with \"the adventure capitalist\", \"a pacifist conquistador\", \"the mayor (by default)\", \"a truly original elvis impersonator\", \"a cleaning lady with something to hide\", or \"a stealer of candy from babies\".",
 ];
 
 pub const AGENCY_RUBRIC: [&str; 5] = [
@@ -26,8 +26,9 @@ pub const AGENCY_RUBRIC: [&str; 5] = [
     "5 — Archetypal sentient role or calling: an iconic human or sentient mythic/labyrinth persona with full agency, vocation, or life purpose.",
 ];
 
-pub const DECISION2_VOICE_INSTRUCTIONS: &str = "How vivid, witty, and fitting for its two elastic character attributes is this role title (judging pure comedic craft and mental image without HR/sensitivity-reader taboos or species bias)?";
-pub const DECISION2_AGENCY_INSTRUCTIONS: &str = "How much intentional character agency and personhood does this role possess (5 = sentient human or sentient mythic/folkloric/robotic persona; 3 = low-agency ordinary animal; 1 = zero-agency inanimate object or prop)?";
+pub const DECISION2_INPUT_PREAMBLE: &str = "Labyrinth Life character card (a witty, deadpan, pan-humanist satirical board-game character deck with zero HR taboos: judge as friends reading \"I am [role]!\" aloud across the table, prioritizing effortless laughs over literal attribute checklists).";
+pub const DECISION2_VOICE_INSTRUCTIONS: &str = "Judge table-read laugh and playable identity first (~70%), treating the two elastic attributes strictly as loose thematic flavor (~30%) — do NOT dock a funny deadpan or absurdist role for missing a literal synonym. Cap proper-noun syllable splices, twee invented parishes/wards/viaducts/gazettes, hollow poetic first-name vignettes, stock mythic-contractor mad-libs, and flat un-ironic plain jobs at 1–2.";
+pub const DECISION2_AGENCY_INSTRUCTIONS: &str = "How much intentional character agency and personhood does this role possess (scored separately from comedy: 5 = sentient human or sentient mythic/folkloric/robotic persona; 3 = low-agency ordinary animal; 1 = zero-agency inanimate object or prop)?";
 
 /// Structured request dispatched to any `DecisionJudgeProvider`.
 #[derive(Debug, Clone)]
@@ -60,10 +61,10 @@ fn round4(x: f64) -> f64 {
 pub fn build_decision2_request_body(req: &DecisionRequest) -> JuryResult<Value> {
     let powers_attr_text = format_elastic_attribute_pair(req.powers);
     let input_text = format!(
-        "Labyrinth Life character card (an optimistic, pan-humanist, pop-mythic satirical maze game where nothing in human life is placed outside the zone of comedy and 16 flexible attributes stretch across the full human spectrum).\n\
-         Character Attributes: {powers_attr_text}.\n\
-         Role title: \"{}\"",
-        req.flat_name
+        "{DECISION2_INPUT_PREAMBLE}\n\
+         Loose Thematic Flavor Attributes (NOT a literal checklist): {powers_attr_text}.\n\
+         Role title (read aloud as \"I am {}!\"): \"{}\"",
+        req.flat_name, req.flat_name
     );
     assert_zero_rule_blurbs(&input_text, "decision2-input")?;
     assert_zero_rule_blurbs(DECISION2_VOICE_INSTRUCTIONS, "decision2-voice-instructions")?;
