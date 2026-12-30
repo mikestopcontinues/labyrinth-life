@@ -1,11 +1,12 @@
 use super::{
     SoloAblationRow, SoloConfigRow, SoloEvalRow, SoloScoreRow, SoloSqliteReader, SoloSummaryRow,
     validate_solo_ablation_finite, validate_solo_eval_finite, validate_solo_score_finite,
+    validate_solo_snapshot_finite,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::io::{RunMetadata, wal_checkpoint_truncate};
-use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{SqliteConnection, SqlitePool};
 use std::path::Path;
 use std::time::Duration;
 
@@ -98,110 +99,52 @@ impl SoloSqliteWriter {
     }
 
     pub async fn upsert_config(&self, row: &SoloConfigRow) -> StoreResult<()> {
-        sqlx::query(
-            "INSERT OR REPLACE INTO solo_configs (config_id, archetype, label, is_control, config_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .bind(&row.config_id)
-        .bind(&row.archetype)
-        .bind(&row.label)
-        .bind(i64::from(row.is_control))
-        .bind(&row.config_json)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        upsert_config_on(&mut conn, row).await
     }
 
     pub async fn insert_eval(&self, row: &SoloEvalRow) -> StoreResult<()> {
         validate_solo_eval_finite(row)?;
-        let eval_id = format!("{}:{}:{}", row.run_id, row.config_id, row.agent_tier);
-        sqlx::query(
-            "INSERT OR REPLACE INTO solo_evaluations (
-                eval_id, run_id, config_id, agent_tier, num_games, win_rate, avg_turns,
-                avg_progress_norm, zero_exit_rate, pure_rotary_rate, stall_rotary_rate,
-                unique_coord_ratio, charm_cmd_pick_rate, charm_cmd_offer_rate,
-                sanctuary_use_rate, clutch_rate, walking_dead_frac,
-                avg_q_gap, avg_max_no_progress, min_power_pick_rate,
-                defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14,
-                ?15, ?16, ?17,
-                ?18, ?19, ?20,
-                ?21, ?22, ?23, ?24
-            )",
-        )
-        .bind(eval_id)
-        .bind(&row.run_id)
-        .bind(&row.config_id)
-        .bind(&row.agent_tier)
-        .bind(row.num_games)
-        .bind(row.win_rate)
-        .bind(row.avg_turns)
-        .bind(row.avg_progress_norm)
-        .bind(row.zero_exit_rate)
-        .bind(row.pure_rotary_rate)
-        .bind(row.stall_rotary_rate)
-        .bind(row.unique_coord_ratio)
-        .bind(row.charm_cmd_pick_rate)
-        .bind(row.charm_cmd_offer_rate)
-        .bind(row.sanctuary_use_rate)
-        .bind(row.clutch_rate)
-        .bind(row.walking_dead_frac)
-        .bind(row.avg_q_gap)
-        .bind(row.avg_max_no_progress)
-        .bind(row.min_power_pick_rate)
-        .bind(&row.defeat_reasons_json)
-        .bind(&row.power_offered_json)
-        .bind(&row.power_picked_json)
-        .bind(&row.mode_metrics_json)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        insert_eval_on(&mut conn, row).await
     }
 
     pub async fn insert_score(&self, row: &SoloScoreRow) -> StoreResult<()> {
         validate_solo_score_finite(row)?;
-        sqlx::query(
-            "INSERT OR REPLACE INTO solo_scores (
-                run_id, config_id, total, sk, dr, tn, ae, sf, mn, pass_phase0, notes
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        )
-        .bind(&row.run_id)
-        .bind(&row.config_id)
-        .bind(row.total)
-        .bind(row.sk)
-        .bind(row.dr)
-        .bind(row.tn)
-        .bind(row.ae)
-        .bind(row.sf)
-        .bind(row.mn)
-        .bind(i64::from(row.pass_phase0))
-        .bind(&row.notes)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        insert_score_on(&mut conn, row).await
     }
 
     pub async fn insert_ablation(&self, row: &SoloAblationRow) -> StoreResult<()> {
         validate_solo_ablation_finite(row)?;
-        sqlx::query(
-            "INSERT OR REPLACE INTO solo_ablations (
-                run_id, base_config_id, ablation_config_id, ablation_kind,
-                win_rate_delta, progress_delta, policy_jsd, num_seeds
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )
-        .bind(&row.run_id)
-        .bind(&row.base_config_id)
-        .bind(&row.ablation_config_id)
-        .bind(&row.ablation_kind)
-        .bind(row.win_rate_delta)
-        .bind(row.progress_delta)
-        .bind(row.policy_jsd)
-        .bind(row.num_seeds)
-        .execute(&self.pool)
-        .await?;
+        let mut conn = self.pool.acquire().await?;
+        insert_ablation_on(&mut conn, row).await
+    }
+
+    /// Atomically persists one solo cell's config, all evaluated tiers, score, and ablations
+    /// inside a single SQLite transaction so concurrent `lablife-labd` readers never observe a
+    /// half-written cell.
+    ///
+    /// Validates float finiteness across `evals`, `score`, and `ablations` before opening the
+    /// write transaction; any SQL error rolls back the entire transaction cleanly.
+    pub async fn upsert_cell_atomic(
+        &self,
+        config: &SoloConfigRow,
+        evals: &[SoloEvalRow],
+        score: &SoloScoreRow,
+        ablations: &[SoloAblationRow],
+    ) -> StoreResult<()> {
+        validate_solo_snapshot_finite(evals, std::slice::from_ref(score), ablations)?;
+        let mut tx = self.pool.begin().await?;
+        upsert_config_on(&mut tx, config).await?;
+        for eval in evals {
+            insert_eval_on(&mut tx, eval).await?;
+        }
+        insert_score_on(&mut tx, score).await?;
+        for ablation in ablations {
+            insert_ablation_on(&mut tx, ablation).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -217,6 +160,111 @@ impl SoloSqliteWriter {
         }
         self.pool.close().await;
     }
+}
+
+async fn upsert_config_on(conn: &mut SqliteConnection, row: &SoloConfigRow) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO solo_configs (config_id, archetype, label, is_control, config_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(&row.config_id)
+    .bind(&row.archetype)
+    .bind(&row.label)
+    .bind(i64::from(row.is_control))
+    .bind(&row.config_json)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn insert_eval_on(conn: &mut SqliteConnection, row: &SoloEvalRow) -> StoreResult<()> {
+    let eval_id = format!("{}:{}:{}", row.run_id, row.config_id, row.agent_tier);
+    sqlx::query(
+        "INSERT OR REPLACE INTO solo_evaluations (
+            eval_id, run_id, config_id, agent_tier, num_games, win_rate, avg_turns,
+            avg_progress_norm, zero_exit_rate, pure_rotary_rate, stall_rotary_rate,
+            unique_coord_ratio, charm_cmd_pick_rate, charm_cmd_offer_rate,
+            sanctuary_use_rate, clutch_rate, walking_dead_frac,
+            avg_q_gap, avg_max_no_progress, min_power_pick_rate,
+            defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+            ?8, ?9, ?10, ?11,
+            ?12, ?13, ?14,
+            ?15, ?16, ?17,
+            ?18, ?19, ?20,
+            ?21, ?22, ?23, ?24
+        )",
+    )
+    .bind(eval_id)
+    .bind(&row.run_id)
+    .bind(&row.config_id)
+    .bind(&row.agent_tier)
+    .bind(row.num_games)
+    .bind(row.win_rate)
+    .bind(row.avg_turns)
+    .bind(row.avg_progress_norm)
+    .bind(row.zero_exit_rate)
+    .bind(row.pure_rotary_rate)
+    .bind(row.stall_rotary_rate)
+    .bind(row.unique_coord_ratio)
+    .bind(row.charm_cmd_pick_rate)
+    .bind(row.charm_cmd_offer_rate)
+    .bind(row.sanctuary_use_rate)
+    .bind(row.clutch_rate)
+    .bind(row.walking_dead_frac)
+    .bind(row.avg_q_gap)
+    .bind(row.avg_max_no_progress)
+    .bind(row.min_power_pick_rate)
+    .bind(&row.defeat_reasons_json)
+    .bind(&row.power_offered_json)
+    .bind(&row.power_picked_json)
+    .bind(&row.mode_metrics_json)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn insert_score_on(conn: &mut SqliteConnection, row: &SoloScoreRow) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO solo_scores (
+            run_id, config_id, total, sk, dr, tn, ae, sf, mn, pass_phase0, notes
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )
+    .bind(&row.run_id)
+    .bind(&row.config_id)
+    .bind(row.total)
+    .bind(row.sk)
+    .bind(row.dr)
+    .bind(row.tn)
+    .bind(row.ae)
+    .bind(row.sf)
+    .bind(row.mn)
+    .bind(i64::from(row.pass_phase0))
+    .bind(&row.notes)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn insert_ablation_on(conn: &mut SqliteConnection, row: &SoloAblationRow) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO solo_ablations (
+            run_id, base_config_id, ablation_config_id, ablation_kind,
+            win_rate_delta, progress_delta, policy_jsd, num_seeds
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(&row.run_id)
+    .bind(&row.base_config_id)
+    .bind(&row.ablation_config_id)
+    .bind(&row.ablation_kind)
+    .bind(row.win_rate_delta)
+    .bind(row.progress_delta)
+    .bind(row.policy_jsd)
+    .bind(row.num_seeds)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn init_solo_schema(pool: &SqlitePool) -> StoreResult<()> {
