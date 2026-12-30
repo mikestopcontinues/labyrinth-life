@@ -3,7 +3,6 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
 import {
-  formatSoloVariantLabel,
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
@@ -12,6 +11,7 @@ import {
   type SoloConfigEntry,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
+import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
 import {
   formatSoloPct,
   formatSoloPct1,
@@ -45,10 +45,34 @@ export interface SoloConfigsTablePlateProps {
   readonly onSelectConfig: (configId: string) => void;
 }
 
+function VariationTokenLine(lineProps: {
+  readonly tokens: readonly string[];
+  readonly primary?: boolean;
+}) {
+  return (
+    <span class={cx(styles.soloRuleLine, lineProps.primary && styles.soloRuleLinePrimary)}>
+      <For each={lineProps.tokens}>
+        {(tok, idx) => (
+          <>
+            <Show when={idx() > 0}>
+              <span class={styles.soloRuleSep} aria-hidden="true">
+                ·
+              </span>
+            </Show>
+            <span>{tok}</span>
+          </>
+        )}
+      </For>
+    </span>
+  );
+}
+
 export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
   const isChampions = () => props.mode === 'champions';
   const showFullMetrics = () => !props.distilled;
-  const showAudienceCols = () => isChampions() && Boolean(props.hasAudienceOverlay);
+  const showAudienceCols = () =>
+    isChampions() &&
+    (Boolean(props.hasAudienceOverlay) || props.configs.some((c) => Boolean(c.liveAudience)));
 
   return (
     <Plate>
@@ -61,7 +85,7 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                 <th class="num">#</th>
               </Show>
               <th>{isChampions() ? 'Mode' : 'Archetype'}</th>
-              <th>{isChampions() ? 'Champion' : 'Variant'}</th>
+              <th class={styles.variationCol}>{isChampions() ? 'Ruleset' : 'Variation'}</th>
               <th class="num">SoloScore</th>
               <Show when={showFullMetrics() && props.hasControls}>
                 <th
@@ -159,14 +183,41 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                   const ctrl = props.controlsByArchetype.get(cfg().archetype);
                   return ctrl ? cfg().score.total - ctrl.score.total : null;
                 });
+                const exactVariantAud = createMemo(
+                  () => props.audienceByVariant[cfg().label] ?? null,
+                );
                 const aud = createMemo(() => {
-                  const byVar = props.audienceByVariant[cfg().label];
-                  if (byVar) return byVar;
-                  if (isChampions() && props.audienceByArchetype) {
+                  if (exactVariantAud()) return exactVariantAud();
+                  if (isChampions() && props.audienceByArchetype && props.dataset !== 'bayes') {
                     return props.audienceByArchetype[cfg().archetype] ?? null;
                   }
                   return null;
                 });
+                const liveAud = createMemo(() => cfg().liveAudience ?? null);
+                const bggDisplay = createMemo(() => {
+                  const overlay = aud();
+                  if (overlay) {
+                    return {
+                      bgg: overlay.unifiedSoloBgg,
+                      okPct: Math.round(overlay.unified1PApprovalPct),
+                      source: props.audienceStudyLabel ?? 'SoloCQR v3',
+                    };
+                  }
+                  const live = liveAud();
+                  if (live) {
+                    return {
+                      bgg: live.soloBgg,
+                      okPct: Math.round(100 - live.soloNotRecPct),
+                      source: 'Live Rust solo model',
+                    };
+                  }
+                  return null;
+                });
+                const spec = createMemo(() => formatSoloVariationSpec(cfg().label));
+                const secondaryLines = createMemo(() => [
+                  ...(spec().ruleTokens.length > 0 ? [spec().ruleTokens] : []),
+                  ...(spec().modifierTokens.length > 0 ? [spec().modifierTokens] : []),
+                ]);
                 return (
                   <tr
                     class={cx(cfg().configId === props.selectedConfigId && 'is-selected')}
@@ -175,17 +226,30 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                     <Show when={!isChampions()}>
                       <td class="num mono">{idx() + 1}</td>
                     </Show>
-                    <td>
+                    <td class={styles.modeCol}>
                       <Show when={isChampions()} fallback={humanSoloArchetype(cfg().archetype)}>
                         <strong>{humanSoloArchetype(cfg().archetype)}</strong>
                       </Show>
                     </td>
-                    <td class="mono">
-                      {formatSoloVariantLabel(cfg().label)}
-                      <Show when={!isChampions() && cfg().isControl}>
-                        {' '}
-                        <Badge tone="caution">control</Badge>
-                      </Show>
+                    <td class={styles.variationCol} title={cfg().label}>
+                      <div class={styles.soloRuleLines}>
+                        <div class={styles.soloRulePrimaryRow}>
+                          <VariationTokenLine
+                            tokens={
+                              spec().primaryTokens.length > 0
+                                ? spec().primaryTokens
+                                : [spec().headline]
+                            }
+                            primary
+                          />
+                          <Show when={!isChampions() && cfg().isControl}>
+                            <Badge tone="caution">control</Badge>
+                          </Show>
+                        </div>
+                        <For each={secondaryLines()}>
+                          {(line) => <VariationTokenLine tokens={line} />}
+                        </For>
+                      </div>
                     </td>
                     <td class="num">
                       <strong>{cfg().score.total.toFixed(2)}</strong>
@@ -200,11 +264,25 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                       </td>
                     </Show>
                     <Show when={showAudienceCols()}>
-                      <td class="num">
-                        <strong>{aud() ? aud()!.unifiedSoloBgg.toFixed(2) : '—'}</strong>
+                      <td
+                        class="num"
+                        title={
+                          bggDisplay()
+                            ? `${bggDisplay()!.source}: ${bggDisplay()!.bgg.toFixed(2)} 1P BGG`
+                            : undefined
+                        }
+                      >
+                        <strong>{bggDisplay() ? bggDisplay()!.bgg.toFixed(2) : '—'}</strong>
                       </td>
-                      <td class="num">
-                        {aud() ? `${Math.round(aud()!.unified1PApprovalPct)}%` : '—'}
+                      <td
+                        class="num"
+                        title={
+                          bggDisplay()
+                            ? `${bggDisplay()!.source}: ${bggDisplay()!.okPct}% Recommended+`
+                            : undefined
+                        }
+                      >
+                        {bggDisplay() ? `${bggDisplay()!.okPct}%` : '—'}
                       </td>
                     </Show>
                     <Show when={showFullMetrics()}>

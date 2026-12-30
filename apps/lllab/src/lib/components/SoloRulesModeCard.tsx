@@ -2,7 +2,8 @@ import { ExternalLink } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
-import { formatSoloVariantLabel, type SoloRulesModeSpec } from '~/lib/domain/solo';
+import type { SoloRulesModeSpec } from '~/lib/domain/solo';
+import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
 import {
   Badge,
   Cluster,
@@ -36,7 +37,11 @@ export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
         controls={
           <Cluster gap="xs">
             <Show when={props.mode.currentChampionLabel}>
-              {(champ) => <Badge tone="accent">{formatSoloVariantLabel(champ())}</Badge>}
+              {(champ) => (
+                <Badge tone="accent" title={champ()}>
+                  {formatSoloVariationSpec(champ()).headline}
+                </Badge>
+              )}
             </Show>
             <Show when={playTarget()}>
               {(target) => (

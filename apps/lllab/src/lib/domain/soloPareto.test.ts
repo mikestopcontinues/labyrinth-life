@@ -102,8 +102,8 @@ describe('soloPareto domain helpers', () => {
     expect(formatSoloSwapValue('false')).toBe('Off');
     expect(formatSoloSwapValue('null')).toBe('None');
     expect(formatSoloSwapValue('30')).toBe('30');
-    expect(formatSoloSwapValue('always-one-hex-toward')).toBe('always one hex toward');
-    expect(formatSoloSwapValue('deck-as-clock(30)')).toBe('deck as clock (30)');
+    expect(formatSoloSwapValue('always-one-hex-toward')).toBe('Hunter steps 1 toward');
+    expect(formatSoloSwapValue('deck-as-clock(30)')).toBe('30-card deck');
     expect(formatSoloSwapValue('simple-coup(margin=6,target=10)')).toBe(
       'simple coup (margin=6, target=10)',
     );

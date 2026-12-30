@@ -2,11 +2,11 @@ import type { ECElementEvent } from 'echarts/core';
 import { createMemo, For, Show } from 'solid-js';
 import { EChart } from '~/lib/components/EChart';
 import {
-  formatSoloVariantLabel,
   humanSoloArchetype,
   type LiveSharedBoxPortfolio,
   type SoloConfigEntry,
 } from '~/lib/domain/solo';
+import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
 import { formatSoloSigned2 } from '~/lib/domain/soloCharts';
 import { buildAllModesSoloParetoOption, computeAllModesSoloPareto } from '~/lib/domain/soloPareto';
 import { Badge, Cluster, Plate, PlateBody, PlateHeader } from '~/ui';
@@ -101,8 +101,10 @@ export function SoloAllModesParetoPlate(props: SoloAllModesParetoPlateProps) {
                   </span>
                 </div>
                 <div class={styles.portfolioTitle}>
-                  {humanSoloArchetype(port().bestSingle.archetype)} ·{' '}
-                  <span class="mono">{formatSoloVariantLabel(port().bestSingle.label)}</span>
+                  {humanSoloArchetype(port().bestSingle.archetype)}
+                </div>
+                <div class={styles.portfolioSub} title={port().bestSingle.label}>
+                  {formatSoloVariationSpec(port().bestSingle.label).shortSummary}
                 </div>
                 <div class={styles.portfolioActions}>
                   <button
@@ -141,6 +143,10 @@ export function SoloAllModesParetoPlate(props: SoloAllModesParetoPlateProps) {
                     <div class={styles.portfolioTitle}>
                       {humanSoloArchetype(pair().firstArchetype)} +{' '}
                       {humanSoloArchetype(pair().secondArchetype)}
+                    </div>
+                    <div class={styles.portfolioSub}>
+                      {formatSoloVariationSpec(pair().firstLabel).shortSummary} +{' '}
+                      {formatSoloVariationSpec(pair().secondLabel).shortSummary}
                     </div>
                     <div class={styles.portfolioActions}>
                       <button
