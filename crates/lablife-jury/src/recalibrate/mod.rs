@@ -2,6 +2,11 @@
 //! wiring `rescore-120` raw frontier scores, `human-role-ratings.json`, `human-role-calibration-pool.json`,
 //! and optional canonical `data/roles/base.json` normalization stats without modifying production weights.
 
+mod format;
+
+pub use format::format_recalibrate_summary;
+use format::sample_keys;
+
 use crate::calibration::HumanRoleRatingsStore;
 use crate::error::{JuryError, JuryResult};
 use crate::rescore::{
@@ -16,11 +21,10 @@ use lablife_audience::judge_calibration::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const EQUAL_WEIGHT_PENALTY: f64 = 1e12;
-const MAX_ERROR_SAMPLE_KEYS: usize = 15;
+const EXPECTED_RATER_SLUGS: [&str; 2] = ["mike", "alvaro"];
 
 /// CLI selector mapping cleanly onto `lablife_audience::judge_calibration::RaterAlignMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -59,6 +63,8 @@ pub struct RecalibratePoolEntry {
     pub role_key: String,
     pub card_id: String,
     pub model_composite100: f64,
+    #[serde(default)]
+    pub is_canonical_original: bool,
     #[serde(default)]
     pub register: Option<String>,
     #[serde(default)]
@@ -105,6 +111,8 @@ pub struct PanelCoverageSummary {
     pub canonical_present_in_raw: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub canonical_missing_role_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canonical_aliases_used: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,23 +144,6 @@ fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> JuryResult<T> 
         source,
     })?;
     Ok(serde_json::from_str(&raw)?)
-}
-
-fn sample_keys(keys: &[String]) -> String {
-    let shown: Vec<&str> = keys
-        .iter()
-        .take(MAX_ERROR_SAMPLE_KEYS)
-        .map(String::as_str)
-        .collect();
-    if keys.len() > MAX_ERROR_SAMPLE_KEYS {
-        format!(
-            "{}, ... (+{} more)",
-            shown.join(", "),
-            keys.len() - MAX_ERROR_SAMPLE_KEYS
-        )
-    } else {
-        shown.join(", ")
-    }
 }
 
 fn compute_descriptive_norm_stats(
@@ -212,25 +203,31 @@ fn build_rater_weights(
             "--mike-weight must be finite and within [0.0, 1.0], got {mike_weight}"
         )));
     }
-    let mut weights = BTreeMap::new();
-    if raters.len() <= 1 {
-        for r in raters {
-            weights.insert(r.clone(), 1.0);
-        }
-        return Ok(weights);
+    let unexpected: Vec<String> = raters
+        .iter()
+        .filter(|slug| !EXPECTED_RATER_SLUGS.contains(&slug.as_str()))
+        .cloned()
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(JuryError::InvalidInput(format!(
+            "unexpected raterSlug(s) [{}] (expected subset of {:?})",
+            unexpected.join(", "),
+            EXPECTED_RATER_SLUGS
+        )));
     }
-    if raters.contains("mike") {
-        let others = (raters.len() - 1) as f64;
-        let other_w = (1.0 - mike_weight) / others;
-        for r in raters {
-            let w = if r == "mike" { mike_weight } else { other_w };
-            weights.insert(r.clone(), w);
+    let mut weights = BTreeMap::new();
+    match (raters.contains("mike"), raters.contains("alvaro")) {
+        (true, true) => {
+            weights.insert("mike".to_owned(), mike_weight);
+            weights.insert("alvaro".to_owned(), 1.0 - mike_weight);
         }
-    } else {
-        let eq = 1.0 / (raters.len() as f64);
-        for r in raters {
-            weights.insert(r.clone(), eq);
+        (true, false) => {
+            weights.insert("mike".to_owned(), 1.0);
         }
+        (false, true) => {
+            weights.insert("alvaro".to_owned(), 1.0);
+        }
+        (false, false) => {}
     }
     Ok(weights)
 }
@@ -267,6 +264,100 @@ where
             })
         })
         .collect()
+}
+
+struct CanonicalCoverageResult {
+    total_roles: Option<usize>,
+    present_in_raw: Option<usize>,
+    missing_keys: Vec<String>,
+    aliases_used: Vec<String>,
+    norm_stats: Option<Vec<JudgeNormStat>>,
+}
+
+fn resolve_canonical_coverage(
+    roles_path: Option<&Path>,
+    pool_roles: &[RecalibratePoolEntry],
+    raw: &Rescore120Checkpoint,
+    judge_names: &[String],
+    allow_partial: bool,
+    warnings: &mut Vec<String>,
+) -> JuryResult<CanonicalCoverageResult> {
+    let Some(path) = roles_path else {
+        return Ok(CanonicalCoverageResult {
+            total_roles: None,
+            present_in_raw: None,
+            missing_keys: Vec::new(),
+            aliases_used: Vec::new(),
+            norm_stats: None,
+        });
+    };
+    let (_, targets) = load_rescore_targets_from_base_json(path)?;
+    let mut present_rows = Vec::with_capacity(targets.len());
+    let mut missing = Vec::new();
+    let mut aliases_used = Vec::new();
+
+    for t in &targets {
+        if let Some(card) = raw.cards.get(&t.role_key) {
+            present_rows.push(score_panel_raw10(&card.panel));
+            continue;
+        }
+        // Fallback for canonical spelling splits (e.g. `base-025` `mysogynist` -> `misogynist`):
+        // accept a unique pool entry marked `isCanonicalOriginal: true` for the same `cardId`.
+        let canon_matches: Vec<&RecalibratePoolEntry> = pool_roles
+            .iter()
+            .filter(|p| {
+                p.card_id == t.id && p.is_canonical_original && raw.cards.contains_key(&p.role_key)
+            })
+            .collect();
+        if canon_matches.len() == 1 {
+            let alias_key = &canon_matches[0].role_key;
+            if let Some(card) = raw.cards.get(alias_key) {
+                present_rows.push(score_panel_raw10(&card.panel));
+                let note = format!("{} -> {alias_key}", t.role_key);
+                tracing::warn!(
+                    canonical_key = %t.role_key,
+                    alias_key = %alias_key,
+                    "resolved canonical role via unique isCanonicalOriginal pool alias"
+                );
+                aliases_used.push(note);
+                continue;
+            }
+        }
+        missing.push(t.role_key.clone());
+    }
+
+    if !aliases_used.is_empty() {
+        warnings.push(format!(
+            "Resolved {} canonical role spelling alias(es) via unique isCanonicalOriginal pool entry: [{}]",
+            aliases_used.len(),
+            sample_keys(&aliases_used),
+        ));
+    }
+    if !missing.is_empty() {
+        if !allow_partial {
+            return Err(JuryError::InvalidInput(format!(
+                "raw rescore is missing {} of {} canonical role(s) from `{}` [{}]; finish rescore-120 or pass --allow-partial",
+                missing.len(),
+                targets.len(),
+                path.display(),
+                sample_keys(&missing),
+            )));
+        }
+        warnings.push(format!(
+            "{} of {} canonical roles missing from raw checkpoint [{}]",
+            missing.len(),
+            targets.len(),
+            sample_keys(&missing),
+        ));
+    }
+
+    Ok(CanonicalCoverageResult {
+        total_roles: Some(targets.len()),
+        present_in_raw: Some(present_rows.len()),
+        missing_keys: missing,
+        aliases_used,
+        norm_stats: Some(compute_descriptive_norm_stats(judge_names, &present_rows)),
+    })
 }
 
 /// Runs the thin `recalibrate-panel` workflow entirely through `lablife_audience::judge_calibration`
@@ -387,39 +478,14 @@ pub fn run_recalibrate_panel(input: &RecalibratePanelInput) -> JuryResult<Recali
         ));
     }
 
-    let (
-        canonical_total_roles,
-        canonical_present_in_raw,
-        canonical_missing_role_keys,
-        canonical_120_norm_stats,
-    ) = if let Some(roles_path) = &input.roles_path {
-        let (_, targets) = load_rescore_targets_from_base_json(roles_path)?;
-        let mut present_rows = Vec::with_capacity(targets.len());
-        let mut missing = Vec::new();
-        for t in &targets {
-            if let Some(card) = raw.cards.get(&t.role_key) {
-                present_rows.push(score_panel_raw10(&card.panel));
-            } else {
-                missing.push(t.role_key.clone());
-            }
-        }
-        if !missing.is_empty() {
-            warnings.push(format!(
-                "{} of {} canonical roles missing from raw checkpoint [{}]",
-                missing.len(),
-                targets.len(),
-                sample_keys(&missing),
-            ));
-        }
-        (
-            Some(targets.len()),
-            Some(present_rows.len()),
-            missing,
-            Some(compute_descriptive_norm_stats(&judge_names, &present_rows)),
-        )
-    } else {
-        (None, None, Vec::new(), None)
-    };
+    let canon = resolve_canonical_coverage(
+        input.roles_path.as_deref(),
+        &pool.roles,
+        &raw,
+        &judge_names,
+        input.allow_partial,
+        &mut warnings,
+    )?;
 
     let report = RecalibratePanelReport {
         generated_at: Timestamp::now().to_string(),
@@ -441,9 +507,10 @@ pub fn run_recalibrate_panel(input: &RecalibratePanelInput) -> JuryResult<Recali
             unmatched_rating_role_keys,
             raw_total_cards: raw.cards.len(),
             non_pool_extra_count,
-            canonical_total_roles,
-            canonical_present_in_raw,
-            canonical_missing_role_keys,
+            canonical_total_roles: canon.total_roles,
+            canonical_present_in_raw: canon.present_in_raw,
+            canonical_missing_role_keys: canon.missing_keys,
+            canonical_aliases_used: canon.aliases_used,
         },
         equal_weight_baseline: EqualWeightBaselineSummary {
             penalty_lambda: EQUAL_WEIGHT_PENALTY,
@@ -458,150 +525,9 @@ pub fn run_recalibrate_panel(input: &RecalibratePanelInput) -> JuryResult<Recali
         ontology_ppi_residuals: ontology_report.category_ppi_residuals,
         world_layer_ppi_residuals: world_layer_report.category_ppi_residuals,
         all_scored_norm_stats,
-        canonical_120_norm_stats,
+        canonical_120_norm_stats: canon.norm_stats,
         warnings,
     };
     write_json_atomically(&input.out_path, &report)?;
     Ok(report)
-}
-
-fn fmt_opt_pct(v: Option<f64>) -> String {
-    v.map_or_else(|| "n/a".to_owned(), |x| format!("{x:.2}%"))
-}
-
-fn fmt_opt_num(v: Option<f64>) -> String {
-    v.map_or_else(|| "n/a".to_owned(), |x| format!("{x:.4}"))
-}
-
-fn append_residual_summary(
-    out: &mut String,
-    label: &str,
-    rows: &[CategoryPpiResidual],
-    limit: usize,
-) {
-    if rows.is_empty() {
-        return;
-    }
-    let mut sorted: Vec<&CategoryPpiResidual> = rows.iter().collect();
-    sorted.sort_by(|a, b| {
-        b.residual_human_minus_model
-            .total_cmp(&a.residual_human_minus_model)
-    });
-    let _ = writeln!(out, "{label} cross-fit PPI++ residuals (human - model):");
-    let slice: Vec<&CategoryPpiResidual> = if sorted.len() > limit * 2 {
-        sorted
-            .iter()
-            .take(limit)
-            .chain(sorted.iter().rev().take(limit).rev())
-            .copied()
-            .collect()
-    } else {
-        sorted
-    };
-    for r in slice {
-        let _ = writeln!(
-            out,
-            "  {:<32} n={:>3}/{:<3}  human={:.2}  model={:.2}  resid={:+.2}",
-            r.category,
-            r.n_labeled,
-            r.n_unlabeled,
-            r.mean_human,
-            r.mean_model,
-            r.residual_human_minus_model
-        );
-    }
-}
-
-/// Formats a crisp human-readable stdout summary for `lablife-jury recalibrate-panel`.
-#[must_use]
-pub fn format_recalibrate_summary(report: &RecalibratePanelReport) -> String {
-    let reg = &report.register_report;
-    let eq = &report.equal_weight_baseline;
-    let cov = &report.coverage;
-    let mut out = String::with_capacity(2048);
-
-    let _ = writeln!(
-        out,
-        "recalibrate-panel ({}, mock={}, align={:?})",
-        report.raw_study_id, report.raw_is_mock, report.align_mode
-    );
-    let _ = writeln!(
-        out,
-        "Coverage: pool {}/{} present | ratings {}/{} used | {} labeled items across {} card groups | {} extra non-pool cards",
-        cov.pool_present_in_raw,
-        cov.pool_total_roles,
-        cov.matched_ratings_used,
-        cov.total_ratings_input,
-        reg.n_labeled_items,
-        reg.n_groups,
-        cov.non_pool_extra_count
-    );
-    if let (Some(cp), Some(ct)) = (cov.canonical_present_in_raw, cov.canonical_total_roles) {
-        let _ = writeln!(out, "Canonical roles present in raw: {cp}/{ct}");
-    }
-    let _ = writeln!(out, "\nStandalone judge LOCO performance:");
-    for (j, jm) in reg.per_judge_metrics.iter().enumerate() {
-        let w = reg.full_fit_weights.get(j).copied().unwrap_or(0.0);
-        let _ = writeln!(
-            out,
-            "  {:<24} conc={}  rho={}  tau={}  rmse={:.3}  w={:.3}",
-            jm.judge_name,
-            fmt_opt_pct(jm.pairwise_concordance_pct),
-            fmt_opt_num(jm.spearman_rho),
-            fmt_opt_num(jm.kendall_tau_b),
-            jm.rmse_on_rating_scale,
-            w
-        );
-    }
-    let _ = writeln!(
-        out,
-        "\nEqual-weight (1/K) LOCO: conc={}  rho={}  rmse={:.3}",
-        fmt_opt_pct(eq.loco_overall_concordance_pct),
-        fmt_opt_num(eq.loco_spearman_rho),
-        eq.loco_rmse
-    );
-    let _ = writeln!(
-        out,
-        "Learned simplex LOCO:    conc={}  rho={}  rmse={:.3}  (selected lambda={})",
-        fmt_opt_pct(reg.loco_overall_concordance_pct),
-        fmt_opt_num(reg.loco_spearman_rho),
-        reg.loco_rmse,
-        reg.selected_lambda
-    );
-    if let Some(cmp) = &reg.paired_comparator {
-        let ci = cmp.bootstrap_ci95_pct.map_or_else(
-            || "n/a".to_owned(),
-            |[lo, hi]| format!("[{lo:+.2}%, {hi:+.2}%]"),
-        );
-        let p_str = cmp
-            .bootstrap_p_two_sided
-            .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.4}"));
-        let _ = writeln!(
-            out,
-            "Paired delta vs baseline: {} -> {} ({:+.2} pts, 95% CI {ci}, p={p_str}, {} pairs)",
-            fmt_opt_pct(cmp.baseline_loco_concordance_pct),
-            fmt_opt_pct(cmp.refit_loco_concordance_pct),
-            cmp.delta_concordance_pct,
-            cmp.n_paired_pairs
-        );
-    }
-    if !reg.loco_per_rater_concordance_pct.is_empty() {
-        let parts: Vec<String> = reg
-            .loco_per_rater_concordance_pct
-            .iter()
-            .map(|(k, v)| format!("{k}={v:.2}%"))
-            .collect();
-        let _ = writeln!(out, "Per-rater LOCO concordance: {}", parts.join(", "));
-    }
-    out.push('\n');
-    append_residual_summary(&mut out, "Register", &reg.category_ppi_residuals, 3);
-    append_residual_summary(&mut out, "Ontology", &report.ontology_ppi_residuals, 3);
-    append_residual_summary(&mut out, "WorldLayer", &report.world_layer_ppi_residuals, 3);
-    if !report.warnings.is_empty() {
-        let _ = writeln!(out, "\nWarnings ({}):", report.warnings.len());
-        for w in &report.warnings {
-            let _ = writeln!(out, "  - {w}");
-        }
-    }
-    out
 }
