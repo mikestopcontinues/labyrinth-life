@@ -1,0 +1,511 @@
+//! Multi-fidelity block-structured Bayesian surrogate over [`MultiModeFactorSpace`].
+//!
+//! Fits CSR weighted ridge surfaces for primary `score` and `appeal` plus a permutation-symmetric
+//! conjugate hierarchical residual discrepancy model (`delta_m = mu_0 + u_m` across all modes
+//! `m = 0..M`) so systematic `Screen -> High` inversions (e.g. `AZ < Club32`) are corrected
+//! automatically once calibration pairs arrive.
+
+use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
+use super::ridge::{
+    cholesky_invert, fit_weighted_ridge_sparse, pack_csr_matrix, predict_ridge_sparse,
+    quad_form_sparse,
+};
+use super::types::{RidgeFit, SparseRow};
+use crate::error::{LabError, LabResult};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// Evaluation fidelity tier inside the 2-stage multi-fidelity pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvalFidelity {
+    Screen,
+    High,
+}
+
+/// One measured cell observation at either [`EvalFidelity::Screen`] or [`EvalFidelity::High`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiModeObservation {
+    pub cell: MultiModeCellId,
+    pub fidelity: EvalFidelity,
+    pub score: f64,
+    pub score_se: f64,
+    pub appeal: f64,
+    pub appeal_se: f64,
+}
+
+/// Prior hyperparameters for [`fit_multi_mode_surrogate`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiModeSurrogateConfig {
+    pub score_prior_sd: f64,
+    pub appeal_prior_sd: f64,
+    pub score_delta_prior_sd: f64,
+    pub appeal_delta_prior_sd: f64,
+    pub score_delta_noise_floor: f64,
+    pub appeal_delta_noise_floor: f64,
+}
+
+impl Default for MultiModeSurrogateConfig {
+    fn default() -> Self {
+        Self {
+            score_prior_sd: 20.0,
+            appeal_prior_sd: 0.80,
+            score_delta_prior_sd: 15.0,
+            appeal_delta_prior_sd: 0.60,
+            score_delta_noise_floor: 2.25,
+            appeal_delta_noise_floor: 0.09,
+        }
+    }
+}
+
+/// Posterior High-fidelity prediction and multi-fidelity discrepancy components for one cell.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellPosterior {
+    pub cell: MultiModeCellId,
+    pub score_mean: f64,
+    pub score_sd: f64,
+    pub appeal_mean: f64,
+    pub appeal_sd: f64,
+    /// Reducible Stage A base posterior SD (excluding Stage A->B discrepancy uncertainty).
+    pub base_score_sd: f64,
+    pub base_appeal_sd: f64,
+    pub score_delta_mean: f64,
+    pub score_delta_sd: f64,
+    pub appeal_delta_mean: f64,
+    pub appeal_delta_sd: f64,
+    pub has_screen: bool,
+    pub has_high: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AggregatedCell {
+    w_sum: f64,
+    wy_sum: f64,
+}
+
+impl AggregatedCell {
+    const fn zero() -> Self {
+        Self {
+            w_sum: 0.0,
+            wy_sum: 0.0,
+        }
+    }
+
+    fn push(&mut self, y: f64, se: f64) {
+        let safe_se = se.clamp(1e-3, 1e6);
+        let w = 1.0 / (safe_se * safe_se);
+        self.w_sum += w;
+        self.wy_sum += w * y;
+    }
+
+    fn mean_and_se(self) -> (f64, f64) {
+        (self.wy_sum / self.w_sum, (1.0 / self.w_sum).sqrt())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CellObsAgg {
+    score: (f64, f64),
+    appeal: (f64, f64),
+}
+
+#[derive(Debug, Clone)]
+struct DeltaPosterior {
+    /// Dimension `1 + mode_count`: `col 0` = shared grand mean `mu_0`,
+    /// `col (1 + m)` = symmetric random effect `u_m` for every mode `m`.
+    fit: Option<RidgeFit>,
+    prior_sd: f64,
+    noise_floor: f64,
+}
+
+impl DeltaPosterior {
+    fn row_for_mode(mode_idx: usize) -> SparseRow {
+        SparseRow {
+            idx: vec![0u16, (1 + mode_idx) as u16],
+            val: vec![1.0, 1.0],
+        }
+    }
+
+    /// Returns epistemic mode-level discrepancy `(mean, sd)` without double-counting `prior_sd^2`
+    /// (`cov_beta` already contains `Var(mu_0 | data) + prior_sd^2` for uncalibrated modes).
+    fn predict_mode(&self, mode_idx: usize) -> (f64, f64) {
+        let Some(fit) = &self.fit else {
+            return (0.0, self.prior_sd);
+        };
+        if mode_idx >= fit.dim.saturating_sub(1)
+            || fit.beta.len() < fit.dim
+            || fit.cov_beta.is_empty()
+        {
+            let mu0 = fit.beta.first().copied().unwrap_or(0.0);
+            let var0 = fit.cov_beta.first().copied().unwrap_or(0.0).max(0.0);
+            return (mu0, (var0 + self.prior_sd * self.prior_sd).max(1e-8).sqrt());
+        }
+        let row = Self::row_for_mode(mode_idx);
+        let mut mean = 0.0;
+        for (&i, &v) in row.idx.iter().zip(row.val.iter()) {
+            mean += v * fit.beta[usize::from(i)];
+        }
+        let qf = quad_form_sparse(&fit.cov_beta, &row, fit.dim);
+        (mean, qf.max(1e-8).sqrt())
+    }
+}
+
+/// Fitted multi-fidelity surrogate over a [`MultiModeFactorSpace`].
+#[derive(Debug, Clone)]
+pub struct MultiModeSurrogate {
+    score_base: RidgeFit,
+    appeal_base: RidgeFit,
+    score_delta: DeltaPosterior,
+    appeal_delta: DeltaPosterior,
+    screen_cells: HashSet<MultiModeCellId>,
+    high_cells: HashSet<MultiModeCellId>,
+    screen_agg: HashMap<MultiModeCellId, CellObsAgg>,
+    high_agg: HashMap<MultiModeCellId, CellObsAgg>,
+    pair_counts_by_mode: Vec<usize>,
+    uses_high_as_base: bool,
+}
+
+fn validate_positive_finite(name: &str, v: f64) -> LabResult<()> {
+    let v2 = v * v;
+    if !v.is_finite() || v <= 0.0 || !v2.is_finite() || v2 <= 0.0 {
+        return Err(LabError::InvalidFactorSpace(format!(
+            "{name} must be finite and > 0 with finite non-zero variance, got {v}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_non_negative_finite_sq(name: &str, v: f64) -> LabResult<()> {
+    if !v.is_finite() || v < 0.0 || !(v * v).is_finite() {
+        return Err(LabError::InvalidFactorSpace(format!(
+            "{name} must be finite and >= 0 with finite square, got {v}"
+        )));
+    }
+    Ok(())
+}
+
+fn fit_hierarchical_delta(
+    pairs: &[(usize, f64, f64)],
+    mode_count: usize,
+    prior_sd: f64,
+    noise_floor: f64,
+) -> DeltaPosterior {
+    if pairs.is_empty() || mode_count == 0 {
+        return DeltaPosterior {
+            fit: None,
+            prior_sd,
+            noise_floor,
+        };
+    }
+
+    let d = 1 + mode_count;
+    let floor2 = noise_floor * noise_floor;
+    let tau2 = prior_sd * prior_sd;
+    let mut xtx = vec![0.0f64; d * d];
+    let mut xty = vec![0.0f64; d];
+    for &(m, delta, se_d) in pairs {
+        let w = 1.0 / (se_d * se_d + floor2).max(1e-6);
+        let row = DeltaPosterior::row_for_mode(m);
+        for (&ia, &va) in row.idx.iter().zip(row.val.iter()) {
+            let a = usize::from(ia);
+            xty[a] += w * va * delta;
+            for (&ib, &vb) in row.idx.iter().zip(row.val.iter()) {
+                xtx[a * d + usize::from(ib)] += w * va * vb;
+            }
+        }
+    }
+    xtx[0] += 1e-4;
+    for m in 0..mode_count {
+        let col = 1 + m;
+        xtx[col * d + col] += 1.0 / tau2;
+    }
+    let cov_beta = cholesky_invert(&xtx, d);
+    let mut beta = vec![0.0f64; d];
+    for (a, slot) in beta.iter_mut().enumerate().take(d) {
+        let base = a * d;
+        *slot = (0..d).map(|b| cov_beta[base + b] * xty[b]).sum();
+    }
+
+    DeltaPosterior {
+        fit: Some(RidgeFit {
+            beta,
+            cov_beta,
+            tau2: floor2,
+            dim: d,
+            n_obs: pairs.len(),
+        }),
+        prior_sd,
+        noise_floor,
+    }
+}
+
+fn eb_screen_posterior(
+    ridge_mean: f64,
+    ridge_var: f64,
+    tau2: f64,
+    direct: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let Some((y_screen, se_screen)) = direct else {
+        return (ridge_mean, ridge_var.max(0.0).sqrt());
+    };
+    let qf_screen = (ridge_var - tau2).max(0.0);
+    let safe_tau2 = tau2.max(1e-12);
+    let se2 = se_screen * se_screen;
+    let k = safe_tau2 / (safe_tau2 + se2);
+    let one_minus_k = 1.0 - k;
+    let post_mean = ridge_mean + k * (y_screen - ridge_mean);
+    let post_var = one_minus_k * one_minus_k * qf_screen + one_minus_k * safe_tau2;
+    (post_mean, post_var.max(0.0).sqrt())
+}
+
+/// Fits the Stage A (`Screen`) CSR weighted ridge models plus the Stage A->B hierarchical
+/// residual discrepancy model (`delta = High - Screen`) across all modes simultaneously.
+pub fn fit_multi_mode_surrogate(
+    space: &MultiModeFactorSpace,
+    observations: &[MultiModeObservation],
+    cfg: &MultiModeSurrogateConfig,
+) -> LabResult<MultiModeSurrogate> {
+    validate_positive_finite("score_prior_sd", cfg.score_prior_sd)?;
+    validate_positive_finite("appeal_prior_sd", cfg.appeal_prior_sd)?;
+    validate_positive_finite("score_delta_prior_sd", cfg.score_delta_prior_sd)?;
+    validate_positive_finite("appeal_delta_prior_sd", cfg.appeal_delta_prior_sd)?;
+    validate_non_negative_finite_sq("score_delta_noise_floor", cfg.score_delta_noise_floor)?;
+    validate_non_negative_finite_sq("appeal_delta_noise_floor", cfg.appeal_delta_noise_floor)?;
+
+    let mut screen_map: HashMap<MultiModeCellId, (AggregatedCell, AggregatedCell)> = HashMap::new();
+    let mut high_map: HashMap<MultiModeCellId, (AggregatedCell, AggregatedCell)> = HashMap::new();
+
+    for obs in observations {
+        if !space.is_valid_cell(obs.cell) {
+            return Err(LabError::InvalidFactorSpace(format!(
+                "observation cell ({}, {}) is invalid or incoherent",
+                obs.cell.mode_idx, obs.cell.local_cell_idx
+            )));
+        }
+        if !obs.score.is_finite()
+            || !obs.score_se.is_finite()
+            || !obs.appeal.is_finite()
+            || !obs.appeal_se.is_finite()
+            || obs.score_se < 0.0
+            || obs.appeal_se < 0.0
+        {
+            return Err(LabError::InvalidFactorSpace(
+                "observation contains non-finite values or negative SE".to_owned(),
+            ));
+        }
+        let target = match obs.fidelity {
+            EvalFidelity::Screen => &mut screen_map,
+            EvalFidelity::High => &mut high_map,
+        };
+        let entry = target
+            .entry(obs.cell)
+            .or_insert((AggregatedCell::zero(), AggregatedCell::zero()));
+        entry.0.push(obs.score, obs.score_se);
+        entry.1.push(obs.appeal, obs.appeal_se);
+    }
+
+    let uses_high_as_base = screen_map.is_empty() && !high_map.is_empty();
+    let base_map = if uses_high_as_base {
+        &high_map
+    } else {
+        &screen_map
+    };
+
+    let mut base_cells: Vec<MultiModeCellId> = base_map.keys().copied().collect();
+    base_cells.sort();
+    let mut rows: Vec<SparseRow> = Vec::with_capacity(base_cells.len());
+    let mut sy = Vec::with_capacity(base_cells.len());
+    let mut sse = Vec::with_capacity(base_cells.len());
+    let mut ay = Vec::with_capacity(base_cells.len());
+    let mut ase = Vec::with_capacity(base_cells.len());
+    for cell in &base_cells {
+        let (sa, aa) = base_map[cell];
+        let (sm, ss) = sa.mean_and_se();
+        let (am, as_) = aa.mean_and_se();
+        rows.push(space.encode_cell(*cell)?);
+        sy.push(sm);
+        sse.push(ss);
+        ay.push(am);
+        ase.push(as_);
+    }
+    let refs: Vec<&SparseRow> = rows.iter().collect();
+    let csr = pack_csr_matrix(&refs, space.dim());
+    let score_base =
+        fit_weighted_ridge_sparse(&csr, &sy, &sse, cfg.score_prior_sd, space.main_end());
+    let appeal_base =
+        fit_weighted_ridge_sparse(&csr, &ay, &ase, cfg.appeal_prior_sd, space.main_end());
+
+    let mut screen_agg = HashMap::with_capacity(screen_map.len());
+    for (&cell, &(ss, sa)) in &screen_map {
+        screen_agg.insert(
+            cell,
+            CellObsAgg {
+                score: ss.mean_and_se(),
+                appeal: sa.mean_and_se(),
+            },
+        );
+    }
+
+    let mut high_cells_sorted: Vec<MultiModeCellId> = high_map.keys().copied().collect();
+    high_cells_sorted.sort();
+    let mut high_agg = HashMap::with_capacity(high_map.len());
+    let mut score_pairs = Vec::new();
+    let mut appeal_pairs = Vec::new();
+    let mut pair_counts_by_mode = vec![0usize; space.mode_count()];
+    for cell in high_cells_sorted {
+        let (hs, ha) = high_map[&cell];
+        let (hm_s, hs_se) = hs.mean_and_se();
+        let (hm_a, ha_se) = ha.mean_and_se();
+        high_agg.insert(
+            cell,
+            CellObsAgg {
+                score: (hm_s, hs_se),
+                appeal: (hm_a, ha_se),
+            },
+        );
+        if let Some(sc) = screen_agg.get(&cell) {
+            score_pairs.push((cell.mode_idx, hm_s - sc.score.0, hs_se.hypot(sc.score.1)));
+            appeal_pairs.push((cell.mode_idx, hm_a - sc.appeal.0, ha_se.hypot(sc.appeal.1)));
+            pair_counts_by_mode[cell.mode_idx] += 1;
+        }
+    }
+
+    let empty_delta = || DeltaPosterior {
+        fit: None,
+        prior_sd: 0.0,
+        noise_floor: 0.0,
+    };
+    let (score_delta, appeal_delta) = if uses_high_as_base {
+        (empty_delta(), empty_delta())
+    } else {
+        (
+            fit_hierarchical_delta(
+                &score_pairs,
+                space.mode_count(),
+                cfg.score_delta_prior_sd,
+                cfg.score_delta_noise_floor,
+            ),
+            fit_hierarchical_delta(
+                &appeal_pairs,
+                space.mode_count(),
+                cfg.appeal_delta_prior_sd,
+                cfg.appeal_delta_noise_floor,
+            ),
+        )
+    };
+
+    Ok(MultiModeSurrogate {
+        score_base,
+        appeal_base,
+        score_delta,
+        appeal_delta,
+        screen_cells: screen_map.into_keys().collect(),
+        high_cells: high_map.into_keys().collect(),
+        screen_agg,
+        high_agg,
+        pair_counts_by_mode,
+        uses_high_as_base,
+    })
+}
+
+impl MultiModeSurrogate {
+    /// Returns how many `(Screen, High)` calibration pairs exist for `mode_idx`.
+    #[must_use]
+    pub fn pair_count(&self, mode_idx: usize) -> usize {
+        self.pair_counts_by_mode.get(mode_idx).copied().unwrap_or(0)
+    }
+
+    /// Returns the learned epistemic `(score_delta_mean, score_delta_sd)` discrepancy for `mode_idx`.
+    #[must_use]
+    pub fn mode_score_delta(&self, mode_idx: usize) -> (f64, f64) {
+        self.score_delta.predict_mode(mode_idx)
+    }
+
+    /// Returns the learned epistemic `(appeal_delta_mean, appeal_delta_sd)` discrepancy for `mode_idx`.
+    #[must_use]
+    pub fn mode_appeal_delta(&self, mode_idx: usize) -> (f64, f64) {
+        self.appeal_delta.predict_mode(mode_idx)
+    }
+
+    /// Predicts discrepancy-corrected High-fidelity `(score, appeal)` posteriors at `cell`.
+    pub fn predict_cell(
+        &self,
+        space: &MultiModeFactorSpace,
+        cell: MultiModeCellId,
+    ) -> LabResult<CellPosterior> {
+        if space.dim() != self.score_base.dim {
+            return Err(LabError::DimensionMismatch {
+                metric: "multi_mode_surrogate".to_owned(),
+                players: 0,
+                model_dim: self.score_base.dim,
+                expected_dim: space.dim(),
+            });
+        }
+        if space.mode_count() != self.pair_counts_by_mode.len() {
+            return Err(LabError::DimensionMismatch {
+                metric: "multi_mode_count".to_owned(),
+                players: 0,
+                model_dim: self.pair_counts_by_mode.len(),
+                expected_dim: space.mode_count(),
+            });
+        }
+        let row = space.encode_cell(cell)?;
+        let (s_ridge, s_var) = predict_ridge_sparse(&self.score_base, &row);
+        let (a_ridge, a_var) = predict_ridge_sparse(&self.appeal_base, &row);
+        let (sd_m, sd_s) = self.score_delta.predict_mode(cell.mode_idx);
+        let (ad_m, ad_s) = self.appeal_delta.predict_mode(cell.mode_idx);
+
+        let (score_mean, score_sd, appeal_mean, appeal_sd, base_score_sd, base_appeal_sd) =
+            if let Some(agg) = self.high_agg.get(&cell) {
+                (
+                    agg.score.0,
+                    agg.score.1,
+                    agg.appeal.0,
+                    agg.appeal.1,
+                    0.0,
+                    0.0,
+                )
+            } else {
+                let sc = self.screen_agg.get(&cell);
+                let (s_post, s_sd_base) =
+                    eb_screen_posterior(s_ridge, s_var, self.score_base.tau2, sc.map(|a| a.score));
+                let (a_post, a_sd_base) = eb_screen_posterior(
+                    a_ridge,
+                    a_var,
+                    self.appeal_base.tau2,
+                    sc.map(|a| a.appeal),
+                );
+                if self.uses_high_as_base {
+                    (s_post, s_sd_base, a_post, a_sd_base, s_sd_base, a_sd_base)
+                } else {
+                    (
+                        s_post + sd_m,
+                        s_sd_base.hypot(sd_s).hypot(self.score_delta.noise_floor),
+                        a_post + ad_m,
+                        a_sd_base.hypot(ad_s).hypot(self.appeal_delta.noise_floor),
+                        s_sd_base,
+                        a_sd_base,
+                    )
+                }
+            };
+
+        Ok(CellPosterior {
+            cell,
+            score_mean,
+            score_sd,
+            appeal_mean,
+            appeal_sd,
+            base_score_sd,
+            base_appeal_sd,
+            score_delta_mean: sd_m,
+            score_delta_sd: sd_s,
+            appeal_delta_mean: ad_m,
+            appeal_delta_sd: ad_s,
+            has_screen: self.screen_cells.contains(&cell),
+            has_high: self.high_cells.contains(&cell),
+        })
+    }
+}

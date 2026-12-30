@@ -8,18 +8,146 @@ use crate::cqr::round4;
 use crate::error::{AudienceError, AudienceResult};
 use serde::{Deserialize, Serialize};
 
+pub use crate::solo_portfolio::{
+    DEFAULT_PAIR_RULES_OVERHEAD_BGG, SharedBoxPairUplift, SharedBoxPortfolioSummary,
+    SoloPortfolioEntry, try_evaluate_shared_box_portfolio,
+};
+
 #[inline]
 fn finite_or(val: f64, fallback: f64) -> f64 {
     if val.is_finite() { val } else { fallback }
 }
 
-fn require_finite(name: &str, val: f64) -> AudienceResult<()> {
+pub(crate) fn require_finite(name: &str, val: f64) -> AudienceResult<()> {
     if !val.is_finite() {
         return Err(AudienceError::InvalidInput(format!(
             "{name} must be finite, got {val}"
         )));
     }
     Ok(())
+}
+
+/// Structured evaluation telemetry input matching the canonical `lablife-labd` solo audience
+/// profile mapping so trainers, evaluators, and dashboards stay free of train/serve skew.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoloEvalProfileInput {
+    pub archetype: String,
+    pub label: String,
+    pub sk: f64,
+    pub dr: f64,
+    pub tn: f64,
+    pub ae: f64,
+    pub sf: f64,
+    pub mn: f64,
+    pub win_rate: f64,
+    pub avg_turns: f64,
+    pub pure_rotary_rate: f64,
+    pub stall_rotary_rate: f64,
+    pub extra_rules_count: usize,
+}
+
+/// Combined calibrated solo audience result and shared-box uplift for a [`SoloEvalProfileInput`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoloEvalAudienceBundle {
+    pub profile: SoloModeProfile,
+    pub audience: SoloAudienceResult,
+    pub uplift: SharedBoxUplift,
+}
+
+fn archetype_narrative_hook(archetype: &str) -> f64 {
+    match archetype {
+        "shadow-hunt" => 0.80,
+        "usurpers-wake" => 0.78,
+        "the-other-you" => 0.76,
+        "patron-tour" | "the-ferryman" => 0.72,
+        "no-honor-among-thieves" => 0.74,
+        "devils-arithmetic" => 0.70,
+        _ => 0.65,
+    }
+}
+
+fn archetype_weight(archetype: &str) -> f64 {
+    match archetype {
+        "patron-tour" => 1.85,
+        "shadow-hunt" => 2.05,
+        "the-other-you" => 2.10,
+        "usurpers-wake" => 2.15,
+        "no-honor-among-thieves" => 2.20,
+        _ => 2.00,
+    }
+}
+
+/// Maps structured solo evaluation telemetry into a canonical [`SoloModeProfile`],
+/// matching `lablife-labd/src/solo/audience.rs` bit-for-bit.
+#[must_use]
+pub fn build_solo_mode_profile(input: &SoloEvalProfileInput) -> SoloModeProfile {
+    let extra_rules_count = input.extra_rules_count as f64;
+    let sk = finite_or(input.sk, 50.0);
+    let dr = finite_or(input.dr, 50.0);
+    let tn = finite_or(input.tn, 50.0);
+    let ae = finite_or(input.ae, 50.0);
+    let sf = finite_or(input.sf, 50.0);
+    let mn = finite_or(input.mn, 50.0);
+    let win_rate = finite_or(input.win_rate, 0.42).clamp(0.0, 1.0);
+    let avg_turns = finite_or(input.avg_turns, 18.0).clamp(6.0, 50.0);
+    let pure_rotary = finite_or(input.pure_rotary_rate, 0.0).clamp(0.0, 1.0);
+    let stall_rotary = finite_or(input.stall_rotary_rate, 0.0).clamp(0.0, 1.0);
+
+    let exploit_gap = ((100.0 - ae) / 100.0).clamp(0.0, 1.0);
+    let upkeep_friction = (0.08
+        + 0.045 * extra_rules_count
+        + 0.35 * pure_rotary
+        + 0.85 * stall_rotary
+        + 0.25 * exploit_gap)
+        .clamp(0.0, 1.0);
+
+    SoloModeProfile {
+        mode_id: input.label.clone(),
+        weight: archetype_weight(&input.archetype),
+        play_time_min: (avg_turns * 1.4).clamp(12.0, 55.0),
+        teach_minutes: (2.4 + 0.45 * extra_rules_count).clamp(1.5, 6.0),
+        win_rate,
+        skill_lift: (sk / 100.0).clamp(0.0, 1.0),
+        tension_score: (tn / 100.0).clamp(0.0, 1.0),
+        agency_score: ((0.55 * mn + 0.45 * dr) / 100.0).clamp(0.0, 1.0),
+        spatial_puzzle_depth: (sf / 100.0).clamp(0.0, 1.0),
+        upkeep_friction,
+        narrative_hook: archetype_narrative_hook(&input.archetype),
+        beat_your_own_score_only: false,
+    }
+}
+
+/// Fail-loud canonical evaluator producing [`SoloModeProfile`], [`SoloAudienceResult`], and
+/// [`SharedBoxUplift`] from structured evaluation telemetry (eliminating train/serve skew).
+pub fn try_evaluate_solo_eval_profile(
+    input: &SoloEvalProfileInput,
+    base_mp_bgg: f64,
+    solo_voter_share: f64,
+) -> AudienceResult<SoloEvalAudienceBundle> {
+    for (name, val) in [
+        ("input.sk", input.sk),
+        ("input.dr", input.dr),
+        ("input.tn", input.tn),
+        ("input.ae", input.ae),
+        ("input.sf", input.sf),
+        ("input.mn", input.mn),
+        ("input.winRate", input.win_rate),
+        ("input.avgTurns", input.avg_turns),
+        ("input.pureRotaryRate", input.pure_rotary_rate),
+        ("input.stallRotaryRate", input.stall_rotary_rate),
+    ] {
+        require_finite(name, val)?;
+    }
+    let profile = build_solo_mode_profile(input);
+    let audience = try_evaluate_solo_mode_bgg(&profile)?;
+    let uplift = try_evaluate_shared_box_uplift(base_mp_bgg, &audience, solo_voter_share)?;
+    Ok(SoloEvalAudienceBundle {
+        profile,
+        audience,
+        uplift,
+    })
 }
 
 /// Pure design & telemetry profile for a single 1P Solo mode candidate.

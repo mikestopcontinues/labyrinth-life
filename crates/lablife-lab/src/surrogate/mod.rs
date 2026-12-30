@@ -8,6 +8,10 @@ mod features;
 mod hierarchical;
 mod keys;
 mod metrics;
+mod multi_mode_acq;
+mod multi_mode_bayes;
+mod multi_mode_keys;
+mod multi_mode_space;
 mod ridge;
 mod scoring;
 mod solo_space;
@@ -46,6 +50,18 @@ pub use metrics::{
     METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,
     NUM_METRICS, PerPlayer, PlayerCount, cell_to_metrics, empirical_bayes_block_se, row_to_metrics,
     sampling_se_for_metric, sampling_se_for_metric_id,
+};
+pub use multi_mode_acq::{
+    MultiModeBatchConfig, MultiModeBatchSelection, ParetoFrontierSummary, ParetoPoint,
+    compute_multi_mode_pareto, select_multi_mode_batch,
+};
+pub use multi_mode_bayes::{
+    CellPosterior, EvalFidelity, MultiModeObservation, MultiModeSurrogate,
+    MultiModeSurrogateConfig, fit_multi_mode_surrogate,
+};
+pub use multi_mode_keys::{SingleKnobDiff, find_single_knob_neighbors};
+pub use multi_mode_space::{
+    ModeSliceSpec, MultiModeCellId, MultiModeFactorSpace, MultiModeSpaceSpec, SingleKnobNeighbor,
 };
 pub use ridge::{
     cholesky_invert, fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
