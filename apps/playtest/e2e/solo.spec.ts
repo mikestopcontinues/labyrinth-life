@@ -4,6 +4,7 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   page,
 }) => {
   const consoleErrors: string[] = [];
+  const strictUntrackedWarnings: string[] = [];
   const pageErrors: string[] = [];
   const httpErrors: string[] = [];
   const soloModelStatuses: number[] = [];
@@ -24,6 +25,9 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
+    if (msg.type() === 'warning' && msg.text().includes('STRICT_READ_UNTRACKED')) {
+      strictUntrackedWarnings.push(msg.text());
+    }
   });
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
@@ -71,8 +75,9 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   await undoBtn.click();
   await expect(undoBtn).toBeDisabled();
 
-  // 2. Toggle to Wave 1 Simpler on Splash and launch Twin Sightline (Cross-Twin)
-  await page.goto('/');
+  // 2. Same-document navigation: v7 (az loaded in WASM) -> Title Screen -> Wave 1 Twin Sightline
+  await page.getByRole('button', { name: 'Game menu' }).click();
+  await page.getByRole('menuitem', { name: 'Title Screen' }).click();
   await page.getByRole('button', { name: '1P Solo' }).click();
   await page.getByRole('button', { name: 'Wave 1 Simpler' }).click();
   await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveAttribute(
@@ -83,35 +88,51 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   await modeGroup.getByRole('button', { name: /Twin Sightline/ }).click();
 
   trackWave1Models = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Play Solo' }).click();
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=the-other-you-cross-twin/);
-  await expect(page.getByLabel('Solo status')).toContainText('Twin Sightline');
-  await expect(page.getByLabel('Solo status')).toContainText('0/10');
+  await expect(page.getByLabel('Solo status').getByText('Twin Sightline')).toBeVisible();
+  await expect(page.getByLabel('Solo status').getByText('0/10')).toBeVisible();
   await expect(page.locator('[data-solo-token="partner"]')).toBeVisible();
 
-  // Wave 1 OOD preset uses ismcts32 directly and skips /api/models fetches
+  // Open Solo status popover and verify visible per-twin quota (A 0/5 · B 0/5)
+  await page.getByRole('button', { name: 'View solo objectives and status' }).click();
+  await expect(page.getByText('A 0/5 · B 0/5')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Wave 1 OOD preset uses ismcts32 directly with actionable Twin hint and zero /api/models fetches
   await page.getByRole('button', { name: 'Hint' }).click();
-  await expect(page.locator('[data-hint-engine="ismcts32"]')).toContainText(/^Hint:/, {
-    timeout: 15_000,
-  });
+  await expect(page.locator('[data-hint-engine="ismcts32"]')).toContainText(
+    /^Hint: lead with Twin [AB]$/,
+    { timeout: 15_000 },
+  );
   expect(modelFetchCountDuringWave1).toBe(0);
   trackWave1Models = false;
 
-  // 3. Deep-link Wave 1 Patron Tour (Dual Lens) cleanly
-  await page.goto('/play?mode=solo&solo=patron-tour-dual-lens&seed=patron-w1-e2e');
-  await expect(page.getByLabel('Solo status')).toContainText('The Grand Tour');
-  await expect(page.locator('[data-solo-token="patron"]')).toBeVisible();
+  // 3. Splash -> Wave 1 Auditor's Spotlight -> Advanced Settings preserves preset -> launch
+  await page.getByRole('button', { name: 'Game menu' }).click();
+  await page.getByRole('menuitem', { name: 'Title Screen' }).click();
+  await page.getByRole('button', { name: '1P Solo' }).click();
+  await page.getByRole('button', { name: 'Wave 1 Simpler' }).click();
+  await modeGroup.getByRole('button', { name: /Auditor's Spotlight/ }).click();
+  await page.getByRole('link', { name: 'Advanced Settings' }).click();
 
-  // 4. Verify Settings quick-launch Solo picker shows 2-variant switcher + 4 cards
-  await page.goto('/settings');
-  await expect(page.getByText('1P Solo Modes')).toBeVisible();
-  await expect(page.getByRole('group', { name: 'Solo rules variant' })).toBeVisible();
-  await expect(page.getByRole('group', { name: 'Solo game mode' }).getByRole('button')).toHaveCount(
-    4,
+  await expect(page).toHaveURL(/\/settings\?.*mode=solo.*solo=usurpers-wake-clean/);
+  await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
   );
-  await expect(page.getByRole('link', { name: 'Start Solo Match' })).toBeVisible();
+  await expect(
+    page.getByRole('group', { name: 'Solo game mode' }).getByRole('button', {
+      name: /Auditor's Spotlight/,
+    }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: 'Start Solo Match' }).click();
+  await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=usurpers-wake-clean/);
+  await expect(page.getByLabel('Solo status').getByText('0/5')).toBeVisible();
 
   expect(httpErrors, `Unexpected HTTP errors: ${JSON.stringify(httpErrors)}`).toEqual([]);
+  expect(strictUntrackedWarnings).toEqual([]);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

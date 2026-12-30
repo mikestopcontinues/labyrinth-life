@@ -1,4 +1,11 @@
-import { coordKey, type CoordKey, type EdgeIdx, type Facing, type TilePos } from '@lablife/engine';
+import {
+  coordKey,
+  type CoordKey,
+  type EdgeIdx,
+  type Facing,
+  type SoloPresetId,
+  type TilePos,
+} from '@lablife/engine';
 import type {
   WireExplorerState,
   WireSoloAction,
@@ -9,6 +16,86 @@ import type { DevianceRotationPair } from './stagingHelpers';
 import { toEdgeIdx } from '../search';
 
 const EDGE_COMPASS = ['N', 'NE', 'SE', 'S', 'SW', 'NW'] as const;
+
+export const buildSoloSearchParams = (
+  solo: SoloPresetId,
+  seed?: string,
+): { readonly mode: 'solo'; readonly solo: SoloPresetId; readonly seed?: string } =>
+  seed !== undefined ? { mode: 'solo', solo, seed } : { mode: 'solo', solo };
+
+export const formatSoloHintLabel = (act: WireSoloAction): string => {
+  switch (act.type) {
+    case 'choose-lead':
+      return act.primary ? 'Hint: lead with Twin A' : 'Hint: lead with Twin B';
+    case 'choose-turn-order':
+      return act.playFirst ? 'Hint: play a card first' : 'Hint: move first';
+    case 'play-card':
+      return `Hint: play card #${String(act.cardId)} at (${String(act.coord.q)}, ${String(act.coord.r)}) rot ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
+    case 'pass-sealed-placement':
+      return 'Hint: pass (board sealed)';
+    case 'choose-power':
+      return `Hint: use ${act.power}`;
+    case 'decline-power':
+      return 'Hint: skip power';
+    case 'power-fizzle':
+      return 'Hint: continue (power fizzles)';
+    case 'step-move':
+      return act.branch
+        ? `Hint: take ${act.branch === 'cw' ? 'CW' : 'CCW'} branch`
+        : 'Hint: step forward';
+    case 'choose-swap-goal':
+      return act.swap
+        ? act.cardId !== undefined
+          ? `Hint: swap goal to card #${String(act.cardId)}`
+          : 'Hint: swap goal'
+        : 'Hint: keep goal';
+    case 'discard-luck-card':
+      return `Hint: discard card #${String(act.cardId)}`;
+    case 'power-curiosity':
+      return `Hint: face ${act.facing}`;
+    case 'power-charm-pawn':
+      return `Hint: charm ${act.target.kind} (${act.facing})`;
+    case 'power-charm-hunter-dir':
+      return `Hint: turn #${String(act.hunterIdx + 1)} → ${EDGE_COMPASS[toEdgeIdx(act.edge)] ?? String(act.edge)}`;
+    case 'power-charm-rival-bounce':
+      return 'Hint: bounce Auditor';
+    case 'power-gusto':
+      return 'Hint: move +5';
+    case 'power-command-pawn':
+      return `Hint: command ${act.target.kind}`;
+    case 'power-command-sprint':
+      return 'Hint: sprint';
+    case 'power-command-rival-place':
+      return `Hint: place Auditor slot ${String(act.slot + 1)}${act.swapOthers ? ' (swap)' : ''}`;
+    case 'power-stealth':
+      return `Hint: stealth to (${act.dest.cardKey} e${String(act.dest.worldEdge)} ${act.facing})`;
+    case 'power-logic':
+      return `Hint: rotate (${String(act.coord.q)}, ${String(act.coord.r)}) → ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
+    case 'power-brawn':
+      return `Hint: move (${String(act.from.q)}, ${String(act.from.r)}) → (${String(act.to.q)}, ${String(act.to.r)}) rot ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
+    case 'power-deviance':
+      return `Hint: swap (${String(act.coordA.q)}, ${String(act.coordA.r)}) ↔ (${String(act.coordB.q)}, ${String(act.coordB.r)})`;
+    case 'power-creativity':
+      return `Hint: exchange #${String(act.handCardId)} at (${String(act.target.q)}, ${String(act.target.r)})`;
+    case 'power-know-how':
+      return `Hint: remove (${String(act.coord.q)}, ${String(act.coord.r)})`;
+    case 'power-sanctuary':
+      return 'Hint: activate Sanctuary';
+    case 'power-luck':
+      return 'Hint: draw Luck';
+    case 'power-philosophy':
+      return `Hint: swap slot ${String(act.slot + 1)} with #${String(act.handCardId)}`;
+    case 'power-faith':
+      return `Hint: faith → ${act.power}`;
+    case 'power-wit':
+      return `Hint: wit → ${act.power}`;
+    case 'power-greed':
+      return 'Hint: greed (draw & play)';
+    case 'power-lust':
+      return `Hint: lust → ${act.power} (#${String(act.handCardId)})`;
+  }
+  return act satisfies never;
+};
 
 export const rollFreshSoloSeed = (): string =>
   `solo-${Math.floor(100_000 + Math.random() * 900_000)}`;

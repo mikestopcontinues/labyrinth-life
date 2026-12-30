@@ -1,7 +1,7 @@
 import { CANONICAL_ONLINE_RULESET, SOLO_MODE_PRESETS, type SoloPresetId } from '@lablife/engine';
 import { useNavigate } from '@solidjs/router';
 import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from 'solid-js';
-import { rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
+import { buildSoloSearchParams, rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
 import { useSoloSession } from '../controllers/useSoloSession';
 import styles from '../pages/PlayPage.module.css';
 import { shouldIgnoreGlobalShortcut } from '../playHelpers';
@@ -40,7 +40,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
   });
 
   const handleNewSeed = () => {
-    navigate(paths.play({ mode: 'solo', solo: props.presetId, seed: rollFreshSoloSeed() }));
+    navigate(paths.play(buildSoloSearchParams(props.presetId, rollFreshSoloSeed())));
   };
 
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -180,7 +180,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           canUndo={solo.state()!.actionCount > 0}
           historyOpen={historyOpen()}
           historyCount={solo.state()!.actionCount}
-          settingsHref={paths.settings({ mode: 'solo', solo: props.presetId, seed: props.seed })}
+          settingsHref={paths.settings(buildSoloSearchParams(props.presetId, props.seed))}
           homeHref={paths()}
           activeRulesSummary={`${presetMeta().title} · 1P Solo`}
           onUndo={solo.handleUndo}

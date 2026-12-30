@@ -18,9 +18,10 @@ import {
 import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Play } from '@lucide/solid';
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { SoloModePicker } from '../components/SoloModePicker';
 import { isSoloPresetId } from '../controllers/soloAdapters';
+import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
 import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
 import {
@@ -92,6 +93,7 @@ function SettingsPage() {
       players,
       target,
       seed: search.seed ?? rollSeed(),
+      soloPreset: isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt',
     };
   });
 
@@ -99,10 +101,16 @@ function SettingsPage() {
   const [ruleset, setRuleset] = createSignal<RulesetConfig>(initial.ruleset);
   const [playerCount, setPlayerCount] = createSignal(initial.players.length);
   const [targetPoints, setTargetPoints] = createSignal(initial.target);
-  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>(
-    isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt',
-  );
+  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>(initial.soloPreset);
   const [seed, setSeed] = createSignal(initial.seed);
+
+  createEffect(
+    () => ({ solo: search.solo, seed: search.seed }),
+    ({ solo, seed: nextSeed }) => {
+      if (isSoloPresetId(solo)) setSoloPreset(solo);
+      if (nextSeed !== undefined) setSeed(nextSeed);
+    },
+  );
   const [copied, setCopied] = createSignal(false);
   const [slots, setSlots] = createSignal<PlayerConfig[]>(
     Array.from({ length: 6 }, (_, i) => {
@@ -293,11 +301,7 @@ function SettingsPage() {
           <SoloModePicker value={soloPreset()} onChange={setSoloPreset} />
           <div>
             <a
-              href={paths.play({
-                mode: 'solo',
-                solo: soloPreset(),
-                seed: seed().trim() || rollSeed(),
-              })}
+              href={paths.play(buildSoloSearchParams(soloPreset(), seed().trim() || rollSeed()))}
               class={styles.secondaryBtn}
             >
               <Play size={14} />

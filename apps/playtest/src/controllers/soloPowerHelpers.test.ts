@@ -8,6 +8,7 @@ import {
   findSoloDevianceMatch,
   formatSoloCharmHunterDirLabel,
   formatSoloCommandRivalPlaceLabel,
+  formatSoloHintLabel,
   formatSoloPhilosophySlotLabel,
   formatSoloTargetActorName,
   getLegalStealthFacings,
@@ -413,5 +414,81 @@ describe('soloPowerHelpers & soloStaging', () => {
       'power-creativity',
       'power-deviance',
     ]);
+  });
+
+  it('formats all remaining solo hint action variants cleanly', () => {
+    expect(formatSoloHintLabel({ type: 'choose-turn-order', playFirst: true })).toBe(
+      'Hint: play a card first',
+    );
+    expect(formatSoloHintLabel({ type: 'choose-turn-order', playFirst: false })).toBe(
+      'Hint: move first',
+    );
+    expect(formatSoloHintLabel({ type: 'pass-sealed-placement' })).toBe(
+      'Hint: pass (board sealed)',
+    );
+    expect(formatSoloHintLabel({ type: 'choose-power', power: 'logic' })).toBe('Hint: use logic');
+    expect(formatSoloHintLabel({ type: 'decline-power' })).toBe('Hint: skip power');
+    expect(formatSoloHintLabel({ type: 'power-fizzle' })).toBe('Hint: continue (power fizzles)');
+    expect(formatSoloHintLabel({ type: 'step-move' })).toBe('Hint: step forward');
+    expect(formatSoloHintLabel({ type: 'step-move', branch: 'ccw' })).toBe('Hint: take CCW branch');
+    expect(formatSoloHintLabel({ type: 'discard-luck-card', cardId: 5 })).toBe(
+      'Hint: discard card #5',
+    );
+    expect(formatSoloHintLabel({ type: 'power-curiosity', facing: 'out' })).toBe('Hint: face out');
+    expect(
+      formatSoloHintLabel({ type: 'power-charm-pawn', target: { kind: 'partner' }, facing: 'in' }),
+    ).toBe('Hint: charm partner (in)');
+    expect(formatSoloHintLabel({ type: 'power-charm-hunter-dir', hunterIdx: 0, edge: 2 })).toBe(
+      'Hint: turn #1 → SE',
+    );
+    expect(formatSoloHintLabel({ type: 'power-charm-rival-bounce' })).toBe('Hint: bounce Auditor');
+    expect(formatSoloHintLabel({ type: 'power-gusto' })).toBe('Hint: move +5');
+    expect(formatSoloHintLabel({ type: 'power-command-pawn', target: { kind: 'rival' } })).toBe(
+      'Hint: command rival',
+    );
+    expect(formatSoloHintLabel({ type: 'power-command-sprint' })).toBe('Hint: sprint');
+    expect(
+      formatSoloHintLabel({ type: 'power-command-rival-place', slot: 0, swapOthers: true }),
+    ).toBe('Hint: place Auditor slot 1 (swap)');
+    expect(
+      formatSoloHintLabel({ type: 'power-command-rival-place', slot: 1, swapOthers: false }),
+    ).toBe('Hint: place Auditor slot 2');
+    expect(
+      formatSoloHintLabel({
+        type: 'power-stealth',
+        dest: { cardKey: '0,0', worldEdge: 1, portal: 'outer' },
+        facing: 'out',
+      }),
+    ).toBe('Hint: stealth to (0,0 e1 out)');
+    expect(formatSoloHintLabel({ type: 'power-logic', coord: { q: 1, r: 0 }, rotation: 3 })).toBe(
+      'Hint: rotate (1, 0) → S',
+    );
+    expect(
+      formatSoloHintLabel({
+        type: 'power-brawn',
+        from: { q: 0, r: 0 },
+        to: { q: 2, r: 0 },
+        rotation: 4,
+      }),
+    ).toBe('Hint: move (0, 0) → (2, 0) rot SW');
+    expect(
+      formatSoloHintLabel({
+        type: 'power-creativity',
+        handCardId: 8,
+        target: { q: 0, r: -1 },
+        rotation: 0,
+      }),
+    ).toBe('Hint: exchange #8 at (0, -1)');
+    expect(formatSoloHintLabel({ type: 'power-know-how', coord: { q: -1, r: 1 } })).toBe(
+      'Hint: remove (-1, 1)',
+    );
+    expect(formatSoloHintLabel({ type: 'power-sanctuary' })).toBe('Hint: activate Sanctuary');
+    expect(formatSoloHintLabel({ type: 'power-luck' })).toBe('Hint: draw Luck');
+    expect(formatSoloHintLabel({ type: 'power-faith', power: 'wit' })).toBe('Hint: faith → wit');
+    expect(formatSoloHintLabel({ type: 'power-wit', power: 'luck' })).toBe('Hint: wit → luck');
+    expect(formatSoloHintLabel({ type: 'power-greed' })).toBe('Hint: greed (draw & play)');
+    expect(formatSoloHintLabel({ type: 'power-lust', handCardId: 3, power: 'brawn' })).toBe(
+      'Hint: lust → brawn (#3)',
+    );
   });
 });

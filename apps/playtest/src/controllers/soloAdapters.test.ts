@@ -327,12 +327,15 @@ describe('soloAdapters', () => {
   it('uses dynamic rivalTarget and goalQuotaEach for Wave 1 presets', () => {
     const uwRes = SoloSessionClient.create('usurpers-wake-clean', 'wave1-uw-hud');
     const twRes = SoloSessionClient.create('the-other-you-cross-twin', 'wave1-tw-hud');
-    expect(uwRes.ok && twRes.ok).toBe(true);
-    if (!uwRes.ok || !twRes.ok) return;
+    expect(uwRes.ok).toBe(true);
+    expect(twRes.ok).toBe(true);
+    if (!uwRes.ok || !twRes.ok) throw new Error('Failed to create Wave 1 solo sessions');
     try {
       const uwSt = uwRes.value.getState();
       const twSt = twRes.value.getState();
-      if (!uwSt.ok || !twSt.ok) return;
+      expect(uwSt.ok).toBe(true);
+      expect(twSt.ok).toBe(true);
+      if (!uwSt.ok || !twSt.ok) throw new Error('Failed to read Wave 1 solo states');
 
       const uwHud = buildSoloHudSummary(uwSt.value);
       expect(uwHud.chips.find((c) => c.label === 'Rival')?.value).toBe('0/5');
@@ -343,16 +346,18 @@ describe('soloAdapters', () => {
         }),
       ).toBe('Defeat — Auditor claimed 5 cards');
 
-      if (twSt.value.mode.archetype === 'the-other-you') {
-        expect(twSt.value.mode.goalQuotaEach).toBe(5);
-        const twHud = buildSoloHudSummary({
-          ...twSt.value,
-          mode: { ...twSt.value.mode, bankedA: [1, 2], bankedB: [3] },
-        });
-        const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
-        expect(bankedChip?.value).toBe('3/10');
-        expect(bankedChip?.popoverValue).toBe('A 2/5 · B 1/5');
+      expect(twSt.value.mode.archetype).toBe('the-other-you');
+      if (twSt.value.mode.archetype !== 'the-other-you') {
+        throw new Error('Expected the-other-you archetype');
       }
+      expect(twSt.value.mode.goalQuotaEach).toBe(5);
+      const twHud = buildSoloHudSummary({
+        ...twSt.value,
+        mode: { ...twSt.value.mode, bankedA: [1, 2], bankedB: [3] },
+      });
+      const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
+      expect(bankedChip?.value).toBe('3/10');
+      expect(bankedChip?.popoverValue).toBe('A 2/5 · B 1/5');
     } finally {
       uwRes.value.dispose();
       twRes.value.dispose();
