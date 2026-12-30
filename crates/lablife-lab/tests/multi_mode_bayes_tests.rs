@@ -623,7 +623,37 @@ fn validator_pass1_guards_level_fill_blup_mismatch_overflow_and_nan_pareto() {
     // 5. pareto_mask drops NaN candidates and never lets them dominate finite points
     let nan_pareto =
         compute_multi_mode_pareto(&[(m0[0], f64::NAN, 8.0), (m0[1], 75.0, 7.30)], 50.0, 6.0);
-    assert!(!nan_pareto.points[0].is_pareto);
-    assert!(nan_pareto.points[1].is_pareto);
+    assert!(!nan_pareto.points[0].is_pareto && nan_pareto.points[1].is_pareto);
     assert_eq!(nan_pareto.points[1].dominated_by_count, 0);
+
+    // 6. min_need water-fill: pair_counts=[1,1,1], floor=2, budget=3 => all 3 modes get 2nd pair
+    let mk_obs = |cell, fidelity, score| MultiModeObservation {
+        cell,
+        fidelity,
+        score,
+        score_se: 0.5,
+        appeal: 7.4,
+        appeal_se: 0.03,
+    };
+    let mut obs_p = Vec::new();
+    for cells in [&m0, &m1, &m2] {
+        let sc = if cells[0].mode_idx == 0 { 95.0 } else { 60.0 };
+        obs_p.push(mk_obs(cells[0], EvalFidelity::Screen, sc));
+        obs_p.push(mk_obs(cells[0], EvalFidelity::High, sc));
+        obs_p.push(mk_obs(cells[1], EvalFidelity::Screen, sc));
+    }
+    let sp = fit_multi_mode_surrogate(&space3, &obs_p, &MultiModeSurrogateConfig::default())
+        .expect("sp");
+    let cfg = MultiModeBatchConfig {
+        screen_budget: 0,
+        promote_budget: 3,
+        min_per_mode_screen: 0,
+        min_pairs_per_mode: 2,
+        frontier_alpha: 1.0,
+        ucb_beta: 0.0,
+        seed: 1,
+    };
+    let sel_p = select_multi_mode_batch(&space3, &sp, &cfg).expect("sel_p");
+    let p_modes: HashSet<usize> = sel_p.promote_cells.iter().map(|c| c.mode_idx).collect();
+    assert_eq!(p_modes, HashSet::from([0, 1, 2]));
 }

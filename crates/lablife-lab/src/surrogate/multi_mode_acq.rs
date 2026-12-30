@@ -205,11 +205,18 @@ fn select_with_mode_floor(
 ) -> Vec<MultiModeCellId> {
     let mut chosen = HashSet::new();
     let mut out = Vec::with_capacity(budget.min(ranked.len()));
-    for target in 1..=floor_per_mode {
-        if out.len() >= budget {
+    while out.len() < budget {
+        let Some(min_need) = ranked
+            .iter()
+            .filter(|&&(_, _, cell)| {
+                !chosen.contains(&cell) && mode_counts[cell.mode_idx] < floor_per_mode
+            })
+            .map(|&(_, _, cell)| mode_counts[cell.mode_idx])
+            .min()
+        else {
             break;
-        }
-        let before = out.len();
+        };
+        let target = min_need + 1;
         for &(_, _, cell) in ranked {
             if out.len() >= budget {
                 break;
@@ -218,9 +225,6 @@ fn select_with_mode_floor(
                 mode_counts[cell.mode_idx] += 1;
                 out.push(cell);
             }
-        }
-        if out.len() == before {
-            break;
         }
     }
     for &(_, _, cell) in ranked {
