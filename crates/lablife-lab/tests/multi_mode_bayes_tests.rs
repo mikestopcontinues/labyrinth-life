@@ -569,6 +569,12 @@ fn validator_pass1_guards_level_fill_blup_mismatch_overflow_and_nan_pareto() {
         "BLUP posterior should track low-SE direct Screen observation, got {:.2}",
         p_break.score_mean
     );
+    // Kackar-Harville attenuation shrinks base_score_sd tightly around se_screen = 0.5
+    assert!(
+        p_break.base_score_sd < 0.6,
+        "expected attenuated base_score_sd < 0.6 for se_screen=0.5, got {:.4}",
+        p_break.base_score_sd
+    );
     // Screened cell High SD includes cell-level noise floor (> epistemic mode delta SD)
     assert!(p_break.score_sd > p_break.score_delta_sd);
 

@@ -135,7 +135,10 @@ impl DeltaPosterior {
         let Some(fit) = &self.fit else {
             return (0.0, self.prior_sd);
         };
-        if 1 + mode_idx >= fit.dim || fit.beta.len() < fit.dim || fit.cov_beta.is_empty() {
+        if mode_idx >= fit.dim.saturating_sub(1)
+            || fit.beta.len() < fit.dim
+            || fit.cov_beta.is_empty()
+        {
             let mu0 = fit.beta.first().copied().unwrap_or(0.0);
             let var0 = fit.cov_beta.first().copied().unwrap_or(0.0).max(0.0);
             return (mu0, (var0 + self.prior_sd * self.prior_sd).max(1e-8).sqrt());
@@ -252,8 +255,9 @@ fn eb_screen_posterior(
     let safe_tau2 = tau2.max(1e-12);
     let se2 = se_screen * se_screen;
     let k = safe_tau2 / (safe_tau2 + se2);
+    let one_minus_k = 1.0 - k;
     let post_mean = ridge_mean + k * (y_screen - ridge_mean);
-    let post_var = qf_screen + (1.0 - k) * safe_tau2;
+    let post_var = one_minus_k * one_minus_k * qf_screen + one_minus_k * safe_tau2;
     (post_mean, post_var.max(0.0).sqrt())
 }
 

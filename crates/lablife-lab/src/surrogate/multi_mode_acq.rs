@@ -209,6 +209,7 @@ fn select_with_mode_floor(
         if out.len() >= budget {
             break;
         }
+        let before = out.len();
         for &(_, _, cell) in ranked {
             if out.len() >= budget {
                 break;
@@ -217,6 +218,9 @@ fn select_with_mode_floor(
                 mode_counts[cell.mode_idx] += 1;
                 out.push(cell);
             }
+        }
+        if out.len() == before {
+            break;
         }
     }
     for &(_, _, cell) in ranked {
