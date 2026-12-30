@@ -1,7 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
 import { EChart } from '~/lib/components/EChart';
 import {
-  formatSoloVariantLabel,
   humanSoloArchetype,
   humanSoloTier,
   SOLO_PILLARS,
@@ -9,6 +8,7 @@ import {
   type SoloConfigEntry,
   type SoloTierEval,
 } from '~/lib/domain/solo';
+import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
 import {
   buildSoloSkillLadderChartOption,
   formatSoloPct,
@@ -28,11 +28,14 @@ export function SoloConfigDetailPlate(props: SoloConfigDetailPlateProps) {
   const skillChartOption = createMemo(() =>
     buildSoloSkillLadderChartOption(props.config, props.control, props.oracleTier),
   );
+  const spec = createMemo(() => formatSoloVariationSpec(props.config.label));
+  const detailRuleTokens = createMemo(() => [...spec().ruleTokens, ...spec().modifierTokens]);
+  const liveAud = createMemo(() => props.config.liveAudience ?? null);
 
   return (
     <Plate aria-label="Selected solo config details">
       <PlateHeader
-        title={`${humanSoloArchetype(props.config.archetype)} · ${formatSoloVariantLabel(props.config.label)}`}
+        title={`${humanSoloArchetype(props.config.archetype)} · ${spec().headline}`}
         controls={
           <Cluster gap="xs">
             <Badge tone="accent">SoloScore {props.config.score.total.toFixed(2)}</Badge>
@@ -41,12 +44,24 @@ export function SoloConfigDetailPlate(props: SoloConfigDetailPlateProps) {
                 const delta = () => props.config.score.total - ctrl().score.total;
                 return (
                   <Badge tone={delta() >= 0 ? 'accent' : 'caution'}>
-                    {formatSoloSigned1(delta())} vs {formatSoloVariantLabel(ctrl().label)}
+                    {formatSoloSigned1(delta())} vs {formatSoloVariationSpec(ctrl().label).headline}
                   </Badge>
                 );
               }}
             </Show>
-            <Show when={props.audience}>
+            <Show
+              when={props.audience}
+              fallback={
+                <Show when={liveAud()}>
+                  {(live) => (
+                    <Badge title="Live Rust solo audience projection">
+                      1P BGG {live().soloBgg.toFixed(2)} · {Math.round(100 - live().soloNotRecPct)}%
+                      ok
+                    </Badge>
+                  )}
+                </Show>
+              }
+            >
               {(aud) => (
                 <Badge>
                   1P BGG {aud().unifiedSoloBgg.toFixed(2)} ·{' '}
@@ -73,12 +88,41 @@ export function SoloConfigDetailPlate(props: SoloConfigDetailPlateProps) {
       />
 
       <PlateBody>
-        <Show when={props.config.commonAxes.length > 0}>
-          <Cluster gap="xs">
-            <For each={props.config.commonAxes} keyed={(chip) => chip}>
-              {(chip) => <Badge>{chip()}</Badge>}
-            </For>
-          </Cluster>
+        <Show when={detailRuleTokens().length > 0 || props.config.commonAxes.length > 0}>
+          <div class={styles.soloDetailSummary} title={props.config.label}>
+            <Show when={detailRuleTokens().length > 0}>
+              <div class={styles.soloDetailRules}>
+                <For each={detailRuleTokens()}>
+                  {(tok, idx) => (
+                    <>
+                      <Show when={idx() > 0}>
+                        <span class={styles.soloRuleSep} aria-hidden="true">
+                          ·
+                        </span>
+                      </Show>
+                      <span>{tok}</span>
+                    </>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={props.config.commonAxes.length > 0}>
+              <div class={styles.soloDetailShared}>
+                <For each={props.config.commonAxes} keyed={(chip) => chip}>
+                  {(chip, idx) => (
+                    <>
+                      <Show when={idx() > 0}>
+                        <span class={styles.soloRuleSep} aria-hidden="true">
+                          ·
+                        </span>
+                      </Show>
+                      <span>{chip()}</span>
+                    </>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
         </Show>
 
         <div class={styles.pillarsBar}>

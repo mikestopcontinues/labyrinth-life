@@ -129,7 +129,10 @@ export default function SoloPage() {
   const selectedAudience = createMemo(() => {
     const sel = selectedConfig();
     if (!sel) return null;
-    return data().audienceByVariant[sel.label] ?? data().audienceByArchetype[sel.archetype] ?? null;
+    const exact = data().audienceByVariant[sel.label];
+    if (exact) return exact;
+    if (data().dataset === 'bayes') return null;
+    return data().audienceByArchetype[sel.archetype] ?? null;
   });
 
   const configIdByLabel = createMemo(() => {

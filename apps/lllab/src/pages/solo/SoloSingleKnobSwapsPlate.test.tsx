@@ -62,7 +62,7 @@ describe('SoloSingleKnobSwapsPlate', () => {
     ));
 
     expect(host.textContent).toContain('Scoring');
-    expect(host.textContent).toContain('distance scaled (cap=3)');
+    expect(host.textContent).toContain('Distance-scaled (cap 3)');
     expect(host.textContent).toContain('control');
 
     const rows = host.querySelectorAll('tbody tr');

@@ -1,10 +1,10 @@
 import { For, Show } from 'solid-js';
 import {
-  formatSoloVariantLabel,
   humanSoloArchetype,
   type LiveSharedBoxSummary,
   type LiveSoloAudienceEval,
 } from '~/lib/domain/solo';
+import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
 import { formatSoloSigned2 } from '~/lib/domain/soloCharts';
 import { Badge, MetricGrid, MetricTile, Plate, PlateBody, PlateHeader } from '~/ui';
 import styles from './SoloSharedBoxPlate.module.css';
@@ -55,7 +55,7 @@ export function SoloSharedBoxPlate(props: SoloSharedBoxPlateProps) {
           <MetricTile
             label="Combined Box (1–6P)"
             value={combinedBgg().toFixed(2)}
-            note={formatSoloVariantLabel(props.selectedLabel)}
+            note={formatSoloVariationSpec(props.selectedLabel).shortSummary}
           />
           <MetricTile
             label="Net Box Uplift"
@@ -121,7 +121,7 @@ export function SoloSharedBoxPlate(props: SoloSharedBoxPlateProps) {
               Highest live shared-box score:{' '}
               <strong>
                 {humanSoloArchetype(props.summary.bestArchetype)} ·{' '}
-                {formatSoloVariantLabel(props.summary.bestLabel)}
+                {formatSoloVariationSpec(props.summary.bestLabel).shortSummary}
               </strong>{' '}
               (<span class="mono">{props.summary.bestSoloBgg.toFixed(2)}</span> BGG)
             </span>
