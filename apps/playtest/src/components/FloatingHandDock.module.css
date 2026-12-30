@@ -294,8 +294,7 @@
     overflow: visible;
   }
 
-  .hexHaloPath,
-  .liftedHaloPath {
+  .hexHaloPath {
     fill: none;
     stroke: oklch(1 0 0 / 92%);
     stroke-width: 7.5;
@@ -304,8 +303,7 @@
     transition: opacity 150ms var(--ease-out);
   }
 
-  .hexStrokePath,
-  .liftedStrokePath {
+  .hexStrokePath {
     fill: none;
     stroke: var(--ink-primary);
     stroke-width: 3.6;
@@ -314,17 +312,6 @@
     transition:
       opacity 150ms var(--ease-out),
       stroke 150ms ease;
-  }
-
-  .liftedHaloPath {
-    opacity: 1;
-    stroke-width: 6.5;
-  }
-
-  .liftedStrokePath {
-    opacity: 1;
-    stroke: #154d66;
-    stroke-width: 3.2;
   }
 
   .cardSlot.isSelected .hexHaloPath,
@@ -382,127 +369,6 @@
     opacity: 1;
   }
 
-  /* Dedicated full-device-width lifted focal stage — zero rectangular box around card */
-  .liftedBackdrop {
-    pointer-events: auto;
-    position: fixed;
-    inset: 0;
-    z-index: 44;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: calc(58px + var(--safe-top)) 12px calc(152px + var(--safe-bottom));
-    background: oklch(0.945 0.004 180 / 60%);
-    backdrop-filter: blur(5px);
-    animation: ll-backdrop-in 160ms var(--ease-out) both;
-  }
-
-  @keyframes ll-backdrop-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  .liftedStage {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 14px;
-    inline-size: 100%;
-    max-inline-size: 460px;
-    pointer-events: none;
-  }
-
-  .liftedHexWrap {
-    pointer-events: auto;
-    position: relative;
-    inline-size: min(calc(100vw - 24px), 420px, calc(100dvh - 280px));
-    filter: drop-shadow(0 22px 44px oklch(0.11 0.005 180 / 28%));
-    animation: ll-lifted-enter 220ms var(--ease-out) both;
-  }
-
-  @keyframes ll-lifted-enter {
-    from {
-      opacity: 0.4;
-      transform: translateY(34px) scale(0.84);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  .liftedRotator {
-    position: relative;
-    transform: rotate(var(--lifted-rot, 0deg));
-    transition: transform 200ms var(--ease-out);
-  }
-
-  .liftedSvg {
-    inline-size: 100%;
-    display: block;
-  }
-
-  .liftedToolbar {
-    pointer-events: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-float-strong);
-    box-shadow: var(--shadow-lg);
-    border: 1px solid var(--border-subtle);
-  }
-
-  .liftedIconBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    inline-size: 40px;
-    block-size: 40px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    -webkit-tap-highlight-color: transparent;
-    transition:
-      background-color 120ms ease,
-      transform 140ms var(--ease-press);
-
-    &:active {
-      transform: scale(0.94);
-    }
-  }
-
-  .liftedPrimaryBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-block-size: 40px;
-    padding: 0 18px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--ink-primary);
-    background: var(--ink-primary);
-    color: var(--accent-ink);
-    font-size: 0.86rem;
-    font-weight: 700;
-    white-space: nowrap;
-    -webkit-tap-highlight-color: transparent;
-    transition:
-      filter 120ms ease,
-      transform 140ms var(--ease-press);
-
-    &:active {
-      transform: scale(0.96);
-    }
-  }
-
   @media (hover: hover) and (pointer: fine) {
     .goalHexShell:hover {
       transform: translateY(-6px) scale(1.06);
@@ -514,13 +380,8 @@
       opacity: 1;
     }
 
-    .inspectBadge:hover,
-    .liftedIconBtn:hover {
+    .inspectBadge:hover {
       background: var(--gray-100);
-    }
-
-    .liftedPrimaryBtn:hover {
-      filter: brightness(1.12);
     }
 
     .dockedCloseBtn:hover {
@@ -611,34 +472,17 @@
       inline-size: 26px;
       block-size: 26px;
     }
-    .liftedBackdrop {
-      padding: calc(54px + var(--safe-top)) 12px calc(134px + var(--safe-bottom));
-    }
-    .liftedHexWrap {
-      inline-size: min(calc(100vw - 24px), 420px, calc(100dvh - 260px));
-    }
-    .liftedIconBtn {
-      inline-size: 44px;
-      block-size: 44px;
-    }
-    .liftedPrimaryBtn {
-      min-block-size: 44px;
-      padding: 0 20px;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .cardSlot,
     .goalHexShell,
     .cardVisualWrap,
-    .liftedRotator,
     .hexHaloPath,
     .hexStrokePath {
       transition-property: opacity, stroke, filter;
     }
 
-    .liftedBackdrop,
-    .liftedHexWrap,
     .dockedChipWrap {
       animation: none;
     }

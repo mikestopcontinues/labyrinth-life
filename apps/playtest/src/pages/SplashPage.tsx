@@ -358,7 +358,7 @@ function SplashPage() {
                 <div class={styles.controlGroup}>
                   <div class={styles.labelRow}>
                     <span>Solo Mode</span>
-                    <span class={styles.valueHint}>4 confirmed modes</span>
+                    <span class={styles.valueHint}>Top 4 solo modes</span>
                   </div>
                   <SoloModePicker value={soloPreset()} onChange={setSoloPreset} compact={true} />
                 </div>

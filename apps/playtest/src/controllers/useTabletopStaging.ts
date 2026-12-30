@@ -312,14 +312,16 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       const next = options.dispatch({ type: 'choose-turn-order', order: 'play-first' });
       if (next) {
         setSelectedSlot(coord);
-        if (valid.length > 0) setSelectedRotation(valid[0]!);
+        if (valid.length > 0 && !valid.includes(selectedRotation())) {
+          setSelectedRotation(valid[0]!);
+        }
       }
       return;
     }
 
     setSelectedSlot(coord);
     const valid = placementInfo().validRotationsFor(coord);
-    if (valid.length > 0) {
+    if (valid.length > 0 && !valid.includes(selectedRotation())) {
       setSelectedRotation(valid[0]!);
     }
   };
@@ -576,6 +578,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
 
   return {
     selectedHandCardId,
+    selectedRotation,
     selectedBoardKey1,
     selectedBoardKey2,
     explorerDraft,

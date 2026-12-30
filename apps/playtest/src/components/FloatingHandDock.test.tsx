@@ -1,4 +1,4 @@
-import { createGame } from '@lablife/engine';
+import { createGame, type EdgeIdx } from '@lablife/engine';
 import { render } from '@solidjs/web';
 import { createSignal, flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe('FloatingHandDock lifted selected card', () => {
-  it('lifts selected card out of the hand lineup, rotates, docks for placement, reopens, and returns to hand', () => {
+  it('lifts selected card out of the hand lineup, drives real rotation, docks for placement, reopens, and returns to hand', () => {
     const state = createGame({
       seed: 'hand-dock-lift-test',
       players: [
@@ -35,6 +35,10 @@ describe('FloatingHandDock lifted selected card', () => {
     });
     const player = toHandPlayerView(state.players[0]!);
     const [selectedId, setSelectedId] = createSignal<number | null>(player.hand[0] ?? null);
+    const [rotation, setRotation] = createSignal<EdgeIdx>(0);
+    const onRotate = vi.fn((delta: -1 | 1) => {
+      setRotation((prev) => ((prev + delta + 6) % 6) as EdgeIdx);
+    });
     const onInspect = vi.fn();
 
     const host = mount(() => (
@@ -42,11 +46,15 @@ describe('FloatingHandDock lifted selected card', () => {
         player={player}
         cardsById={state.cardsById}
         selectedHandCardId={selectedId()}
+        selectedRotation={rotation()}
+        interactionResetKey="s1|1|0|play-card"
+        canLift={true}
         elevated={false}
         isReplayMode={false}
         titleOverrides={{}}
         blurbOverrides={{}}
         onSelectHandCard={(id) => setSelectedId(id)}
+        onRotate={onRotate}
         onInspectCard={onInspect}
       />
     ));
@@ -55,29 +63,30 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(fan()?.dataset.handCount).toBe(String(player.hand.length));
 
     // Clicking a card removes it from the hand fan and lifts it into the focal preview stage
-    const firstHandBtn = fan()?.querySelector<HTMLButtonElement>('button');
-    firstHandBtn?.click();
+    fan()?.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
     flush();
 
     expect(fan()?.dataset.handCount).toBe(String(player.hand.length - 1));
     const liftedRegion = host.querySelector<HTMLElement>('[aria-label^="Selected card:"]');
     expect(liftedRegion).not.toBeNull();
 
-    // Rotate clockwise updates rotation CSS variable on lifted card
-    const rotCw = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Rotate selected card clockwise"]',
-    );
-    rotCw?.click();
+    // Rotate clockwise invokes real onRotate and reflects updated controlled selectedRotation
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Rotate selected card clockwise"]')
+      ?.click();
     flush();
+    expect(onRotate).toHaveBeenCalledTimes(1);
+    expect(onRotate).toHaveBeenCalledWith(1);
+    expect(rotation()).toBe(1);
     expect(liftedRegion?.innerHTML).toContain('--lifted-rot: 60deg');
 
-    // "Place on Maze" docks preview to compact chip while keeping maze unobstructed & card selected
-    const placeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]');
-    placeBtn?.click();
+    // "Place on Maze" docks preview to compact chip while keeping card selected & rotated
+    host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]')?.click();
     flush();
 
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(fan()?.dataset.handCount).toBe(String(player.hand.length));
+    expect(rotation()).toBe(1);
     const chip = host.querySelector<HTMLElement>('[aria-label="Selected card ready to place"]');
     expect(chip).not.toBeNull();
 
@@ -91,5 +100,175 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(host.querySelector('[aria-label="Selected card ready to place"]')).toBeNull();
     expect(fan()?.dataset.handCount).toBe(String(player.hand.length));
+  });
+
+  it('clears docked chip when played card leaves hand and auto-selection shifts to hand[0]', () => {
+    const state = createGame({
+      seed: 'hand-dock-ghost-chip-test',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#0f9aa8' },
+      ],
+    });
+    const basePlayer = toHandPlayerView(state.players[0]!);
+    const [hand, setHand] = createSignal<readonly number[]>(basePlayer.hand);
+    const [selectedId, setSelectedId] = createSignal<number | null>(basePlayer.hand[0] ?? null);
+
+    const host = mount(() => (
+      <FloatingHandDock
+        player={{ ...basePlayer, hand: hand() }}
+        cardsById={state.cardsById}
+        selectedHandCardId={selectedId()}
+        selectedRotation={0}
+        interactionResetKey="s1|1|0|play-card"
+        canLift={true}
+        elevated={false}
+        isReplayMode={false}
+        titleOverrides={{}}
+        blurbOverrides={{}}
+        onSelectHandCard={(id) => setSelectedId(id)}
+        onRotate={vi.fn()}
+        onInspectCard={vi.fn()}
+      />
+    ));
+
+    // Lift and dock card[0]
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flush();
+    host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]')?.click();
+    flush();
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).not.toBeNull();
+
+    // Simulate playing card[0] so hand[0] auto-selects the next card
+    const remaining = basePlayer.hand.slice(1);
+    setHand(remaining);
+    setSelectedId(remaining[0] ?? null);
+    flush();
+
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).toBeNull();
+  });
+
+  it('clears lifted and docked preview when turn passes to opponent or match resets', () => {
+    const state = createGame({
+      seed: 'hand-dock-reset-test',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#0f9aa8' },
+      ],
+    });
+    const player = toHandPlayerView(state.players[0]!);
+    const [canLift, setCanLift] = createSignal(true);
+    const [resetKey, setResetKey] = createSignal('0|seed-a|1|0|play-card');
+    const [selectedId, setSelectedId] = createSignal<number | null>(player.hand[0] ?? null);
+
+    const host = mount(() => (
+      <FloatingHandDock
+        player={player}
+        cardsById={state.cardsById}
+        selectedHandCardId={selectedId()}
+        selectedRotation={0}
+        interactionResetKey={resetKey()}
+        canLift={canLift()}
+        elevated={false}
+        isReplayMode={false}
+        titleOverrides={{}}
+        blurbOverrides={{}}
+        onSelectHandCard={(id) => setSelectedId(id)}
+        onRotate={vi.fn()}
+        onInspectCard={vi.fn()}
+      />
+    ));
+
+    // Opponent turn dismisses lifted card
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+    setCanLift(false);
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
+
+    // Re-enter human turn, dock card, then trigger Play Again reset key
+    setCanLift(true);
+    flush();
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flush();
+    host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]')?.click();
+    flush();
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).not.toBeNull();
+
+    setResetKey('1|seed-b|0|0|setup-goal');
+    flush();
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).toBeNull();
+  });
+
+  it('respects modifier reload shortcuts, rotates exactly once on Q/E/R, and stops Escape propagation', () => {
+    const state = createGame({
+      seed: 'hand-dock-kbd-test',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#0f9aa8' },
+      ],
+    });
+    const player = toHandPlayerView(state.players[0]!);
+    const [selectedId, setSelectedId] = createSignal<number | null>(player.hand[0] ?? null);
+    const onRotate = vi.fn();
+    const siblingListener = vi.fn();
+
+    const host = mount(() => (
+      <FloatingHandDock
+        player={player}
+        cardsById={state.cardsById}
+        selectedHandCardId={selectedId()}
+        selectedRotation={0}
+        interactionResetKey="s1|1|0|play-card"
+        canLift={true}
+        elevated={false}
+        isReplayMode={false}
+        titleOverrides={{}}
+        blurbOverrides={{}}
+        onSelectHandCard={(id) => setSelectedId(id)}
+        onRotate={onRotate}
+        onInspectCard={vi.fn()}
+      />
+    ));
+
+    window.addEventListener('keydown', siblingListener);
+    disposers.push(() => window.removeEventListener('keydown', siblingListener));
+
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flush();
+
+    // Cmd+R / Ctrl+R must NEVER be prevented or rotate
+    const metaR = new KeyboardEvent('keydown', { key: 'r', metaKey: true, cancelable: true });
+    window.dispatchEvent(metaR);
+    expect(metaR.defaultPrevented).toBe(false);
+    expect(onRotate).not.toHaveBeenCalled();
+
+    const ctrlR = new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, cancelable: true });
+    window.dispatchEvent(ctrlR);
+    expect(ctrlR.defaultPrevented).toBe(false);
+    expect(onRotate).not.toHaveBeenCalled();
+
+    // Single 'e' and 'q' keypresses invoke onRotate once and stop sibling propagation
+    siblingListener.mockClear();
+    const keyE = new KeyboardEvent('keydown', { key: 'e', cancelable: true });
+    window.dispatchEvent(keyE);
+    expect(keyE.defaultPrevented).toBe(true);
+    expect(onRotate).toHaveBeenCalledTimes(1);
+    expect(onRotate).toHaveBeenLastCalledWith(1);
+    expect(siblingListener).not.toHaveBeenCalled();
+
+    const keyQ = new KeyboardEvent('keydown', { key: 'q', cancelable: true });
+    window.dispatchEvent(keyQ);
+    expect(onRotate).toHaveBeenCalledTimes(2);
+    expect(onRotate).toHaveBeenLastCalledWith(-1);
+    expect(siblingListener).not.toHaveBeenCalled();
+
+    // Escape closes lifted card and stops propagation before sibling window listeners
+    const keyEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    window.dispatchEvent(keyEsc);
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
+    expect(siblingListener).not.toHaveBeenCalled();
   });
 });

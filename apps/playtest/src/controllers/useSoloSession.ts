@@ -365,7 +365,9 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const handleSelectSlot = (coord: HexCoord) => {
     setSelectedSlot(coord);
     const rots = placementInfo().validRotationsFor(coord);
-    if (rots.length > 0) setSelectedRotation(rots[0]!);
+    if (rots.length > 0 && !rots.includes(selectedRotation())) {
+      setSelectedRotation(rots[0]!);
+    }
   };
 
   const handleSelectStealthDest = (pos: TilePos, facings: readonly Facing[]) => {
@@ -485,11 +487,8 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       return;
     }
     const slot = selectedSlot();
-    if (slot) {
-      setSelectedRotation(
-        cycleRotation(placementInfo().validRotationsFor(slot), selectedRotation(), delta),
-      );
-    }
+    const valid = slot ? placementInfo().validRotationsFor(slot) : [];
+    setSelectedRotation(cycleRotation(valid, selectedRotation(), delta));
   };
 
   const stagedOverlay = createMemo<StagedHexOverlay | null>(() =>
@@ -559,6 +558,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     savedReplayId,
     setSavedReplayId,
     selectedHandCardId,
+    selectedRotation,
     philosophySlots,
     selectedPhilosophySlot,
     setPhilosophySlot,

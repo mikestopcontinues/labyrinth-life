@@ -132,8 +132,12 @@ describe('useTabletopStaging', () => {
       const firstCoord = staging.placementInfo().coords[0]!;
       expect(firstCoord).toBeDefined();
 
+      staging.rotatePreview(1);
+      flush();
+      expect(staging.selectedRotation()).toBe(1);
       staging.handleSelectSlot(firstCoord);
       flush();
+      expect(staging.selectedRotation()).toBe(1);
       expect(staging.hasRotatableDraft()).toBe(true);
       expect(staging.placementPreviews()).toHaveLength(1);
       const cardOverlay = staging.stagedOverlay();

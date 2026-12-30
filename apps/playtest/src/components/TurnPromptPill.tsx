@@ -344,7 +344,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
 
                 <Show when={props.state.phase.kind === 'setup-goal'}>
                   <span>
-                    <strong>Choose your Goal</strong> — pick a card from your hand below.
+                    <strong>Choose your Goal</strong> — pick a card from your hand above.
                   </span>
                 </Show>
 

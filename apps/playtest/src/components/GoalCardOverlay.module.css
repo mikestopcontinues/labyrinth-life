@@ -1,15 +1,14 @@
 @layer components {
-  .backdrop {
-    position: fixed;
-    inset: 0;
+  .overlay {
     z-index: 50;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: calc(56px + var(--safe-top)) 12px calc(24px + var(--safe-bottom));
     background: oklch(0.945 0.004 180 / 64%);
     backdrop-filter: blur(6px);
     animation: ll-goal-fade 160ms var(--ease-out) both;
+  }
+
+  .positioner {
+    z-index: 52;
+    padding: calc(56px + var(--safe-top)) 12px calc(24px + var(--safe-bottom));
   }
 
   @keyframes ll-goal-fade {
@@ -157,7 +156,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .backdrop,
+    .overlay,
     .hexWrap {
       animation: none;
     }

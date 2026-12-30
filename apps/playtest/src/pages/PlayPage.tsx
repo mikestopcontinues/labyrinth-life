@@ -42,6 +42,7 @@ function PlayTabletop() {
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
   const [goalOverlayPlayerId, setGoalOverlayPlayerId] = createSignal<number | null>(null);
+  const [sessionEpoch, setSessionEpoch] = createSignal(0);
   const [inspectedCard, setInspectedCard] = createSignal<{
     readonly cardId: number;
     readonly subtitle?: string;
@@ -88,6 +89,7 @@ function PlayTabletop() {
   resetHandSelectionHook = staging.resetHandSelection;
 
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       if (goalOverlayPlayerId() !== null) {
         setGoalOverlayPlayerId(null);
@@ -135,7 +137,13 @@ function PlayTabletop() {
       return;
     }
 
-    if (showHowToPlay() || feedbackOpen() || inspectedCard() !== null) return;
+    if (
+      showHowToPlay() ||
+      feedbackOpen() ||
+      inspectedCard() !== null ||
+      goalOverlayPlayerId() !== null
+    )
+      return;
     if (session.interactionMode().kind !== 'live-human') return;
     const s = session.getLatestState();
 
@@ -167,6 +175,20 @@ function PlayTabletop() {
   });
 
   const isLiveHuman = createMemo(() => session.interactionMode().kind === 'live-human');
+
+  // Dismiss Goal overlay & bump hand reset epoch on any match reset (Play Again, Reset to Canonical, new seed)
+  createEffect(
+    () => session.gameSession(),
+    () => {
+      setGoalOverlayPlayerId(null);
+      setSessionEpoch((n) => n + 1);
+    },
+  );
+
+  const handInteractionResetKey = createMemo(() => {
+    const s = session.state();
+    return `${String(sessionEpoch())}|${session.seed()}|${String(s.turn)}|${String(s.activePlayerIndex)}|${s.phase.kind}`;
+  });
 
   const goalFilter = createMemo<readonly [PowerName, PowerName] | null>(() => {
     if (!session.highlightGoalMatches()) return null;
@@ -271,12 +293,16 @@ function PlayTabletop() {
           player={toHandPlayerView(dockPlayer())}
           cardsById={session.displayedState().cardsById}
           selectedHandCardId={staging.selectedHandCardId()}
+          selectedRotation={staging.selectedRotation()}
+          interactionResetKey={handInteractionResetKey()}
+          canLift={isLiveHuman()}
           elevated={isHandElevated()}
           isReplayMode={session.isReplayMode()}
           showGoalCard={false}
           titleOverrides={session.cardFaceOverrides().titleOverrides}
           blurbOverrides={session.cardFaceOverrides().blurbOverrides}
           onSelectHandCard={staging.handleSelectHandCard}
+          onRotate={staging.rotatePreview}
           onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
         />
 

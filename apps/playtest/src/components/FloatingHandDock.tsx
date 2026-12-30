@@ -4,19 +4,25 @@ import { CardSvg, OUTER_HEX_PATH } from '@lablife/ui';
 import { Eye, MapPin, RotateCcw, RotateCw, X } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { TableCardView, TableHandPlayerView } from '../controllers/tableSessionAdapter';
+import { shouldIgnoreGlobalShortcut } from '../playHelpers';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import styles from './FloatingHandDock.module.css';
+import liftedStyles from './LiftedCardOverlay.module.css';
 
 export type FloatingHandDockProps = {
   readonly player: TableHandPlayerView;
   readonly cardsById: Readonly<Record<number, TableCardView>>;
   readonly selectedHandCardId: number | null;
+  readonly selectedRotation: EdgeIdx;
+  readonly interactionResetKey: string;
+  readonly canLift?: boolean;
   readonly elevated: boolean;
   readonly isReplayMode: boolean;
   readonly showGoalCard?: boolean;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onSelectHandCard: (cardId: number) => void;
+  readonly onRotate: (delta: -1 | 1) => void;
   readonly onInspectCard: (cardId: number, subtitle: string) => void;
 };
 
@@ -48,20 +54,15 @@ const computeHandCrowdVars = (count: number) => {
   };
 };
 
-const EDGE_CYCLE: readonly EdgeIdx[] = [0, 1, 2, 3, 4, 5];
-
-const cycleEdge = (edge: EdgeIdx, delta: 1 | -1): EdgeIdx => {
-  return EDGE_CYCLE[(edge + delta + 6) % 6] ?? 0;
-};
-
 export function FloatingHandDock(props: FloatingHandDockProps) {
   const [hoveredCardId, setHoveredCardId] = createSignal<number | null>(null);
   const [focusedCardId, setFocusedCardId] = createSignal<number | null>(null);
   const [liftedCardId, setLiftedCardId] = createSignal<number | null>(null);
-  const [liftedRotation, setLiftedRotation] = createSignal<EdgeIdx>(0);
-  const [placementDocked, setPlacementDocked] = createSignal(false);
+  const [dockedCardId, setDockedCardId] = createSignal<number | null>(null);
   let dockEl: HTMLDivElement | undefined;
   let liftedEl: HTMLDivElement | undefined;
+
+  const canLift = () => (props.canLift ?? true) && !props.elevated && !props.isReplayMode;
 
   const blurActiveInsideDock = () => {
     if (
@@ -76,16 +77,16 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
 
   const returnCardToHand = () => {
     setLiftedCardId(null);
-    setPlacementDocked(false);
-    setLiftedRotation(0);
+    setDockedCardId(null);
     setFocusedCardId(null);
     setHoveredCardId(null);
     blurActiveInsideDock();
   };
 
   const dockForPlacement = () => {
+    const id = liftedCardId();
     setLiftedCardId(null);
-    setPlacementDocked(true);
+    setDockedCardId(id);
     setFocusedCardId(null);
     setHoveredCardId(null);
     blurActiveInsideDock();
@@ -103,6 +104,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       if (liftedCardId() !== null) {
         e.stopImmediatePropagation();
@@ -114,13 +116,15 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
       blurActiveInsideDock();
       return;
     }
-    if (liftedCardId() === null) return;
+    if (liftedCardId() === null || shouldIgnoreGlobalShortcut(e)) return;
     if (e.key === 'q' || e.key === 'Q') {
       e.preventDefault();
-      setLiftedRotation((r) => cycleEdge(r, -1));
+      e.stopImmediatePropagation();
+      props.onRotate(-1);
     } else if (e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') {
       e.preventDefault();
-      setLiftedRotation((r) => cycleEdge(r, 1));
+      e.stopImmediatePropagation();
+      props.onRotate(1);
     }
   };
 
@@ -137,54 +141,51 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
     props.player.goalCardId !== null ? (props.cardsById[props.player.goalCardId] ?? null) : null,
   );
 
-  // Clear lifted/docked/hover/focus state cleanly whenever cards leave hand or phase changes
+  // Reset lifted/docked preview on turn, active player, phase, replay, or match reset
+  createEffect(
+    () => ({ key: props.interactionResetKey, allowed: canLift() }),
+    () => {
+      setLiftedCardId(null);
+      setDockedCardId(null);
+    },
+  );
+
+  // Clear lifted/docked/hover/focus state cleanly whenever cards leave hand or selection changes
   createEffect(
     () => {
       const hand = props.player.hand;
+      const selected = props.selectedHandCardId;
       const lifted = liftedCardId();
+      const docked = dockedCardId();
       const hov = hoveredCardId();
       const foc = focusedCardId();
       return {
         clearLifted: lifted !== null && !hand.includes(lifted),
+        clearDocked: docked !== null && (docked !== selected || !hand.includes(docked)),
         clearHovered: hov !== null && !hand.includes(hov),
         clearFocused: foc !== null && !hand.includes(foc),
       };
     },
     (next) => {
-      if (next.clearLifted) {
-        setLiftedCardId(null);
-        setPlacementDocked(false);
-        setLiftedRotation(0);
-      }
+      if (next.clearLifted) setLiftedCardId(null);
+      if (next.clearDocked) setDockedCardId(null);
       if (next.clearHovered) setHoveredCardId(null);
       if (next.clearFocused) setFocusedCardId(null);
     },
   );
 
-  createEffect(
-    () => props.elevated || props.isReplayMode,
-    (blocked) => {
-      if (blocked) {
-        setLiftedCardId(null);
-        setPlacementDocked(false);
-      }
-    },
-  );
-
   const liftedCard = createMemo(() => {
     const id = liftedCardId();
-    if (id === null || props.elevated || props.isReplayMode) return null;
+    if (id === null || !canLift()) return null;
     if (!props.player.hand.includes(id)) return null;
     return props.cardsById[id] ?? null;
   });
 
   const dockedSelectedCard = createMemo(() => {
-    if (liftedCard() !== null || !placementDocked() || props.elevated || props.isReplayMode) {
-      return null;
-    }
-    const id = props.selectedHandCardId;
-    if (id === null || !props.player.hand.includes(id)) return null;
-    return props.cardsById[id] ?? null;
+    const docked = dockedCardId();
+    if (liftedCard() !== null || docked === null || !canLift()) return null;
+    if (docked !== props.selectedHandCardId || !props.player.hand.includes(docked)) return null;
+    return props.cardsById[docked] ?? null;
   });
 
   // Remove the lifted card completely out of the hand lineup so the remaining cards re-center
@@ -203,24 +204,21 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
   });
 
   const crowdVars = createMemo(() => computeHandCrowdVars(fanHand().length));
-  const liftedRotDeg = () => liftedRotation() * 60;
+  const liftedRotDeg = () => props.selectedRotation * 60;
 
   const handleCardClick = (cardId: number, el: HTMLButtonElement) => {
     if (props.isReplayMode) {
       props.onInspectCard(cardId, `${props.player.name}'s hand (replay)`);
       return;
     }
-    if (props.elevated) {
+    if (!canLift()) {
       props.onSelectHandCard(cardId);
       el.blur();
       return;
     }
     setHoveredCardId(null);
     setFocusedCardId(null);
-    if (liftedCardId() !== cardId) {
-      setLiftedRotation(0);
-    }
-    setPlacementDocked(false);
+    setDockedCardId(null);
     setLiftedCardId(cardId);
     props.onSelectHandCard(cardId);
     el.blur();
@@ -290,7 +288,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                 type="button"
                 class={styles.dockedChipBtn}
                 onClick={() => {
-                  setPlacementDocked(false);
+                  setDockedCardId(null);
                   setLiftedCardId(card().id);
                 }}
               >
@@ -413,7 +411,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
           const roleLabel = () => card().roleName.replace(/\s+/g, ' ').trim();
           return (
             <div
-              class={styles.liftedBackdrop}
+              class={liftedStyles.liftedBackdrop}
               role="region"
               aria-label={`Selected card: ${roleLabel()}`}
               onClick={(e) => {
@@ -424,13 +422,13 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                 ref={(el) => {
                   liftedEl = el;
                 }}
-                class={styles.liftedStage}
+                class={liftedStyles.liftedStage}
               >
                 <div
-                  class={styles.liftedHexWrap}
+                  class={liftedStyles.liftedHexWrap}
                   style={{ '--lifted-rot': `${String(liftedRotDeg())}deg` }}
                 >
-                  <div class={styles.liftedRotator}>
+                  <div class={liftedStyles.liftedRotator}>
                     <CardSvg
                       roleText={getCardRolePrintText(card())}
                       powers={card().powers}
@@ -439,32 +437,36 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                       clipId={`lifted-${card().id}`}
                       titleOverrides={props.titleOverrides}
                       blurbOverrides={props.blurbOverrides}
-                      class={styles.liftedSvg}
+                      class={liftedStyles.liftedSvg}
                     />
                     <svg
-                      class={styles.hexFrameOverlay}
+                      class={liftedStyles.hexFrameOverlay}
                       viewBox="-106 -94 212 188"
                       aria-hidden="true"
                     >
-                      <path d={OUTER_HEX_PATH} class={styles.liftedHaloPath} />
-                      <path d={OUTER_HEX_PATH} class={styles.liftedStrokePath} />
+                      <path d={OUTER_HEX_PATH} class={liftedStyles.liftedHaloPath} />
+                      <path d={OUTER_HEX_PATH} class={liftedStyles.liftedStrokePath} />
                     </svg>
                   </div>
                 </div>
 
-                <div class={styles.liftedToolbar} role="toolbar" aria-label="Selected card actions">
+                <div
+                  class={liftedStyles.liftedToolbar}
+                  role="toolbar"
+                  aria-label="Selected card actions"
+                >
                   <button
                     type="button"
-                    class={styles.liftedIconBtn}
+                    class={liftedStyles.liftedIconBtn}
                     title="Rotate counter-clockwise (Q)"
                     aria-label="Rotate selected card counter-clockwise"
-                    onClick={() => setLiftedRotation((r) => cycleEdge(r, -1))}
+                    onClick={() => props.onRotate(-1)}
                   >
                     <RotateCcw size={18} />
                   </button>
                   <button
                     type="button"
-                    class={styles.liftedPrimaryBtn}
+                    class={liftedStyles.liftedPrimaryBtn}
                     aria-label="Place on Maze"
                     onClick={dockForPlacement}
                   >
@@ -473,16 +475,16 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                   </button>
                   <button
                     type="button"
-                    class={styles.liftedIconBtn}
+                    class={liftedStyles.liftedIconBtn}
                     title="Rotate clockwise (E)"
                     aria-label="Rotate selected card clockwise"
-                    onClick={() => setLiftedRotation((r) => cycleEdge(r, 1))}
+                    onClick={() => props.onRotate(1)}
                   >
                     <RotateCw size={18} />
                   </button>
                   <button
                     type="button"
-                    class={styles.liftedIconBtn}
+                    class={liftedStyles.liftedIconBtn}
                     title="Return card to hand (Esc)"
                     aria-label="Return card to hand"
                     onClick={returnCardToHand}

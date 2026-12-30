@@ -44,6 +44,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
   };
 
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       if (inspectedCard() !== null) {
         setInspectedCard(null);
@@ -112,6 +113,12 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
   const presetMeta = createMemo(
     () => SOLO_MODE_PRESETS.find((p) => p.id === props.presetId) ?? SOLO_MODE_PRESETS[0]!,
   );
+
+  const handInteractionResetKey = createMemo(() => {
+    const st = solo.state();
+    if (!st) return `${props.presetId}|${props.seed}|loading`;
+    return `${props.presetId}|${props.seed}|${String(st.turn)}|${String(st.actionCount)}|${st.phase.kind}`;
+  });
 
   const isHandElevated = createMemo(() => {
     const ph = solo.state()?.phase;
@@ -197,12 +204,16 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
             player={solo.handView()!}
             cardsById={solo.boardViewState()!.cardsById}
             selectedHandCardId={solo.selectedHandCardId()}
+            selectedRotation={solo.selectedRotation()}
+            interactionResetKey={handInteractionResetKey()}
+            canLift={solo.state()!.phase.kind !== 'game-over'}
             elevated={isHandElevated()}
             isReplayMode={false}
             showGoalCard={true}
             titleOverrides={EMPTY_OVERRIDES}
             blurbOverrides={EMPTY_OVERRIDES}
             onSelectHandCard={solo.handleSelectHandCard}
+            onRotate={solo.rotateDraft}
             onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
           />
 
