@@ -569,6 +569,7 @@ export const OverviewPayloadSchema = v.object({
     audienceCount: v.number(),
   }),
   canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
+  convergenceConfigKey: v.optional(v.nullable(v.string())),
   releaseConvergence: v.optional(v.nullable(ReleaseConvergenceReportSchema)),
 });
 export type OverviewPayload = v.InferOutput<typeof OverviewPayloadSchema>;

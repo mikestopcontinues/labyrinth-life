@@ -62,8 +62,6 @@ function pluralize(count: number, singular: string, plural = `${singular}s`): st
 }
 
 export default function OverviewPage() {
-  const data = createDeferred(() => getOverviewQuery());
-
   const [savedRulesetKey, setSavedRulesetKey] = createSignal<string | null>(null);
   const [savedRoles, setSavedRoles] = createSignal<v.InferOutput<typeof SavedRolesSchema> | null>(
     null,
@@ -76,6 +74,8 @@ export default function OverviewPage() {
     setSavedRoles(readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(SavedRolesSchema), null));
     setSavedIcons(readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null));
   });
+
+  const data = createDeferred(() => getOverviewQuery(savedRulesetKey()));
 
   const selectedRecord = createMemo(() => {
     const rs = data().ruleset;
@@ -203,12 +203,35 @@ export default function OverviewPage() {
       />
 
       <Show when={data().releaseConvergence}>
-        {(report) => (
-          <>
-            <ReleaseConvergenceHeroPlate report={report()} />
-            <ConvergenceActionsPlates gaps={report().gaps} opportunities={report().opportunities} />
-          </>
-        )}
+        {(report) => {
+          const heroRecord = () => {
+            const key = data().convergenceConfigKey;
+            const rs = data().ruleset;
+            return (
+              (key ? rs.candidates.find((c) => c.key === key) : undefined) ??
+              selectedRecord() ??
+              null
+            );
+          };
+          return (
+            <>
+              <ReleaseConvergenceHeroPlate
+                report={report()}
+                selectedConfigKey={data().convergenceConfigKey ?? null}
+                selectedConfigSummary={
+                  heroRecord()
+                    ? `${formatAxisValue('board', heroRecord()!.axes.board)} · ${formatAxisValue('turn_order', heroRecord()!.axes.turn_order)}`
+                    : null
+                }
+                requestedConfigKey={savedRulesetKey()}
+              />
+              <ConvergenceActionsPlates
+                gaps={report().gaps}
+                opportunities={report().opportunities}
+              />
+            </>
+          );
+        }}
       </Show>
 
       <Plate>

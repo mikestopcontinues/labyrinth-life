@@ -3,9 +3,10 @@
 
 use lablife_audience::RulesetAxes;
 use lablife_lab::surrogate::format_opt_config_key;
-use lablife_labd::api::overview::load_overview_data_cached;
+use lablife_labd::api::overview::{load_overview_data_cached, load_overview_data_for_key_cached};
 use lablife_labd::cache::LabdCache;
 use lablife_labd::config::LabdConfig;
+use lablife_labd::manifest::load_manifest_cached;
 use lablife_store::{SqliteConfigRow, SweepSqliteWriter};
 use serde_json::{Value, json};
 use std::error::Error;
@@ -305,5 +306,206 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
         .and_then(|arr| arr.iter().find(|p| p["pillar"] == json!("role_deck")))
         .ok_or("missing role_deck pillar")?;
     assert_eq!(role_pillar["bggContribution"], json!(0.0));
+    Ok(())
+}
+
+fn build_row(board: &str, cqr_bgg: f64, label: &str) -> Result<SqliteConfigRow, Box<dyn Error>> {
+    let axes = RulesetAxes {
+        board: board.to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        command: "hijack3".to_owned(),
+        move_steps: "5".to_owned(),
+        power_use: "optional".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        ..Default::default()
+    };
+    let key = format_opt_config_key(&axes);
+    Ok(SqliteConfigRow {
+        key: key.clone(),
+        id: format!("cfg-{board}"),
+        label: label.to_owned(),
+        board: board.to_owned(),
+        turn_order: "choice".to_owned(),
+        hazards: "physical-only".to_owned(),
+        void_rule: "optional-swap".to_owned(),
+        hazard_move: "ricochet".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        know_how_override: String::new(),
+        command: "hijack3".to_owned(),
+        deck_exhaustion: "reshuffle".to_owned(),
+        target_seg: "opt".to_owned(),
+        source: "measured",
+        coherent: 1,
+        ok_all: 1,
+        joint_pareto_std: 1,
+        avg_n: 24,
+        eb246: 84.0,
+        eb5: 84.0,
+        raw_ai: 84.0,
+        coalition: cqr_bgg,
+        joint_score: 84.5,
+        joint_score_5p: 84.5,
+        loss_pct: 6.0,
+        ded: 0.0,
+        teach_min: 7.0,
+        acq_score: 0.5,
+        tags_json: "[]".to_owned(),
+        axes_json: serde_json::to_string(&axes)?,
+        ai_json: json!({ "eb5": 84.0, "avgN": 24.0, "turns": 35.0, "p95": 58.0 }).to_string(),
+        audience_summary_json: json!({
+            "coalition": cqr_bgg,
+            "cqrBgg": cqr_bgg,
+            "cqr80": [cqr_bgg - 0.3, cqr_bgg + 0.3],
+            "cqr90": [cqr_bgg - 0.5, cqr_bgg + 0.5],
+            "probBgg750": 0.45,
+            "probBgg785": 0.12,
+            "bggNorm100": 75.0
+        })
+        .to_string(),
+        bayes_json: json!({ "source": "measured" }).to_string(),
+        detail_json: json!({
+            "key": key,
+            "cells": [{ "p": 2, "t": 24, "n": 24, "pm": 84.0, "ok": true }],
+            "cohorts": []
+        })
+        .to_string(),
+    })
+}
+
+#[tokio::test]
+async fn manifest_overview_screen_fingerprint_tracks_convergence_files() -> TestResult {
+    let dir = tempdir()?;
+    let data = dir.path();
+    minimal_mp_sqlite(&data.join("mp-sweep.sqlite")).await?;
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let cfg = LabdConfig {
+        data_dir: data.to_path_buf(),
+        audience_dir: data.join("audience"),
+        solo_dir: data.to_path_buf(),
+        repo_root,
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    let ov_fp = |m: &Value| -> String {
+        m["screens"]["overview"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let fp0 = ov_fp(&load_manifest_cached(&cfg, &cache, false).await);
+
+    write_json(
+        &data.join("solo-confirm-v1-per-seed/summary.json"),
+        &json!({ "complete": true, "gamesPerTier": 192, "entries": [] }),
+    )?;
+    let fp1 = ov_fp(&load_manifest_cached(&cfg, &cache, false).await);
+    assert_ne!(fp0, fp1, "solo-confirm summary must bump screens.overview");
+
+    write_json(
+        &data.join("audience/human-2rater-ppi-calibration-study.json"),
+        &json!({ "ppiSummary": { "totalRatingsCount": 240 } }),
+    )?;
+    let fp2 = ov_fp(&load_manifest_cached(&cfg, &cache, false).await);
+    assert_ne!(
+        fp1, fp2,
+        "human-2rater PPI study must bump screens.overview"
+    );
+
+    write_json(
+        &data.join("audience/icon-system-audit.json"),
+        &json!({ "totalGlyphs": 16, "pairsAbovePoint60Threshold": 5 }),
+    )?;
+    let fp3 = ov_fp(&load_manifest_cached(&cfg, &cache, false).await);
+    assert_ne!(fp2, fp3, "icon-system-audit must bump screens.overview");
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_config_key_selects_candidate_and_falls_back_on_unknown_or_empty() -> TestResult {
+    let dir = tempdir()?;
+    let data = dir.path();
+    let row_open = build_row("open", 7.60, "Open")?;
+    let row_pm18 = build_row("pm18", 7.12, "PM18")?;
+    let open_key = row_open.key.clone();
+    let pm18_key = row_pm18.key.clone();
+
+    let mut writer = SweepSqliteWriter::open(&data.join("mp-sweep.sqlite")).await?;
+    writer
+        .publish_snapshot(
+            &[("model", "test-model".to_owned())],
+            &[row_open, row_pm18],
+            &[],
+            &[],
+            false,
+        )
+        .await?;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let cfg = LabdConfig {
+        data_dir: data.to_path_buf(),
+        audience_dir: data.join("audience"),
+        solo_dir: data.to_path_buf(),
+        repo_root: repo_root.clone(),
+        static_dir: None,
+    };
+    let cache = LabdCache::new();
+
+    let default_ov = load_overview_data_for_key_cached(&cfg, &cache, None, None).await?;
+    let second_ov = load_overview_data_for_key_cached(&cfg, &cache, None, Some(&pm18_key)).await?;
+    let bogus_ov =
+        load_overview_data_for_key_cached(&cfg, &cache, None, Some("bogus-missing-key")).await?;
+
+    assert_eq!(default_ov["convergenceConfigKey"], json!(open_key));
+    assert_eq!(second_ov["convergenceConfigKey"], json!(pm18_key));
+    assert_eq!(bogus_ov["convergenceConfigKey"], json!(open_key));
+
+    let def_bgg = default_ov["releaseConvergence"]["expectedBoxBgg"]
+        .as_f64()
+        .ok_or("default expectedBoxBgg")?;
+    let sec_bgg = second_ov["releaseConvergence"]["expectedBoxBgg"]
+        .as_f64()
+        .ok_or("second expectedBoxBgg")?;
+    let bogus_bgg = bogus_ov["releaseConvergence"]["expectedBoxBgg"]
+        .as_f64()
+        .ok_or("bogus expectedBoxBgg")?;
+    assert!(
+        (def_bgg - sec_bgg).abs() > 0.3,
+        "expected different BGG for pm18 vs open"
+    );
+    assert!(
+        (def_bgg - bogus_bgg).abs() < 1e-6,
+        "bogus key must match default"
+    );
+
+    // Empty MP candidates snapshot returns releaseConvergence: null cleanly.
+    let empty_dir = tempdir()?;
+    let mut empty_writer =
+        SweepSqliteWriter::open(&empty_dir.path().join("mp-sweep.sqlite")).await?;
+    empty_writer
+        .publish_snapshot(&[("model", "empty".to_owned())], &[], &[], &[], false)
+        .await?;
+    let empty_cfg = LabdConfig {
+        data_dir: empty_dir.path().to_path_buf(),
+        audience_dir: empty_dir.path().join("audience"),
+        solo_dir: empty_dir.path().to_path_buf(),
+        repo_root,
+        static_dir: None,
+    };
+    let empty_ov = load_overview_data_cached(&empty_cfg, &LabdCache::new(), None).await?;
+    assert!(empty_ov["releaseConvergence"].is_null());
     Ok(())
 }

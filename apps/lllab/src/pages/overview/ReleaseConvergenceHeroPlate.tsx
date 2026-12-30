@@ -16,6 +16,9 @@ import styles from './ReleaseConvergenceHeroPlate.module.css';
 
 export interface ReleaseConvergenceHeroPlateProps {
   readonly report: ReleaseConvergenceReport;
+  readonly selectedConfigKey?: string | null;
+  readonly selectedConfigSummary?: string | null;
+  readonly requestedConfigKey?: string | null;
 }
 
 function pillarContributionText(pillar: PillarScorecard): string {
@@ -29,6 +32,12 @@ export function ReleaseConvergenceHeroPlate(props: ReleaseConvergenceHeroPlatePr
     computeWaterfallLayout(props.report.contributions, props.report.releaseTargetBgg),
   );
   const meetsTarget = () => props.report.gapToTargetBgg <= 0;
+  const fellBackToDefault = () =>
+    Boolean(
+      props.requestedConfigKey &&
+      props.selectedConfigKey &&
+      props.requestedConfigKey !== props.selectedConfigKey,
+    );
 
   return (
     <Plate id="overview-release-convergence" aria-label="Expected Box Release Convergence">
@@ -66,6 +75,16 @@ export function ReleaseConvergenceHeroPlate(props: ReleaseConvergenceHeroPlatePr
               <span>
                 MP + Solo subtotal: <strong>{props.report.mpPlusSoloBgg.toFixed(2)}</strong>
               </span>
+              <Show when={props.selectedConfigSummary || props.selectedConfigKey}>
+                <span title={props.selectedConfigKey ?? undefined}>
+                  Ruleset: <strong>{props.selectedConfigSummary ?? props.selectedConfigKey}</strong>
+                </span>
+              </Show>
+              <Show when={fellBackToDefault()}>
+                <span class="delta-neg">
+                  Saved ruleset not in active snapshot; showing default champion.
+                </span>
+              </Show>
             </div>
           </div>
 

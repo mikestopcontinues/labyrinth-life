@@ -70,9 +70,17 @@ export function ConvergenceActionsPlates(props: ConvergenceActionsPlatesProps) {
                         </Badge>
                         <Badge>{humanizePillar(gap().pillar)}</Badge>
                         <Badge
-                          tone={gap().evidenceTier === 'empirical_model' ? 'accent' : 'neutral'}
+                          tone={
+                            gap().kind === 'release_gate'
+                              ? 'neutral'
+                              : gap().evidenceTier === 'empirical_model'
+                                ? 'accent'
+                                : 'neutral'
+                          }
                         >
-                          {evidenceLabel(gap().evidenceTier)}
+                          {gap().kind === 'release_gate'
+                            ? 'Checklist'
+                            : evidenceLabel(gap().evidenceTier)}
                         </Badge>
                       </div>
                       <h3 class={styles.rowTitle}>{humanizeConvergenceText(gap().title)}</h3>
@@ -135,9 +143,17 @@ export function ConvergenceActionsPlates(props: ConvergenceActionsPlatesProps) {
                           {attributionKindLabel(opp().kind)}
                         </Badge>
                         <Badge
-                          tone={opp().evidenceTier === 'empirical_model' ? 'accent' : 'neutral'}
+                          tone={
+                            opp().kind === 'release_gate'
+                              ? 'neutral'
+                              : opp().evidenceTier === 'empirical_model'
+                                ? 'accent'
+                                : 'neutral'
+                          }
                         >
-                          {evidenceLabel(opp().evidenceTier)}
+                          {opp().kind === 'release_gate'
+                            ? 'Checklist'
+                            : evidenceLabel(opp().evidenceTier)}
                         </Badge>
                       </div>
                       <h3 class={styles.rowTitle}>{humanizeConvergenceText(opp().title)}</h3>

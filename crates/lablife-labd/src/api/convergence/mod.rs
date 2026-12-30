@@ -8,84 +8,50 @@
 //! - Returns `None` for any unavailable optional pillar (`solo`, `roles`, `craft`) so hermetic
 //!   fixtures without every study file remain truthful and valid.
 
+mod solo;
+
+pub(crate) use solo::{ConvergenceSoloStamps, probe_solo_stamps};
+use solo::{f64_at, load_solo_input};
+
 use super::audience::load_audience_file_cached;
-use crate::cache::{FileStamp, LabdCache, read_json_value_blocking, stat_file};
-use crate::config::{LabdConfig, safe_resolve};
+use crate::cache::LabdCache;
+use crate::config::LabdConfig;
 use lablife_audience::{
-    MAX_SOLO_VOTER_SHARE, MultiRulesConvergenceInput, PhysicalReleaseGates,
-    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleaseConvergenceReport,
-    RoleDeckConvergenceInput, SoloConvergenceInput, VisualCraftConvergenceInput,
-    try_compute_release_convergence,
+    MultiRulesConvergenceInput, PhysicalReleaseGates, ReleaseConvergenceConfig,
+    ReleaseConvergenceInput, ReleaseConvergenceReport, RoleDeckConvergenceInput,
+    VisualCraftConvergenceInput, try_compute_release_convergence,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
 
-/// Extra audience files watched by `GET /api/overview` cache invalidation.
-pub(super) const CONVERGENCE_AUDIENCE_FILES: [&str; 5] = [
-    "bgg-confidence-calibration-study.json",
-    "human-2rater-ppi-calibration-study.json",
-    "icon-system-audit.json",
-    "visual-legibility-audit.json",
-    "card-micro-rounding-study.json",
-];
-
-const CONFIRM_DIRS: [&str; 2] = ["solo-confirm-v1-per-seed", "solo-confirm-v1"];
-const BAYES_STATUS_FILE: &str = "solo-bayes-status.json";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ConvergenceSoloStamps {
-    pub confirm_summary: Option<(PathBuf, FileStamp)>,
-    pub confirm_per_seed: Option<(PathBuf, FileStamp)>,
-    pub bayes_status: Option<(PathBuf, FileStamp)>,
-}
-
-fn solo_roots(cfg: &LabdConfig) -> Vec<&Path> {
-    if cfg.solo_dir == cfg.data_dir {
-        vec![cfg.solo_dir.as_path()]
-    } else {
-        vec![cfg.solo_dir.as_path(), cfg.data_dir.as_path()]
-    }
-}
-
-fn resolve_confirm_summary(cfg: &LabdConfig) -> Option<(PathBuf, FileStamp)> {
-    for dir in CONFIRM_DIRS {
-        for root in solo_roots(cfg) {
-            if let Some(path) = safe_resolve(root, &format!("{dir}/summary.json"))
-                && let Some((stamp, _)) = stat_file(&path)
-            {
-                return Some((path, stamp));
-            }
-        }
-    }
-    None
-}
-
-fn resolve_bayes_status(cfg: &LabdConfig) -> Option<(PathBuf, FileStamp)> {
-    for root in solo_roots(cfg) {
-        if let Some(path) = safe_resolve(root, BAYES_STATUS_FILE)
-            && let Some((stamp, _)) = stat_file(&path)
-        {
-            return Some((path, stamp));
-        }
-    }
-    None
-}
-
-/// Probes solo confirmation & bayes-status file stamps for `OverviewCacheKey`.
+/// Resolves the effective MP ruleset key strictly against known `overview_ruleset.candidates`,
+/// falling back cleanly to `defaultKey` (or the first candidate) when absent or unknown.
 #[must_use]
-pub(super) fn probe_solo_stamps(cfg: &LabdConfig) -> ConvergenceSoloStamps {
-    let confirm_summary = resolve_confirm_summary(cfg);
-    let confirm_per_seed = confirm_summary.as_ref().and_then(|(summary_path, _)| {
-        let per_seed = summary_path.parent()?.join("per_seed.jsonl");
-        stat_file(&per_seed).map(|(stamp, _)| (per_seed, stamp))
-    });
-    ConvergenceSoloStamps {
-        confirm_summary,
-        confirm_per_seed,
-        bayes_status: resolve_bayes_status(cfg),
+pub(super) fn resolve_effective_config_key<'a>(
+    overview_ruleset: &'a Value,
+    requested_key: Option<&str>,
+) -> Option<&'a str> {
+    let candidates = overview_ruleset.get("candidates")?.as_array()?;
+    if candidates.is_empty() {
+        return None;
     }
+    if let Some(req) = requested_key.filter(|k| !k.is_empty())
+        && let Some(hit) = candidates
+            .iter()
+            .filter_map(|c| c.get("key").and_then(Value::as_str))
+            .find(|k| *k == req)
+    {
+        return Some(hit);
+    }
+    if let Some(def) = overview_ruleset.get("defaultKey").and_then(Value::as_str)
+        && let Some(hit) = candidates
+            .iter()
+            .filter_map(|c| c.get("key").and_then(Value::as_str))
+            .find(|k| *k == def)
+    {
+        return Some(hit);
+    }
+    candidates.first()?.get("key").and_then(Value::as_str)
 }
 
 fn human_board_label(slug: &str) -> &str {
@@ -106,43 +72,62 @@ fn human_turn_order_label(slug: &str) -> &str {
     }
 }
 
-fn f64_at(val: &Value, key: &str) -> Option<f64> {
-    val.get(key)
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite())
-}
-
-fn valid_interval(raw: Option<&Value>, center: f64) -> Option<[f64; 2]> {
-    let arr = raw?.as_array()?;
-    let lo = arr.first()?.as_f64().filter(|x| x.is_finite())?;
-    let hi = arr.get(1)?.as_f64().filter(|x| x.is_finite())?;
-    (lo <= hi && lo <= center && hi >= center).then_some([lo, hi])
+fn valid_interval(raw: Option<&Value>, center: f64, label: &str, key: &str) -> Option<[f64; 2]> {
+    let value = raw?;
+    let Some(arr) = value.as_array() else {
+        tracing::warn!(key, interval = label, "dropping non-array CQR interval");
+        return None;
+    };
+    let (Some(lo), Some(hi)) = (
+        arr.first()
+            .and_then(Value::as_f64)
+            .filter(|x| x.is_finite()),
+        arr.get(1).and_then(Value::as_f64).filter(|x| x.is_finite()),
+    ) else {
+        tracing::warn!(key, interval = label, "dropping non-finite CQR interval");
+        return None;
+    };
+    if lo > hi || lo > center || hi < center {
+        tracing::warn!(
+            key,
+            interval = label,
+            lo,
+            hi,
+            center,
+            "dropping invalid CQR interval not enclosing point estimate"
+        );
+        return None;
+    }
+    Some([lo, hi])
 }
 
 fn build_multi_input(
     overview_ruleset: &Value,
+    effective_key: Option<&str>,
     bgg_conf: Option<&Value>,
 ) -> Option<MultiRulesConvergenceInput> {
     let candidates = overview_ruleset.get("candidates")?.as_array()?;
-    if candidates.is_empty() {
-        return None;
-    }
-    let default_key = overview_ruleset.get("defaultKey").and_then(Value::as_str);
-    let cand = default_key
-        .and_then(|k| {
-            candidates
-                .iter()
-                .find(|c| c.get("key").and_then(Value::as_str) == Some(k))
-        })
-        .or_else(|| candidates.first())?;
-    let key = cand.get("key").and_then(Value::as_str).unwrap_or("active");
+    let key = effective_key?;
+    let cand = candidates
+        .iter()
+        .find(|c| c.get("key").and_then(Value::as_str) == Some(key))?;
     let aud = cand.get("audience")?;
     let cqr_bgg = f64_at(aud, "cqrBgg").or_else(|| f64_at(aud, "coalition"))?;
 
-    let cqr80 = valid_interval(aud.get("cqr80"), cqr_bgg);
-    let raw_cqr90 = valid_interval(aud.get("cqr90"), cqr_bgg);
+    let cqr80 = valid_interval(aud.get("cqr80"), cqr_bgg, "cqr80", key);
+    let raw_cqr90 = valid_interval(aud.get("cqr90"), cqr_bgg, "cqr90", key);
     let cqr90 = match (cqr80, raw_cqr90) {
-        (Some([l80, h80]), Some([l90, h90])) if l90 > l80 || h90 < h80 => None,
+        (Some([l80, h80]), Some([l90, h90])) if l90 > l80 || h90 < h80 => {
+            tracing::warn!(
+                key,
+                cqr80_lo = l80,
+                cqr80_hi = h80,
+                cqr90_lo = l90,
+                cqr90_hi = h90,
+                "dropping cqr90 interval failing strict nesting around cqr80"
+            );
+            None
+        }
         (_, other) => other,
     };
 
@@ -187,13 +172,11 @@ fn build_multi_input(
         axes.and_then(|a| a.get("turn_order"))
             .and_then(Value::as_str),
     ) {
-        (Some(board), Some(turn)) => {
-            format!(
-                "{} · {}",
-                human_board_label(board),
-                human_turn_order_label(turn)
-            )
-        }
+        (Some(board), Some(turn)) => format!(
+            "{} · {}",
+            human_board_label(board),
+            human_turn_order_label(turn)
+        ),
         _ => key.to_owned(),
     };
 
@@ -228,207 +211,6 @@ fn build_multi_input(
         top_tail_bias_bgg,
         measured_games_on_selected,
         is_surrogate_estimate: measured_games_on_selected == 0,
-    })
-}
-
-fn proxy_not_rec_pct(solo_bgg: f64) -> f64 {
-    let approval = ((solo_bgg - 5.2) / 2.6).clamp(0.05, 0.96);
-    ((1.0 - approval) * 90.0).clamp(2.0, 92.0)
-}
-
-fn read_rival_beat_target_share(per_seed_path: &Path, target_entry_id: &str) -> Option<f64> {
-    let file = std::fs::File::open(per_seed_path).ok()?;
-    let reader = BufReader::new(file);
-    let mut defeats = 0usize;
-    let mut rival_wins = 0usize;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains(target_entry_id) || !line.contains("\"exp128\"") {
-            continue;
-        }
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if row.get("entryId").and_then(Value::as_str) != Some(target_entry_id)
-            || row.get("tier").and_then(Value::as_str) != Some("exp128")
-            || row.get("ablation").is_some_and(|v| !v.is_null())
-            || row.get("won").and_then(Value::as_bool) != Some(false)
-        {
-            continue;
-        }
-        defeats += 1;
-        if row.get("defeatReason").and_then(Value::as_str) == Some("RivalBeatTarget") {
-            rival_wins += 1;
-        }
-    }
-    (defeats > 0).then_some(rival_wins as f64 / defeats as f64)
-}
-
-fn extract_pair_fields(
-    bayes_status: Option<&Value>,
-    selected_cfg_id: &str,
-    default_overhead: f64,
-) -> (Option<String>, Option<f64>, f64) {
-    let Some(portfolio) = bayes_status.and_then(|b| b.get("portfolio")) else {
-        return (None, None, default_overhead);
-    };
-    let overhead = f64_at(portfolio, "pairRulesOverheadBgg")
-        .filter(|v| *v >= 0.0)
-        .unwrap_or(default_overhead);
-    let Some(pair) = portfolio.get("bestPair") else {
-        return (None, None, overhead);
-    };
-    let env = f64_at(pair, "envelopeSoloBgg");
-    let first_id = pair.get("firstConfigId").and_then(Value::as_str);
-    let second_id = pair.get("secondConfigId").and_then(Value::as_str);
-    let first_arch = pair.get("firstArchetype").and_then(Value::as_str);
-    let second_arch = pair.get("secondArchetype").and_then(Value::as_str);
-    let second_label = if first_id == Some(selected_cfg_id) {
-        second_arch
-    } else if second_id == Some(selected_cfg_id) {
-        first_arch
-    } else {
-        second_arch.or(first_arch)
-    };
-    (second_label.map(str::to_owned), env, overhead)
-}
-
-async fn load_solo_input(
-    cfg: &LabdConfig,
-    cache: &LabdCache,
-    stamps: &ConvergenceSoloStamps,
-    default_overhead: f64,
-) -> Option<SoloConvergenceInput> {
-    let bayes_status = match &stamps.bayes_status {
-        Some((path, _)) => cache
-            .json_files
-            .get_or_load_path(path, read_json_value_blocking)
-            .await
-            .map(|(v, _)| v),
-        None => None,
-    };
-
-    if let Some((summary_path, _)) = &stamps.confirm_summary
-        && let Some((summary, _)) = cache
-            .json_files
-            .get_or_load_path(summary_path, read_json_value_blocking)
-            .await
-        && summary.get("complete").and_then(Value::as_bool) == Some(true)
-        && let Some(entries) = summary.get("entries").and_then(Value::as_array)
-    {
-        let finalists: Vec<&Value> = entries
-            .iter()
-            .filter(|e| e.get("group").and_then(Value::as_str) == Some("finalist"))
-            .collect();
-        let passing: Vec<&Value> = finalists
-            .iter()
-            .copied()
-            .filter(|e| e.get("passPhase0").and_then(Value::as_bool) == Some(true))
-            .collect();
-        let pool = if passing.is_empty() {
-            &finalists
-        } else {
-            &passing
-        };
-        if let Some(best) = pool
-            .iter()
-            .filter_map(|e| f64_at(e, "soloBgg").map(|bgg| (*e, bgg)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(e, _)| e)
-        {
-            let config_id = best
-                .get("configId")
-                .and_then(Value::as_str)
-                .unwrap_or("confirmed-solo");
-            let entry_id = best.get("entryId").and_then(Value::as_str).unwrap_or("");
-            let archetype = best
-                .get("archetype")
-                .and_then(Value::as_str)
-                .unwrap_or("solo");
-            let solo_bgg = f64_at(best, "soloBgg")?;
-            let confirmed_deals = summary
-                .get("gamesPerTier")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            let solo_voter_share = f64_at(&summary, "soloVoterShare")
-                .unwrap_or(0.22)
-                .clamp(0.0, MAX_SOLO_VOTER_SHARE);
-
-            let best_single = bayes_status
-                .as_deref()
-                .and_then(|b| b.get("portfolio"))
-                .and_then(|p| p.get("bestSingle"));
-            let solo_not_rec_pct = best_single
-                .filter(|bs| bs.get("configId").and_then(Value::as_str) == Some(config_id))
-                .and_then(|bs| bs.get("audience"))
-                .and_then(|a| f64_at(a, "soloNotRecPct"))
-                .unwrap_or_else(|| proxy_not_rec_pct(solo_bgg))
-                .clamp(0.0, 100.0);
-
-            let rival_beat_target_share = if archetype == "usurpers-wake"
-                && !entry_id.is_empty()
-                && let Some((per_seed_path, _)) = &stamps.confirm_per_seed
-            {
-                let path_owned = per_seed_path.clone();
-                let entry_owned = entry_id.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    read_rival_beat_target_share(&path_owned, &entry_owned)
-                })
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-
-            let (pair_second_mode_id, pair_raw_envelope_bgg, pair_rules_overhead_bgg) =
-                extract_pair_fields(bayes_status.as_deref(), config_id, default_overhead);
-
-            return Some(SoloConvergenceInput {
-                mode_id: config_id.to_owned(),
-                archetype: archetype.to_owned(),
-                solo_bgg,
-                solo_not_rec_pct,
-                solo_voter_share,
-                pair_second_mode_id,
-                pair_raw_envelope_bgg,
-                pair_rules_overhead_bgg,
-                rival_beat_target_share,
-                confirmed_fresh_deals: confirmed_deals,
-            });
-        }
-    }
-
-    let _ = cfg;
-    let bs_doc = bayes_status?;
-    let portfolio = bs_doc.get("portfolio")?;
-    let best = portfolio.get("bestSingle")?;
-    let aud = best.get("audience")?;
-    let config_id = best.get("configId").and_then(Value::as_str)?;
-    let archetype = best
-        .get("archetype")
-        .and_then(Value::as_str)
-        .unwrap_or("solo");
-    let solo_bgg = f64_at(aud, "soloBgg")?;
-    let solo_not_rec_pct = f64_at(aud, "soloNotRecPct")
-        .unwrap_or_else(|| proxy_not_rec_pct(solo_bgg))
-        .clamp(0.0, 100.0);
-    let solo_voter_share = f64_at(portfolio, "soloVoterShare")
-        .unwrap_or(0.22)
-        .clamp(0.0, MAX_SOLO_VOTER_SHARE);
-    let (pair_second_mode_id, pair_raw_envelope_bgg, pair_rules_overhead_bgg) =
-        extract_pair_fields(Some(&bs_doc), config_id, default_overhead);
-
-    Some(SoloConvergenceInput {
-        mode_id: config_id.to_owned(),
-        archetype: archetype.to_owned(),
-        solo_bgg,
-        solo_not_rec_pct,
-        solo_voter_share,
-        pair_second_mode_id,
-        pair_raw_envelope_bgg,
-        pair_rules_overhead_bgg,
-        rival_beat_target_share: None,
-        confirmed_fresh_deals: 0,
     })
 }
 
@@ -585,6 +367,7 @@ pub(super) async fn load_release_convergence_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     overview_ruleset: &Value,
+    effective_key: Option<&str>,
     rater_stats: &Value,
     solo_stamps: &ConvergenceSoloStamps,
 ) -> Option<ReleaseConvergenceReport> {
@@ -597,7 +380,6 @@ pub(super) async fn load_release_convergence_cached(
         load_audience_file_cached(cfg, cache, "visual-legibility-audit.json"),
         load_audience_file_cached(cfg, cache, "card-micro-rounding-study.json"),
         load_solo_input(
-            cfg,
             cache,
             solo_stamps,
             model_cfg.default_pair_rules_overhead_bgg
@@ -606,6 +388,7 @@ pub(super) async fn load_release_convergence_cached(
 
     let multi = build_multi_input(
         overview_ruleset,
+        effective_key,
         bgg_conf.as_ref().map(|(v, _, _)| v.as_ref()),
     )?;
     let roles = build_roles_input(

@@ -151,6 +151,16 @@ const REPORT: ReleaseConvergenceReport = {
       evidenceTier: 'empirical_model',
       route: '/roles/rater',
     },
+    {
+      id: 'craft_unclosed_release_gates',
+      kind: 'release_gate',
+      pillar: 'visual_print_craft',
+      title: '3 physical release proofs remain open',
+      bggImpact: null,
+      metricEvidence: 'print_proof=false, rulebook=false, box_art=false',
+      evidenceTier: 'empirical_model',
+      route: '/style/icons',
+    },
   ],
   opportunities: [
     {
@@ -183,7 +193,14 @@ const REPORT: ReleaseConvergenceReport = {
 
 describe('Overview release convergence plates', () => {
   it('renders forecast, intervals, waterfall, provenance split, and 4 pillar scorecards with zero disclosures', () => {
-    const host = mount(() => <ReleaseConvergenceHeroPlate report={REPORT} />);
+    const host = mount(() => (
+      <ReleaseConvergenceHeroPlate
+        report={REPORT}
+        selectedConfigKey="open|choice|default"
+        selectedConfigSummary="Open table · Choice"
+        requestedConfigKey="open|choice|missing"
+      />
+    ));
     expect(host.querySelectorAll('details')).toHaveLength(0);
     expect(host.textContent).toContain('7.61');
     expect(host.textContent).toContain('80% interval: [7.02, 7.98]');
@@ -192,6 +209,8 @@ describe('Overview release convergence plates', () => {
     expect(host.textContent).toContain('BGG delta: Modeled');
     expect(host.textContent).toContain('67.4');
     expect(host.textContent).toContain('45%');
+    expect(host.textContent).toContain('Open table · Choice');
+    expect(host.textContent).toContain('Saved ruleset not in active snapshot');
   });
 
   it('renders direct BGG drags/upsides honestly without faking BGG numbers on non-BGG risks', () => {
@@ -203,6 +222,7 @@ describe('Overview release convergence plates', () => {
     expect(host.textContent).toContain('−0.024 BGG');
     expect(host.textContent).toContain('Chaos-allergic Euro purists');
     expect(host.textContent).not.toContain('C5_chaos_allergic_euro_purists');
+    expect(host.textContent).toContain('Checklist');
     expect(host.textContent).toContain('Best Opportunities to Improve');
     expect(host.textContent).toContain('+0.110 BGG');
     expect(host.textContent).toContain('concordance 42.8% → 70%+');
