@@ -52,13 +52,16 @@ pub struct MultiModeBatchSelection {
 
 fn pareto_mask(points: &[(f64, f64)]) -> (Vec<bool>, Vec<usize>) {
     let n = points.len();
-    let mut is_pareto = vec![true; n];
+    let mut is_pareto = vec![false; n];
     let mut dom_count = vec![0usize; n];
     for i in 0..n {
         let (si, ai) = points[i];
+        if !si.is_finite() || !ai.is_finite() {
+            continue;
+        }
         let mut count = 0usize;
         for (j, &(sj, aj)) in points.iter().enumerate() {
-            if i == j {
+            if i == j || !sj.is_finite() || !aj.is_finite() {
                 continue;
             }
             if sj >= si && aj >= ai && (sj > si || aj > ai) {
@@ -135,17 +138,38 @@ fn rank_candidates(
     frontier_alpha: f64,
     ucb_beta: f64,
     seed: u64,
+    use_base_sd: bool,
 ) -> Vec<(f64, u64, MultiModeCellId)> {
+    let s_sd: Vec<f64> = posts
+        .iter()
+        .map(|p| {
+            if use_base_sd {
+                p.base_score_sd
+            } else {
+                p.score_sd
+            }
+        })
+        .collect();
+    let a_sd: Vec<f64> = posts
+        .iter()
+        .map(|p| {
+            if use_base_sd {
+                p.base_appeal_sd
+            } else {
+                p.appeal_sd
+            }
+        })
+        .collect();
     let s_ucb: Vec<f64> = posts
         .iter()
-        .map(|p| p.score_mean + ucb_beta * p.score_sd)
+        .zip(s_sd.iter())
+        .map(|(p, &sd)| p.score_mean + ucb_beta * sd)
         .collect();
     let a_ucb: Vec<f64> = posts
         .iter()
-        .map(|p| p.appeal_mean + ucb_beta * p.appeal_sd)
+        .zip(a_sd.iter())
+        .map(|(p, &sd)| p.appeal_mean + ucb_beta * sd)
         .collect();
-    let s_sd: Vec<f64> = posts.iter().map(|p| p.score_sd).collect();
-    let a_sd: Vec<f64> = posts.iter().map(|p| p.appeal_sd).collect();
 
     let s_ucb_n = normalize(&s_ucb);
     let a_ucb_n = normalize(&a_ucb);
@@ -181,13 +205,18 @@ fn select_with_mode_floor(
 ) -> Vec<MultiModeCellId> {
     let mut chosen = HashSet::new();
     let mut out = Vec::with_capacity(budget.min(ranked.len()));
-    for &(_, _, cell) in ranked {
+    for target in 1..=floor_per_mode {
         if out.len() >= budget {
             break;
         }
-        if mode_counts[cell.mode_idx] < floor_per_mode && chosen.insert(cell) {
-            mode_counts[cell.mode_idx] += 1;
-            out.push(cell);
+        for &(_, _, cell) in ranked {
+            if out.len() >= budget {
+                break;
+            }
+            if mode_counts[cell.mode_idx] < target && chosen.insert(cell) {
+                mode_counts[cell.mode_idx] += 1;
+                out.push(cell);
+            }
         }
     }
     for &(_, _, cell) in ranked {
@@ -237,7 +266,13 @@ pub fn select_multi_mode_batch(
         }
     }
 
-    let screen_ranked = rank_candidates(&screen_posts, cfg.frontier_alpha, cfg.ucb_beta, cfg.seed);
+    let screen_ranked = rank_candidates(
+        &screen_posts,
+        cfg.frontier_alpha,
+        cfg.ucb_beta,
+        cfg.seed,
+        true,
+    );
     let screen_cells = select_with_mode_floor(
         &screen_ranked,
         cfg.screen_budget,
@@ -250,6 +285,7 @@ pub fn select_multi_mode_batch(
         cfg.frontier_alpha,
         cfg.ucb_beta,
         cfg.seed.wrapping_add(1),
+        false,
     );
     let pair_counts = (0..space.mode_count())
         .map(|m| surrogate.pair_count(m))

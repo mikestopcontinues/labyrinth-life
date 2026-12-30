@@ -290,9 +290,15 @@ fn inverted_mode_residual_model_corrects_high_fidelity_and_reorders_promotion() 
         d1 < -21.0 && d1 > -28.0,
         "expected mode 1 delta ~-25, got {d1:.2}"
     );
+    // Exact Bayesian variance check (no double-counted prior_sd^2):
+    // 2 pairs per calibrated mode (se_d = hypot(1.0, 2.0), floor = 2.25), tau^2 = 15^2 = 225, lam_0 = 1e-4
+    let w = 1.0_f64 / (1.0 + 4.0 + 2.25 * 2.25);
+    let p_m = 1.0 / (225.0 + 1.0 / (2.0 * w));
+    let var_mu0 = 1.0 / (1e-4 + 2.0 * p_m);
+    let expected_sd2 = (var_mu0 + 225.0).sqrt();
     assert!(
-        sd2 >= surr_cfg.score_delta_prior_sd * 0.99,
-        "uncalibrated mode 2 must retain full prior discrepancy uncertainty, got {sd2:.2}"
+        (sd2 - expected_sd2).abs() < 1e-4,
+        "uncalibrated mode 2 SD mismatch (double-counted prior_sd^2?): got {sd2:.6}, expected {expected_sd2:.6}"
     );
 
     // Unpromoted cells: Mode 0 MUST outrank inverted Mode 1 after discrepancy correction
@@ -464,4 +470,154 @@ fn cross_mode_pareto_budget_allocation_and_validation_guards() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn validator_pass1_guards_level_fill_blup_mismatch_overflow_and_nan_pareto() {
+    // 1. Level-fill floor allocation: 3 modes, budget=2, floor=2 => [1, 1, 0] (not [2, 0, 0])
+    let mut spec3 = two_mode_spec();
+    spec3.modes.push(ModeSliceSpec {
+        mode_id: "third".to_owned(),
+        space: SoloFactorSpaceSpec {
+            axes: vec![FactorAxisSpec::new("tempo", ["calm", "brisk"])],
+            forbidden_pairs: Vec::new(),
+            interactions: Vec::new(),
+        },
+    });
+    let space3 = MultiModeFactorSpace::try_new(&spec3).expect("space3");
+    let m0 = space3.enumerate_mode_cells(0);
+    let m1 = space3.enumerate_mode_cells(1);
+    let m2 = space3.enumerate_mode_cells(2);
+    let obs_dom = vec![
+        MultiModeObservation {
+            cell: m0[0],
+            fidelity: EvalFidelity::Screen,
+            score: 95.0,
+            score_se: 1.0,
+            appeal: 7.9,
+            appeal_se: 0.05,
+        },
+        MultiModeObservation {
+            cell: m1[0],
+            fidelity: EvalFidelity::Screen,
+            score: 70.0,
+            score_se: 1.0,
+            appeal: 7.1,
+            appeal_se: 0.05,
+        },
+        MultiModeObservation {
+            cell: m2[0],
+            fidelity: EvalFidelity::Screen,
+            score: 60.0,
+            score_se: 1.0,
+            appeal: 6.9,
+            appeal_se: 0.05,
+        },
+    ];
+    let surr3 = fit_multi_mode_surrogate(&space3, &obs_dom, &MultiModeSurrogateConfig::default())
+        .expect("surr3");
+    let lf = select_multi_mode_batch(
+        &space3,
+        &surr3,
+        &MultiModeBatchConfig {
+            screen_budget: 2,
+            promote_budget: 0,
+            min_per_mode_screen: 2,
+            min_pairs_per_mode: 0,
+            frontier_alpha: 1.0,
+            ucb_beta: 0.0,
+            seed: 5,
+        },
+    )
+    .expect("level fill");
+    let mut counts = [0usize; 3];
+    for c in lf.screen_cells {
+        counts[c.mode_idx] += 1;
+    }
+    assert_eq!(counts.iter().sum::<usize>(), 2);
+    assert!(
+        counts.iter().all(|&c| c <= 1),
+        "level-fill must grant 1 slot per mode before 2nd slot: got {counts:?}"
+    );
+
+    // 2. EB/BLUP posterior on screened-but-unpromoted cell tracks direct observation tightly
+    let breakout = m0[0];
+    let obs_blup = vec![
+        MultiModeObservation {
+            cell: breakout,
+            fidelity: EvalFidelity::Screen,
+            score: 92.0,
+            score_se: 0.5,
+            appeal: 7.80,
+            appeal_se: 0.02,
+        },
+        MultiModeObservation {
+            cell: m0[1],
+            fidelity: EvalFidelity::Screen,
+            score: 50.0,
+            score_se: 0.5,
+            appeal: 6.50,
+            appeal_se: 0.02,
+        },
+    ];
+    let surr_blup =
+        fit_multi_mode_surrogate(&space3, &obs_blup, &MultiModeSurrogateConfig::default())
+            .expect("blup");
+    let p_break = surr_blup.predict_cell(&space3, breakout).expect("p_break");
+    assert!(
+        (p_break.score_mean - 92.0).abs() < 1.0,
+        "BLUP posterior should track low-SE direct Screen observation, got {:.2}",
+        p_break.score_mean
+    );
+    // Screened cell High SD includes cell-level noise floor (> epistemic mode delta SD)
+    assert!(p_break.score_sd > p_break.score_delta_sd);
+
+    // 3. Space mismatch in predict_cell returns Err(DimensionMismatch)
+    let space2 = MultiModeFactorSpace::try_new(&two_mode_spec()).expect("space2");
+    assert!(surr3.predict_cell(&space2, m0[0]).is_err());
+    // Out-of-bounds mode_idx with matching dim handled without panic (fails cell validation)
+    let bad_mode = MultiModeCellId {
+        mode_idx: 5,
+        local_cell_idx: 0,
+    };
+    assert!(surr3.predict_cell(&space3, bad_mode).is_err());
+    let (ood_m, ood_sd) = surr3.mode_score_delta(99);
+    assert!(ood_m.is_finite() && ood_sd.is_finite());
+
+    // 4. Extreme finite prior_sd / noise_floor overflow rejected; extreme SE clamped cleanly
+    let bad_cfg = MultiModeSurrogateConfig {
+        score_prior_sd: 1e200,
+        ..Default::default()
+    };
+    assert!(fit_multi_mode_surrogate(&space3, &obs_dom, &bad_cfg).is_err());
+    let bad_cfg2 = MultiModeSurrogateConfig {
+        score_delta_noise_floor: 1e200,
+        ..Default::default()
+    };
+    assert!(fit_multi_mode_surrogate(&space3, &obs_dom, &bad_cfg2).is_err());
+    let huge_se = vec![MultiModeObservation {
+        cell: m0[0],
+        fidelity: EvalFidelity::Screen,
+        score: 75.0,
+        score_se: 1e200,
+        appeal: 7.3,
+        appeal_se: 1e200,
+    }];
+    let huge_surr =
+        fit_multi_mode_surrogate(&space3, &huge_se, &MultiModeSurrogateConfig::default())
+            .expect("huge se clamped");
+    assert!(
+        huge_surr
+            .predict_cell(&space3, m0[0])
+            .expect("pred")
+            .score_mean
+            .is_finite()
+    );
+
+    // 5. pareto_mask drops NaN candidates and never lets them dominate finite points
+    let nan_pareto =
+        compute_multi_mode_pareto(&[(m0[0], f64::NAN, 8.0), (m0[1], 75.0, 7.30)], 50.0, 6.0);
+    assert!(!nan_pareto.points[0].is_pareto);
+    assert!(nan_pareto.points[1].is_pareto);
+    assert_eq!(nan_pareto.points[1].dominated_by_count, 0);
 }
