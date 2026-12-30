@@ -425,7 +425,7 @@ pub async fn evaluate_single_role_with_providers(
         user_prompt: prompt.clone(),
         json_schema: Some(schema.clone()),
         max_tokens: MIN_FRONTIER_MAX_TOKENS,
-        timeout_secs: 90,
+        timeout_secs: 180,
     };
     let decision_req = DecisionRequest {
         model: decision2.1.to_owned(),

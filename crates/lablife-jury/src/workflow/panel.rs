@@ -161,7 +161,11 @@ impl CriticPanelConfig {
             .map_err(|_| missing("gemini-decision-2", "GEMINI_API_KEY"))?;
         Ok(Self {
             grok: (
-                Arc::new(CliJudgeProvider::new("grok", "grok", Vec::new())),
+                Arc::new(CliJudgeProvider::new(
+                    "grok",
+                    "grok",
+                    vec!["--disable-web-search".to_owned()],
+                )),
                 DEFAULT_GROK_MODEL.to_owned(),
             ),
             fable: (Arc::new(anthropic), DEFAULT_FABLE_MODEL.to_owned()),
