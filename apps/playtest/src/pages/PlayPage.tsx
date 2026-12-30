@@ -13,6 +13,7 @@ import {
 import { ActiveRulesDrawer } from '../components/ActiveRulesDrawer';
 import { FloatingHandDock } from '../components/FloatingHandDock';
 import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
+import { GoalCardOverlay } from '../components/GoalCardOverlay';
 import { HexBoard } from '../components/HexBoard';
 import { HistoryDrawer } from '../components/HistoryDrawer';
 import { InspectCardModal } from '../components/InspectCardModal';
@@ -40,6 +41,7 @@ function PlayTabletop() {
   const [rulesOpen, setRulesOpen] = createSignal(false);
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
+  const [goalOverlayPlayerId, setGoalOverlayPlayerId] = createSignal<number | null>(null);
   const [inspectedCard, setInspectedCard] = createSignal<{
     readonly cardId: number;
     readonly subtitle?: string;
@@ -87,6 +89,10 @@ function PlayTabletop() {
 
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      if (goalOverlayPlayerId() !== null) {
+        setGoalOverlayPlayerId(null);
+        return;
+      }
       if (inspectedCard() !== null) {
         setInspectedCard(null);
         return;
@@ -222,13 +228,14 @@ function PlayTabletop() {
         />
       </main>
 
-      {/* Top-left floating Score Strip */}
+      {/* Top-left floating Score Strip with always-visible per-player goal power pills */}
       <FloatingScoreStrip
         state={session.displayedState()}
         aiThinking={ai.aiThinking()}
         isReplayMode={session.isReplayMode()}
-        onInspectGoalCard={(cardId, ownerName) =>
-          setInspectedCard({ cardId, subtitle: `${ownerName}'s Goal card` })
+        activeGoalPlayerId={goalOverlayPlayerId()}
+        onSelectPlayerGoal={(playerId) =>
+          setGoalOverlayPlayerId((prev) => (prev === playerId ? null : playerId))
         }
       />
 
@@ -258,53 +265,55 @@ function PlayTabletop() {
         onOpenHowToPlay={() => setShowHowToPlay(true)}
       />
 
-      {/* Transient contextual turn prompt */}
-      <TurnPromptPill
-        state={session.displayedState()}
-        interactionMode={session.interactionMode()}
-        actingPlayer={session.actingPlayer()}
-        errorMsg={session.errorMsg()}
-        aiSpeed={session.aiSpeed()}
-        aiThinking={ai.aiThinking()}
-        historyLength={session.history().length}
-        legalActions={session.legalActions()}
-        currentMoveStep={staging.currentMoveStep()}
-        selectedHandCardId={staging.selectedHandCardId()}
-        selectedBoardKey1={staging.selectedBoardKey1()}
-        selectedBoardKey2={staging.selectedBoardKey2()}
-        handElevated={isHandElevated()}
-        titleOverrides={session.cardFaceOverrides().titleOverrides}
-        blurbOverrides={session.cardFaceOverrides().blurbOverrides}
-        onDispatch={(act) => {
-          session.dispatch(act);
-        }}
-        onPlayAgain={session.handlePlayAgain}
-        savedReplayId={session.savedReplayId()}
-        onSaveReplay={() => {
-          void session.handleSaveReplay();
-        }}
-        onOpenFeedback={() => setFeedbackOpen(true)}
-        onStepAi={() => {
-          void ai.stepAiOnce();
-        }}
-        onCancelAndPauseAi={ai.handleCancelAndPauseAi}
-        onExitReplay={() => session.setReplayIndex(null)}
-        onBranchFromReplay={session.handleBranchFromReplay}
-        onResetToCanonical={session.handleResetToCanonical}
-      />
+      {/* Bottom dock: tactile hand fan with guidance bar strictly underneath */}
+      <div class={styles.bottomDock}>
+        <FloatingHandDock
+          player={toHandPlayerView(dockPlayer())}
+          cardsById={session.displayedState().cardsById}
+          selectedHandCardId={staging.selectedHandCardId()}
+          elevated={isHandElevated()}
+          isReplayMode={session.isReplayMode()}
+          showGoalCard={false}
+          titleOverrides={session.cardFaceOverrides().titleOverrides}
+          blurbOverrides={session.cardFaceOverrides().blurbOverrides}
+          onSelectHandCard={staging.handleSelectHandCard}
+          onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
+        />
 
-      {/* Bottom peeking tactile hand fan + Goal mini-card */}
-      <FloatingHandDock
-        player={toHandPlayerView(dockPlayer())}
-        cardsById={session.displayedState().cardsById}
-        selectedHandCardId={staging.selectedHandCardId()}
-        elevated={isHandElevated()}
-        isReplayMode={session.isReplayMode()}
-        titleOverrides={session.cardFaceOverrides().titleOverrides}
-        blurbOverrides={session.cardFaceOverrides().blurbOverrides}
-        onSelectHandCard={staging.handleSelectHandCard}
-        onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
-      />
+        <TurnPromptPill
+          state={session.displayedState()}
+          interactionMode={session.interactionMode()}
+          actingPlayer={session.actingPlayer()}
+          errorMsg={session.errorMsg()}
+          aiSpeed={session.aiSpeed()}
+          aiThinking={ai.aiThinking()}
+          historyLength={session.history().length}
+          legalActions={session.legalActions()}
+          currentMoveStep={staging.currentMoveStep()}
+          selectedHandCardId={staging.selectedHandCardId()}
+          selectedBoardKey1={staging.selectedBoardKey1()}
+          selectedBoardKey2={staging.selectedBoardKey2()}
+          handElevated={isHandElevated()}
+          titleOverrides={session.cardFaceOverrides().titleOverrides}
+          blurbOverrides={session.cardFaceOverrides().blurbOverrides}
+          onDispatch={(act) => {
+            session.dispatch(act);
+          }}
+          onPlayAgain={session.handlePlayAgain}
+          savedReplayId={session.savedReplayId()}
+          onSaveReplay={() => {
+            void session.handleSaveReplay();
+          }}
+          onOpenFeedback={() => setFeedbackOpen(true)}
+          onStepAi={() => {
+            void ai.stepAiOnce();
+          }}
+          onCancelAndPauseAi={ai.handleCancelAndPauseAi}
+          onExitReplay={() => session.setReplayIndex(null)}
+          onBranchFromReplay={session.handleBranchFromReplay}
+          onResetToCanonical={session.handleResetToCanonical}
+        />
+      </div>
 
       {/* Hidden-by-default Turn Log & Replay Drawer (H) */}
       <HistoryDrawer
@@ -339,6 +348,30 @@ function PlayTabletop() {
           onSavedReplayId={(id) => session.setSavedReplayId(id)}
           onClose={() => setFeedbackOpen(false)}
         />
+      </Show>
+
+      {/* Full hexagonal Goal card overlay when tapping a player's pill in the score bar */}
+      <Show
+        when={(() => {
+          const pid = goalOverlayPlayerId();
+          if (pid === null) return null;
+          const player = session.displayedState().players[pid];
+          if (!player || player.goalCardId === null) return null;
+          const card = session.displayedState().cardsById[player.goalCardId];
+          return card ? { player, card } : null;
+        })()}
+      >
+        {(entry) => (
+          <GoalCardOverlay
+            player={entry().player}
+            card={entry().card}
+            targetPoints={session.displayedState().targetPoints}
+            ruleset={session.displayedState().ruleset}
+            titleOverrides={session.cardFaceOverrides().titleOverrides}
+            blurbOverrides={session.cardFaceOverrides().blurbOverrides}
+            onClose={() => setGoalOverlayPlayerId(null)}
+          />
+        )}
       </Show>
 
       {/* Card Inspect Lightbox */}
@@ -406,7 +439,7 @@ function PlayPage() {
 
   const isSolo = createMemo(() => search.mode === 'solo' || search.solo !== undefined);
   const soloPresetId = createMemo(() =>
-    isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt',
+    isSoloPresetId(search.solo) ? search.solo : 'shadow-hunt-clean',
   );
   const soloSeed = createMemo(() => search.seed ?? 'solo-default');
 

@@ -1,34 +1,30 @@
 @layer components {
+  /* Sits inside .bottomDock directly ABOVE the bottom guidance strip (no z-index stacking trap) */
   .dockAnchor {
-    --card-w: clamp(270px, 22.8vw, 356px);
-    --fan-overlap: calc(var(--card-w) * -1 * var(--crowd-overlap, 0.255));
-    --fan-arc-step: 9px;
-    --fan-rest-tuck: 45%;
-    --fan-selected-tuck: 36%;
-    --fan-elevated-tuck: 24%;
-    --part-dist: calc(108px * var(--crowd-part-scale, 1));
-    --expand-lift: -36px;
-    --expand-scale: 1.12;
-    position: fixed;
-    inset-block-end: var(--safe-bottom);
-    inset-inline: 0;
-    z-index: 26;
+    --card-w: clamp(232px, 19.5vw, 312px);
+    --fan-overlap: calc(var(--card-w) * -1 * var(--crowd-overlap, 0.345));
+    --fan-arc-step: 5px;
+    --fan-rest-tuck: 4%;
+    --fan-selected-tuck: 0%;
+    --fan-elevated-tuck: 0%;
+    --part-dist: calc(88px * var(--crowd-part-scale, 1));
+    --expand-lift: -28px;
+    --expand-scale: 1.1;
+    position: relative;
+    inline-size: 100%;
     display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    padding-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding-inline: calc(12px + var(--safe-left)) calc(12px + var(--safe-right));
     pointer-events: none;
-
-    &.hasExpanded {
-      z-index: 30;
-    }
   }
 
-  /* Pure floating hexagonal Goal card tucked cleanly at bottom-left */
+  /* Pure floating hexagonal Goal card anchored clear of the fan */
   .goalFloatWrap {
     pointer-events: none;
     position: fixed;
-    inset-block-end: calc(12px + var(--safe-bottom));
+    inset-block-end: calc(74px + var(--safe-bottom));
     inset-inline-start: calc(18px + var(--safe-left));
     z-index: 28;
     display: flex;
@@ -54,7 +50,7 @@
   .goalHexShell {
     pointer-events: auto;
     position: relative;
-    inline-size: 132px;
+    inline-size: 122px;
     filter: drop-shadow(0 8px 18px oklch(0.11 0.005 180 / 20%));
     transition:
       transform 220ms var(--ease-out),
@@ -92,18 +88,116 @@
   }
 
   .goalSvg {
-    inline-size: 132px;
+    inline-size: 122px;
     display: block;
   }
 
-  /* Organic overlapping fanned hand with zero vertical clipping */
+  /* Compact selected-card chip when lifted preview is docked to pick a hex on the maze */
+  .dockedChipWrap {
+    pointer-events: auto;
+    position: relative;
+    z-index: 32;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-block-end: 6px;
+    padding: 3px 4px 3px 4px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-float-strong);
+    box-shadow: 0 4px 14px oklch(0.11 0.005 180 / 16%);
+    border: 1px solid var(--border-strong);
+    backdrop-filter: blur(12px);
+    max-inline-size: calc(100vw - 24px);
+    animation: ll-chip-enter 160ms var(--ease-out) both;
+  }
+
+  @keyframes ll-chip-enter {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .dockedChipBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-block-size: 32px;
+    padding: 4px 10px 4px 8px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .dockedSwatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .dockedDot {
+    inline-size: 10px;
+    block-size: 10px;
+    border-radius: 50%;
+    border: 1px solid oklch(0.11 0.005 180 / 45%);
+  }
+
+  .dockedName {
+    max-inline-size: 165px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dockedHint {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .dockedCloseBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 30px;
+    block-size: 30px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--ink-muted);
+    -webkit-tap-highlight-color: transparent;
+
+    &:active {
+      background: var(--gray-100);
+      color: var(--ink-primary);
+    }
+  }
+
+  /* Organic overlapping fanned hand with zero horizontal clipping */
   .handFan {
     pointer-events: none;
+    position: relative;
+    z-index: 26;
     display: flex;
     align-items: flex-end;
     justify-content: center;
     overflow: visible;
-    padding-inline: 28px;
+    max-inline-size: 100%;
+    padding-inline: 18px;
+    padding-block-end: 10px;
+
+    &.hasExpanded {
+      z-index: 30;
+    }
   }
 
   .cardSlot {
@@ -117,21 +211,21 @@
       rotate(var(--fan-deg, 0deg));
     transform-origin: bottom center;
     transition:
-      transform 260ms var(--ease-out),
-      filter 220ms var(--ease-out);
+      transform 240ms var(--ease-out),
+      filter 200ms var(--ease-out);
   }
 
   .cardSlot.isSelected {
     z-index: 12;
     transform: translateX(calc(var(--part-dir, 0) * var(--part-dist)))
       translateY(calc(var(--fan-selected-tuck) + var(--fan-arc, 0) * var(--fan-arc-step)))
-      rotate(calc(var(--fan-deg, 0deg) * 0.6));
+      rotate(calc(var(--fan-deg, 0deg) * 0.5));
   }
 
   .dockAnchor.isElevated .cardSlot {
     transform: translateX(calc(var(--part-dir, 0) * var(--part-dist)))
-      translateY(calc(var(--fan-elevated-tuck) + var(--fan-arc, 0) * var(--fan-arc-step) * 0.7))
-      rotate(calc(var(--fan-deg, 0deg) * 0.55));
+      translateY(calc(var(--fan-elevated-tuck) + var(--fan-arc, 0) * var(--fan-arc-step) * 0.6))
+      rotate(calc(var(--fan-deg, 0deg) * 0.5));
   }
 
   .cardSlot.isExpanded,
@@ -144,16 +238,16 @@
     position: relative;
     inline-size: var(--card-w);
     pointer-events: none;
-    filter: drop-shadow(0 10px 22px oklch(0.11 0.005 180 / 20%));
-    transition: filter 220ms var(--ease-out);
+    filter: drop-shadow(0 8px 18px oklch(0.11 0.005 180 / 20%));
+    transition: filter 200ms var(--ease-out);
   }
 
   .cardSlot.isSelected .cardVisualWrap {
-    filter: drop-shadow(0 14px 26px oklch(0.11 0.005 180 / 26%));
+    filter: drop-shadow(0 12px 24px oklch(0.11 0.005 180 / 28%));
   }
 
   .cardSlot.isExpanded .cardVisualWrap {
-    filter: drop-shadow(0 20px 38px oklch(0.11 0.005 180 / 32%));
+    filter: drop-shadow(0 18px 34px oklch(0.11 0.005 180 / 32%));
   }
 
   /* Pure hexagonal hit-target & silhouette — zero rectangular box/border/outline */
@@ -176,7 +270,7 @@
     transition: transform 140ms var(--ease-press);
 
     &:active {
-      transform: scale(0.985);
+      transform: scale(0.98);
     }
 
     &:focus,
@@ -200,7 +294,8 @@
     overflow: visible;
   }
 
-  .hexHaloPath {
+  .hexHaloPath,
+  .liftedHaloPath {
     fill: none;
     stroke: oklch(1 0 0 / 92%);
     stroke-width: 7.5;
@@ -209,7 +304,8 @@
     transition: opacity 150ms var(--ease-out);
   }
 
-  .hexStrokePath {
+  .hexStrokePath,
+  .liftedStrokePath {
     fill: none;
     stroke: var(--ink-primary);
     stroke-width: 3.6;
@@ -220,6 +316,17 @@
       stroke 150ms ease;
   }
 
+  .liftedHaloPath {
+    opacity: 1;
+    stroke-width: 6.5;
+  }
+
+  .liftedStrokePath {
+    opacity: 1;
+    stroke: #154d66;
+    stroke-width: 3.2;
+  }
+
   .cardSlot.isSelected .hexHaloPath,
   .cardSlot.isExpanded .hexHaloPath,
   .goalHexShell:focus-within .hexHaloPath {
@@ -227,7 +334,7 @@
   }
 
   .cardSlot.isSelected .hexStrokePath {
-    opacity: 0.92;
+    opacity: 0.9;
   }
 
   .cardSlot.isExpanded .hexStrokePath,
@@ -275,6 +382,127 @@
     opacity: 1;
   }
 
+  /* Dedicated full-device-width lifted focal stage — zero rectangular box around card */
+  .liftedBackdrop {
+    pointer-events: auto;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: calc(58px + var(--safe-top)) 12px calc(152px + var(--safe-bottom));
+    background: oklch(0.945 0.004 180 / 60%);
+    backdrop-filter: blur(5px);
+    animation: ll-backdrop-in 160ms var(--ease-out) both;
+  }
+
+  @keyframes ll-backdrop-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  .liftedStage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    inline-size: 100%;
+    max-inline-size: 460px;
+    pointer-events: none;
+  }
+
+  .liftedHexWrap {
+    pointer-events: auto;
+    position: relative;
+    inline-size: min(calc(100vw - 24px), 420px, calc(100dvh - 280px));
+    filter: drop-shadow(0 22px 44px oklch(0.11 0.005 180 / 28%));
+    animation: ll-lifted-enter 220ms var(--ease-out) both;
+  }
+
+  @keyframes ll-lifted-enter {
+    from {
+      opacity: 0.4;
+      transform: translateY(34px) scale(0.84);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .liftedRotator {
+    position: relative;
+    transform: rotate(var(--lifted-rot, 0deg));
+    transition: transform 200ms var(--ease-out);
+  }
+
+  .liftedSvg {
+    inline-size: 100%;
+    display: block;
+  }
+
+  .liftedToolbar {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-lg);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .liftedIconBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 40px;
+    block-size: 40px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.94);
+    }
+  }
+
+  .liftedPrimaryBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-block-size: 40px;
+    padding: 0 18px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+    font-size: 0.86rem;
+    font-weight: 700;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      filter 120ms ease,
+      transform 140ms var(--ease-press);
+
+    &:active {
+      transform: scale(0.96);
+    }
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .goalHexShell:hover {
       transform: translateY(-6px) scale(1.06);
@@ -286,37 +514,45 @@
       opacity: 1;
     }
 
-    .inspectBadge:hover {
-      background: var(--ink-primary);
-      color: var(--accent-ink);
+    .inspectBadge:hover,
+    .liftedIconBtn:hover {
+      background: var(--gray-100);
+    }
+
+    .liftedPrimaryBtn:hover {
+      filter: brightness(1.12);
+    }
+
+    .dockedCloseBtn:hover {
+      background: var(--gray-100);
+      color: var(--ink-primary);
     }
   }
 
-  /* Narrow desktop (1025–1220px): keep outer fan cards clear of the floating Goal hex */
+  /* Narrow desktop (1025–1220px) */
   @media (max-width: 1220px) and (min-width: 1025px) {
     .dockAnchor {
-      --card-w: clamp(220px, 20.5vw, 268px);
-      --part-dist: calc(68px * var(--crowd-part-scale, 1));
+      --card-w: clamp(202px, 19.2vw, 250px);
+      --part-dist: calc(64px * var(--crowd-part-scale, 1));
     }
 
     .goalHexShell,
     .goalSvg {
-      inline-size: 104px;
+      inline-size: 100px;
     }
   }
 
   /* Tablet */
   @media (max-width: 1024px) {
     .dockAnchor {
-      --card-w: clamp(180px, 26vw, 232px);
-      --fan-overlap: calc(var(--card-w) * -1 * max(0.285, var(--crowd-overlap, 0.285)));
-      --fan-arc-step: 6px;
-      --fan-rest-tuck: 42%;
-      --fan-selected-tuck: 30%;
-      --fan-elevated-tuck: 18%;
-      --part-dist: calc(64px * var(--crowd-part-scale, 1));
-      --expand-lift: -22px;
-      --expand-scale: 1.1;
+      --card-w: clamp(180px, 27vw, 232px);
+      --fan-arc-step: 4px;
+      --fan-rest-tuck: 4%;
+      --fan-selected-tuck: 0%;
+      --fan-elevated-tuck: 0%;
+      --part-dist: calc(56px * var(--crowd-part-scale, 1));
+      --expand-lift: -20px;
+      --expand-scale: 1.08;
     }
 
     .goalFloatWrap {
@@ -327,50 +563,67 @@
 
     .goalHexShell,
     .goalSvg {
-      inline-size: 86px;
+      inline-size: 84px;
     }
   }
 
-  /* Phone */
+  /* Phone — 2-row upright hex honeycomb: every card huge, unobstructed, and tappable */
   @media (max-width: 720px) {
     .dockAnchor {
-      --card-w: clamp(102px, 29.5vw, 128px);
-      --fan-overlap: calc(var(--card-w) * -1 * max(0.275, var(--crowd-overlap, 0.275)));
-      --fan-arc-step: 4px;
-      --fan-rest-tuck: 32%;
-      --fan-selected-tuck: 20%;
-      --fan-elevated-tuck: 10%;
-      --part-dist: calc(30px * var(--crowd-part-scale, 1));
-      --expand-lift: -12px;
-      --expand-scale: 1.16;
-      padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right));
+      --card-w: clamp(114px, 31vw, 124px);
+      --expand-lift: -4px;
+      --expand-scale: 1.03;
+      padding-inline: 4px;
     }
-
     .handFan {
-      padding-inline: 10px;
+      flex-wrap: wrap-reverse;
+      align-items: center;
+      column-gap: 4px;
+      row-gap: 0;
+      padding: 0 0 8px;
     }
-
+    .handFan[data-hand-count='4'] {
+      max-inline-size: calc(var(--card-w) * 2 + 20px);
+    }
+    .cardSlot,
+    .cardSlot.isSelected,
+    .dockAnchor.isElevated .cardSlot {
+      margin-inline: 0;
+      margin-block: 0;
+      transform: none;
+    }
     .goalFloatWrap {
       inset-block-start: calc(62px + var(--safe-top));
       inset-block-end: auto;
       inset-inline-start: calc(10px + var(--safe-left));
     }
-
     .goalLabel {
       font-size: 0.54rem;
       padding: 1px 6px;
     }
-
     .goalHexShell,
     .goalSvg {
       inline-size: 64px;
     }
-
     .inspectBadge {
       inset-block-start: 4%;
       inset-inline-end: 16%;
-      inline-size: 24px;
-      block-size: 24px;
+      inline-size: 26px;
+      block-size: 26px;
+    }
+    .liftedBackdrop {
+      padding: calc(54px + var(--safe-top)) 12px calc(134px + var(--safe-bottom));
+    }
+    .liftedHexWrap {
+      inline-size: min(calc(100vw - 24px), 420px, calc(100dvh - 260px));
+    }
+    .liftedIconBtn {
+      inline-size: 44px;
+      block-size: 44px;
+    }
+    .liftedPrimaryBtn {
+      min-block-size: 44px;
+      padding: 0 20px;
     }
   }
 
@@ -378,9 +631,16 @@
     .cardSlot,
     .goalHexShell,
     .cardVisualWrap,
+    .liftedRotator,
     .hexHaloPath,
     .hexStrokePath {
       transition-property: opacity, stroke, filter;
+    }
+
+    .liftedBackdrop,
+    .liftedHexWrap,
+    .dockedChipWrap {
+      animation: none;
     }
   }
 }

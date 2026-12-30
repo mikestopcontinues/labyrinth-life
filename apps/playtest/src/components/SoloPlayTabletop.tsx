@@ -191,37 +191,41 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           onOpenFeedback={() => setFeedbackOpen(true)}
         />
 
-        <SoloPromptBar
-          state={solo.state()!}
-          cardsById={solo.boardViewState()!.cardsById}
-          legalActions={solo.legalActions()}
-          selectedHandCardId={solo.selectedHandCardId()}
-          philosophySlots={solo.philosophySlots()}
-          selectedPhilosophySlot={solo.selectedPhilosophySlot()}
-          onSelectPhilosophySlot={(slot) => solo.setPhilosophySlot(slot)}
-          errorMsg={solo.errorMsg()}
-          hintLabel={solo.hintLabel()}
-          hintEngine={solo.hintEngine()}
-          hintLoading={solo.hintLoading()}
-          onDispatch={solo.dispatch}
-          onHint={() => void solo.handleRequestHint()}
-          onRestart={solo.handleRestart}
-          onNewSeed={handleNewSeed}
-          onExportReplay={solo.handleExportReplay}
-          onOpenFeedback={() => setFeedbackOpen(true)}
-        />
+        {/* Bottom dock: tactile hand fan with guidance bar strictly underneath */}
+        <div class={styles.bottomDock}>
+          <FloatingHandDock
+            player={solo.handView()!}
+            cardsById={solo.boardViewState()!.cardsById}
+            selectedHandCardId={solo.selectedHandCardId()}
+            elevated={isHandElevated()}
+            isReplayMode={false}
+            showGoalCard={true}
+            titleOverrides={EMPTY_OVERRIDES}
+            blurbOverrides={EMPTY_OVERRIDES}
+            onSelectHandCard={solo.handleSelectHandCard}
+            onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
+          />
 
-        <FloatingHandDock
-          player={solo.handView()!}
-          cardsById={solo.boardViewState()!.cardsById}
-          selectedHandCardId={solo.selectedHandCardId()}
-          elevated={isHandElevated()}
-          isReplayMode={false}
-          titleOverrides={EMPTY_OVERRIDES}
-          blurbOverrides={EMPTY_OVERRIDES}
-          onSelectHandCard={solo.handleSelectHandCard}
-          onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
-        />
+          <SoloPromptBar
+            state={solo.state()!}
+            cardsById={solo.boardViewState()!.cardsById}
+            legalActions={solo.legalActions()}
+            selectedHandCardId={solo.selectedHandCardId()}
+            philosophySlots={solo.philosophySlots()}
+            selectedPhilosophySlot={solo.selectedPhilosophySlot()}
+            onSelectPhilosophySlot={(slot) => solo.setPhilosophySlot(slot)}
+            errorMsg={solo.errorMsg()}
+            hintLabel={solo.hintLabel()}
+            hintEngine={solo.hintEngine()}
+            hintLoading={solo.hintLoading()}
+            onDispatch={solo.dispatch}
+            onHint={() => void solo.handleRequestHint()}
+            onRestart={solo.handleRestart}
+            onNewSeed={handleNewSeed}
+            onExportReplay={solo.handleExportReplay}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+          />
+        </div>
 
         <HistoryDrawer
           open={historyOpen()}

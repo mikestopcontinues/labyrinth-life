@@ -1,50 +1,4 @@
 @layer components {
-  .picker {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .variantBar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
-    padding: 3px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface-soft);
-  }
-
-  .variantBtn {
-    min-block-size: 32px;
-    padding: 5px 10px;
-    border-radius: var(--radius-pill);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--ink-muted);
-    font-size: 0.74rem;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-    -webkit-tap-highlight-color: transparent;
-    transition:
-      background-color 130ms ease,
-      color 130ms ease,
-      border-color 130ms ease,
-      transform 140ms var(--ease-press);
-
-    &:active {
-      transform: scale(0.98);
-    }
-
-    &.isSelected {
-      background: var(--ink-primary);
-      border-color: var(--ink-primary);
-      color: var(--accent-ink);
-      box-shadow: var(--shadow-sm);
-    }
-  }
-
   .grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -128,11 +82,6 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .variantBtn:not(.isSelected):hover {
-      color: var(--ink-primary);
-      background: var(--bg-surface);
-    }
-
     .card:not(.isSelected):hover {
       border-color: var(--border-strong);
       background: var(--bg-surface);
@@ -140,10 +89,6 @@
   }
 
   @media (pointer: coarse) {
-    .variantBtn {
-      min-block-size: 40px;
-    }
-
     .card {
       min-block-size: 44px;
       padding: 12px 13px;

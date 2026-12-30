@@ -440,7 +440,7 @@ test('persists custom player names from /settings through /play and page reload'
 
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page).toHaveURL(/\/play\?.*names=/);
-  const scoreHud = page.locator('[aria-label="Players and scores"]');
+  const scoreHud = page.locator('[aria-label="Players, scores, and goals"]');
   await expect(scoreHud).toContainText('Captain Ada');
   await expect(scoreHud).toContainText('Bot Turing');
 

@@ -118,7 +118,7 @@ function SplashPage() {
   const initialPrefs = readSplashPrefs();
 
   const [playMode, setPlayMode] = createSignal<'mp' | 'solo'>('mp');
-  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>('shadow-hunt');
+  const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>('shadow-hunt-clean');
   const [players, setPlayers] = createSignal(initialPrefs.players);
   const [opponentMode, setOpponentMode] = createSignal<OpponentMode>(initialPrefs.opponentMode);
   const [playmat, setPlaymat] = createSignal(initialPrefs.playmat);
@@ -358,7 +358,7 @@ function SplashPage() {
                 <div class={styles.controlGroup}>
                   <div class={styles.labelRow}>
                     <span>Solo Mode</span>
-                    <span class={styles.valueHint}>4 modes · Wave 1 Simpler &amp; v7 Classic</span>
+                    <span class={styles.valueHint}>4 confirmed modes</span>
                   </div>
                   <SoloModePicker value={soloPreset()} onChange={setSoloPreset} compact={true} />
                 </div>

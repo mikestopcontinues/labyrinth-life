@@ -24,32 +24,29 @@ afterEach(() => {
 });
 
 describe('SoloModePicker', () => {
-  it('renders only 4 unique cards per variant and preserves archetype when switching variants', () => {
+  it('renders only the 4 top confirmed modes with no variant switcher and selects cleanly', () => {
     const [preset, setPreset] = createSignal<SoloPresetId>('usurpers-wake');
     const host = mount(() => <SoloModePicker value={preset()} onChange={setPreset} />);
+
+    expect(host.querySelector('[aria-label="Solo rules variant"]')).toBeNull();
+    expect(host.textContent).not.toContain('Wave 1 Simpler');
+    expect(host.textContent).not.toContain('v7 Classic');
 
     const modeButtons = () => [
       ...(host.querySelector('[aria-label="Solo game mode"]')?.querySelectorAll('button') ?? []),
     ];
     expect(modeButtons()).toHaveLength(4);
 
-    const wave1Btn = [...host.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Wave 1 Simpler',
-    );
-    expect(wave1Btn?.getAttribute('aria-pressed')).toBe('false');
-    wave1Btn?.click();
+    // Legacy v7 preset value still highlights the matching archetype card cleanly
+    const auditorBtn = modeButtons().find((b) => b.textContent?.includes("Auditor's Spotlight"));
+    expect(auditorBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    const grandTourBtn = modeButtons().find((b) => b.textContent?.includes('The Grand Tour'));
+    grandTourBtn?.click();
     flush();
 
-    expect(preset()).toBe('usurpers-wake-clean');
-    expect(wave1Btn?.getAttribute('aria-pressed')).toBe('true');
-    expect(modeButtons()).toHaveLength(4);
-
-    const v7Btn = [...host.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'v7 Classic',
-    );
-    v7Btn?.click();
-    flush();
-    expect(preset()).toBe('usurpers-wake');
-    expect(modeButtons()).toHaveLength(4);
+    expect(preset()).toBe('patron-tour-dual-lens');
+    expect(grandTourBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(auditorBtn?.getAttribute('aria-pressed')).toBe('false');
   });
 });

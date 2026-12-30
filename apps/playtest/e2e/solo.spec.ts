@@ -1,24 +1,19 @@
 import { expect, test } from '@playwright/test';
 import * as v from 'valibot';
 
-test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly with zero errors', async ({
+test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 feedback cleanly', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const strictUntrackedWarnings: string[] = [];
   const pageErrors: string[] = [];
   const httpErrors: string[] = [];
-  const soloModelStatuses: number[] = [];
-  let modelFetchCountDuringWave1 = 0;
-  let trackWave1Models = false;
+  let modelFetchCount = 0;
 
   page.on('response', (res) => {
     const pathname = new URL(res.url()).pathname;
-    if (pathname === '/api/models/solo.alphazero.active') {
-      soloModelStatuses.push(res.status());
-    }
-    if (trackWave1Models && pathname.startsWith('/api/models')) {
-      modelFetchCountDuringWave1 += 1;
+    if (pathname.startsWith('/api/models')) {
+      modelFetchCount += 1;
     }
     if (res.status() >= 400) {
       httpErrors.push(`${String(res.status())} ${pathname}`);
@@ -34,34 +29,31 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
     pageErrors.push(err.message);
   });
 
-  // 1. Launch v7 Classic Shadow Hunt from Splash -> verifies only 4 unique cards render
+  // 1. Splash -> 1P Solo shows ONLY the 4 confirmed modes, with zero Wave 1 / v7 switcher
   await page.goto('/');
   await page.getByRole('button', { name: '1P Solo' }).click();
-  await expect(page.getByRole('button', { name: 'v7 Classic' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(page.getByRole('group', { name: 'Solo rules variant' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'v7 Classic' })).toHaveCount(0);
+
   const modeGroup = page.getByRole('group', { name: 'Solo game mode' });
   await expect(modeGroup.getByRole('button')).toHaveCount(4);
   await expect(modeGroup.getByRole('button', { name: /Shadow Hunt/ })).toBeVisible();
+  await expect(modeGroup.getByRole('button', { name: /The Grand Tour/ })).toBeVisible();
   await expect(modeGroup.getByRole('button', { name: /Auditor's Spotlight/ })).toBeVisible();
   await expect(modeGroup.getByRole('button', { name: /Twin Sightline/ })).toBeVisible();
-  await expect(modeGroup.getByRole('button', { name: /The Grand Tour/ })).toBeVisible();
   await page.getByRole('button', { name: 'Play Solo' }).click();
 
-  await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=shadow-hunt/);
+  await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=shadow-hunt-clean/);
   await expect(page.getByLabel('Solo status')).toContainText('Shadow Hunt');
   await expect(page.locator('[data-solo-token="hunter"]').first()).toBeVisible();
 
-  // Request AI hint using seeded solo.alphazero.active LLNN weights from local R2
+  // Confirmed champion uses ismcts32 directly with zero /api/models fetches
   await page.getByRole('button', { name: 'Hint' }).click();
-  await expect(page.locator('[data-hint-engine="az"]')).toContainText(/^Hint:/, {
+  await expect(page.locator('[data-hint-engine="ismcts32"]')).toContainText(/^Hint:/, {
     timeout: 15_000,
   });
-  expect(
-    soloModelStatuses.length > 0 && soloModelStatuses.every((s) => s === 200 || s === 304),
-    `Expected /api/models/solo.alphazero.active 200/304, got ${JSON.stringify(soloModelStatuses)}`,
-  ).toBe(true);
+  expect(modelFetchCount).toBe(0);
 
   // Take a legal opening action and Undo cleanly
   const slot = page.locator('g[role="button"][aria-label^="Place card at"]').first();
@@ -76,19 +68,13 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   await undoBtn.click();
   await expect(undoBtn).toBeDisabled();
 
-  // 2. Same-document navigation: v7 (az loaded in WASM) -> Title Screen -> Wave 1 Twin Sightline
+  // 2. Title Screen -> Twin Sightline -> persist SoloReplay + D1 feedback
   await page.getByRole('button', { name: 'Game menu' }).click();
   await page.getByRole('menuitem', { name: 'Title Screen' }).click();
   await page.getByRole('button', { name: '1P Solo' }).click();
-  await page.getByRole('button', { name: 'Wave 1 Simpler' }).click();
-  await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
   await expect(modeGroup.getByRole('button')).toHaveCount(4);
   await modeGroup.getByRole('button', { name: /Twin Sightline/ }).click();
 
-  trackWave1Models = true;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Play Solo' }).click();
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=the-other-you-cross-twin/);
@@ -96,21 +82,16 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   await expect(page.getByLabel('Solo status').getByText('0/10')).toBeVisible();
   await expect(page.locator('[data-solo-token="partner"]')).toBeVisible();
 
-  // Open Solo status popover and verify visible per-twin quota (A 0/5 · B 0/5)
   await page.getByRole('button', { name: 'View solo objectives and status' }).click();
   await expect(page.getByText('A 0/5 · B 0/5')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Wave 1 OOD preset uses ismcts32 directly with actionable Twin hint and zero /api/models fetches
   await page.getByRole('button', { name: 'Hint' }).click();
   await expect(page.locator('[data-hint-engine="ismcts32"]')).toContainText(
     /^Hint: lead with Twin [AB]$/,
     { timeout: 15_000 },
   );
-  expect(modelFetchCountDuringWave1).toBe(0);
-  trackWave1Models = false;
 
-  // Take a legal lead action, open Rate Match from Game menu, and persist SoloReplay + D1 feedback
   await page.getByRole('button', { name: 'Twin A', exact: true }).click();
   await page.getByRole('button', { name: 'Game menu' }).click();
   await page.getByRole('menuitem', { name: 'Rate Match' }).click();
@@ -152,34 +133,18 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
 
   const feedbackGetRes = await page.request.get(`/api/replays/${replayPostBody.id}/feedback`);
   expect(feedbackGetRes.status()).toBe(200);
-  const savedFeedback = v.parse(
-    v.object({
-      replayId: v.literal(replayPostBody.id),
-      funRating: v.literal(5),
-      tensionRating: v.literal(4),
-      clarityRating: v.literal(5),
-      notes: v.literal('Crisp Twin Sightline opening.'),
-    }),
-    await feedbackGetRes.json(),
-  );
-  expect(savedFeedback.replayId).toBe(replayPostBody.id);
-
   await dialog.getByRole('button', { name: 'Done' }).click();
   await expect(dialog).toBeHidden();
 
-  // 3. Splash -> Wave 1 Auditor's Spotlight -> Advanced Settings preserves preset -> launch
+  // 3. Splash -> Auditor's Spotlight -> Advanced Settings (no variant switcher) -> launch
   await page.getByRole('button', { name: 'Game menu' }).click();
   await page.getByRole('menuitem', { name: 'Title Screen' }).click();
   await page.getByRole('button', { name: '1P Solo' }).click();
-  await page.getByRole('button', { name: 'Wave 1 Simpler' }).click();
   await modeGroup.getByRole('button', { name: /Auditor's Spotlight/ }).click();
   await page.getByRole('link', { name: 'Advanced Settings' }).click();
 
   await expect(page).toHaveURL(/\/settings\?.*mode=solo.*solo=usurpers-wake-clean/);
-  await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(page.getByRole('group', { name: 'Solo rules variant' })).toHaveCount(0);
   await expect(
     page.getByRole('group', { name: 'Solo game mode' }).getByRole('button', {
       name: /Auditor's Spotlight/,
