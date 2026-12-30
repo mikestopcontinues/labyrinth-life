@@ -4,11 +4,13 @@ import {
   deckListSchema,
   deckSchema,
   errorBodySchema,
+  generateSoloReplayJson,
   healthSchema,
   modelsListSchema,
   pollUntil,
   replayMetaSchema,
   replayRecordSchema,
+  soloReplayRecordSchema,
 } from './helpers';
 
 export async function runCoreApiChecks(args: {
@@ -383,4 +385,91 @@ export async function runCoreApiChecks(args: {
     headers: { 'If-None-Match': replayEtag },
   });
   assert.equal(replayStillImmutable.status, 304);
+
+  // 8c. Solo replays: POST (201, srpl-*) + GET (200 + 304) + duplicate preserves createdAt + feedback round-trip + negative 400s
+  const soloSample = generateSoloReplayJson('the-other-you-cross-twin', 'workerd-solo-seed', 2);
+  assert.equal(soloSample.actionCount, 2);
+
+  const soloPost = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: soloSample.json,
+  });
+  assert.equal(soloPost.status, 201);
+  const soloMeta = v.parse(replayMetaSchema, await soloPost.json());
+  assert.match(soloMeta.id, /^srpl-[0-9a-f]{16}$/);
+  assert.equal(soloMeta.rulesetSchemaVersion, expectedSchemaVersion);
+  assert.equal(soloMeta.actionCount, 2);
+
+  const soloGet = await fetch(`${baseUrl}/api/replays/${soloMeta.id}`);
+  assert.equal(soloGet.status, 200);
+  const soloEtag = soloGet.headers.get('etag');
+  assert.equal(soloEtag, `"${soloMeta.id}"`);
+  assert.equal(soloGet.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const soloRawBody: unknown = await soloGet.json();
+  const soloRecord = v.parse(soloReplayRecordSchema, soloRawBody);
+  assert.equal(soloRecord.id, soloMeta.id);
+  assert.equal(soloRecord.replay.seed, 'workerd-solo-seed');
+  assert.equal(soloRecord.replay.actions.length, 2);
+  assert.equal('ruleset' in soloRecord.replay, false);
+  assert.equal('playerCount' in soloRecord.replay, false);
+  const soloCreatedAt = soloRecord.createdAt;
+
+  const solo304 = await fetch(`${baseUrl}/api/replays/${soloMeta.id}`, {
+    headers: { 'If-None-Match': soloEtag },
+  });
+  assert.equal(solo304.status, 304);
+  assert.equal(await solo304.text(), '');
+
+  await pollUntil(() => Date.now() > Date.parse(soloCreatedAt) + 1, {
+    timeoutMs: 5_000,
+    intervalMs: 5,
+    label: 'wall clock to advance past solo replay createdAt',
+  });
+  const soloDupPost = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: soloSample.json,
+  });
+  assert.equal(soloDupPost.status, 201);
+  const soloDupMeta = v.parse(replayMetaSchema, await soloDupPost.json());
+  assert.equal(soloDupMeta.id, soloMeta.id);
+  const soloDupRecord = v.parse(
+    soloReplayRecordSchema,
+    await (await fetch(`${baseUrl}/api/replays/${soloMeta.id}`)).json(),
+  );
+  assert.equal(soloDupRecord.createdAt, soloCreatedAt);
+
+  const soloFbPut = await fetch(`${baseUrl}/api/replays/${soloMeta.id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      funRating: 5,
+      tensionRating: 4,
+      clarityRating: 5,
+      notes: 'Clean Twin Sightline pacing.',
+      rulesetSummary: 'Twin Sightline · 1P Solo',
+      urlSearch: '?mode=solo&solo=the-other-you-cross-twin',
+    }),
+  });
+  assert.equal(soloFbPut.status, 200);
+  const soloFbRecord = v.parse(
+    fbSchema,
+    await (await fetch(`${baseUrl}/api/replays/${soloMeta.id}/feedback`)).json(),
+  );
+  assert.equal(soloFbRecord.replayId, soloMeta.id);
+  assert.equal(soloFbRecord.funRating, 5);
+  assert.equal(soloFbRecord.notes, 'Clean Twin Sightline pacing.');
+
+  // Syntactically valid SoloAction that is illegal at game start -> SoloSession::replay_from 400
+  const badSoloActionObj = v.parse(v.record(v.string(), v.unknown()), JSON.parse(soloSample.json));
+  badSoloActionObj.actions = ['PassSealedPlacement'];
+  const badSoloActionRes = await fetch(`${baseUrl}/api/replays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(badSoloActionObj),
+  });
+  assert.equal(badSoloActionRes.status, 400);
+  const badSoloErr = v.parse(errorBodySchema, await badSoloActionRes.json());
+  assert.match(badSoloErr.error, /illegal action/i);
 }

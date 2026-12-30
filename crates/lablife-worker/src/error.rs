@@ -1,4 +1,5 @@
 use lablife_core::ReplayValidationError;
+use lablife_solo::SoloError;
 use thiserror::Error;
 
 pub type WorkerResult<T> = Result<T, WorkerError>;
@@ -51,5 +52,11 @@ impl From<ReplayValidationError> for WorkerError {
             | ReplayValidationError::InvalidRuleset(_)
             | ReplayValidationError::InvalidReplay(_) => Self::BadRequest(err.to_string()),
         }
+    }
+}
+
+impl From<SoloError> for WorkerError {
+    fn from(err: SoloError) -> Self {
+        Self::BadRequest(err.to_string())
     }
 }

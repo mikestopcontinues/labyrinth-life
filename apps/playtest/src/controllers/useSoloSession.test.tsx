@@ -145,12 +145,26 @@ describe('useSoloSession', () => {
         flush();
       }
 
-      // Undo rewinds cleanly
+      // Live action and undo both clear any cached savedReplayId so subsequent feedback saves the updated replay
+      const nextLegal = api.legalActions()[0];
+      expect(nextLegal).toBeDefined();
+      api.setSavedReplayId('srpl-0123456789abcdef');
+      flush();
+      expect(api.savedReplayId()).toBe('srpl-0123456789abcdef');
+      expect(api.dispatch(nextLegal!)).toBe(true);
+      flush();
+      expect(api.savedReplayId()).toBeNull();
+
+      // Undo rewinds cleanly and clears stale savedReplayId
       const beforeUndo = api.state()!.actionCount;
       expect(beforeUndo).toBeGreaterThan(0);
+      api.setSavedReplayId('srpl-fedcba9876543210');
+      flush();
+      expect(api.savedReplayId()).toBe('srpl-fedcba9876543210');
       api.handleUndo();
       flush();
       expect(api.state()!.actionCount).toBe(beforeUndo - 1);
+      expect(api.savedReplayId()).toBeNull();
 
       // Export replay creates an object URL download safely
       const createObjectUrl = vi.fn(() => 'blob:mock');

@@ -475,14 +475,17 @@ describe('lint-arch WASM input-hash freshness', () => {
       writeTmpFile(tmpRoot, 'crates/lablife-lab/src/lib.rs', 'pub fn lab() {}\n');
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
-      // Editing Playtest-only solo crates invalidates only Playtest
+      // Editing shared lablife-solo invalidates both Playtest and Worker targets
       writeTmpFile(tmpRoot, 'crates/lablife-solo/src/lib.rs', 'pub fn solo() {}\n');
       const soloStale = checkWasmInputHashes(tmpRoot);
-      expect(soloStale).toHaveLength(1);
-      expect(soloStale[0]).toContain(WASM_TARGETS.playtest.hashFileRel);
+      expect(soloStale).toHaveLength(2);
+      expect(soloStale.some((v) => v.includes(WASM_TARGETS.playtest.hashFileRel))).toBe(true);
+      expect(soloStale.some((v) => v.includes(WASM_TARGETS.worker.hashFileRel))).toBe(true);
       writeWasmInputHash(tmpRoot, 'playtest');
+      writeWasmInputHash(tmpRoot, 'worker');
       expect(checkWasmInputHashes(tmpRoot)).toEqual([]);
 
+      // Editing Playtest-only solo-ai invalidates only Playtest
       writeTmpFile(tmpRoot, 'crates/lablife-solo-ai/src/lib.rs', 'pub fn solo_ai() {}\n');
       const soloAiStale = checkWasmInputHashes(tmpRoot);
       expect(soloAiStale).toHaveLength(1);

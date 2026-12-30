@@ -1,6 +1,7 @@
 //! `wasm32` bindings invoked by the thin Cloudflare Workers entrypoint (`worker/index.ts`).
 
 use crate::error::WorkerError;
+use crate::replay::validate_replay_bytes;
 use crate::room::{
     DEFAULT_ROOM_TARGET_POINTS, RoomEvent, RoomGameValidator, RoomMeta, parse_room_ruleset,
     validate_room_id,
@@ -10,9 +11,7 @@ use crate::router::{
     canonical_spec_hash_for_seed, deck_etag, list_canonical_models_json, replay_etag,
     resolve_canonical_model_json,
 };
-use lablife_core::{
-    DeckGenerationConfig, RULESET_SCHEMA_VERSION, RulesetSpec, Seed, canonicalize_replay_json,
-};
+use lablife_core::{DeckGenerationConfig, RULESET_SCHEMA_VERSION, RulesetSpec, Seed};
 use lablife_rules::types::GameAction;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -220,14 +219,14 @@ impl ValidatedReplayOutput {
 
 #[wasm_bindgen]
 pub fn validate_replay(raw_json: &str) -> Result<ValidatedReplayOutput, JsValue> {
-    let canonical = canonicalize_replay_json(raw_json).map_err(to_js_err)?;
+    let summary = validate_replay_bytes(raw_json.as_bytes()).map_err(to_js_err)?;
     Ok(ValidatedReplayOutput {
-        id: canonical.id,
-        seed: canonical.seed,
-        ruleset_schema_version: canonical.ruleset_schema_version,
-        player_count: canonical.player_count,
-        action_count: canonical.action_count,
-        canonical_json: canonical.canonical_json,
+        id: summary.id,
+        seed: summary.seed,
+        ruleset_schema_version: summary.ruleset_schema_version,
+        player_count: summary.player_count,
+        action_count: summary.action_count,
+        canonical_json: summary.canonical_json,
     })
 }
 

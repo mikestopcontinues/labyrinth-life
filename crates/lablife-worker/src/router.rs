@@ -1,10 +1,11 @@
 use crate::error::{WorkerError, WorkerResult};
+use crate::replay::{ValidatedReplaySummary, validate_replay_bytes};
 use crate::store::{DeckStore, ModelStore, ReplayStore, StoredReplayRecord};
 pub use lablife_core::MAX_REPLAY_BYTES;
 use lablife_core::{
-    DeckCard, DeckGenerationConfig, DeckSpec, GameReplay, GeneratedDeck, ModelManifest,
-    ModelPillar, ModelStatus, Power, RULESET_SCHEMA_VERSION, RoleCandidate, Seed,
-    canonicalize_replay_bytes, compute_spec_hash, fnv1a_64_bytes, generate_deck,
+    DeckCard, DeckGenerationConfig, DeckSpec, GeneratedDeck, ModelManifest, ModelPillar,
+    ModelStatus, Power, RULESET_SCHEMA_VERSION, RoleCandidate, Seed, compute_spec_hash,
+    fnv1a_64_bytes, generate_deck,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -361,11 +362,9 @@ pub fn build_canonical_deck_for_seed(seed_raw: &str) -> WorkerResult<GeneratedDe
     generate_deck(&spec).map_err(|e| WorkerError::BadRequest(e.to_string()))
 }
 
-/// Validates and canonicalizes a serialized `GameReplay` JSON payload (accepting either nested
-/// `RulesetSpec` or Playtest `WireRulesetConfig`), returning `(id, canonical_replay, canonical_json)`.
-pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<(String, GameReplay<Value>, String)> {
-    let (canonical, replay) = canonicalize_replay_bytes(body)?;
-    Ok((canonical.id, replay, canonical.canonical_json))
+/// Validates and canonicalizes a serialized multiplayer `GameReplay` or 1P `SoloReplay` JSON payload.
+pub fn validate_replay_payload(body: &[u8]) -> WorkerResult<ValidatedReplaySummary> {
+    validate_replay_bytes(body)
 }
 
 fn dispatch<S>(req: &WorkerRequest, store: &mut S) -> WorkerResult<WorkerResponse>
@@ -485,20 +484,28 @@ where
         if method != "POST" {
             return Err(WorkerError::MethodNotAllowed(method.to_owned()));
         }
-        let (id, replay, _canonical_json) = validate_replay_payload(&req.body)?;
-        let action_count = replay.actions.len();
-        let schema_version = replay.ruleset_schema_version;
-        store.put_replay(StoredReplayRecord {
-            id: id.clone(),
-            created_at: req.now_iso.clone(),
-            replay,
-        })?;
+        let summary = validate_replay_payload(&req.body)?;
+        if let Some(existing) = store.get_replay(&summary.id)? {
+            let existing_json = serde_json::to_string(&existing.replay)?;
+            if existing_json != summary.canonical_json {
+                return Err(WorkerError::Conflict(format!(
+                    "replay id collision for '{}'",
+                    summary.id
+                )));
+            }
+        } else {
+            store.put_replay(StoredReplayRecord {
+                id: summary.id.clone(),
+                created_at: req.now_iso.clone(),
+                replay: summary.replay,
+            })?;
+        }
         return Ok(WorkerResponse::json(
             201,
             &json!({
-                "id": id,
-                "rulesetSchemaVersion": schema_version,
-                "actionCount": action_count,
+                "id": summary.id,
+                "rulesetSchemaVersion": summary.ruleset_schema_version,
+                "actionCount": summary.action_count,
             }),
         ));
     }

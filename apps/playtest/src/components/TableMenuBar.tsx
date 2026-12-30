@@ -8,6 +8,7 @@ import {
   Shuffle,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Undo2,
 } from '@lucide/solid';
 import { Show } from 'solid-js';
@@ -33,6 +34,7 @@ export type TableMenuBarProps = {
   readonly onRestartSeed?: () => void;
   readonly onNewSeed?: () => void;
   readonly onOpenHowToPlay: () => void;
+  readonly onOpenFeedback?: () => void;
 };
 
 const SPEED_LABELS: Readonly<Record<AiSpeed, string>> = {
@@ -170,6 +172,15 @@ export function TableMenuBar(props: TableMenuBarProps) {
               <BookOpen size={14} />
               <span>How to Play</span>
             </DropdownMenu.Item>
+
+            <Show when={props.onOpenFeedback}>
+              {(openFeedback) => (
+                <DropdownMenu.Item class={styles.menuItem} onSelect={() => openFeedback()()}>
+                  <Star size={14} />
+                  <span>Rate Match</span>
+                </DropdownMenu.Item>
+              )}
+            </Show>
 
             <Show when={props.onToggleRulesDrawer}>
               <DropdownMenu.Item

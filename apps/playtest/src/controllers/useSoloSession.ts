@@ -187,6 +187,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     }
     clearDrafts();
     setPhilosophySlot(null);
+    setSavedReplayId(null);
     syncFromClient(client);
     return true;
   };
@@ -204,6 +205,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     }
     clearDrafts();
     setPhilosophySlot(null);
+    setSavedReplayId(null);
     setHintLabel(null);
     setHintEngine(null);
     syncFromClient(client);

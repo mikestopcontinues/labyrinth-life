@@ -33,6 +33,7 @@ describe('TableMenuBar', () => {
     const onChangeAiSpeed = vi.fn();
     const onToggleHighlightGoals = vi.fn();
     const onOpenHowToPlay = vi.fn();
+    const onOpenFeedback = vi.fn();
     const onToggleRulesDrawer = vi.fn();
 
     const [canUndo, setCanUndo] = createSignal(false);
@@ -65,6 +66,7 @@ describe('TableMenuBar', () => {
         onChangeAiSpeed={onChangeAiSpeed}
         onToggleHighlightGoals={onToggleHighlightGoals}
         onOpenHowToPlay={onOpenHowToPlay}
+        onOpenFeedback={onOpenFeedback}
       />
     ));
 
@@ -120,5 +122,12 @@ describe('TableMenuBar', () => {
     const homeLink = document.querySelector<HTMLAnchorElement>('a[href="/"]');
     expect(settingsLink?.textContent).toContain('Rules & New Game');
     expect(homeLink?.textContent).toContain('Title Screen');
+
+    const rateItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === 'Rate Match',
+    );
+    expect(rateItem).toBeDefined();
+    rateItem?.click();
+    expect(onOpenFeedback).toHaveBeenCalledTimes(1);
   });
 });

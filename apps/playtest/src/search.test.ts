@@ -374,4 +374,17 @@ describe('playtest URL search schemas & helpers', () => {
     expect(invalid.mode).toBeUndefined();
     expect(invalid.solo).toBeUndefined();
   });
+
+  test('counts seed length in Unicode scalar values to match Rust Seed::new', () => {
+    const emojis65 = '🦊'.repeat(65);
+    expect(emojis65.length).toBe(130);
+    expect(Array.from(emojis65)).toHaveLength(65);
+    expect(v.parse(playSearchSchema, { seed: `  ${emojis65}  ` }).seed).toBe(emojis65);
+
+    const emojis128 = '🦊'.repeat(128);
+    expect(v.parse(playSearchSchema, { seed: emojis128 }).seed).toBe(emojis128);
+
+    const emojis129 = '🦊'.repeat(129);
+    expect(v.parse(playSearchSchema, { seed: emojis129 }).seed).toBeUndefined();
+  });
 });

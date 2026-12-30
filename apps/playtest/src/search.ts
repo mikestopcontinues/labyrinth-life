@@ -123,9 +123,26 @@ const optionalBool = v.fallback(
   undefined,
 );
 
+const countUnicodeScalars = (s: string): number => {
+  let count = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.codePointAt(i);
+    if (code !== undefined && code > 0xffff) i += 1;
+    count += 1;
+  }
+  return count;
+};
+
 const optionalTrimmedString = (maxLength: number) =>
   v.fallback(
-    v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(maxLength))),
+    v.optional(
+      v.pipe(
+        v.string(),
+        v.trim(),
+        v.minLength(1),
+        v.check((s) => countUnicodeScalars(s) <= maxLength),
+      ),
+    ),
     undefined,
   );
 

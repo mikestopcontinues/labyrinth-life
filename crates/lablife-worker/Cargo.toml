@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 lablife-core = { path = "../lablife-core", default-features = false }
 lablife-rules = { path = "../lablife-rules" }
+lablife-solo = { path = "../lablife-solo" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

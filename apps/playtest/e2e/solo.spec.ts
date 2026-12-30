@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import * as v from 'valibot';
 
 test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly with zero errors', async ({
   page,
@@ -108,6 +109,63 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   );
   expect(modelFetchCountDuringWave1).toBe(0);
   trackWave1Models = false;
+
+  // Take a legal lead action, open Rate Match from Game menu, and persist SoloReplay + D1 feedback
+  await page.getByRole('button', { name: 'Twin A', exact: true }).click();
+  await page.getByRole('button', { name: 'Game menu' }).click();
+  await page.getByRole('menuitem', { name: 'Rate Match' }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Rate This Match' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Fun 5 out of 5' }).click();
+  await dialog.getByRole('button', { name: 'Tension 4 out of 5' }).click();
+  await dialog.getByRole('button', { name: 'Clarity 5 out of 5' }).click();
+  await dialog.locator('#playtest-feedback-notes').fill('Crisp Twin Sightline opening.');
+
+  const replayPostPromise = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === '/api/replays' && res.request().method() === 'POST',
+  );
+  const feedbackPutPromise = page.waitForResponse(
+    (res) =>
+      /^\/api\/replays\/srpl-[0-9a-f]{16}\/feedback$/.test(new URL(res.url()).pathname) &&
+      res.request().method() === 'PUT',
+  );
+  await dialog.getByRole('button', { name: 'Save Feedback' }).click();
+
+  const [replayPostRes, feedbackPutRes] = await Promise.all([
+    replayPostPromise,
+    feedbackPutPromise,
+  ]);
+  expect(replayPostRes.status()).toBe(201);
+  expect(feedbackPutRes.status()).toBe(200);
+  const replayPostBody = v.parse(
+    v.object({
+      id: v.pipe(v.string(), v.regex(/^srpl-[0-9a-f]{16}$/)),
+      actionCount: v.number(),
+    }),
+    await replayPostRes.json(),
+  );
+  expect(replayPostBody.actionCount).toBeGreaterThanOrEqual(1);
+  await expect(dialog.getByRole('status')).toContainText(
+    `Saved feedback with replay ${replayPostBody.id}.`,
+  );
+
+  const feedbackGetRes = await page.request.get(`/api/replays/${replayPostBody.id}/feedback`);
+  expect(feedbackGetRes.status()).toBe(200);
+  const savedFeedback = v.parse(
+    v.object({
+      replayId: v.literal(replayPostBody.id),
+      funRating: v.literal(5),
+      tensionRating: v.literal(4),
+      clarityRating: v.literal(5),
+      notes: v.literal('Crisp Twin Sightline opening.'),
+    }),
+    await feedbackGetRes.json(),
+  );
+  expect(savedFeedback.replayId).toBe(replayPostBody.id);
+
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(dialog).toBeHidden();
 
   // 3. Splash -> Wave 1 Auditor's Spotlight -> Advanced Settings preserves preset -> launch
   await page.getByRole('button', { name: 'Game menu' }).click();
