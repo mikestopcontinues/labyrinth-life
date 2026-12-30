@@ -298,6 +298,13 @@ fn judge_calibration_rejects_invalid_duplicate_mismatch_and_non_finite_inputs() 
             category: None,
             baseline_score: None,
         },
+        JudgeItemScore {
+            item_id: "i3".to_owned(),
+            group_id: "g3".to_owned(),
+            scores: vec![3.0],
+            category: None,
+            baseline_score: None,
+        },
     ];
     let labels = vec![
         HumanRaterLabel {
@@ -308,35 +315,83 @@ fn judge_calibration_rejects_invalid_duplicate_mismatch_and_non_finite_inputs() 
         HumanRaterLabel {
             item_id: "i2".to_owned(),
             rater_id: "r".to_owned(),
+            rating: 3.0,
+        },
+        HumanRaterLabel {
+            item_id: "i3".to_owned(),
+            rater_id: "r".to_owned(),
             rating: 4.0,
         },
     ];
     let cfg = JudgeCalibrationConfig::default();
 
-    assert!(try_fit_loco_judge_calibration(&[], &items, &labels, &cfg).is_err());
-    assert!(try_fit_loco_judge_calibration(&judges, &[], &labels, &cfg).is_err());
-    assert!(try_fit_loco_judge_calibration(&judges, &items, &[], &cfg).is_err());
-    assert!(try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).is_err()); // < 3 groups
+    // Base 3-group fixture must succeed so every negative check isolates its own guard.
+    assert!(try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).is_ok());
+
+    let empty_j = try_fit_loco_judge_calibration(&[], &items, &labels, &cfg)
+        .expect_err("empty judges")
+        .to_string();
+    assert!(empty_j.contains("at least 1 judge"), "{empty_j}");
+
+    let empty_i = try_fit_loco_judge_calibration(&judges, &[], &labels, &cfg)
+        .expect_err("empty items")
+        .to_string();
+    assert!(empty_i.contains("at least 1 scored item"), "{empty_i}");
+
+    let empty_l = try_fit_loco_judge_calibration(&judges, &items, &[], &cfg)
+        .expect_err("empty labels")
+        .to_string();
+    assert!(empty_l.contains("at least 1 human label"), "{empty_l}");
+
+    let too_few = try_fit_loco_judge_calibration(&judges, &items[..2], &labels[..2], &cfg)
+        .expect_err("fewer than 3 groups")
+        .to_string();
+    assert!(
+        too_few.contains("at least 3 distinct labeled groups"),
+        "{too_few}"
+    );
 
     let mut nan_items = items.clone();
     nan_items[0].scores[0] = f64::NAN;
-    assert!(try_fit_loco_judge_calibration(&judges, &nan_items, &labels, &cfg).is_err());
+    let nan_err = try_fit_loco_judge_calibration(&judges, &nan_items, &labels, &cfg)
+        .expect_err("NaN score")
+        .to_string();
+    assert!(nan_err.contains("item.scores"), "{nan_err}");
 
     let mut inf_items = items.clone();
     inf_items[0].baseline_score = Some(f64::INFINITY);
-    assert!(try_fit_loco_judge_calibration(&judges, &inf_items, &labels, &cfg).is_err());
+    let inf_err = try_fit_loco_judge_calibration(&judges, &inf_items, &labels, &cfg)
+        .expect_err("Inf baseline_score")
+        .to_string();
+    assert!(inf_err.contains("item.baselineScore"), "{inf_err}");
 
-    // M4: out-of-range label tested against VALID items
     let mut bad_labels = labels.clone();
     bad_labels[0].rating = 6.0;
-    assert!(try_fit_loco_judge_calibration(&judges, &items, &bad_labels, &cfg).is_err());
+    let bound_err = try_fit_loco_judge_calibration(&judges, &items, &bad_labels, &cfg)
+        .expect_err("rating out of bounds")
+        .to_string();
+    assert!(
+        bound_err.contains("human rating 6 outside [1, 5]"),
+        "{bound_err}"
+    );
 
-    // L3: duplicate (item_id, rater_id) and score length mismatch
     let mut dup_labels = labels.clone();
     dup_labels.push(labels[0].clone());
-    assert!(try_fit_loco_judge_calibration(&judges, &items, &dup_labels, &cfg).is_err());
+    let dup_err = try_fit_loco_judge_calibration(&judges, &items, &dup_labels, &cfg)
+        .expect_err("duplicate (item_id, rater_id)")
+        .to_string();
+    assert!(
+        dup_err.contains("duplicate human label for (i1, r)"),
+        "{dup_err}"
+    );
 
     let mut bad_len_items = items;
     bad_len_items[0].scores.push(9.0);
-    assert!(try_fit_loco_judge_calibration(&judges, &bad_len_items, &labels, &cfg).is_err());
+    let len_err = try_fit_loco_judge_calibration(&judges, &bad_len_items, &labels, &cfg)
+        .expect_err("score length mismatch")
+        .to_string();
+    assert!(
+        len_err.contains("item.scores") && len_err.contains('2') && len_err.contains('1'),
+        "{len_err}"
+    );
 }
