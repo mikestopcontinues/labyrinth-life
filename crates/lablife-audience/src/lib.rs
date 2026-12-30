@@ -25,6 +25,7 @@ pub mod judge_calibration;
 mod judge_calibration_math;
 mod judge_calibration_types;
 pub mod release_convergence;
+mod release_convergence_craft;
 mod release_convergence_gaps;
 mod release_convergence_types;
 pub mod solo;

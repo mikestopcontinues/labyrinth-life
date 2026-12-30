@@ -64,7 +64,7 @@ fn studio_snapshot_input() -> ReleaseConvergenceInput {
             pairs_above_iou_060: 5,
             max_cvd_pair_rotational_iou: 0.5708,
             roles_with_4plus_lines: 34,
-            hard_clipped_roles: 1,
+            hard_clipped_roles: Some(1),
             total_roles_audited: 120,
             power_title_table_arcminutes: 5.3401,
             role_table_arcminutes: 5.2539,
@@ -236,7 +236,7 @@ fn pair_overhead_monotonicity_and_strict_validation_guards() {
     // Cleaning real ergonomic defects reaches 100% readiness and zero drag
     let mut clean_craft = base.clone();
     if let Some(c) = clean_craft.craft.as_mut() {
-        c.hard_clipped_roles = 0;
+        c.hard_clipped_roles = Some(0);
         c.severe_rg_cvd_indistinguishable_pairs = 0;
         c.mild_rg_cvd_indistinguishable_pairs = 0;
         c.tritanopia_indistinguishable_pairs = 0;
@@ -378,6 +378,16 @@ fn population_weighted_vision_protects_normal_majority_and_ignores_pixel_iou() {
         .delta_bgg;
     assert!(wcag_drag < base_drag - 0.04, "got {wcag_drag}");
     assert!(rep_wcag.gaps.iter().any(|g| g.id == "craft_wcag_contrast"));
+    let uncoded_cvd = rep_wcag
+        .gaps
+        .iter()
+        .find(|g| g.id == "craft_severe_rg_cvd")
+        .expect("uncoded severe cvd gap");
+    assert!(
+        uncoded_cvd.title.contains("uncoded") && !uncoded_cvd.title.contains("triple-coded"),
+        "expected uncoded label when WCAG < 7.0, got: {}",
+        uncoded_cvd.title
+    );
 
     // (e) Genuine in-hand blurb unreadability (0.4 mm -> 3.44' at 400 mm) IS caught.
     let mut tiny_blurb = base;
@@ -401,8 +411,88 @@ fn population_weighted_vision_protects_normal_majority_and_ignores_pixel_iou() {
         .find(|g| g.id == "craft_severe_rg_cvd")
         .expect("severe cvd gap");
     assert!(
-        cvd_gap
-            .metric_evidence
-            .contains("preserve normal-vision palette vibrancy")
+        cvd_gap.title.contains("triple-coded")
+            && cvd_gap
+                .metric_evidence
+                .contains("preserve normal-vision palette vibrancy")
     );
+}
+
+#[test]
+fn hard_clip_census_fails_closed_and_scales_by_actual_deck_size() {
+    let cfg = ReleaseConvergenceConfig::default();
+    let mut clean_with_census = studio_snapshot_input();
+    if let Some(c) = clean_with_census.craft.as_mut() {
+        c.hard_clipped_roles = Some(0);
+        c.total_roles_audited = 120;
+    }
+    let rep_with_census =
+        try_compute_release_convergence(&clean_with_census, &cfg).expect("with census");
+    let r_with = rep_with_census
+        .pillars
+        .iter()
+        .find(|p| p.pillar == ReleasePillarId::VisualPrintCraft)
+        .and_then(|p| p.current_value)
+        .expect("readiness with census");
+    // geometry (25%) + WCAG/normal (20%) + zero-clip (10%) + 2/20 playtests (1%) = 56.0%
+    assert_eq!(r_with, 56.0);
+
+    // Missing clip census (None, 0) abstains from the +10% zero-clip readiness credit.
+    let mut missing_census = clean_with_census.clone();
+    if let Some(c) = missing_census.craft.as_mut() {
+        c.hard_clipped_roles = None;
+        c.total_roles_audited = 0;
+    }
+    let rep_missing = try_compute_release_convergence(&missing_census, &cfg).expect("missing");
+    let r_missing = rep_missing
+        .pillars
+        .iter()
+        .find(|p| p.pillar == ReleasePillarId::VisualPrintCraft)
+        .and_then(|p| p.current_value)
+        .expect("readiness without census");
+    assert_eq!(r_missing, 46.0);
+    assert!(
+        rep_missing
+            .gaps
+            .iter()
+            .all(|g| g.id != "craft_hard_clipping")
+    );
+
+    // Partial 10-role deck with 5 clipped scales by 5 / 10 (not 5 / 120).
+    let mut partial = studio_snapshot_input();
+    if let Some(c) = partial.craft.as_mut() {
+        c.severe_rg_cvd_indistinguishable_pairs = 0;
+        c.hard_clipped_roles = Some(5);
+        c.total_roles_audited = 10;
+    }
+    let rep_partial = try_compute_release_convergence(&partial, &cfg).expect("partial");
+    let partial_gap = rep_partial
+        .gaps
+        .iter()
+        .find(|g| g.id == "craft_hard_clipping")
+        .expect("partial clip gap");
+    assert_eq!(partial_gap.bgg_impact, Some(0.06));
+    assert!(partial_gap.title.contains("5 / 10 roles"));
+
+    // Inconsistent census inputs are rejected strictly.
+    let mut zero_total = studio_snapshot_input();
+    if let Some(c) = zero_total.craft.as_mut() {
+        c.hard_clipped_roles = Some(0);
+        c.total_roles_audited = 0;
+    }
+    assert!(try_compute_release_convergence(&zero_total, &cfg).is_err());
+
+    let mut exceeds_total = studio_snapshot_input();
+    if let Some(c) = exceeds_total.craft.as_mut() {
+        c.hard_clipped_roles = Some(11);
+        c.total_roles_audited = 10;
+    }
+    assert!(try_compute_release_convergence(&exceeds_total, &cfg).is_err());
+
+    let mut none_with_total = studio_snapshot_input();
+    if let Some(c) = none_with_total.craft.as_mut() {
+        c.hard_clipped_roles = None;
+        c.total_roles_audited = 120;
+    }
+    assert!(try_compute_release_convergence(&none_with_total, &cfg).is_err());
 }

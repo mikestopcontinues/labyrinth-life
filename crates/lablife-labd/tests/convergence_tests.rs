@@ -528,3 +528,58 @@ async fn overview_config_key_selects_candidate_and_falls_back_on_unknown_or_empt
     assert!(empty_ov["releaseConvergence"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn missing_base_roles_abstains_from_zero_clip_readiness_credit() -> TestResult {
+    let dir = tempdir()?;
+    let data = dir.path();
+    minimal_mp_sqlite(&data.join("mp-sweep.sqlite")).await?;
+    write_json(
+        &data.join("audience/icon-system-audit.json"),
+        &json!({
+            "totalGlyphs": 16,
+            "minWcagBlackContrastAcross16Colors": 11.17
+        }),
+    )?;
+    write_json(
+        &data.join("audience/visual-legibility-audit.json"),
+        &json!({
+            "cvdAudits": [
+                { "mode": "normal", "pairsUnder6Indistinguishable": 0 },
+                { "mode": "deuteranopia", "pairsUnder6Indistinguishable": 0 },
+                { "mode": "protanopia", "pairsUnder6Indistinguishable": 0 }
+            ],
+            "typographyAudit": {
+                "rolesWith4PlusLines": 0,
+                "powerTitleArcminutesTilted": 5.3401,
+                "roleArcminutesTilted": 5.2539,
+                "powerBlurbXHeightMm": 1.2765
+            }
+        }),
+    )?;
+    // repo_root points to tempdir with NO data/roles/base.json.
+    let cfg = LabdConfig {
+        data_dir: data.to_path_buf(),
+        audience_dir: data.join("audience"),
+        solo_dir: data.to_path_buf(),
+        repo_root: data.to_path_buf(),
+        static_dir: None,
+    };
+    let ov = load_overview_data_cached(&cfg, &LabdCache::new(), None).await?;
+    let rc = &ov["releaseConvergence"];
+    let craft = rc["pillars"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["pillar"] == json!("visual_print_craft"))
+        })
+        .ok_or("missing visual_print_craft pillar")?;
+    // Only geometry (25%) + WCAG/normal-vision (20%) = 45.0%, NOT 55.0%.
+    assert_eq!(craft["currentValue"], json!(45.0));
+    assert!(
+        rc["gaps"]
+            .as_array()
+            .is_some_and(|gaps| gaps.iter().all(|g| g["id"] != json!("craft_hard_clipping")))
+    );
+    Ok(())
+}

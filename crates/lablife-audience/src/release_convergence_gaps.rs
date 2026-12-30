@@ -7,9 +7,9 @@
 use super::cqr::round4;
 use super::release_convergence::{
     AttributionKind, EffortLevel, EvidenceTier, GapAttributionItem, OpportunityLever,
-    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleasePillarId, compute_craft_penalty_bgg,
-    compute_role_delta_bgg,
+    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleasePillarId, compute_role_delta_bgg,
 };
+use super::release_convergence_craft::compute_craft_penalty_bgg;
 
 pub(super) fn build_gaps(
     input: &ReleaseConvergenceInput,
@@ -311,7 +311,7 @@ pub(super) fn build_opportunities(
                 craft.normal_indistinguishable_pairs > 0 || craft.min_wcag_contrast < 7.0;
             let title = if has_normal_issue {
                 "Restore normal-vision color separation & WCAG ink contrast"
-            } else if craft.hard_clipped_roles > 0 {
+            } else if craft.hard_clipped_roles.unwrap_or(0) > 0 {
                 "Fix hard-clipped role border wrap & evaluate non-destructive cues"
             } else {
                 "Evaluate non-destructive accessibility cues or digital assist"

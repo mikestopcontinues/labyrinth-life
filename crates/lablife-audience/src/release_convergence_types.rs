@@ -184,8 +184,10 @@ pub struct VisualCraftConvergenceInput {
     #[serde(default)]
     pub roles_with_4plus_lines: usize,
     /// Count of roles with analytical print border clearance `< 0.0 mm` (genuine hard clipping).
-    pub hard_clipped_roles: usize,
-    /// Total roles checked for hard clipping (used to scale clipping drag proportionally).
+    /// `None` indicates no clip census ran (readiness abstains from the `+10%` zero-clip credit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_clipped_roles: Option<usize>,
+    /// Total roles checked for hard clipping (must be `> 0` when `hard_clipped_roles` is `Some`).
     #[serde(default)]
     pub total_roles_audited: usize,
     /// Across-table (`900 mm / 45°`) angular height of the power title in arcminutes (`>= 5.0'`).
@@ -576,6 +578,28 @@ pub(super) fn validate_inputs(
                     "{n} must be non-negative, got {v}"
                 )));
             }
+        }
+        match craft.hard_clipped_roles {
+            Some(clipped) => {
+                if craft.total_roles_audited == 0 {
+                    return Err(AudienceError::InvalidInput(
+                        "craft.totalRolesAudited must be > 0 when hardClippedRoles is present"
+                            .to_owned(),
+                    ));
+                }
+                if clipped > craft.total_roles_audited {
+                    return Err(AudienceError::InvalidInput(format!(
+                        "craft.hardClippedRoles ({clipped}) exceeds totalRolesAudited ({})",
+                        craft.total_roles_audited
+                    )));
+                }
+            }
+            None if craft.total_roles_audited > 0 => {
+                return Err(AudienceError::InvalidInput(
+                    "craft.totalRolesAudited must be 0 when hardClippedRoles is absent".to_owned(),
+                ));
+            }
+            None => {}
         }
     }
     Ok(())
