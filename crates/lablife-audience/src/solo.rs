@@ -235,7 +235,7 @@ pub struct SharedBoxUplift {
 }
 
 /// Prediction-Powered Inference (PPI++) estimate combining human labels with surrogate predictions.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PpiEstimate {
     pub mean: f64,

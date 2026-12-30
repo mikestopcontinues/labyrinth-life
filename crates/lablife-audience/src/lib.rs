@@ -21,6 +21,9 @@ pub mod axes;
 pub mod coalition;
 pub mod cqr;
 pub mod error;
+pub mod judge_calibration;
+mod judge_calibration_math;
+mod judge_calibration_types;
 pub mod release_convergence;
 mod release_convergence_gaps;
 mod release_convergence_types;
@@ -50,6 +53,11 @@ pub use cqr::{
     parse_and_validate_cqr_model_v3,
 };
 pub use error::{AudienceError, AudienceResult};
+pub use judge_calibration::{
+    CategoryPpiResidual, HumanRaterLabel, JudgeCalibrationConfig, JudgeCalibrationReport,
+    JudgeItemScore, JudgeNormStat, JudgeStandaloneMetrics, LambdaSensitivityRow, OofItemPrediction,
+    PairedComparatorSummary, RaterAlignMode, try_fit_loco_judge_calibration,
+};
 pub use release_convergence::{
     AttributionKind, ConvergenceContribution, EXTERNAL_DECK_OBJECTIVE_MEAN, EffortLevel,
     EvidenceTier, GapAttributionItem, MAX_SOLO_VOTER_SHARE, MultiRulesConvergenceInput,

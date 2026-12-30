@@ -246,7 +246,8 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         timeout_secs: 10,
     };
 
-    // 1. Anthropic `claude-fable-5-2`: skips leading `thinking` block, raises max_tokens >= 2048.
+    // 1. Anthropic `claude-fable-5-2`: skips leading `thinking` block, raises max_tokens >= 4096.
+    assert_eq!(MIN_FRONTIER_MAX_TOKENS, 4096);
     let anth_srv = CaptureHttpServer::spawn(vec![(
         "200 OK",
         "",
@@ -268,7 +269,7 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         json!(MIN_FRONTIER_MAX_TOKENS)
     );
 
-    // 2. Gemini `gemini-4-helium`: skips `thought: true` part, raises maxOutputTokens >= 2048.
+    // 2. Gemini `gemini-4-helium`: skips `thought: true` part, raises maxOutputTokens >= 4096.
     let gem_req = JudgeRequest {
         model: DEFAULT_CARBON_MODEL.to_owned(),
         ..low_max_req.clone()

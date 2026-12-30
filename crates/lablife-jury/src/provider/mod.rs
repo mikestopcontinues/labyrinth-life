@@ -34,7 +34,7 @@ pub const DEFAULT_DECISION2_MODEL: &str = "gemini-decision-2";
 /// Floor for `max_tokens` / `maxOutputTokens` on frontier reasoning/thinking models
 /// (`claude-fable-5-2`, `gemini-4-helium`, `openai/gpt-6.3-astra`) so internal reasoning
 /// tokens never starve the JSON response body.
-pub const MIN_FRONTIER_MAX_TOKENS: u32 = 2048;
+pub const MIN_FRONTIER_MAX_TOKENS: u32 = 4096;
 
 /// Truncates a string to at most `max_chars` Unicode scalar values without panicking on
 /// multi-byte UTF-8 boundaries.
