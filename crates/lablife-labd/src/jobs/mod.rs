@@ -185,7 +185,8 @@ impl RoleJobManager {
         let rows = sqlx::query(
             "SELECT * FROM jobs ORDER BY
              CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
-             priority DESC, created_at DESC LIMIT ?",
+             CASE WHEN status IN ('running', 'queued') THEN priority ELSE 0 END DESC,
+             created_at DESC LIMIT ?",
         )
         .bind(limit.clamp(1, 200))
         .fetch_all(&self.pool)

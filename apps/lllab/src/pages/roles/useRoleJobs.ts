@@ -30,6 +30,25 @@ export interface UseRoleJobsOptions {
   ) => void;
 }
 
+function compareNewestFirst(a: GenerateRoleIdeasJob, b: GenerateRoleIdeasJob): number {
+  const ta = Date.parse(a.createdAt);
+  const tb = Date.parse(b.createdAt);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+  const byCreated = b.createdAt.localeCompare(a.createdAt);
+  if (byCreated !== 0) return byCreated;
+  const byUpdated = b.updatedAt.localeCompare(a.updatedAt);
+  if (byUpdated !== 0) return byUpdated;
+  return b.id.localeCompare(a.id);
+}
+
+function pickLatestGenJob(jobs: RoleJobsSnapshot['jobs']): GenerateRoleIdeasJob | null {
+  const gens = jobs.filter((j): j is GenerateRoleIdeasJob => j.kind === 'generate_role_ideas');
+  if (gens.length === 0) return null;
+  const active = gens.filter((j) => isActiveJobStatus(j.status)).toSorted(compareNewestFirst);
+  if (active.length > 0) return active[0]!;
+  return gens.toSorted(compareNewestFirst)[0] ?? null;
+}
+
 export function useRoleJobs(options: UseRoleJobsOptions) {
   const [jobsSnapshot, setJobsSnapshot] = createSignal<RoleJobsSnapshot | null>(null);
   const [genActionBusy, setGenActionBusy] = createSignal(false);
@@ -42,6 +61,7 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
   const [dismissedGenErrorIds, setDismissedGenErrorIds] = createSignal<readonly string[]>([]);
   let inFlightRefresh: Promise<void> | null = null;
   let queuedRefresh: { isInitialLoad: boolean } | null = null;
+  let genAttemptEpoch = 0;
 
   function hydrateAppliedJobs() {
     const savedApplied = readStorage(APPLIED_JOBS_KEY, StringListSchema, []);
@@ -53,6 +73,7 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
   }
 
   function dismissGenError() {
+    genAttemptEpoch += 1;
     const failedId = untrack(genErrorJobId);
     if (failedId) {
       setDismissedGenErrorIds((prev) => {
@@ -85,7 +106,11 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
     });
   }
 
-  async function processJobsSnapshot(snap: RoleJobsSnapshot, isInitialLoad: boolean) {
+  async function processJobsSnapshot(
+    snap: RoleJobsSnapshot,
+    isInitialLoad: boolean,
+    startEpoch: number,
+  ) {
     setJobsSnapshot(snap);
     const appliedSet = new Set(untrack(appliedJobIds));
     const newlySucceededEvals: EvaluateCustomRoleJob[] = [];
@@ -155,43 +180,46 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
     }
 
     if (newlyFailedGens.length > 0) {
+      const sortedFailed = newlyFailedGens.toSorted(compareNewestFirst);
       const errors: string[] = [];
       let newestFailedId: string | null = null;
-      for (const genJob of newlyFailedGens) {
+      for (const genJob of sortedFailed) {
         markJobApplied(genJob.id);
-        if (!isInitialLoad && genJob.error) {
-          errors.push(genJob.error);
+        const trimmed = genJob.error?.trim() ?? '';
+        if (!isInitialLoad && trimmed.length > 0) {
+          errors.push(trimmed);
           newestFailedId ??= genJob.id;
         }
       }
-      if (errors.length > 0) {
+      if (errors.length > 0 && startEpoch === genAttemptEpoch) {
         setGenError([...new Set(errors)].join(' · '));
         setGenErrorJobId(newestFailedId);
       }
     }
 
     // Preserve the most recent Generate Ideas failure across page reloads until the user
-    // explicitly dismisses that job ID or a newer Generate Ideas job supersedes it.
-    if (isInitialLoad) {
-      const latestGen = snap.jobs.find((j) => j.kind === 'generate_role_ideas');
+    // explicitly dismisses that job ID, starts a new attempt, or a newer job supersedes it.
+    if (isInitialLoad && startEpoch === genAttemptEpoch) {
+      const latestGen = pickLatestGenJob(snap.jobs);
       const dismissedSet = new Set(untrack(dismissedGenErrorIds));
+      const trimmedError = latestGen?.error?.trim() ?? '';
       if (
         latestGen &&
         latestGen.status === 'failed' &&
-        latestGen.error &&
-        latestGen.error.trim().length > 0 &&
+        trimmedError.length > 0 &&
         !dismissedSet.has(latestGen.id)
       ) {
-        setGenError(latestGen.error);
+        setGenError(trimmedError);
         setGenErrorJobId(latestGen.id);
       }
     }
   }
 
   async function runRefreshOnce(isInitialLoad: boolean) {
+    const startEpoch = genAttemptEpoch;
     try {
       const snap = await listRoleJobs(40);
-      await processJobsSnapshot(snap, isInitialLoad);
+      await processJobsSnapshot(snap, isInitialLoad, startEpoch);
     } catch {
       // ignore transient poll hiccups
     }
@@ -312,6 +340,7 @@ export function useRoleJobs(options: UseRoleJobsOptions) {
         .toLowerCase();
     }
 
+    genAttemptEpoch += 1;
     setGenActionBusy(true);
     setGenError(null);
     setGenErrorJobId(null);
