@@ -2,6 +2,7 @@ import type { ECElementEvent } from 'echarts/core';
 import { createMemo, For, Show } from 'solid-js';
 import { EChart } from '~/lib/components/EChart';
 import {
+  formatSoloDeckMode,
   humanSoloArchetype,
   type LiveSharedBoxPortfolio,
   type SoloConfigEntry,
@@ -16,6 +17,7 @@ export interface SoloAllModesParetoPlateProps {
   readonly configs: readonly SoloConfigEntry[];
   readonly selectedConfigId: string;
   readonly portfolio: LiveSharedBoxPortfolio | null;
+  readonly deckMode?: string | null;
   readonly onSelectConfig: (configId: string) => void;
 }
 
@@ -44,6 +46,9 @@ export function SoloAllModesParetoPlate(props: SoloAllModesParetoPlateProps) {
           title="All Modes · SoloScore vs. 1P BGG"
           controls={
             <Cluster gap="xs">
+              <Show when={formatSoloDeckMode(props.deckMode)}>
+                {(deckMode) => <Badge tone="baseline">{deckMode()}</Badge>}
+              </Show>
               <Badge>{pareto().frontierLine.length} Pareto</Badge>
               <Badge>{pareto().points.length} tested</Badge>
               <Show when={props.portfolio?.bestPair}>

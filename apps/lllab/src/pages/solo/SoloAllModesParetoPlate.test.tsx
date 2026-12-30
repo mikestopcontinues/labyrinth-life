@@ -137,4 +137,40 @@ describe('SoloAllModesParetoPlate', () => {
     tourBtn?.click();
     expect(onSelectConfig).toHaveBeenCalledWith('pt-1');
   });
+
+  it('renders concise Per-Seed or Canonical deckMode badges and omits when empty', () => {
+    const perSeedHost = mount(() => (
+      <SoloAllModesParetoPlate
+        configs={CONFIGS}
+        selectedConfigId="sh-1"
+        portfolio={SINGLE_ONLY_PORTFOLIO}
+        deckMode="per-seed"
+        onSelectConfig={vi.fn()}
+      />
+    ));
+    expect(perSeedHost.textContent).toContain('Per-Seed');
+
+    const canonicalHost = mount(() => (
+      <SoloAllModesParetoPlate
+        configs={CONFIGS}
+        selectedConfigId="sh-1"
+        portfolio={SINGLE_ONLY_PORTFOLIO}
+        deckMode="canonical"
+        onSelectConfig={vi.fn()}
+      />
+    ));
+    expect(canonicalHost.textContent).toContain('Canonical');
+
+    const blankHost = mount(() => (
+      <SoloAllModesParetoPlate
+        configs={CONFIGS}
+        selectedConfigId="sh-1"
+        portfolio={SINGLE_ONLY_PORTFOLIO}
+        deckMode="   "
+        onSelectConfig={vi.fn()}
+      />
+    ));
+    expect(blankHost.textContent).not.toContain('Per-Seed');
+    expect(blankHost.textContent).not.toContain('Canonical');
+  });
 });

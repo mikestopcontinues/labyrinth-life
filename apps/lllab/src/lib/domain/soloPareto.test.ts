@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { SoloConfigEntry } from './solo';
+import {
+  formatSoloDeckMode,
+  isSoloBayesDataset,
+  SoloDatasetPayloadSchema,
+  type SoloConfigEntry,
+} from './solo';
+import * as v from 'valibot';
 import {
   buildAllModesSoloParetoOption,
   computeAllModesSoloPareto,
@@ -250,5 +256,66 @@ describe('soloPareto domain helpers', () => {
       value: '7.64',
       note: 'The Grand Tour',
     });
+  });
+
+  it('parses bayes-wave6 and legacy bayes status schemas and formats deckMode labels', () => {
+    expect(isSoloBayesDataset('bayes-wave6')).toBe(true);
+    expect(isSoloBayesDataset('bayes')).toBe(true);
+    expect(isSoloBayesDataset('v7')).toBe(false);
+    expect(isSoloBayesDataset(undefined)).toBe(false);
+
+    expect(formatSoloDeckMode('per-seed')).toBe('Per-Seed');
+    expect(formatSoloDeckMode('canonical')).toBe('Canonical');
+    expect(formatSoloDeckMode('  custom  ')).toBe('custom');
+    expect(formatSoloDeckMode('   ')).toBeNull();
+    expect(formatSoloDeckMode(null)).toBeNull();
+    expect(formatSoloDeckMode(undefined)).toBeNull();
+
+    const basePayload = {
+      ready: true,
+      dataset: 'bayes-wave6',
+      availableDatasets: ['bayes-wave6', 'bayes'],
+      datasetLabels: {},
+      sourceFile: 'solo-bayes-wave6.sqlite',
+      updatedAt: null,
+      run: null,
+      configs: [],
+      ablations: [],
+      audienceStudyLabel: null,
+      audienceByArchetype: {},
+      audienceByVariant: {},
+      audienceCalibration: null,
+      convergenceByArchetype: {},
+      rulesReport: null,
+    };
+    const baseStatus = {
+      runId: 'w6-1',
+      iteration: 2,
+      totalCoherentCells: 120,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [],
+      paretoHypervolume: 10.5,
+      paretoFrontier: [],
+      portfolio: null,
+    };
+
+    const withDeckMode = v.safeParse(SoloDatasetPayloadSchema, {
+      ...basePayload,
+      bayesStatus: { ...baseStatus, deckMode: 'per-seed' },
+    });
+    expect(withDeckMode.success).toBe(true);
+    if (withDeckMode.success) expect(withDeckMode.output.bayesStatus?.deckMode).toBe('per-seed');
+
+    const legacyWithoutDeckMode = v.safeParse(SoloDatasetPayloadSchema, {
+      ...basePayload,
+      dataset: 'bayes',
+      sourceFile: 'solo-bayes.sqlite',
+      bayesStatus: baseStatus,
+    });
+    expect(legacyWithoutDeckMode.success).toBe(true);
+    if (legacyWithoutDeckMode.success) {
+      expect(legacyWithoutDeckMode.output.bayesStatus?.deckMode).toBeUndefined();
+    }
   });
 });

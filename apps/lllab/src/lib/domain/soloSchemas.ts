@@ -2,6 +2,7 @@ import { THEME_CATALOG } from '@lablife/contract';
 import * as v from 'valibot';
 
 export const SoloDatasetKeySchema = v.picklist([
+  'bayes-wave6',
   'bayes',
   'v7b-cosmo',
   'v7',
@@ -24,6 +25,10 @@ export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  'bayes-wave6': {
+    filename: 'solo-bayes-wave6.sqlite',
+    label: 'Wave 6 · Per-Seed Cross-Mode Bayes',
+  },
   bayes: { filename: 'solo-bayes.sqlite', label: 'Solo Explorer · Cross-Mode Bayes' },
   'v7b-cosmo': {
     filename: 'solo-v7b-llnn-cosmo.sqlite',
@@ -44,6 +49,20 @@ export const SOLO_DATASET_META: Readonly<
   phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
+
+/** True for cross-mode Bayes explorer datasets (`bayes-wave6` and legacy `bayes`). */
+export function isSoloBayesDataset(dataset: SoloDatasetKey | undefined): boolean {
+  return dataset === 'bayes-wave6' || dataset === 'bayes';
+}
+
+/** Formats a Bayes status `deckMode` wire string into a concise display label. */
+export function formatSoloDeckMode(deckMode: string | null | undefined): string | null {
+  const trimmed = deckMode?.trim();
+  if (!trimmed) return null;
+  if (trimmed === 'per-seed') return 'Per-Seed';
+  if (trimmed === 'canonical') return 'Canonical';
+  return trimmed;
+}
 
 export function isSoloOracleTier(tier: string): boolean {
   return tier === 'az_orc' || tier === 'orc128' || tier === 'orc384';
@@ -434,6 +453,7 @@ const SoloBayesStatusSchema = v.object({
   runId: v.string(),
   state: v.optional(v.picklist(['running', 'completed', 'stopped'])),
   engineMode: v.optional(v.picklist(['heuristic', 'neural'])),
+  deckMode: v.optional(v.string()),
   host: v.optional(v.string()),
   updatedAt: v.optional(v.string()),
   iteration: v.number(),

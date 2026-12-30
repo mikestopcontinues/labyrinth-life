@@ -34,9 +34,13 @@ use std::sync::Arc;
 use std::task::Poll;
 
 pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
-pub const SOLO_BAYES_STATUS_FILENAME: &str = "solo-bayes-status.json";
 
 const SOLO_DATASETS: &[(&str, &str, &str)] = &[
+    (
+        "bayes-wave6",
+        "solo-bayes-wave6.sqlite",
+        "Wave 6 · Per-Seed Cross-Mode Bayes",
+    ),
     (
         "bayes",
         "solo-bayes.sqlite",
@@ -109,26 +113,51 @@ fn resolve_solo_dbs_with_stamps(cfg: &LabdConfig) -> Vec<FoundSoloDb> {
     out
 }
 
-fn resolve_bayes_status_path(cfg: &LabdConfig, found: &[FoundSoloDb]) -> Option<PathBuf> {
-    if let Some((_, _, _, bayes_db, _)) = found.iter().find(|(k, _, _, _, _)| *k == "bayes")
-        && let Some(parent) = bayes_db.parent()
-        && let Some(p) = safe_resolve(parent, SOLO_BAYES_STATUS_FILENAME)
+fn is_bayes_dataset(ds_key: &str) -> bool {
+    ds_key.starts_with("bayes")
+}
+
+/// Derives `<db-stem>-status.json` matching `lablife-solo-train/src/bayes/status.rs::status_path_for_db`.
+fn bayes_status_filename_for_db(db_path: &Path) -> Option<String> {
+    let stem = db_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())?;
+    Some(format!("{stem}-status.json"))
+}
+
+fn resolve_bayes_status_path_for_db(cfg: &LabdConfig, db_path: &Path) -> Option<PathBuf> {
+    let filename = bayes_status_filename_for_db(db_path)?;
+    if let Some(parent) = db_path.parent()
+        && let Some(p) = safe_resolve(parent, &filename)
         && stat_file(&p).is_some()
     {
         return Some(p);
     }
-    if let Some(p) = safe_resolve(&cfg.data_dir, SOLO_BAYES_STATUS_FILENAME)
+    if let Some(p) = safe_resolve(&cfg.data_dir, &filename)
         && stat_file(&p).is_some()
     {
         return Some(p);
     }
     if cfg.data_dir != cfg.solo_dir
-        && let Some(p) = safe_resolve(&cfg.solo_dir, SOLO_BAYES_STATUS_FILENAME)
+        && let Some(p) = safe_resolve(&cfg.solo_dir, &filename)
         && stat_file(&p).is_some()
     {
         return Some(p);
     }
     None
+}
+
+fn resolve_bayes_status_path(
+    cfg: &LabdConfig,
+    found: &[FoundSoloDb],
+    ds_key: &str,
+) -> Option<PathBuf> {
+    if !is_bayes_dataset(ds_key) {
+        return None;
+    }
+    let (_, _, _, bayes_db, _) = found.iter().find(|(k, _, _, _, _)| *k == ds_key)?;
+    resolve_bayes_status_path_for_db(cfg, bayes_db)
 }
 
 fn probe_solo_response_key(
@@ -152,8 +181,8 @@ fn probe_solo_response_key(
     }
     let rules_report_stamp = safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
         .and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
-    let bayes_status_stamp =
-        resolve_bayes_status_path(cfg, found).and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
+    let bayes_status_stamp = resolve_bayes_status_path(cfg, found, ds_key)
+        .and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
     SoloResponseCacheKey {
         dataset: ds_key.to_owned(),
         dbs,
@@ -197,13 +226,16 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
             parts.push(format!("s/{key}:{sz}:{ms}"));
         }
     }
-    if let Some(status_path) = resolve_bayes_status_path(cfg, &found)
-        && let Some((stamp, _)) = stat_file(&status_path)
-    {
-        parts.push(format!(
-            "bayes-status:{:x}:{}:{}.{}",
-            stamp.inode.ino, stamp.len, stamp.mtime_sec, stamp.mtime_nsec
-        ));
+    for (key, _, _, path, _) in &found {
+        if is_bayes_dataset(key)
+            && let Some(status_path) = resolve_bayes_status_path_for_db(cfg, path)
+            && let Some((stamp, _)) = stat_file(&status_path)
+        {
+            parts.push(format!(
+                "bayes-status:{key}:{:x}:{}:{}.{}",
+                stamp.inode.ino, stamp.len, stamp.mtime_sec, stamp.mtime_nsec
+            ));
+        }
     }
     // Include ALL existing calibration candidates (not breaking at the first file) so editing
     // a lower-priority fallback file while a higher-priority file is corrupt still advances liveSync.
@@ -401,7 +433,7 @@ pub async fn load_solo_dataset_bytes_cached(
         .map(|&(k, _, l, _, _)| (k.to_owned(), Value::from(l)))
         .collect();
 
-    let bayes_status_path = resolve_bayes_status_path(cfg, &found);
+    let bayes_status_path = resolve_bayes_status_path(cfg, &found, ds_key);
     let (rules_report, overlay, db_snap_res, bayes_status) = tokio::join!(
         load_solo_rules_report_arc_cached(cfg, cache),
         load_solo_audience_overlay_cached(cfg, cache),
