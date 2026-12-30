@@ -13,8 +13,8 @@ import {
 import type { EvaluateCustomRoleJob } from '~/lib/domain/jobs';
 import { resolveDeckCorridors, type CanonicalTileLoops } from '~/lib/domain/deckTiles';
 import { isNonHumanOntologySlug, selectVisibleRoleOptions } from '~/lib/domain/roleHealth';
-import { Badge, Button, Disclosure, Plate } from '~/ui';
-import styles from '../RolesPage.module.css';
+import { Badge, Button, Plate } from '~/ui';
+import styles from './RoleCardPlate.module.css';
 
 interface RankedOptionItem {
   readonly opt: WritersRoomOption;
@@ -285,10 +285,9 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
             <Show when={props.evalError}>{(err) => <p class={styles.evalError}>{err()}</p>}</Show>
           </div>
 
-          <Disclosure
-            title="Scores & notes"
-            summary={`Punch ${activePunch().toFixed(1)} · Appeal ${activeAppeal().toFixed(1)}`}
-          >
+          <section class={styles.scoresSection} aria-label="Scores and critic notes">
+            <span class="eyebrow">Scores &amp; notes</span>
+
             <div class={`${styles.scoreGrid} mono`}>
               <div>
                 <span class="eyebrow">Grok</span>
@@ -320,37 +319,46 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
               </div>
             </div>
 
-            <div class={styles.notesList}>
-              <Show when={activeNotes().grok}>
-                {(n) => (
-                  <p>
-                    <strong>Grok 4.7:</strong> {n()}
-                  </p>
-                )}
-              </Show>
-              <Show when={activeNotes().fable}>
-                {(n) => (
-                  <p>
-                    <strong>Fable 5.2:</strong> {n()}
-                  </p>
-                )}
-              </Show>
-              <Show when={activeNotes().astra}>
-                {(n) => (
-                  <p>
-                    <strong>Astra 6.3:</strong> {n()}
-                  </p>
-                )}
-              </Show>
-              <Show when={activeNotes().carbon}>
-                {(n) => (
-                  <p>
-                    <strong>Carbon:</strong> {n()}
-                  </p>
-                )}
-              </Show>
-            </div>
-          </Disclosure>
+            <Show
+              when={
+                activeNotes().grok ||
+                activeNotes().fable ||
+                activeNotes().astra ||
+                activeNotes().carbon
+              }
+            >
+              <div class={styles.notesList}>
+                <Show when={activeNotes().grok}>
+                  {(n) => (
+                    <p>
+                      <strong>Grok 4.7:</strong> {n()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={activeNotes().fable}>
+                  {(n) => (
+                    <p>
+                      <strong>Fable 5.2:</strong> {n()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={activeNotes().astra}>
+                  {(n) => (
+                    <p>
+                      <strong>Astra 6.3:</strong> {n()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={activeNotes().carbon}>
+                  {(n) => (
+                    <p>
+                      <strong>Carbon:</strong> {n()}
+                    </p>
+                  )}
+                </Show>
+              </div>
+            </Show>
+          </section>
         </div>
 
         <Show when={visibleOpts().length > 0}>

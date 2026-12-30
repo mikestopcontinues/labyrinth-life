@@ -1,15 +1,22 @@
-//! Data-directory resolution, audience artifact path management, 4-critic panel construction,
-//! and single-card custom role evaluation workflow.
+//! Data-directory resolution, audience artifact path management, 5-model frontier critic panel
+//! construction, and single-card custom role evaluation workflow.
 
 use crate::clearance::{FormattedCustomRoleText, resolve_custom_role_formatting};
 use crate::error::{JuryError, JuryResult};
 #[cfg(feature = "http")]
-use crate::provider::{AnthropicJudgeProvider, CliJudgeProvider, GeminiJudgeProvider};
-use crate::provider::{JudgeProvider, MockJudgeProvider};
+use crate::provider::{
+    AnthropicJudgeProvider, CliJudgeProvider, GeminiDecisionProvider, GeminiJudgeProvider,
+    OpenRouterJudgeProvider,
+};
+use crate::provider::{
+    DEFAULT_ASTRA_MODEL, DEFAULT_CARBON_MODEL, DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL,
+    DEFAULT_GROK_MODEL, DecisionJudgeProvider, JudgeProvider, MockDecisionProvider,
+    MockJudgeProvider,
+};
 use crate::role_eval::{
-    All120Audit, EvaluatedWritersRoomOption, FiveModelPanelResult, UpsertOptionMetadata,
-    WritersRoomPayload, evaluate_single_role_with_providers, upsert_evaluated_option_in_place,
-    write_json_atomically,
+    All120Audit, EvaluatedWritersRoomOption, FiveModelPanelResult, PanelModelIds,
+    UpsertOptionMetadata, WritersRoomPayload, evaluate_single_role_with_providers,
+    upsert_evaluated_option_in_place, write_json_atomically,
 };
 use lablife_core::Power;
 use serde::Serialize;
@@ -86,12 +93,14 @@ impl AudienceArtifactPaths {
     }
 }
 
-/// 4-critic panel provider & model slot configuration, sharing one `GeminiJudgeProvider` across `astra` and `carbon`.
+/// 5-model frontier panel provider & model slot configuration (`grok-4.7`, `claude-fable-5-2`,
+/// `openai/gpt-6.3-astra`, `gemini-4-helium`, `gemini-decision-2`).
 pub struct CriticPanelConfig {
     pub grok: (Arc<dyn JudgeProvider>, String),
     pub fable: (Arc<dyn JudgeProvider>, String),
     pub astra: (Arc<dyn JudgeProvider>, String),
     pub carbon: (Arc<dyn JudgeProvider>, String),
+    pub decision2: (Arc<dyn DecisionJudgeProvider>, String),
 }
 
 impl CriticPanelConfig {
@@ -105,21 +114,31 @@ impl CriticPanelConfig {
             (p, model.to_owned())
         };
         Self {
-            grok: slot("mock-grok", "Mock grok note.", 8.1, 8.0, "grok-4.7"),
+            grok: slot("mock-grok", "Mock grok note.", 8.1, 8.0, DEFAULT_GROK_MODEL),
             fable: slot(
                 "mock-fable",
                 "Mock fable note.",
                 8.4,
                 8.2,
-                "claude-sonnet-4-5",
+                DEFAULT_FABLE_MODEL,
             ),
-            astra: slot("mock-astra", "Mock astra note.", 8.3, 8.1, "gemini-2.5-pro"),
+            astra: slot(
+                "mock-astra",
+                "Mock astra note.",
+                8.3,
+                8.1,
+                DEFAULT_ASTRA_MODEL,
+            ),
             carbon: slot(
                 "mock-carbon",
                 "Mock carbon note.",
                 8.0,
                 7.9,
-                "gemini-2.5-flash",
+                DEFAULT_CARBON_MODEL,
+            ),
+            decision2: (
+                Arc::new(MockDecisionProvider::default_mock()),
+                DEFAULT_DECISION2_MODEL.to_owned(),
             ),
         }
     }
@@ -134,17 +153,25 @@ impl CriticPanelConfig {
         };
         let anthropic = AnthropicJudgeProvider::from_env()
             .map_err(|_| missing("anthropic", "ANTHROPIC_API_KEY"))?;
-        let gemini: Arc<dyn JudgeProvider> = Arc::new(
-            GeminiJudgeProvider::from_env().map_err(|_| missing("gemini", "GEMINI_API_KEY"))?,
-        );
+        let openrouter = OpenRouterJudgeProvider::from_env()
+            .map_err(|_| missing("openrouter", "OPENROUTER_API_KEY"))?;
+        let gemini =
+            GeminiJudgeProvider::from_env().map_err(|_| missing("gemini", "GEMINI_API_KEY"))?;
+        let decision2 = GeminiDecisionProvider::from_env()
+            .map_err(|_| missing("gemini-decision-2", "GEMINI_API_KEY"))?;
         Ok(Self {
             grok: (
-                Arc::new(CliJudgeProvider::new("grok", "grok", Vec::new())),
-                "grok-4.7".to_owned(),
+                Arc::new(CliJudgeProvider::new(
+                    "grok",
+                    "grok",
+                    vec!["--disable-web-search".to_owned()],
+                )),
+                DEFAULT_GROK_MODEL.to_owned(),
             ),
-            fable: (Arc::new(anthropic), "claude-sonnet-4-5".to_owned()),
-            astra: (Arc::clone(&gemini), "gemini-2.5-pro".to_owned()),
-            carbon: (gemini, "gemini-2.5-flash".to_owned()),
+            fable: (Arc::new(anthropic), DEFAULT_FABLE_MODEL.to_owned()),
+            astra: (Arc::new(openrouter), DEFAULT_ASTRA_MODEL.to_owned()),
+            carbon: (Arc::new(gemini), DEFAULT_CARBON_MODEL.to_owned()),
+            decision2: (Arc::new(decision2), DEFAULT_DECISION2_MODEL.to_owned()),
         })
     }
 
@@ -164,6 +191,17 @@ impl CriticPanelConfig {
         }
     }
 
+    #[must_use]
+    pub fn model_ids(&self) -> PanelModelIds {
+        PanelModelIds {
+            grok: self.grok.1.clone(),
+            fable: self.fable.1.clone(),
+            astra: self.astra.1.clone(),
+            carbon: self.carbon.1.clone(),
+            decision2: self.decision2.1.clone(),
+        }
+    }
+
     pub async fn evaluate_single_role(
         &self,
         powers: [Power; 2],
@@ -176,6 +214,7 @@ impl CriticPanelConfig {
             (self.fable.0.as_ref(), self.fable.1.as_str()),
             (self.astra.0.as_ref(), self.astra.1.as_str()),
             (self.carbon.0.as_ref(), self.carbon.1.as_str()),
+            (self.decision2.0.as_ref(), self.decision2.1.as_str()),
         )
         .await
     }

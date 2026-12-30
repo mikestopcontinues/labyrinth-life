@@ -2,9 +2,9 @@
 
 use lablife_core::{Power, build_static_card_geometry};
 use lablife_jury::{
-    All120Audit, All120AuditRow, CriticNotes, HumanRoleRatingsStore, MockJudgeProvider,
-    QueuedCardPromptSpec, RawModelScores10, RawWriterSeed, RoleComedicDevice, RoleOntology,
-    RoleRegister, RoleSyntacticFrame, SetFitScoreInput, UpsertHumanRatingInput,
+    All120Audit, All120AuditRow, CriticNotes, HumanRoleRatingsStore, MockDecisionProvider,
+    MockJudgeProvider, QueuedCardPromptSpec, RawModelScores10, RawWriterSeed, RoleComedicDevice,
+    RoleOntology, RoleRegister, RoleSyntacticFrame, SetFitScoreInput, UpsertHumanRatingInput,
     UpsertOptionMetadata, WritersRoomPayload, assert_zero_rule_blurbs,
     build_queued_writer_pod_prompt, classify_role_syntactic_frame,
     compute_human_ppi_calibration_summary, compute_syntactic_compression_gate_z,
@@ -124,17 +124,26 @@ async fn mock_five_model_panel_upserts_custom_option_without_shifting_numbers() 
     let a = MockJudgeProvider::new("astra", critic_json("crisp", 8.4));
     let c = MockJudgeProvider::new("carbon", critic_json("clean", 8.1));
 
+    let d2 = MockDecisionProvider::default_mock();
+
     let formatted = resolve_custom_role_formatting("a nihilist with a five-year plan").unwrap();
     let panel = evaluate_single_role_with_providers(
         [Power::Logic, Power::Philosophy],
         &formatted.flat_name,
-        (&g, "grok"),
-        (&f, "fable"),
-        (&a, "astra"),
-        (&c, "carbon"),
+        (&g, "grok-4.7"),
+        (&f, "claude-fable-5-2"),
+        (&a, "openai/gpt-6.3-astra"),
+        (&c, "gemini-4-helium"),
+        (&d2, "gemini-decision-2"),
     )
     .await
     .unwrap();
+    assert_eq!(panel.decision2.voice1_to5, 4.15);
+    assert_eq!(panel.decision2.agency1_to5, 4.4);
+    assert_eq!(
+        panel.panel_models.as_ref().map(|m| m.astra.as_str()),
+        Some("openai/gpt-6.3-astra")
+    );
 
     let audit = All120Audit {
         ranked120: vec![All120AuditRow {
@@ -870,15 +879,19 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
         grok: (make_critic("d-grok", 8.0, true), "grok-4.7".to_owned()),
         fable: (
             make_critic("d-fable", 8.3, false),
-            "claude-sonnet-4-5".to_owned(),
+            "claude-fable-5-2".to_owned(),
         ),
         astra: (
             make_critic("d-astra", 8.2, false),
-            "gemini-2.5-pro".to_owned(),
+            "openai/gpt-6.3-astra".to_owned(),
         ),
         carbon: (
             make_critic("d-carbon", 8.1, false),
-            "gemini-2.5-flash".to_owned(),
+            "gemini-4-helium".to_owned(),
+        ),
+        decision2: (
+            Arc::new(MockDecisionProvider::default_mock()),
+            "gemini-decision-2".to_owned(),
         ),
     });
 
@@ -1179,9 +1192,13 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
 
     let panel = Arc::new(CriticPanelConfig {
         grok: (critic_stub("grok"), "grok-4.7".to_owned()),
-        fable: (fable, "claude-sonnet-4-5".to_owned()),
-        astra: (critic_stub("astra"), "gemini-2.5-pro".to_owned()),
-        carbon: (critic_stub("carbon"), "gemini-2.5-flash".to_owned()),
+        fable: (fable, "claude-fable-5-2".to_owned()),
+        astra: (critic_stub("astra"), "openai/gpt-6.3-astra".to_owned()),
+        carbon: (critic_stub("carbon"), "gemini-4-helium".to_owned()),
+        decision2: (
+            Arc::new(MockDecisionProvider::default_mock()),
+            "gemini-decision-2".to_owned(),
+        ),
     });
 
     let input = GenRolesWorkflowInput {
@@ -1531,9 +1548,13 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
 
     let panel = Arc::new(CriticPanelConfig {
         grok: (critic_stub("grok"), "grok-4.7".to_owned()),
-        fable: (fable, "claude-sonnet-4-5".to_owned()),
-        astra: (critic_stub("astra"), "gemini-2.5-pro".to_owned()),
-        carbon: (critic_stub("carbon"), "gemini-2.5-flash".to_owned()),
+        fable: (fable, "claude-fable-5-2".to_owned()),
+        astra: (critic_stub("astra"), "openai/gpt-6.3-astra".to_owned()),
+        carbon: (critic_stub("carbon"), "gemini-4-helium".to_owned()),
+        decision2: (
+            Arc::new(MockDecisionProvider::default_mock()),
+            "gemini-decision-2".to_owned(),
+        ),
     });
 
     let input = GenRolesWorkflowInput {

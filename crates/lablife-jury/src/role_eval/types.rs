@@ -4,6 +4,10 @@ use crate::linguistics::{
     RoleComedicDevice, RoleHumanDomain, RoleOntology, RoleRegister, RoleSyntacticFrame,
     RoleWorldLayer,
 };
+use crate::provider::{
+    DEFAULT_ASTRA_MODEL, DEFAULT_CARBON_MODEL, DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL,
+    DEFAULT_GROK_MODEL,
+};
 use lablife_core::Power;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,12 +113,39 @@ pub struct SingleCriticEvaluation {
     pub comedic_device: RoleComedicDevice,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelModelIds {
+    pub grok: String,
+    pub fable: String,
+    pub astra: String,
+    pub carbon: String,
+    pub decision2: String,
+}
+
+impl PanelModelIds {
+    #[must_use]
+    pub fn frontier() -> Self {
+        Self {
+            grok: DEFAULT_GROK_MODEL.to_owned(),
+            fable: DEFAULT_FABLE_MODEL.to_owned(),
+            astra: DEFAULT_ASTRA_MODEL.to_owned(),
+            carbon: DEFAULT_CARBON_MODEL.to_owned(),
+            decision2: DEFAULT_DECISION2_MODEL.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decision2SingleEvaluation {
     pub voice1_to5: f64,
     pub agency1_to5: f64,
     pub score10_equiv: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_probabilities: Option<BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agency_probabilities: Option<BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +156,8 @@ pub struct FiveModelPanelResult {
     pub astra: SingleCriticEvaluation,
     pub carbon: SingleCriticEvaluation,
     pub decision2: Decision2SingleEvaluation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_models: Option<PanelModelIds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

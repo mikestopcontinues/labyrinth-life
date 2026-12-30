@@ -112,4 +112,76 @@ describe('SoloConfigsTablePlate playtest link accuracy', () => {
     expect(links[2]?.getAttribute('href')).toContain('mode=solo&solo=patron-tour-dual-lens');
     expect(links[2]?.getAttribute('title')).toContain('not a compiled Playtest preset');
   });
+
+  it('humanizes bx/ ruleset labels and uses live 1P BGG instead of stale archetype overlay on bayes', () => {
+    const bayesChamp: SoloConfigEntry = {
+      ...makeConfig(
+        'shadow-hunt-bayes-1',
+        'shadow-hunt',
+        'bx/shadow-hunt:target_points=9|scoring=goal-only|deck_size=deck-as-clock(26)|torches=3|hunter_motion=distance-scaled(cap=3)',
+      ),
+      liveAudience: {
+        profileTier: 'az',
+        soloBgg: 7.69,
+        soloBestPct: 62,
+        soloRecPct: 30,
+        soloNotRecPct: 8,
+        puzzleTacticianBgg: 8.0,
+        briskLunchbreakBgg: 7.6,
+        automaSkepticBgg: 6.9,
+        bounceFlags: [],
+        baseMpBgg: 7.4,
+        combinedBoxBgg: 7.46,
+        soloUpliftDelta: 0.06,
+        recommended1POnBox: true,
+      },
+    };
+    const host = mount(() => (
+      <SoloConfigsTablePlate
+        mode="champions"
+        distilled
+        showPlayAction
+        dataset="bayes"
+        title="Archetype Champions"
+        configs={[bayesChamp]}
+        selectedConfigId="shadow-hunt-bayes-1"
+        hasControls={false}
+        hasAudienceOverlay
+        audienceStudyLabel="Stale v7 CQR"
+        hasAblations={false}
+        hasOracleTier={false}
+        hasStallRotary={false}
+        primaryTierColLabel="AZ%"
+        oracleTierColLabel="Oracle"
+        controlsByArchetype={new Map()}
+        ablationByConfig={new Map()}
+        audienceByVariant={{}}
+        audienceByArchetype={{
+          'shadow-hunt': {
+            archetype: 'shadow-hunt',
+            variantId: 'v7-old',
+            unifiedSoloBgg: 7.92,
+            quantSoloCqrBgg: 7.9,
+            quantCqr80: null,
+            unified1PApprovalPct: 99,
+            topChoiceSharePct: 50,
+            byCohort: {},
+          },
+        }}
+        onSelectConfig={vi.fn()}
+      />
+    ));
+
+    const rulesetCell = host.querySelector('tbody tr td:nth-child(2)');
+    expect(rulesetCell?.textContent).not.toContain('bx/shadow-hunt:');
+    expect(rulesetCell?.textContent).toContain('Target 9');
+    expect(rulesetCell?.textContent).toContain('26-card deck');
+    expect(rulesetCell?.textContent).toContain('3 torches');
+    expect(rulesetCell?.getAttribute('title')).toContain('bx/shadow-hunt:target_points=9');
+
+    expect(host.textContent).toContain('7.69');
+    expect(host.textContent).toContain('92%');
+    expect(host.textContent).not.toContain('7.92');
+    expect(host.textContent).not.toContain('99%');
+  });
 });

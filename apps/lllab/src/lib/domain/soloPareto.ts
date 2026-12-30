@@ -2,12 +2,12 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { escapeHtml } from '~/lib/domain/html';
 import { ownLookup } from '~/lib/domain/narrow';
 import {
-  formatSoloVariantLabel,
   getPrimaryEvalTier,
   humanSoloArchetype,
   type SoloBayesStatus,
   type SoloConfigEntry,
 } from '~/lib/domain/solo';
+import { formatSoloVariationSpec, humanizeSoloSwapValue } from '~/lib/domain/soloFormat';
 
 /** CVD-safe categorical mode palette on paper-light monograph surfaces. */
 const SOLO_MODE_COLORS: Readonly<Record<string, string>> = {
@@ -84,17 +84,7 @@ export function humanSoloSwapAxis(axis: string): string {
 }
 
 export function formatSoloSwapValue(raw: string): string {
-  if (raw === 'true') return 'On';
-  if (raw === 'false') return 'Off';
-  if (raw === 'null') return 'None';
-  if (/^-?\d+(?:\.\d+)?$/.test(raw)) return raw;
-  const parens = raw.indexOf('(');
-  if (parens > 0 && raw.endsWith(')')) {
-    const tag = raw.slice(0, parens).replaceAll('-', ' ');
-    const args = raw.slice(parens + 1, -1).replaceAll(',', ', ');
-    return `${tag} (${args})`;
-  }
-  return raw.replaceAll('-', ' ');
+  return humanizeSoloSwapValue(raw);
 }
 
 interface AllModesParetoPoint {
@@ -149,7 +139,7 @@ export function computeAllModesSoloPareto(
       configId: cfg.configId,
       archetype: cfg.archetype,
       modeLabel: humanSoloArchetype(cfg.archetype),
-      shortLabel: formatSoloVariantLabel(cfg.label),
+      shortLabel: formatSoloVariationSpec(cfg.label).shortSummary,
       x: Number(cfg.score.total.toFixed(2)),
       y: Number(soloBgg.toFixed(4)),
       winRatePct: primary ? Number((primary.winRate * 100).toFixed(1)) : null,

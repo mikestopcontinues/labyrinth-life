@@ -5,8 +5,10 @@ use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
     AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput,
+    RESCORE_DEFAULT_CONCURRENCY, Rescore120Input, default_rescore_out_path,
     evaluate_canonical_icon_system, load_queued_gen_request, resolve_custom_role_formatting,
-    run_calibrate_files, run_eval_role_workflow, run_gen_roles_workflow, write_json_atomically,
+    run_calibrate_files, run_eval_role_workflow, run_gen_roles_workflow, run_rescore_120_workflow,
+    write_json_atomically,
 };
 use std::path::PathBuf;
 
@@ -79,6 +81,22 @@ enum Command {
         allow_unmatched: bool,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Rescore all 120 canonical roles (or a calibration pool via --pool) with crash-safe resume.
+    #[command(name = "rescore-120")]
+    Rescore120 {
+        #[arg(long, default_value = "data/roles/base.json")]
+        roles: PathBuf,
+        #[arg(long)]
+        pool: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long, default_value_t = RESCORE_DEFAULT_CONCURRENCY)]
+        concurrency: usize,
+        #[arg(long)]
+        mock_panel: bool,
     },
 }
 
@@ -164,6 +182,26 @@ async fn main() -> Result<()> {
                 write_json_atomically(&path, &summary)?;
             }
             println!("{}", serde_json::to_string_pretty(&summary)?);
+            Ok(())
+        }
+        Command::Rescore120 {
+            roles,
+            pool,
+            out,
+            limit,
+            concurrency,
+            mock_panel,
+        } => {
+            let result = run_rescore_120_workflow(&Rescore120Input {
+                roles_path: roles,
+                pool_path: pool,
+                out_path: out.unwrap_or_else(default_rescore_out_path),
+                limit,
+                concurrency,
+                mock_panel,
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
             Ok(())
         }
     }
