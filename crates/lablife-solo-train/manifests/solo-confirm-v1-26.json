@@ -1,0 +1,1146 @@
+{
+  "schema_version": 1,
+  "manifest_id": "solo-confirm-v1-26",
+  "description": "Frozen 26-config independent confirmation manifest (16 Wave-2 finalists + shadow-2-d32 deck-length contrast + 4 Playtest v7 baselines + Wave 1 shadow-hunt-clean + highest-BGG Grand Tour + 3 Diva contrast configs).",
+  "primary_contrasts": [
+    {
+      "base_id": "v7-shadow",
+      "candidate_id": "shadow-1",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-shadow",
+      "candidate_id": "wave1-shadow-clean",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-rival",
+      "candidate_id": "auditor-1",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-rival",
+      "candidate_id": "auditor-3",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-orbit",
+      "candidate_id": "twin-1",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-orbit",
+      "candidate_id": "twin-3",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-patron",
+      "candidate_id": "tour-1",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-patron",
+      "candidate_id": "tour-2",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "v7-patron",
+      "candidate_id": "tour-best-bgg",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "tour-bgg-diva-off",
+      "candidate_id": "tour-bgg-diva-on",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "tour-1",
+      "candidate_id": "tour-1-diva-on",
+      "pairing": "paired"
+    },
+    {
+      "base_id": "tour-1",
+      "candidate_id": "shadow-1",
+      "pairing": "unpaired"
+    },
+    {
+      "base_id": "shadow-1",
+      "candidate_id": "shadow-2-d32",
+      "pairing": "paired"
+    }
+  ],
+  "entries": [
+    {
+      "id": "shadow-1",
+      "group": "finalist",
+      "notes": "Wave 2 High #1 (all-rows #1; 94.30) & #1 BGG (7.6910); d26 2-entry t9 torches3 no-stun",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=26|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 26
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 9,
+          "goal_entries_to_bank": 2,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
+      "id": "shadow-2-d32",
+      "group": "pareto-extra",
+      "notes": "Wave 2 High #2 (all-rows #2; 94.28, tied #1 BGG 7.6884); d32 2-entry t9 torches3 no-stun (deck-length contrast vs shadow-1)",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 32
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 9,
+          "goal_entries_to_bank": 2,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
+      "id": "shadow-2",
+      "group": "finalist",
+      "notes": "Wave 2 High #3 (all-rows #3; 94.15); d30 2-entry t9 torches3 no-stun",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=30|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 9,
+          "goal_entries_to_bank": 2,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
+      "id": "shadow-3",
+      "group": "finalist",
+      "notes": "Wave 2 High #4 (all-rows #4; 93.92); d32 1-entry t11 torches3 stun=true",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=true|strike_severity=torch-only|target_points=11|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 32
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 11,
+          "goal_entries_to_bank": 1,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": true
+        }
+      }
+    },
+    {
+      "id": "shadow-4",
+      "group": "finalist",
+      "notes": "Wave 2 High #18 (92.91, curated as best-pair Shadow); d26 1-entry t9 torches3 no-stun",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=26|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 26
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 9,
+          "goal_entries_to_bank": 1,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
+      "id": "tour-1",
+      "group": "finalist",
+      "notes": "Wave 2 High #1 (all-rows #1; 91.48) & best-pair Tour; d26 wandering open2 burn2 panorama3 t13 taste=true diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=2|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=true",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 26
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 2,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": true,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "tour-2",
+      "group": "finalist",
+      "notes": "Wave 2 High #2 (all-rows #2; 91.34) & Wave 1 Dual Lens preset; d28 rotate60 open3 burn1 dual-lens t14 taste=true diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=28|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=1|scoring=dual-lens|target_points=14|taste_persona=true",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 28
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 14,
+          "motion": "rotate60-cw",
+          "scoring": "dual-lens",
+          "taste_persona": true,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 1,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "tour-3",
+      "group": "finalist",
+      "notes": "Wave 2 High #4 (all-rows #4; 89.97, curated as top diva=false no-taste); d26 wandering open3 burn1 panorama3 t13 taste=false diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=3|restless_burn_cards=1|scoring=panorama-3|target_points=13|taste_persona=false",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 26
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": false,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 1,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "tour-4",
+      "group": "finalist",
+      "notes": "Wave 2 High #5 (all-rows #5; 89.87); d30 rotate60 open3 burn2 panorama3 t13 taste=true diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=30|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=true",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 13,
+          "motion": "rotate60-cw",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": true,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "twin-1",
+      "group": "finalist",
+      "notes": "Wave 2 High #1 (all-rows #1; 91.00); d29 lose-life follow4 quota5 muse=true cross-twin zd=2",
+      "config": {
+        "label": "bx/the-other-you:collision_rule=lose-life|deck_size=29|follow_steps=4|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=2",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 29
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "the-other-you",
+          "tether_radius": null,
+          "max_sync_gap": null,
+          "cadence": "both5",
+          "goal_entries_to_bank": 2,
+          "goal_quota_each": 5,
+          "lives": 4,
+          "choose_lead": true,
+          "synergy": "cross-twin-resonance",
+          "collision_rule": "lose-life",
+          "follow_steps": 4,
+          "mentor_persona": false,
+          "spent_reunion": false,
+          "zero_death_burn_cards": 2,
+          "muse_on_bank": true
+        }
+      }
+    },
+    {
+      "id": "twin-2",
+      "group": "finalist",
+      "notes": "Wave 2 High #2 (all-rows #2; 90.58); d29 swap-goals follow4 quota5 muse=true cross-twin zd=2",
+      "config": {
+        "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=4|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=2",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 29
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "the-other-you",
+          "tether_radius": null,
+          "max_sync_gap": null,
+          "cadence": "both5",
+          "goal_entries_to_bank": 2,
+          "goal_quota_each": 5,
+          "lives": 4,
+          "choose_lead": true,
+          "synergy": "cross-twin-resonance",
+          "collision_rule": "swap-goals",
+          "follow_steps": 4,
+          "mentor_persona": false,
+          "spent_reunion": false,
+          "zero_death_burn_cards": 2,
+          "muse_on_bank": true
+        }
+      }
+    },
+    {
+      "id": "twin-3",
+      "group": "finalist",
+      "notes": "Wave 2 High #3 (all-rows #3; 89.97) & Wave 1 Cross-Twin preset; d32 swap-goals follow3 quota5 muse=false cross-twin zd=0",
+      "config": {
+        "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=32|follow_steps=3|goal_quota_each=5|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 32
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "the-other-you",
+          "tether_radius": null,
+          "max_sync_gap": null,
+          "cadence": "both5",
+          "goal_entries_to_bank": 2,
+          "goal_quota_each": 5,
+          "lives": 3,
+          "choose_lead": true,
+          "synergy": "cross-twin-resonance",
+          "collision_rule": "swap-goals",
+          "follow_steps": 3,
+          "mentor_persona": false,
+          "spent_reunion": false,
+          "zero_death_burn_cards": 0,
+          "muse_on_bank": false
+        }
+      }
+    },
+    {
+      "id": "twin-4",
+      "group": "finalist",
+      "notes": "Wave 2 High #4 (all-rows #4; 89.57); d29 swap-goals follow3 quota5 muse=true cross-twin zd=0",
+      "config": {
+        "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=3|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=0",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 29
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "the-other-you",
+          "tether_radius": null,
+          "max_sync_gap": null,
+          "cadence": "both5",
+          "goal_entries_to_bank": 2,
+          "goal_quota_each": 5,
+          "lives": 3,
+          "choose_lead": true,
+          "synergy": "cross-twin-resonance",
+          "collision_rule": "swap-goals",
+          "follow_steps": 3,
+          "mentor_persona": false,
+          "spent_reunion": false,
+          "zero_death_burn_cards": 0,
+          "muse_on_bank": true
+        }
+      }
+    },
+    {
+      "id": "auditor-1",
+      "group": "finalist",
+      "notes": "Wave 2 High #1 (all-rows #1; 90.99); d28 wake-collapse fixed-stun burn2 gap-pause r6/w12",
+      "config": {
+        "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=fixed-stun|restless_burn_cards=2|rival_board_mode=gap-pause|rival_race_target=6|win_race_target=12",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "wake-collapse",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 28
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "usurpers-wake",
+          "market_width": 3,
+          "rival_motion": "bounce",
+          "claim_cap_per_turn": 1,
+          "rival_sanctuary": "embargo",
+          "net_target": 10,
+          "obsession": "fixed-redirect-deny-stun",
+          "coup": "none",
+          "rival_starting_claims": 0,
+          "rival_board_mode": "clockwork-advance-gap-pause",
+          "auditor_spotlight": true,
+          "win_race_target": 12,
+          "rival_race_target": 6,
+          "restless_burn_cards": 2
+        }
+      }
+    },
+    {
+      "id": "auditor-2",
+      "group": "finalist",
+      "notes": "Wave 2 High #2 (all-rows #4; 90.27, curated for obs=none seek-fast diversity); d28 wake-collapse obs=none burn1 seek-fast r6/w11",
+      "config": {
+        "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=seek-fast|rival_race_target=6|win_race_target=11",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "wake-collapse",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 28
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "usurpers-wake",
+          "market_width": 3,
+          "rival_motion": "bounce",
+          "claim_cap_per_turn": 1,
+          "rival_sanctuary": "embargo",
+          "net_target": 10,
+          "obsession": "none",
+          "coup": "none",
+          "rival_starting_claims": 0,
+          "rival_board_mode": "hex-arrow-seek-fast",
+          "auditor_spotlight": true,
+          "win_race_target": 11,
+          "rival_race_target": 6,
+          "restless_burn_cards": 1
+        }
+      }
+    },
+    {
+      "id": "auditor-3",
+      "group": "finalist",
+      "notes": "Wave 2 High #3 (all-rows #5; 90.23) & Wave 1 clean preset; d28 wake-collapse obs=none burn1 advance r5/w11",
+      "config": {
+        "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|win_race_target=11",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "wake-collapse",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 28
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "usurpers-wake",
+          "market_width": 3,
+          "rival_motion": "bounce",
+          "claim_cap_per_turn": 1,
+          "rival_sanctuary": "embargo",
+          "net_target": 10,
+          "obsession": "none",
+          "coup": "none",
+          "rival_starting_claims": 0,
+          "rival_board_mode": "clockwork-advance",
+          "auditor_spotlight": true,
+          "win_race_target": 11,
+          "rival_race_target": 5,
+          "restless_burn_cards": 1
+        }
+      }
+    },
+    {
+      "id": "auditor-4",
+      "group": "finalist",
+      "notes": "Wave 2 High #4 (all-rows #10; 90.04, curated for erosion=none minimal diversity); d28 erosion=none obs=none burn1 advance r4/w11",
+      "config": {
+        "label": "bx/usurpers-wake:deck_size=28|erosion=none|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=4|win_race_target=11",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 28
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "usurpers-wake",
+          "market_width": 3,
+          "rival_motion": "bounce",
+          "claim_cap_per_turn": 1,
+          "rival_sanctuary": "embargo",
+          "net_target": 10,
+          "obsession": "none",
+          "coup": "none",
+          "rival_starting_claims": 0,
+          "rival_board_mode": "clockwork-advance",
+          "auditor_spotlight": true,
+          "win_race_target": 11,
+          "rival_race_target": 4,
+          "restless_burn_cards": 1
+        }
+      }
+    },
+    {
+      "id": "v7-shadow",
+      "group": "v7-baseline",
+      "notes": "Actual Playtest v7 Shadow Hunt baseline (r2-s5-1entry-t11-d30-l3)",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=30|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=true|strike_severity=torch-only|target_points=11|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 11,
+          "goal_entries_to_bank": 1,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": true
+        }
+      }
+    },
+    {
+      "id": "v7-rival",
+      "group": "v7-baseline",
+      "notes": "Actual Playtest v7 Auditor's Spotlight baseline (r3-r4-moatpause-burn2-t12-r4-d30)",
+      "config": {
+        "label": "bx/usurpers-wake:deck_size=30|erosion=wake-collapse|obsession=fixed-stun|restless_burn_cards=2|rival_board_mode=gap-pause|rival_race_target=4|win_race_target=12",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "wake-collapse",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "usurpers-wake",
+          "market_width": 3,
+          "rival_motion": "bounce",
+          "claim_cap_per_turn": 1,
+          "rival_sanctuary": "embargo",
+          "net_target": 10,
+          "obsession": "fixed-redirect-deny-stun",
+          "coup": "none",
+          "rival_starting_claims": 0,
+          "rival_board_mode": "clockwork-advance-gap-pause",
+          "auditor_spotlight": true,
+          "win_race_target": 12,
+          "rival_race_target": 4,
+          "restless_burn_cards": 2
+        }
+      }
+    },
+    {
+      "id": "v7-orbit",
+      "group": "v7-baseline",
+      "notes": "Actual Playtest v7 Twin Sightline baseline (r2-o5-muse-zerodeath-53-burn2-d30)",
+      "config": {
+        "label": "v7-orbit/r2-o5-muse-zerodeath-53-burn2-d30",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "the-other-you",
+          "tether_radius": null,
+          "max_sync_gap": null,
+          "cadence": "both5",
+          "goal_entries_to_bank": 2,
+          "goal_quota_each": 4,
+          "lives": 4,
+          "choose_lead": true,
+          "synergy": "twin-sightline",
+          "collision_rule": "swap-goals",
+          "follow_steps": 3,
+          "mentor_persona": false,
+          "spent_reunion": false,
+          "zero_death_burn_cards": 2,
+          "muse_on_bank": true
+        }
+      }
+    },
+    {
+      "id": "v7-patron",
+      "group": "v7-baseline",
+      "notes": "Actual Playtest v7 Grand Tour baseline (r2-panorama-diva-taste1-t14-d30)",
+      "config": {
+        "label": "bx/patron-tour:deck_size=30|diva_selfie=true|motion=wandering|open_commissions=3|restless_burn_cards=2|scoring=panorama-3|target_points=14|taste_persona=true",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 14,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": true,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": true
+        }
+      }
+    },
+    {
+      "id": "wave1-shadow-clean",
+      "group": "wave1-preset",
+      "notes": "Playtest Wave 1 shadow-hunt-clean preset (Wave 2 High #13; 93.00 / 7.6884); d32 2-entry t12 torches4 no-stun",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=12|torches=4",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 32
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 4,
+          "target_points": 12,
+          "goal_entries_to_bank": 2,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
+      "id": "tour-best-bgg",
+      "group": "pareto-extra",
+      "notes": "Highest-BGG Grand Tour candidate (7.6534, 2 counted extra rules); d30 wandering open2 burn2 panorama3 t13 taste=false diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=30|diva_selfie=false|motion=wandering|open_commissions=2|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=false",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 2,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": false,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "tour-bgg-diva-on",
+      "group": "diva-contrast",
+      "notes": "Best-BGG Diva-enabled Grand Tour (7.6101 vs 7.4745 off); d30 wandering open3 burn2 panorama3 t13 taste=false diva=true",
+      "config": {
+        "label": "bx/patron-tour:deck_size=30|diva_selfie=true|motion=wandering|open_commissions=3|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=false",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": false,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": true
+        }
+      }
+    },
+    {
+      "id": "tour-bgg-diva-off",
+      "group": "diva-contrast",
+      "notes": "Exact Diva-off sibling of tour-bgg-diva-on; d30 wandering open3 burn2 panorama3 t13 taste=false diva=false",
+      "config": {
+        "label": "bx/patron-tour:deck_size=30|diva_selfie=false|motion=wandering|open_commissions=3|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=false",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 30
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 3,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": false,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": false
+        }
+      }
+    },
+    {
+      "id": "tour-1-diva-on",
+      "group": "diva-contrast",
+      "notes": "Exact Diva-on sibling of tour-1 (7.4052 vs 7.6498 off); d26 wandering open2 burn2 panorama3 t13 taste=true diva=true",
+      "config": {
+        "label": "bx/patron-tour:deck_size=26|diva_selfie=true|motion=wandering|open_commissions=2|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=true",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 26
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "patron-tour",
+          "open_commissions": 2,
+          "target_points": 13,
+          "motion": "wandering-celebrity",
+          "scoring": {
+            "distance-scaled": {
+              "cap": 3
+            }
+          },
+          "taste_persona": true,
+          "taste_bonus_pts": 1,
+          "restless_burn_cards": 2,
+          "diva_selfie": true
+        }
+      }
+    }
+  ]
+}

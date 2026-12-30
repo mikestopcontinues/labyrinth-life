@@ -1,4 +1,6 @@
 use crate::matrix;
+use crate::provenance::capture_run_metadata_exact;
+use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
 use crate::store;
 use anyhow::{Context, Result};
 use lablife_core::DeckGenerationConfig;
@@ -9,7 +11,6 @@ use lablife_solo_ai::{
     measure_identity_policy_jsd_seed, measure_paired_crn_policy_jsd_seed, play_solo_game,
     reduce_jsd_samples, summarize_results,
 };
-use lablife_store::io::RunMetadata;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -70,18 +71,8 @@ pub(crate) fn eval_tier_parallel(
         .into_par_iter()
         .map(|i| {
             let seed = format!("{run_seed}:{i}");
-            let act_seed = 0x517c_c1b7_2722_0a95u64
-                .wrapping_add(u64::from(i).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                .wrapping_add(match tier {
-                    SoloAgentTier::Random => 1,
-                    SoloAgentTier::Greedy => 2,
-                    SoloAgentTier::Ismcts32 => 3,
-                    SoloAgentTier::Ismcts128 => 4,
-                    SoloAgentTier::Oracle128 => 5,
-                    SoloAgentTier::NeuralPolicy => 6,
-                    SoloAgentTier::AlphaZero => 7,
-                    SoloAgentTier::AlphaZeroOracle => 8,
-                });
+            let act_seed =
+                derive_solo_action_seed(run_seed, i, SoloRngPurpose::GameAction, tier.as_str());
             play_solo_game(&seed, cfg.clone(), cards.clone(), agent, act_seed)
         })
         .collect();
@@ -178,7 +169,7 @@ async fn run_sweep(
             .map_err(|e| anyhow::anyhow!("invalid ablation {}: {e}", abl.ablated.label))?;
     }
 
-    let run_meta = RunMetadata::capture(
+    let run_meta = capture_run_metadata_exact(
         format!("lablife-solo-az sweep --matrix {matrix_name}"),
         &format!(
             "matrix={matrix_name};games={games_per_tier};exp128={include_exp128};orc128={include_oracle128}"
@@ -208,9 +199,11 @@ async fn run_sweep(
     );
 
     let mut base_evals: HashMap<String, BaseEvalBundle> = HashMap::new();
+    let mut stopped_by_signal = false;
 
     for (idx, cfg) in matrix.iter().enumerate() {
         if stop_flag.load(Ordering::SeqCst) {
+            stopped_by_signal = true;
             tracing::info!(
                 completed_configs = idx,
                 total_configs = matrix.len(),
@@ -324,8 +317,10 @@ async fn run_sweep(
     }
 
     let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
+    let mut completed_ablations = 0usize;
     for (ai, abl) in ablations.iter().enumerate() {
         if stop_flag.load(Ordering::SeqCst) {
+            stopped_by_signal = true;
             tracing::info!(
                 completed_ablations = ai,
                 total_ablations = ablations.len(),
@@ -391,6 +386,21 @@ async fn run_sweep(
                 ct0.elapsed().as_secs_f32()
             );
         }
+        completed_ablations += 1;
+    }
+
+    let is_complete = !stopped_by_signal
+        && base_evals.len() == matrix.len()
+        && completed_ablations == ablations.len();
+    if !is_complete {
+        store::checkpoint_and_close(pool).await?;
+        anyhow::bail!(
+            "sweep incomplete ({}/{} configs, {}/{} ablations); checkpointed partial DB without printing final leaderboard",
+            base_evals.len(),
+            matrix.len(),
+            completed_ablations,
+            ablations.len()
+        );
     }
 
     let mut ranked = Vec::new();

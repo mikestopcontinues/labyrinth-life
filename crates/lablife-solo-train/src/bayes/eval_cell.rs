@@ -5,6 +5,7 @@ use super::space::cell_to_solo_config;
 use super::space_map::signature_ablations_for;
 use crate::cmd_eval_nn::measure_paired_crn_policy_jsd_with_net_parallel;
 use crate::cmd_sweep::{eval_tier_parallel, measure_paired_crn_policy_jsd_parallel};
+use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
 use anyhow::Result;
 use lablife_audience::solo::{
     SoloAudienceResult, SoloEvalAudienceBundle, SoloEvalProfileInput,
@@ -225,9 +226,8 @@ fn eval_net_tier(
     let jobs: Vec<(String, u64)> = (0..n_games)
         .map(|i| {
             let seed = format!("{seed_prefix}:{i}");
-            let act_seed = 0x717C_C1B7_2722_0A95u64
-                .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                .wrapping_add(u64::from(search_cfg.sims as u32));
+            let act_seed =
+                derive_solo_action_seed(seed_prefix, i, SoloRngPurpose::NeuralEval, tier.as_str());
             (seed, act_seed)
         })
         .collect();
