@@ -31,8 +31,13 @@ Manage two explicit hardware lanes so workloads run concurrently without collidi
   - Never run `cargo build --release` in the main checkout while an active trainer executes from `target/release/`; build and test in isolated worktrees.
 - **Lane 2 — Cosmo CPU Lane (16-core Linux NUC over SSH):**
   - Read `~/.agents/skills/cosmo/SKILL.md` before scheduling remote CPU jobs.
-  - Ideal for CPU-only workloads (`lablife-solo-az sweep|eval-nn|warmstart`, `lablife-az` CPU sweeps/calibration, `LL Science` CQR/surrogate cross-validation) compiled with `RUSTFLAGS="-C target-cpu=native"` (AVX2+FMA).
+  - Ideal for CPU-only workloads (`lablife-solo-az bayes-explore|sweep|eval-nn|warmstart`, `lablife-az` CPU sweeps/calibration, `LL Science` CQR/surrogate cross-validation) compiled with `RUSTFLAGS="-C target-cpu=native"` (AVX2+FMA).
   - Respect living-room acoustics: run under `nice -n 10`, cap thread counts during daytime, reserve full multi-core batches for the night window, and never run VMs or local LLMs on Cosmo.
+
+## Peer-to-Peer Specialist Protocol
+
+- Specialists are unblocked to message one another directly via `send_message` (using the active 8-seat directory persisted in Fireclick L1) for wire-schema/interface Q&A, parallel contract alignment, and read-only cross-checks (`<= 2` back-and-forth turns per topic).
+- Preserve strict write ownership, isolated worktrees, fresh-context Critic/merge gates, and centralized Mac Metal / Cosmo compute scheduling under `LL Captain`. Scope changes, new cross-crate deps, or design disagreements escalate to `LL Captain`.
 
 ## Mandatory Quality Gates Before Merge or GPU Spend
 
