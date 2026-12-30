@@ -199,9 +199,11 @@ async fn run_sweep(
     );
 
     let mut base_evals: HashMap<String, BaseEvalBundle> = HashMap::new();
+    let mut stopped_by_signal = false;
 
     for (idx, cfg) in matrix.iter().enumerate() {
         if stop_flag.load(Ordering::SeqCst) {
+            stopped_by_signal = true;
             tracing::info!(
                 completed_configs = idx,
                 total_configs = matrix.len(),
@@ -315,8 +317,10 @@ async fn run_sweep(
     }
 
     let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
+    let mut completed_ablations = 0usize;
     for (ai, abl) in ablations.iter().enumerate() {
         if stop_flag.load(Ordering::SeqCst) {
+            stopped_by_signal = true;
             tracing::info!(
                 completed_ablations = ai,
                 total_ablations = ablations.len(),
@@ -382,6 +386,21 @@ async fn run_sweep(
                 ct0.elapsed().as_secs_f32()
             );
         }
+        completed_ablations += 1;
+    }
+
+    let is_complete = !stopped_by_signal
+        && base_evals.len() == matrix.len()
+        && completed_ablations == ablations.len();
+    if !is_complete {
+        store::checkpoint_and_close(pool).await?;
+        anyhow::bail!(
+            "sweep incomplete ({}/{} configs, {}/{} ablations); checkpointed partial DB without printing final leaderboard",
+            base_evals.len(),
+            matrix.len(),
+            completed_ablations,
+            ablations.len()
+        );
     }
 
     let mut ranked = Vec::new();

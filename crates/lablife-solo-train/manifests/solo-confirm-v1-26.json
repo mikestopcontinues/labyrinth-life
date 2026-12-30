@@ -1,62 +1,79 @@
 {
   "schema_version": 1,
-  "manifest_id": "solo-confirm-v1-25",
-  "description": "Frozen 25-config independent confirmation manifest (16 Wave-2 finalists + 4 Playtest v7 baselines + Wave 1 shadow-hunt-clean + highest-BGG Grand Tour + 3 Diva contrast configs).",
+  "manifest_id": "solo-confirm-v1-26",
+  "description": "Frozen 26-config independent confirmation manifest (16 Wave-2 finalists + shadow-2-d32 deck-length contrast + 4 Playtest v7 baselines + Wave 1 shadow-hunt-clean + highest-BGG Grand Tour + 3 Diva contrast configs).",
   "primary_contrasts": [
     {
       "base_id": "v7-shadow",
-      "candidate_id": "shadow-1"
+      "candidate_id": "shadow-1",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-shadow",
-      "candidate_id": "wave1-shadow-clean"
+      "candidate_id": "wave1-shadow-clean",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-rival",
-      "candidate_id": "auditor-1"
+      "candidate_id": "auditor-1",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-rival",
-      "candidate_id": "auditor-3"
+      "candidate_id": "auditor-3",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-orbit",
-      "candidate_id": "twin-1"
+      "candidate_id": "twin-1",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-orbit",
-      "candidate_id": "twin-3"
+      "candidate_id": "twin-3",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-patron",
-      "candidate_id": "tour-1"
+      "candidate_id": "tour-1",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-patron",
-      "candidate_id": "tour-2"
+      "candidate_id": "tour-2",
+      "pairing": "paired"
     },
     {
       "base_id": "v7-patron",
-      "candidate_id": "tour-best-bgg"
+      "candidate_id": "tour-best-bgg",
+      "pairing": "paired"
     },
     {
       "base_id": "tour-bgg-diva-off",
-      "candidate_id": "tour-bgg-diva-on"
+      "candidate_id": "tour-bgg-diva-on",
+      "pairing": "paired"
     },
     {
       "base_id": "tour-1",
-      "candidate_id": "tour-1-diva-on"
+      "candidate_id": "tour-1-diva-on",
+      "pairing": "paired"
     },
     {
       "base_id": "tour-1",
-      "candidate_id": "shadow-1"
+      "candidate_id": "shadow-1",
+      "pairing": "unpaired"
+    },
+    {
+      "base_id": "shadow-1",
+      "candidate_id": "shadow-2-d32",
+      "pairing": "paired"
     }
   ],
   "entries": [
     {
       "id": "shadow-1",
       "group": "finalist",
-      "notes": "Wave 2 #1 SoloScore (94.30) & #1 BGG (7.6910); d26 2-entry t9 torches3 no-stun",
+      "notes": "Wave 2 High #1 (all-rows #1; 94.30) & #1 BGG (7.6910); d26 2-entry t9 torches3 no-stun",
       "config": {
         "label": "bx/shadow-hunt:deck_size=26|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
         "is_control": false,
@@ -97,9 +114,52 @@
       }
     },
     {
+      "id": "shadow-2-d32",
+      "group": "pareto-extra",
+      "notes": "Wave 2 High #2 (all-rows #2; 94.28, tied #1 BGG 7.6884); d32 2-entry t9 torches3 no-stun (deck-length contrast vs shadow-1)",
+      "config": {
+        "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
+        "is_control": false,
+        "common": {
+          "charm_command": "verbatim-pawn",
+          "erosion": "none",
+          "defense_slot": "sanctuary",
+          "board": "open-table",
+          "greed_chain_limit": 1,
+          "luck_mode": "draw2-keep3-return-bottom",
+          "restless_labyrinth": true,
+          "clock": {
+            "deck-as-clock": {
+              "deck_size": 32
+            }
+          },
+          "turn_order": "play-then-move",
+          "starting_flower": true
+        },
+        "archetype": {
+          "archetype": "shadow-hunt",
+          "hunter_count": 1,
+          "hunter_motion": "always-one-hex-toward",
+          "hunger_ambush": false,
+          "strike_severity": "one-torch-only",
+          "torches": 3,
+          "target_points": 9,
+          "goal_entries_to_bank": 2,
+          "strike_relocation": "stay-put-stun1",
+          "stalker_signature": false,
+          "predator_mode": "the-gaze",
+          "dare_bonus": false,
+          "open_goal_count": 3,
+          "stalker_bounty": "none",
+          "gaze_dare": true,
+          "stalker_stun_on_match": false
+        }
+      }
+    },
+    {
       "id": "shadow-2",
       "group": "finalist",
-      "notes": "Wave 2 #3 SoloScore (94.15); d30 2-entry t9 torches3 no-stun",
+      "notes": "Wave 2 High #3 (all-rows #3; 94.15); d30 2-entry t9 torches3 no-stun",
       "config": {
         "label": "bx/shadow-hunt:deck_size=30|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
         "is_control": false,
@@ -142,7 +202,7 @@
     {
       "id": "shadow-3",
       "group": "finalist",
-      "notes": "Wave 2 #4 SoloScore (93.92); d32 1-entry t11 torches3 stun=true",
+      "notes": "Wave 2 High #4 (all-rows #4; 93.92); d32 1-entry t11 torches3 stun=true",
       "config": {
         "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=true|strike_severity=torch-only|target_points=11|torches=3",
         "is_control": false,
@@ -185,7 +245,7 @@
     {
       "id": "shadow-4",
       "group": "finalist",
-      "notes": "Wave 2 best-pair Shadow (92.91); d26 1-entry t9 torches3 no-stun",
+      "notes": "Wave 2 High #18 (92.91, curated as best-pair Shadow); d26 1-entry t9 torches3 no-stun",
       "config": {
         "label": "bx/shadow-hunt:deck_size=26|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3",
         "is_control": false,
@@ -228,7 +288,7 @@
     {
       "id": "tour-1",
       "group": "finalist",
-      "notes": "Wave 2 #1 Grand Tour (91.48) & best-pair Tour; d26 wandering open2 burn2 panorama3 t13 taste=true diva=false",
+      "notes": "Wave 2 High #1 (all-rows #1; 91.48) & best-pair Tour; d26 wandering open2 burn2 panorama3 t13 taste=true diva=false",
       "config": {
         "label": "bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=2|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=true",
         "is_control": false,
@@ -268,7 +328,7 @@
     {
       "id": "tour-2",
       "group": "finalist",
-      "notes": "Wave 2 #2 Grand Tour (91.34) & Wave 1 Dual Lens preset; d28 rotate60 open3 burn1 dual-lens t14 taste=true diva=false",
+      "notes": "Wave 2 High #2 (all-rows #2; 91.34) & Wave 1 Dual Lens preset; d28 rotate60 open3 burn1 dual-lens t14 taste=true diva=false",
       "config": {
         "label": "bx/patron-tour:deck_size=28|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=1|scoring=dual-lens|target_points=14|taste_persona=true",
         "is_control": false,
@@ -304,7 +364,7 @@
     {
       "id": "tour-3",
       "group": "finalist",
-      "notes": "Wave 2 #4 Grand Tour (89.97) ultra-clean no-taste; d26 wandering open3 burn1 panorama3 t13 taste=false diva=false",
+      "notes": "Wave 2 High #4 (all-rows #4; 89.97, curated as top diva=false no-taste); d26 wandering open3 burn1 panorama3 t13 taste=false diva=false",
       "config": {
         "label": "bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=3|restless_burn_cards=1|scoring=panorama-3|target_points=13|taste_persona=false",
         "is_control": false,
@@ -344,7 +404,7 @@
     {
       "id": "tour-4",
       "group": "finalist",
-      "notes": "Wave 2 #5 Grand Tour (89.87); d30 rotate60 open3 burn2 panorama3 t13 taste=true diva=false",
+      "notes": "Wave 2 High #5 (all-rows #5; 89.87); d30 rotate60 open3 burn2 panorama3 t13 taste=true diva=false",
       "config": {
         "label": "bx/patron-tour:deck_size=30|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=2|scoring=panorama-3|target_points=13|taste_persona=true",
         "is_control": false,
@@ -384,7 +444,7 @@
     {
       "id": "twin-1",
       "group": "finalist",
-      "notes": "Wave 2 #1 Twin Sightline (91.00); d29 lose-life follow4 quota5 muse=true cross-twin zd=2",
+      "notes": "Wave 2 High #1 (all-rows #1; 91.00); d29 lose-life follow4 quota5 muse=true cross-twin zd=2",
       "config": {
         "label": "bx/the-other-you:collision_rule=lose-life|deck_size=29|follow_steps=4|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=2",
         "is_control": false,
@@ -426,7 +486,7 @@
     {
       "id": "twin-2",
       "group": "finalist",
-      "notes": "Wave 2 #2 Twin Sightline (90.58); d29 swap-goals follow4 quota5 muse=true cross-twin zd=2",
+      "notes": "Wave 2 High #2 (all-rows #2; 90.58); d29 swap-goals follow4 quota5 muse=true cross-twin zd=2",
       "config": {
         "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=4|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=2",
         "is_control": false,
@@ -468,7 +528,7 @@
     {
       "id": "twin-3",
       "group": "finalist",
-      "notes": "Wave 2 #3 Twin Sightline (89.97) & Wave 1 Cross-Twin preset; d32 swap-goals follow3 quota5 muse=false cross-twin zd=0",
+      "notes": "Wave 2 High #3 (all-rows #3; 89.97) & Wave 1 Cross-Twin preset; d32 swap-goals follow3 quota5 muse=false cross-twin zd=0",
       "config": {
         "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=32|follow_steps=3|goal_quota_each=5|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0",
         "is_control": false,
@@ -510,7 +570,7 @@
     {
       "id": "twin-4",
       "group": "finalist",
-      "notes": "Wave 2 #4 Twin Sightline (89.57); d29 swap-goals follow3 quota5 muse=true cross-twin zd=0",
+      "notes": "Wave 2 High #4 (all-rows #4; 89.57); d29 swap-goals follow3 quota5 muse=true cross-twin zd=0",
       "config": {
         "label": "bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=3|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=0",
         "is_control": false,
@@ -552,7 +612,7 @@
     {
       "id": "auditor-1",
       "group": "finalist",
-      "notes": "Wave 2 #1 Auditor's Spotlight (90.99); d28 wake-collapse fixed-stun burn2 gap-pause r6/w12",
+      "notes": "Wave 2 High #1 (all-rows #1; 90.99); d28 wake-collapse fixed-stun burn2 gap-pause r6/w12",
       "config": {
         "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=fixed-stun|restless_burn_cards=2|rival_board_mode=gap-pause|rival_race_target=6|win_race_target=12",
         "is_control": false,
@@ -593,7 +653,7 @@
     {
       "id": "auditor-2",
       "group": "finalist",
-      "notes": "Wave 2 #2 Auditor's Spotlight (90.27); d28 wake-collapse obs=none burn1 seek-fast r6/w11",
+      "notes": "Wave 2 High #2 (all-rows #4; 90.27, curated for obs=none seek-fast diversity); d28 wake-collapse obs=none burn1 seek-fast r6/w11",
       "config": {
         "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=seek-fast|rival_race_target=6|win_race_target=11",
         "is_control": false,
@@ -634,7 +694,7 @@
     {
       "id": "auditor-3",
       "group": "finalist",
-      "notes": "Wave 2 #3 Auditor's Spotlight (90.23) & Wave 1 clean preset; d28 wake-collapse obs=none burn1 advance r5/w11",
+      "notes": "Wave 2 High #3 (all-rows #5; 90.23) & Wave 1 clean preset; d28 wake-collapse obs=none burn1 advance r5/w11",
       "config": {
         "label": "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|win_race_target=11",
         "is_control": false,
@@ -675,7 +735,7 @@
     {
       "id": "auditor-4",
       "group": "finalist",
-      "notes": "Wave 2 #4 Auditor's Spotlight (90.04) zero-erosion minimal; d28 erosion=none obs=none burn1 advance r4/w11",
+      "notes": "Wave 2 High #4 (all-rows #10; 90.04, curated for erosion=none minimal diversity); d28 erosion=none obs=none burn1 advance r4/w11",
       "config": {
         "label": "bx/usurpers-wake:deck_size=28|erosion=none|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=4|win_race_target=11",
         "is_control": false,
@@ -882,7 +942,7 @@
     {
       "id": "wave1-shadow-clean",
       "group": "wave1-preset",
-      "notes": "Playtest Wave 1 shadow-hunt-clean preset (d32 2-entry t12 torches4 no-stun; 93.00 / 7.6884)",
+      "notes": "Playtest Wave 1 shadow-hunt-clean preset (Wave 2 High #13; 93.00 / 7.6884); d32 2-entry t12 torches4 no-stun",
       "config": {
         "label": "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=12|torches=4",
         "is_control": false,

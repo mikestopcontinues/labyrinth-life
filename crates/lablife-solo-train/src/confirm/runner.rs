@@ -4,7 +4,7 @@
 //! plus every enabled ablation independently (and an identity no-op ablation positive/negative
 //! control) on fresh non-overlapping deals using hashed independent action RNG streams.
 
-use super::manifest::load_confirm_manifest;
+use super::manifest::{load_confirm_manifest, validate_confirm_args};
 use super::report::{
     ConfirmEntrySummary, ConfirmSummaryReport, IdentityControlResult, build_contrasts,
     discordant_counts, to_tier_stats, write_jsonl_atomic,
@@ -93,33 +93,6 @@ pub struct ConfirmArgs {
     /// Bootstrap resamples for paired 95% confidence intervals.
     #[arg(long, default_value_t = 2000)]
     pub bootstrap_resamples: usize,
-}
-
-fn validate_confirm_args(args: &ConfirmArgs) -> Result<()> {
-    if args.games == 0 {
-        anyhow::bail!("--games must be > 0");
-    }
-    let ns = args.seed_namespace.trim();
-    if ns.is_empty() {
-        anyhow::bail!("--seed-namespace must be non-empty");
-    }
-    for forbidden in ["solo-bayes-high", "solo-bayes-screen", "p15", "p2"] {
-        if ns == forbidden || ns.starts_with(&format!("{forbidden}-")) {
-            anyhow::bail!(
-                "--seed-namespace `{ns}` overlaps historical/discovery namespace `{forbidden}`"
-            );
-        }
-    }
-    let out_str = args.out_dir.to_string_lossy();
-    if out_str.ends_with("solo-bayes.sqlite") {
-        anyhow::bail!("--out-dir must be an isolated directory, not solo-bayes.sqlite");
-    }
-    let candidate_db = args.out_dir.join("confirm.sqlite");
-    let live_bayes = lablife_store::io::resolve_default_data_dir().join("solo-bayes.sqlite");
-    if candidate_db == live_bayes {
-        anyhow::bail!("refusing to write confirm.sqlite over live solo-bayes.sqlite");
-    }
-    Ok(())
 }
 
 /// Canonical fresh deal namespace for `(seed_namespace, mode_id)`.
@@ -374,8 +347,10 @@ pub async fn run_confirm(
     let mut per_seed_by_key: HashMap<(String, String), Vec<PerSeedRecord>> = HashMap::new();
     let mut entry_summaries = Vec::with_capacity(manifest.entries.len());
 
+    let mut stopped_by_signal = false;
     for (idx, entry) in manifest.entries.iter().enumerate() {
         if stop_flag.load(Ordering::SeqCst) {
+            stopped_by_signal = true;
             tracing::info!(
                 completed = idx,
                 total = manifest.entries.len(),
@@ -564,12 +539,46 @@ pub async fn run_confirm(
         });
     }
 
-    let contrasts = build_contrasts(
+    let is_complete = !stopped_by_signal && entry_summaries.len() == manifest.entries.len();
+    write_jsonl_atomic(&args.out_dir.join("per_seed.jsonl"), &all_records)?;
+    if !is_complete {
+        let partial = ConfirmSummaryReport {
+            complete: false,
+            run_id,
+            manifest_id: manifest.manifest_id,
+            manifest_sha256,
+            binary_sha256,
+            git_sha: run_meta.git_sha,
+            git_dirty: run_meta.git_dirty,
+            host: run_meta.host,
+            completed_at: None,
+            deck_mode: args.deck_mode.as_str().to_owned(),
+            seed_namespace: args.seed_namespace,
+            games_per_tier: args.games,
+            jsd_seeds,
+            base_mp_bgg: args.base_mp_bgg,
+            solo_voter_share: args.solo_voter_share,
+            identity_control,
+            entries: entry_summaries,
+            contrasts: Vec::new(),
+            unpaired_contrasts: Vec::new(),
+        };
+        let completed_count = partial.entries.len();
+        write_json_atomic(&args.out_dir.join("summary.partial.json"), &partial, true)?;
+        writer.close(true).await;
+        anyhow::bail!(
+            "confirm run incomplete ({completed_count}/{} entries); wrote summary.partial.json and refused to publish summary.json",
+            manifest.entries.len()
+        );
+    }
+
+    let (contrasts, unpaired_contrasts) = build_contrasts(
         &manifest.primary_contrasts,
         &per_seed_by_key,
         args.bootstrap_resamples,
     );
     let report = ConfirmSummaryReport {
+        complete: true,
         run_id,
         manifest_id: manifest.manifest_id,
         manifest_sha256,
@@ -577,7 +586,7 @@ pub async fn run_confirm(
         git_sha: run_meta.git_sha,
         git_dirty: run_meta.git_dirty,
         host: run_meta.host,
-        completed_at: Timestamp::now().to_string(),
+        completed_at: Some(Timestamp::now().to_string()),
         deck_mode: args.deck_mode.as_str().to_owned(),
         seed_namespace: args.seed_namespace,
         games_per_tier: args.games,
@@ -587,9 +596,9 @@ pub async fn run_confirm(
         identity_control,
         entries: entry_summaries,
         contrasts,
+        unpaired_contrasts,
     };
 
-    write_jsonl_atomic(&args.out_dir.join("per_seed.jsonl"), &all_records)?;
     write_json_atomic(&args.out_dir.join("summary.json"), &report, true)?;
     writer.close(true).await;
     println!(

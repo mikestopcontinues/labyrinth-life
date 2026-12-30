@@ -175,7 +175,23 @@ pub fn holm_bonferroni(p_values: &[f64]) -> Vec<f64> {
     adjusted
 }
 
+/// Standard 0-based empirical bootstrap quantile indices `(lo, hi)` for 95% two-sided CI
+/// using `ceil(p * B) - 1` (clamped to `0..B-1`; at `B = 2000`, returns `(49, 1949)`).
+#[must_use]
+pub fn bootstrap_quantile_indices(resamples: usize) -> (usize, usize) {
+    if resamples == 0 {
+        return (0, 0);
+    }
+    let idx = |p: f64| -> usize {
+        ((p * resamples as f64).ceil() as usize)
+            .saturating_sub(1)
+            .min(resamples - 1)
+    };
+    (idx(0.025), idx(0.975))
+}
+
 /// Paired bootstrap 95% confidence interval for mean difference `(cand - base)` over aligned pairs.
+/// Uses 0-based empirical quantiles from [`bootstrap_quantile_indices`] (`ceil(p * B) - 1`).
 #[must_use]
 pub fn paired_bootstrap_diff_ci(pairs: &[(bool, bool)], resamples: usize, seed: u64) -> (f64, f64) {
     let n = pairs.len();
@@ -195,9 +211,70 @@ pub fn paired_bootstrap_diff_ci(pairs: &[(bool, bool)], resamples: usize, seed: 
         samples.push(diff_sum * inv_n);
     }
     samples.sort_by(f64::total_cmp);
-    let lo_idx = ((resamples as f64) * 0.025).floor() as usize;
-    let hi_idx = (((resamples as f64) * 0.975).ceil() as usize).min(resamples - 1);
-    (samples[lo_idx.min(resamples - 1)], samples[hi_idx])
+    let (lo_idx, hi_idx) = bootstrap_quantile_indices(resamples);
+    (samples[lo_idx], samples[hi_idx])
+}
+
+/// Independent (unpaired) bootstrap 95% CI for `(cand_rate - base_rate)` when two arms do NOT
+/// share board deals (e.g., cross-mode contrasts). Uses [`bootstrap_quantile_indices`].
+#[must_use]
+pub fn unpaired_bootstrap_diff_ci(
+    base_outcomes: &[bool],
+    cand_outcomes: &[bool],
+    resamples: usize,
+    seed: u64,
+) -> (f64, f64) {
+    let nb = base_outcomes.len();
+    let nc = cand_outcomes.len();
+    if nb == 0 || nc == 0 || resamples == 0 {
+        return (0.0, 0.0);
+    }
+    let mut rng = SplitMix64::new(seed);
+    let mut samples = Vec::with_capacity(resamples);
+    let inv_nb = 1.0 / nb as f64;
+    let inv_nc = 1.0 / nc as f64;
+    for _ in 0..resamples {
+        let mut bw = 0u32;
+        for _ in 0..nb {
+            bw += u32::from(base_outcomes[rng.gen_range_usize(nb)]);
+        }
+        let mut cw = 0u32;
+        for _ in 0..nc {
+            cw += u32::from(cand_outcomes[rng.gen_range_usize(nc)]);
+        }
+        samples.push(f64::from(cw) * inv_nc - f64::from(bw) * inv_nb);
+    }
+    samples.sort_by(f64::total_cmp);
+    let (lo_idx, hi_idx) = bootstrap_quantile_indices(resamples);
+    (samples[lo_idx], samples[hi_idx])
+}
+
+/// Abramowitz & Stegun 7.1.26 approximation of `erfc(x)` (`x >= 0`, max abs error `< 1.5e-7`).
+fn erfc_approx(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    (poly * (-x * x).exp()).clamp(0.0, 1.0)
+}
+
+/// Unpooled two-sided normal-approximation p-value for independent binomial win counts.
+#[must_use]
+pub fn unpaired_two_proportion_p(base_wins: u32, base_n: u32, cand_wins: u32, cand_n: u32) -> f64 {
+    if base_n == 0 || cand_n == 0 {
+        return 1.0;
+    }
+    let nb = f64::from(base_n);
+    let nc = f64::from(cand_n);
+    let p1 = f64::from(base_wins) / nb;
+    let p2 = f64::from(cand_wins) / nc;
+    let var = p1 * (1.0 - p1) / nb + p2 * (1.0 - p2) / nc;
+    if var <= 0.0 {
+        return if (p2 - p1).abs() < 1e-12 { 1.0 } else { 0.0 };
+    }
+    let z = (p2 - p1).abs() / var.sqrt();
+    erfc_approx(z / std::f64::consts::SQRT_2)
 }
 
 /// Predeclared expected sign for directional effectiveness `s * ΔW` where `ΔW = W_on - W_off`.
@@ -245,6 +322,24 @@ pub struct ContrastSummary {
     pub discordance_rate: f64,
     pub mcnemar_p_two_sided: f64,
     pub mcnemar_p_holm: f64,
+}
+
+/// Unpaired cross-mode summary comparing independent arms (never index-zipped `McNemar`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpairedContrastSummary {
+    pub base_id: String,
+    pub candidate_id: String,
+    pub tier: String,
+    pub base_n: u32,
+    pub candidate_n: u32,
+    pub base_wins: u32,
+    pub candidate_wins: u32,
+    pub win_diff_cand_minus_base: f64,
+    pub bootstrap_ci95_lo: f64,
+    pub bootstrap_ci95_hi: f64,
+    pub z_test_p_two_sided: f64,
+    pub z_test_p_holm: f64,
 }
 
 /// Directional effectiveness and diagnostic record for one enabled ablation.

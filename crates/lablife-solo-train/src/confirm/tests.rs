@@ -1,14 +1,15 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use super::manifest::{
-    CONFIRM_MANIFEST_SCHEMA_VERSION, ConfirmManifest, load_confirm_manifest,
-    validate_confirm_manifest,
+    CONFIRM_MANIFEST_SCHEMA_VERSION, ConfirmManifest, ContrastPairing, ContrastSpec,
+    load_confirm_manifest, validate_confirm_manifest,
 };
-use super::report::ConfirmSummaryReport;
+use super::report::{ConfirmSummaryReport, build_contrasts};
 use super::runner::{ConfirmArgs, ConfirmDeckMode, mode_confirm_namespace, run_confirm};
 use super::stats::{
-    PerSeedRecord, ablation_expected_sign, compute_mn_neutralized_total, holm_bonferroni,
-    mcnemar_exact_two_sided_p, paired_bootstrap_diff_ci, wilson_interval_95,
+    PerSeedRecord, ablation_expected_sign, bootstrap_quantile_indices,
+    compute_mn_neutralized_total, holm_bonferroni, mcnemar_exact_two_sided_p,
+    paired_bootstrap_diff_ci, unpaired_two_proportion_p, wilson_interval_95,
 };
 use crate::bayes::signature_ablations_for;
 use crate::rng_seed::{SoloRngPurpose, derive_solo_action_seed};
@@ -18,12 +19,12 @@ use lablife_solo::config::{
 use lablife_solo::types::SplitMix64;
 use lablife_solo_ai::SoloScoreBreakdown;
 use lablife_store::solo::{SoloSqliteReader, SoloSqliteWriter};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 fn frozen_manifest_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("manifests/solo-confirm-v1-25.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("manifests/solo-confirm-v1-26.json")
 }
 
 #[test]
@@ -136,8 +137,34 @@ fn frozen_25_manifest_validates_and_rejects_bad_manifests() {
     let path = frozen_manifest_path();
     let (manifest, _raw) = load_confirm_manifest(&path).expect("load frozen 25 manifest");
     assert_eq!(manifest.schema_version, CONFIRM_MANIFEST_SCHEMA_VERSION);
-    assert_eq!(manifest.entries.len(), 25);
-    assert_eq!(manifest.primary_contrasts.len(), 12);
+    assert_eq!(manifest.entries.len(), 26);
+    assert_eq!(manifest.primary_contrasts.len(), 13);
+    assert_eq!(
+        manifest
+            .primary_contrasts
+            .iter()
+            .filter(|c| c.pairing == ContrastPairing::Paired)
+            .count(),
+        12
+    );
+    assert_eq!(
+        manifest
+            .primary_contrasts
+            .iter()
+            .filter(|c| c.pairing == ContrastPairing::Unpaired)
+            .count(),
+        1
+    );
+    assert!(manifest.entries.iter().any(|e| e.id == "shadow-2-d32"));
+
+    // Reject cross-archetype contrast labeled as `paired`.
+    let mut bad_pair = manifest.clone();
+    bad_pair.primary_contrasts.push(ContrastSpec {
+        base_id: "tour-1".to_owned(),
+        candidate_id: "shadow-1".to_owned(),
+        pairing: ContrastPairing::Paired,
+    });
+    assert!(validate_confirm_manifest(&bad_pair).is_err());
 
     let groups: HashSet<&str> = manifest.entries.iter().map(|e| e.group.as_str()).collect();
     for g in [
@@ -219,6 +246,97 @@ fn stats_wilson_mcnemar_holm_bootstrap_and_mn75_sanity() {
     };
     let mn75 = compute_mn_neutralized_total(&sc);
     assert!((mn75 - 88.5).abs() < 1e-6);
+
+    // 0-based empirical bootstrap quantile indices: ceil(p * B) - 1
+    assert_eq!(bootstrap_quantile_indices(2000), (49, 1949));
+    assert_eq!(bootstrap_quantile_indices(100), (2, 97));
+    assert!(unpaired_two_proportion_p(50, 100, 50, 100) > 0.99);
+    assert!(unpaired_two_proportion_p(10, 100, 90, 100) < 1e-6);
+}
+
+#[test]
+fn holm_families_isolate_exp128_clb32_and_unpaired_contrasts() {
+    let mk_recs = |entry_id: &str, tier: &str, wins: &[bool]| -> Vec<PerSeedRecord> {
+        wins.iter()
+            .enumerate()
+            .map(|(i, &w)| PerSeedRecord {
+                entry_id: entry_id.to_owned(),
+                config_id: entry_id.to_owned(),
+                archetype: "shadow-hunt".to_owned(),
+                tier: tier.to_owned(),
+                ablation: None,
+                seed_idx: i as u32,
+                deal_seed: format!("ns:{i}"),
+                action_seed: i as u64,
+                deck_mode: "canonical".to_owned(),
+                won: w,
+                turns: 12,
+                progress_norm: 1.0,
+                scoring_entries: 4,
+                unique_scored_coords: 4,
+                clutch: false,
+                defeat_reason: None,
+            })
+            .collect()
+    };
+
+    let mut map: HashMap<(String, String), Vec<PerSeedRecord>> = HashMap::new();
+    // Paired exp128: single contrast (p_holm MUST equal p_raw even with clb32 & unpaired present!)
+    map.insert(
+        ("a".into(), "exp128".into()),
+        mk_recs("a", "exp128", &[false; 10]),
+    );
+    map.insert(
+        ("b".into(), "exp128".into()),
+        mk_recs(
+            "b",
+            "exp128",
+            &[true, true, true, true, true, true, true, true, false, false],
+        ),
+    );
+    // Paired clb32: tiny p-value that would alter exp128 Holm if pooled!
+    map.insert(
+        ("a".into(), "clb32".into()),
+        mk_recs("a", "clb32", &[false; 10]),
+    );
+    map.insert(
+        ("b".into(), "clb32".into()),
+        mk_recs("b", "clb32", &[true; 10]),
+    );
+    // Cross-mode unpaired contrast
+    map.insert(
+        ("c".into(), "exp128".into()),
+        mk_recs("c", "exp128", &[false; 10]),
+    );
+    map.insert(
+        ("c".into(), "clb32".into()),
+        mk_recs("c", "clb32", &[false; 10]),
+    );
+
+    let specs = vec![
+        ContrastSpec {
+            base_id: "a".into(),
+            candidate_id: "b".into(),
+            pairing: ContrastPairing::Paired,
+        },
+        ContrastSpec {
+            base_id: "c".into(),
+            candidate_id: "b".into(),
+            pairing: ContrastPairing::Unpaired,
+        },
+    ];
+    let (paired, unpaired) = build_contrasts(&specs, &map, 200);
+    assert_eq!(paired.len(), 2);
+    assert_eq!(unpaired.len(), 2);
+    for p in &paired {
+        assert!(
+            (p.mcnemar_p_holm - p.mcnemar_p_two_sided).abs() < 1e-12,
+            "single paired contrast per tier must not be penalized by other tier or unpaired family"
+        );
+    }
+    for u in &unpaired {
+        assert!((u.z_test_p_holm - u.z_test_p_two_sided).abs() < 1e-12);
+    }
 }
 
 #[tokio::test]
@@ -228,9 +346,10 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
         schema_version: 1,
         manifest_id: "mini-smoke".to_owned(),
         description: "2-config smoke test".to_owned(),
-        primary_contrasts: vec![super::manifest::ContrastSpec {
+        primary_contrasts: vec![ContrastSpec {
             base_id: "tour-bgg-diva-off".to_owned(),
             candidate_id: "tour-bgg-diva-on".to_owned(),
+            pairing: ContrastPairing::Paired,
         }],
         entries: full
             .entries
@@ -268,6 +387,55 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
     };
     assert!(run_confirm(bad_args, &stop).await.is_err());
 
+    // Reject directory containing live solo-bayes sentinel files or matching default data dir.
+    for sentinel in ["solo-bayes.sqlite", "solo-bayes-status.json"] {
+        let sentinel_dir = dir.path().join(format!("live-{sentinel}"));
+        std::fs::create_dir_all(&sentinel_dir).expect("mkdir sentinel");
+        std::fs::write(sentinel_dir.join(sentinel), b"{}").expect("write sentinel");
+        let s_args = ConfirmArgs {
+            manifest: mini_path.clone(),
+            out_dir: sentinel_dir,
+            games: 4,
+            threads: 4,
+            deck_mode: ConfirmDeckMode::Canonical,
+            seed_namespace: "solo-confirm-smoke".to_owned(),
+            jsd_seeds: 2,
+            base_mp_bgg: 7.40,
+            solo_voter_share: 0.22,
+            skip_identity_control: true,
+            bootstrap_resamples: 200,
+        };
+        assert!(run_confirm(s_args, &stop).await.is_err());
+    }
+
+    // Stopped/incomplete run must return Err, omit summary.json, and write summary.partial.json.
+    let stop_dir = dir.path().join("out-stopped");
+    let stopped_flag = AtomicBool::new(true);
+    let stopped_args = ConfirmArgs {
+        manifest: mini_path.clone(),
+        out_dir: stop_dir.clone(),
+        games: 4,
+        threads: 4,
+        deck_mode: ConfirmDeckMode::Canonical,
+        seed_namespace: "solo-confirm-smoke".to_owned(),
+        jsd_seeds: 2,
+        base_mp_bgg: 7.40,
+        solo_voter_share: 0.22,
+        skip_identity_control: true,
+        bootstrap_resamples: 200,
+    };
+    assert!(run_confirm(stopped_args, &stopped_flag).await.is_err());
+    assert!(
+        !stop_dir.join("summary.json").exists(),
+        "stopped run must NOT publish summary.json"
+    );
+    let partial: ConfirmSummaryReport = serde_json::from_str(
+        &std::fs::read_to_string(stop_dir.join("summary.partial.json")).expect("read partial"),
+    )
+    .expect("parse partial");
+    assert!(!partial.complete);
+    assert!(partial.completed_at.is_none());
+
     for (mode, sub) in [
         (ConfirmDeckMode::Canonical, "out-canon"),
         (ConfirmDeckMode::PerSeed, "out-per-seed"),
@@ -288,6 +456,8 @@ async fn confirm_end_to_end_canonical_and_per_seed_with_identity_control_and_rej
         };
         let rep = run_confirm(args, &stop).await.expect("run_confirm");
         assert_ne!(rep.git_sha, "unknown", "expected real git SHA");
+        assert!(rep.complete);
+        assert!(rep.completed_at.is_some());
         assert_eq!(rep.manifest_sha256.len(), 64);
         assert_eq!(rep.entries.len(), 2);
         assert_eq!(rep.contrasts.len(), 2);
