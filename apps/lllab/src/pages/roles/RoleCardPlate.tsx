@@ -302,7 +302,7 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
                 <strong>{activeRaw().astra.toFixed(1)}</strong>
               </div>
               <div>
-                <span class="eyebrow">Carbon</span>
+                <span class="eyebrow">Helium</span>
                 <strong>{activeRaw().carbon.toFixed(1)}</strong>
               </div>
               <div title="Playtest / player-appeal decision model score">
@@ -352,7 +352,7 @@ export function RoleCardPlate(props: RoleCardPlateProps) {
                 <Show when={activeNotes().carbon}>
                   {(n) => (
                     <p>
-                      <strong>Carbon:</strong> {n()}
+                      <strong>Helium:</strong> {n()}
                     </p>
                   )}
                 </Show>

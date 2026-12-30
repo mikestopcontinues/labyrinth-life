@@ -156,6 +156,9 @@ describe('AI difficulty levels and headless simulation', () => {
       'v8-kit3-max-bgg-open',
       'v8-kit4-purist-1edit',
       'v8-kit1-playmat-pm9',
+      'mp-frontier-open',
+      'mp-frontier-pm18',
+      'mp-frontier-pm9',
       'all-cards-connected',
     ]) {
       const preset = RULESET_PRESETS.find((p) => p.id === presetId);

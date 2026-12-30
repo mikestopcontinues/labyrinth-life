@@ -27,10 +27,10 @@ export const SOLO_PRESETS_BY_CONFIG_ID: Readonly<Record<string, SoloPresetRef>> 
   'usurpers-wake-c776b361aa183094': { presetId: 'usurpers-wake', variant: 'v7' },
   'the-other-you-c288091ce52b1ad0': { presetId: 'the-other-you', variant: 'v7' },
   'patron-tour-7d01d4510851ac77': { presetId: 'patron-tour', variant: 'v7' },
-  'shadow-hunt-e174b6cf154cd1c3': { presetId: 'shadow-hunt-clean', variant: 'wave1' },
-  'usurpers-wake-b9c6fe4962a0e7fa': { presetId: 'usurpers-wake-clean', variant: 'wave1' },
-  'the-other-you-0a7e937b617cd12a': { presetId: 'the-other-you-cross-twin', variant: 'wave1' },
-  'patron-tour-2387fa4a1f9bff0b': { presetId: 'patron-tour-dual-lens', variant: 'wave1' },
+  'shadow-hunt-f8cd55a158d18e8e': { presetId: 'shadow-hunt-clean', variant: 'wave1' },
+  'usurpers-wake-5f592673edd14b9a': { presetId: 'usurpers-wake-clean', variant: 'wave1' },
+  'the-other-you-e0eb804cc036cdf1': { presetId: 'the-other-you-cross-twin', variant: 'wave1' },
+  'patron-tour-9ac81a18ce80104a': { presetId: 'patron-tour-dual-lens', variant: 'wave1' },
 };
 
 const WAVE1_SOLO_PRESETS_BY_ARCHETYPE: Readonly<Record<string, string>> = {

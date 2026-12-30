@@ -103,7 +103,7 @@ describe('RoleCardPlate scores and notes', () => {
     expect(section).toBeTruthy();
     expect(section?.textContent).toContain('Scores & notes');
 
-    for (const label of ['Grok', 'Fable', 'Astra', 'Carbon', 'Play', 'Punch', 'Appeal']) {
+    for (const label of ['Grok', 'Fable', 'Astra', 'Helium', 'Play', 'Punch', 'Appeal']) {
       expect(section?.textContent).toContain(label);
     }
     for (const val of ['7.1', '7.5', '7.9', '7.2', '7.6', '7.8']) {
@@ -115,7 +115,7 @@ describe('RoleCardPlate scores and notes', () => {
     expect(section?.textContent).toContain(
       'Astra 6.3: Strong contrast against neighboring titles.',
     );
-    expect(section?.textContent).toContain('Carbon: Readable at arm length.');
+    expect(section?.textContent).toContain('Helium: Readable at arm length.');
   });
 
   it('omits the critic notes block when all notes are empty or undefined', () => {
@@ -148,6 +148,6 @@ describe('RoleCardPlate scores and notes', () => {
     expect(section).toBeTruthy();
     expect(section?.querySelectorAll('p')).toHaveLength(0);
     expect(section?.textContent).not.toContain('Grok 4.7:');
-    expect(section?.textContent).not.toContain('Carbon:');
+    expect(section?.textContent).not.toContain('Helium:');
   });
 });

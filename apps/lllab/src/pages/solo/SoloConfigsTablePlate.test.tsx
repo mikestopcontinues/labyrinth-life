@@ -71,7 +71,7 @@ function makeConfig(configId: string, archetype: string, label: string): SoloCon
 describe('SoloConfigsTablePlate playtest link accuracy', () => {
   it('labels exact Wave 1, exact v7-in-bayes, and non-preset bayes fallback links truthfully', () => {
     const configs = [
-      makeConfig('shadow-hunt-e174b6cf154cd1c3', 'shadow-hunt', 'bx/shadow-clean'),
+      makeConfig('shadow-hunt-f8cd55a158d18e8e', 'shadow-hunt', 'bx/shadow-clean'),
       makeConfig('usurpers-wake-c776b361aa183094', 'usurpers-wake', 'v7-rival/anchor'),
       makeConfig('patron-tour-nonpreset-cell', 'patron-tour', 'bx/patron-exploratory'),
     ];
@@ -83,7 +83,7 @@ describe('SoloConfigsTablePlate playtest link accuracy', () => {
         dataset="bayes"
         title="Archetype Champions"
         configs={configs}
-        selectedConfigId="shadow-hunt-e174b6cf154cd1c3"
+        selectedConfigId="shadow-hunt-f8cd55a158d18e8e"
         hasControls={false}
         hasAblations={false}
         hasOracleTier={false}

@@ -338,13 +338,13 @@ describe('soloAdapters', () => {
       if (!uwSt.ok || !twSt.ok) throw new Error('Failed to read Wave 1 solo states');
 
       const uwHud = buildSoloHudSummary(uwSt.value);
-      expect(uwHud.chips.find((c) => c.label === 'Rival')?.value).toBe('0/5');
+      expect(uwHud.chips.find((c) => c.label === 'Rival')?.value).toBe('0/4');
       expect(
         formatSoloOutcomeLabel({
           ...uwSt.value,
           outcome: { kind: 'defeat', reason: 'rival-beat-target' },
         }),
-      ).toBe('Defeat — Auditor claimed 5 cards');
+      ).toBe('Defeat — Auditor claimed 4 cards');
 
       expect(twSt.value.mode.archetype).toBe('the-other-you');
       if (twSt.value.mode.archetype !== 'the-other-you') {

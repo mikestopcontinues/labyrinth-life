@@ -187,7 +187,7 @@ test('launches v7 Classic neural Solo and Wave 1 Simpler ISMCTS Solo cleanly wit
   ).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: 'Start Solo Match' }).click();
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=usurpers-wake-clean/);
-  await expect(page.getByLabel('Solo status').getByText('0/5')).toBeVisible();
+  await expect(page.getByLabel('Solo status').getByText('0/4')).toBeVisible();
 
   expect(httpErrors, `Unexpected HTTP errors: ${JSON.stringify(httpErrors)}`).toEqual([]);
   expect(strictUntrackedWarnings).toEqual([]);
