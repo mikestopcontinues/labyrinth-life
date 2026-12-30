@@ -2,6 +2,7 @@ pub use super::wire_action::{WireSoloAction, WireSoloActor};
 use crate::wire::{WireCardDef, WireExplorerState, WirePlacedCard, coord_key};
 use lablife_core::{CardId, EdgeIdx, HexCoord};
 use lablife_rules::types::Power;
+use lablife_solo::config::{SoloArchetypeConfig, SoloConfig};
 use lablife_solo::modes::cumulative_score;
 use lablife_solo::session::{SoloEvent, solo_target_points};
 use lablife_solo::types::{
@@ -399,6 +400,7 @@ pub enum WireSoloModeState {
         banked_b: Vec<CardId>,
         lead_is_a: bool,
         lives: u8,
+        goal_quota_each: u8,
         spent_a: bool,
         spent_b: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,7 +413,7 @@ pub enum WireSoloModeState {
 }
 
 impl WireSoloModeState {
-    pub fn from_core(mode: &ArchetypeState) -> Self {
+    pub fn from_core(mode: &ArchetypeState, config: &SoloConfig) -> Self {
         match mode {
             ArchetypeState::ShadowHunt(sh) => Self::ShadowHunt {
                 hunters: sh.hunters.iter().map(WireSoloHunterPawn::from).collect(),
@@ -465,23 +467,34 @@ impl WireSoloModeState {
                 taste_bonuses: pt.taste_bonuses,
                 diva_selfies: pt.diva_selfies,
             },
-            ArchetypeState::OtherYou(oy) => Self::TheOtherYou {
-                partner: WireExplorerState::from_core(oy.partner),
-                goal_a: oy.goal_a,
-                goal_b: oy.goal_b,
-                hits_a: oy.hits_a,
-                hits_b: oy.hits_b,
-                banked_a: oy.banked_a.clone(),
-                banked_b: oy.banked_b.clone(),
-                lead_is_a: oy.lead_is_a,
-                lives: oy.lives,
-                spent_a: oy.spent_a,
-                spent_b: oy.spent_b,
-                mentor_persona: oy.mentor_persona,
-                synergy_triggers: oy.synergy_triggers,
-                goal_swaps: oy.goal_swaps,
-                eye_contact_triggers: oy.eye_contact_triggers,
-            },
+            ArchetypeState::OtherYou(oy) => {
+                let goal_quota_each = match config.archetype {
+                    SoloArchetypeConfig::TheOtherYou {
+                        goal_quota_each, ..
+                    } => goal_quota_each,
+                    SoloArchetypeConfig::ShadowHunt { .. }
+                    | SoloArchetypeConfig::UsurpersWake { .. }
+                    | SoloArchetypeConfig::PatronTour { .. } => 0,
+                };
+                Self::TheOtherYou {
+                    partner: WireExplorerState::from_core(oy.partner),
+                    goal_a: oy.goal_a,
+                    goal_b: oy.goal_b,
+                    hits_a: oy.hits_a,
+                    hits_b: oy.hits_b,
+                    banked_a: oy.banked_a.clone(),
+                    banked_b: oy.banked_b.clone(),
+                    lead_is_a: oy.lead_is_a,
+                    lives: oy.lives,
+                    goal_quota_each,
+                    spent_a: oy.spent_a,
+                    spent_b: oy.spent_b,
+                    mentor_persona: oy.mentor_persona,
+                    synergy_triggers: oy.synergy_triggers,
+                    goal_swaps: oy.goal_swaps,
+                    eye_contact_triggers: oy.eye_contact_triggers,
+                }
+            }
         }
     }
 }
@@ -569,7 +582,7 @@ pub fn core_solo_state_to_wire(
         sanctuary_active: state.is_sanctuary_active(),
         sanctuary_on_cooldown: state.is_sanctuary_on_cooldown(),
         phase: WireSoloPhase::from_core(&state.phase),
-        mode: WireSoloModeState::from_core(&state.mode),
+        mode: WireSoloModeState::from_core(&state.mode, &state.config),
         outcome,
         events,
         action_count,

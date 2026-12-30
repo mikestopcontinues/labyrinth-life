@@ -15,14 +15,15 @@ describe('SoloSessionClient WASM bridge', () => {
     await initEngine();
   });
 
-  it('matches Rust solo preset metadata verbatim across all 4 crowned modes', () => {
+  it('matches Rust solo preset metadata verbatim across all 8 playable presets', () => {
     const rustPresets = getRustSoloModePresets();
     expect(rustPresets.ok).toBe(true);
     if (!rustPresets.ok) return;
+    expect(rustPresets.value).toHaveLength(8);
     expect(rustPresets.value).toEqual(SOLO_MODE_PRESETS);
   });
 
-  it('creates, steps, emits events, rejects illegal actions, rewinds, and round-trips replays for all 4 presets', () => {
+  it('creates, steps, emits events, rejects illegal actions, rewinds, and round-trips replays for all 8 presets', () => {
     for (const preset of SOLO_MODE_PRESETS) {
       const created = SoloSessionClient.create(preset.id, `engine-solo-${preset.id}`);
       expect(created.ok).toBe(true);
@@ -37,6 +38,11 @@ describe('SoloSessionClient WASM bridge', () => {
       expect(Object.keys(initial.value.cardsById).length).toBe(120);
       expect(initial.value.events[0]?.kind).toBe('game-start');
       expect(initial.value.mode.archetype).toBe(preset.archetype);
+      if (initial.value.mode.archetype === 'the-other-you') {
+        expect(initial.value.mode.goalQuotaEach).toBe(
+          preset.id === 'the-other-you-cross-twin' ? 5 : 4,
+        );
+      }
 
       const inv0 = client.validateInvariants();
       expect(inv0).toEqual({ ok: true, value: [] });
@@ -46,9 +52,13 @@ describe('SoloSessionClient WASM bridge', () => {
       expect(illegal.ok).toBe(false);
       expect(client.actionCount()).toBe(0);
 
-      // Step 5 legal actions using hint fallback (without loaded neural weights).
+      // Step 5 legal actions using each preset's recommended hint engine.
       for (let i = 0; i < 5 && !client.isGameOver(); i++) {
-        const hint = client.chooseHintAction('az', `${preset.id}-${String(i)}`, 16);
+        const hint = client.chooseHintAction(
+          preset.recommendedHintEngine,
+          `${preset.id}-${String(i)}`,
+          16,
+        );
         expect(hint.ok).toBe(true);
         if (!hint.ok) break;
         const legal = client.legalActions();
@@ -84,6 +94,7 @@ describe('SoloSessionClient WASM bridge', () => {
           const origState = client.getState();
           expect(restoredState.ok && origState.ok).toBe(true);
           if (restoredState.ok && origState.ok) {
+            expect(restoredState.value.presetId).toBe(preset.id);
             expect(restoredState.value.turn).toBe(origState.value.turn);
             expect(restoredState.value.phase).toEqual(origState.value.phase);
             expect(restoredState.value.board).toEqual(origState.value.board);

@@ -8,9 +8,11 @@ pub use models::{
     wasm_has_solo_model_slot, wasm_last_solo_weight_load_error, wasm_load_solo_model_slot,
 };
 pub use presets::{
-    ALL_SOLO_PRESET_IDS, SOLO_PRESET_PATRON_TOUR, SOLO_PRESET_SHADOW_HUNT,
-    SOLO_PRESET_THE_OTHER_YOU, SOLO_PRESET_USURPERS_WAKE, WireSoloPresetMeta, all_solo_preset_meta,
-    build_solo_deck, build_solo_preset_config, detect_solo_preset_id,
+    ALL_SOLO_PRESET_IDS, SOLO_PRESET_PATRON_TOUR, SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
+    SOLO_PRESET_SHADOW_HUNT, SOLO_PRESET_SHADOW_HUNT_CLEAN, SOLO_PRESET_THE_OTHER_YOU,
+    SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN, SOLO_PRESET_USURPERS_WAKE,
+    SOLO_PRESET_USURPERS_WAKE_CLEAN, WireSoloPresetMeta, all_solo_preset_meta, build_solo_deck,
+    build_solo_preset_config, detect_solo_preset_id,
 };
 pub use wire::{
     WireSoloAction, WireSoloActor, WireSoloAfterMove, WireSoloDefeatReason, WireSoloEvent,
@@ -84,7 +86,7 @@ fn build_wire_events(init_event: &WireSoloEvent, core_events: &[SoloEvent]) -> V
     out
 }
 
-/// Returns JSON metadata for all 4 crowned `solo-v7` presets.
+/// Returns JSON metadata for all 8 playable solo presets (4 `v7` baselines + 4 `wave1` winners).
 #[wasm_bindgen]
 pub fn wasm_solo_mode_presets_json() -> Result<String, JsValue> {
     all_solo_preset_meta()
@@ -94,7 +96,7 @@ pub fn wasm_solo_mode_presets_json() -> Result<String, JsValue> {
 
 /// Stateful WASM handle over `lablife_solo::SoloSession` providing strict legality validation,
 /// deterministic event synthesis, rewind, replay export/import, invariant checking, and optional
-/// neural/heuristic hint actions across all 4 crowned 1P solo modes.
+/// neural/heuristic hint actions across all 8 playable 1P solo presets (`v7` + `wave1`).
 #[wasm_bindgen]
 pub struct WasmSoloSession {
     inner: SoloSession,

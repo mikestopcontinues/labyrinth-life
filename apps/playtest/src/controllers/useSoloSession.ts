@@ -4,6 +4,7 @@ import {
   DEFAULT_SOLO_MODEL_SLOT,
   hasSoloModelSlot,
   loadSoloModelSlot,
+  SOLO_MODE_PRESETS,
   SoloSessionClient,
   tilePosEqual,
   type CoordKey,
@@ -30,6 +31,7 @@ import {
 import {
   computeSoloDeviancePairs,
   findSoloDevianceMatch,
+  formatSoloHintLabel,
   getSoloPhilosophySlots,
 } from './soloPowerHelpers';
 import {
@@ -43,42 +45,45 @@ const modelsListSchema = v.object({
   models: v.optional(v.array(v.object({ id: v.optional(v.string()) }))),
 });
 
-const tryLoadSoloModelBytes = async (): Promise<void> => {
+let inFlightSoloModelLoad: Promise<boolean> | null = null;
+
+const tryLoadSoloModelBytes = async (): Promise<boolean> => {
   try {
     const listRes = await fetch('/api/models');
-    if (!listRes.ok) return;
+    if (!listRes.ok) return false;
     const parsed = v.safeParse(modelsListSchema, await listRes.json());
-    if (!parsed.success) return;
+    if (!parsed.success) return false;
     const listed = parsed.output.models?.some((m) => m.id === DEFAULT_SOLO_MODEL_SLOT) ?? false;
-    if (!listed) return;
+    if (!listed) return false;
     const binRes = await fetch(`/api/models/${DEFAULT_SOLO_MODEL_SLOT}`);
-    if (!binRes.ok) return;
+    if (!binRes.ok) return false;
     const bytes = new Uint8Array(await binRes.arrayBuffer());
     try {
       loadSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT, bytes);
+      return hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
     } catch (loadErr: unknown) {
       console.warn(
         `Failed to load solo model '${DEFAULT_SOLO_MODEL_SLOT}', falling back to ismcts32:`,
         loadErr,
       );
+      return false;
     }
   } catch {
-    // Gracefully fall back to ismcts32 if no solo model is served
+    // Gracefully fall back to ismcts32 if no solo model is served; allow retry on next Hint click
+    return false;
   }
 };
 
-const formatHintLabel = (act: WireSoloAction): string => {
-  if (act.type === 'play-card') {
-    return `Hint: play card #${String(act.cardId)} at (${String(act.coord.q)}, ${String(act.coord.r)})`;
-  }
-  if (act.type === 'step-move') {
-    return act.branch ? `Hint: take ${act.branch} branch` : 'Hint: step forward';
-  }
-  if (act.type === 'choose-power') return `Hint: use ${act.power}`;
-  if (act.type === 'choose-turn-order') {
-    return act.playFirst ? 'Hint: play a card first' : 'Hint: move first';
-  }
-  return `Hint: ${act.type}`;
+const ensureSoloModelLoaded = (): Promise<boolean> => {
+  if (hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT)) return Promise.resolve(true);
+  if (inFlightSoloModelLoad !== null) return inFlightSoloModelLoad;
+  const loadPromise = tryLoadSoloModelBytes().finally(() => {
+    if (inFlightSoloModelLoad === loadPromise) {
+      inFlightSoloModelLoad = null;
+    }
+  });
+  inFlightSoloModelLoad = loadPromise;
+  return loadPromise;
 };
 
 export interface UseSoloSessionOptions {
@@ -88,7 +93,6 @@ export interface UseSoloSessionOptions {
 
 export function useSoloSession(options: UseSoloSessionOptions) {
   let client: SoloSessionClient | null = null;
-  let soloModelChecked = false;
   let disposed = false;
   let hintReqSeq = 0;
 
@@ -240,10 +244,12 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     const startActionCount = activeClient.actionCount();
     setHintLoading(true);
     setErrorMsg(null);
+    const preset = SOLO_MODE_PRESETS.find((p) => p.id === options.presetId());
+    const wantsAz =
+      preset?.recommendedHintEngine === 'az' || preset?.recommendedHintEngine === 'alphazero';
     try {
-      if (!soloModelChecked && !hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT)) {
-        soloModelChecked = true;
-        await tryLoadSoloModelBytes();
+      if (wantsAz && !hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT)) {
+        await ensureSoloModelLoaded();
       }
       if (
         disposed ||
@@ -254,7 +260,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       ) {
         return;
       }
-      const useAz = hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
+      const useAz = wantsAz && hasSoloModelSlot(DEFAULT_SOLO_MODEL_SLOT);
       const engineKind = useAz ? 'az' : 'ismcts32';
       const res = activeClient.chooseHintAction(
         engineKind,
@@ -268,7 +274,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
         return;
       }
       setHintEngine(engineKind);
-      setHintLabel(formatHintLabel(res.value));
+      setHintLabel(formatSoloHintLabel(res.value));
     } finally {
       if (!disposed && reqId === hintReqSeq) setHintLoading(false);
     }

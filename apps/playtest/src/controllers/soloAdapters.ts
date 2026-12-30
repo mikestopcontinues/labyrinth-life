@@ -280,10 +280,11 @@ export const buildSoloHudSummary = (
       if (id !== null) openCards.push({ id, tag: `Goal ${String(i + 1)}` });
     });
   } else if (m.archetype === 'usurpers-wake') {
+    const rivalTarget = preset?.rivalTarget ?? 4;
     chips.push({
       label: 'Rival',
       shortLabel: 'R',
-      value: `${String(m.rivalSteals)}/4`,
+      value: `${String(m.rivalSteals)}/${String(rivalTarget)}`,
       tier: 'mode',
     });
     m.slots.forEach((id, i) => {
@@ -303,12 +304,13 @@ export const buildSoloHudSummary = (
       openCards.push({ id: m.tastePersona, tag: 'Patron Taste' });
     }
   } else {
+    const quota = m.goalQuotaEach;
     chips.push({ label: 'Lives', shortLabel: 'L', value: String(m.lives), tier: 'mode' });
     chips.push({
       label: 'Banked',
       shortLabel: 'B',
-      value: `${String(m.bankedA.length + m.bankedB.length)}/8`,
-      popoverValue: `A ${String(m.bankedA.length)}/4 · B ${String(m.bankedB.length)}/4`,
+      value: `${String(m.bankedA.length + m.bankedB.length)}/${String(quota * 2)}`,
+      popoverValue: `A ${String(m.bankedA.length)}/${String(quota)} · B ${String(m.bankedB.length)}/${String(quota)}`,
       tier: 'secondary',
     });
     if (m.goalA !== undefined) openCards.push({ id: m.goalA, tag: 'Twin A Goal' });
@@ -321,13 +323,15 @@ export const buildSoloHudSummary = (
 export const formatSoloOutcomeLabel = (state: WireSoloState): string => {
   if (!state.outcome) return 'Game Over';
   if (state.outcome.kind === 'victory') return 'Victory!';
+  const preset = SOLO_MODE_PRESETS.find((p) => p.id === state.presetId);
+  const rivalTarget = preset?.rivalTarget ?? 4;
   const reasonMap: Readonly<Record<string, string>> = {
     'deck-exhausted': 'Deck exhausted',
     'clock-expired': 'Clock expired',
     'out-of-lives': 'Out of lives',
     'out-of-torches': 'Out of torches',
     'hunter-capture': 'Captured by the Hunter',
-    'rival-beat-target': 'Auditor claimed 4 cards',
+    'rival-beat-target': `Auditor claimed ${String(rivalTarget)} cards`,
     'maze-sealed': 'Maze sealed',
     'step-budget-exceeded': 'Turn limit reached',
   };

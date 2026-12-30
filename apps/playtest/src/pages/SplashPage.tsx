@@ -17,6 +17,7 @@ import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucid
 import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'solid-js';
 import { SoloModePicker } from '../components/SoloModePicker';
 import ui from '../components/ui.module.css';
+import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -161,6 +162,9 @@ function SplashPage() {
   };
 
   const settingsHref = createMemo(() => {
+    if (playMode() === 'solo') {
+      return paths.settings(buildSoloSearchParams(soloPreset()));
+    }
     const rs = activeRuleset();
     const seats = buildPlayersForOpponentMode(players(), opponentMode());
     return paths.settings(
@@ -175,7 +179,7 @@ function SplashPage() {
 
   const handlePlay = () => {
     if (playMode() === 'solo') {
-      navigate(paths.play({ mode: 'solo', solo: soloPreset(), seed: rollFreshSeed() }));
+      navigate(paths.play(buildSoloSearchParams(soloPreset(), rollFreshSeed())));
       return;
     }
     const rs = activeRuleset();
@@ -354,7 +358,7 @@ function SplashPage() {
                 <div class={styles.controlGroup}>
                   <div class={styles.labelRow}>
                     <span>Solo Mode</span>
-                    <span class={styles.valueHint}>4 crowned variants</span>
+                    <span class={styles.valueHint}>4 modes · Wave 1 Simpler &amp; v7 Classic</span>
                   </div>
                   <SoloModePicker value={soloPreset()} onChange={setSoloPreset} compact={true} />
                 </div>

@@ -386,15 +386,15 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   );
   await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'Deep Diagnostics' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: 'Play v7 preset', exact: true })).toHaveAttribute(
     'href',
     /\/play\?mode=solo&solo=usurpers-wake$/,
   );
   await expect(
-    page.locator('table tbody tr a[aria-label="Play Usurper\'s Wake in Playtest"]'),
+    page.locator('table tbody tr a[aria-label="Play Usurper\'s Wake (v7 preset) in Playtest"]'),
   ).toHaveAttribute('href', /\/play\?mode=solo&solo=usurpers-wake$/);
   await page.getByRole('button', { name: 'No Honor Among Thieves', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'Play in Playtest', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /Play (?:v7|Wave 1)/ })).toHaveCount(0);
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
   ).toHaveCount(0);

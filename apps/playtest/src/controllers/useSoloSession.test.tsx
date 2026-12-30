@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@lablife/ui', () => import('@lablife/contract'));
 
+import { buildSoloSearchParams, formatSoloHintLabel } from './soloPowerHelpers';
 import { useSoloSession } from './useSoloSession';
 
 describe('useSoloSession', () => {
@@ -226,6 +227,69 @@ describe('useSoloSession', () => {
     } finally {
       disposeRoot?.();
     }
+  });
+
+  it('skips /api/models fetch and uses ismcts32 directly for Wave 1 OOD presets', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('should not fetch')));
+    vi.stubGlobal('fetch', fetchSpy);
+    let disposeRoot: (() => void) | undefined;
+    try {
+      let api!: ReturnType<typeof useSoloSession>;
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        api = useSoloSession({
+          presetId: () => 'shadow-hunt-clean',
+          seed: () => 'wave1-skip-fetch',
+        });
+      });
+      flush();
+      await api.handleRequestHint();
+      flush();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(api.hintEngine()).toBe('ismcts32');
+      expect(api.hintLabel()?.startsWith('Hint:')).toBe(true);
+    } finally {
+      disposeRoot?.();
+    }
+  });
+
+  it('formats actionable hint labels and search params cleanly across twin, swap, and move actions', () => {
+    expect(buildSoloSearchParams('shadow-hunt-clean')).toEqual({
+      mode: 'solo',
+      solo: 'shadow-hunt-clean',
+    });
+    expect(buildSoloSearchParams('patron-tour-dual-lens', 's1')).toEqual({
+      mode: 'solo',
+      solo: 'patron-tour-dual-lens',
+      seed: 's1',
+    });
+    expect(formatSoloHintLabel({ type: 'choose-lead', primary: true })).toBe(
+      'Hint: lead with Twin A',
+    );
+    expect(formatSoloHintLabel({ type: 'choose-lead', primary: false })).toBe(
+      'Hint: lead with Twin B',
+    );
+    expect(
+      formatSoloHintLabel({ type: 'play-card', cardId: 9, coord: { q: 1, r: -1 }, rotation: 1 }),
+    ).toBe('Hint: play card #9 at (1, -1) rot NE');
+    expect(formatSoloHintLabel({ type: 'step-move', branch: 'cw' })).toBe('Hint: take CW branch');
+    expect(formatSoloHintLabel({ type: 'choose-swap-goal', swap: true, cardId: 4 })).toBe(
+      'Hint: swap goal to card #4',
+    );
+    expect(formatSoloHintLabel({ type: 'choose-swap-goal', swap: true })).toBe('Hint: swap goal');
+    expect(formatSoloHintLabel({ type: 'choose-swap-goal', swap: false })).toBe('Hint: keep goal');
+    expect(formatSoloHintLabel({ type: 'power-philosophy', handCardId: 3, slot: 1 })).toBe(
+      'Hint: swap slot 2 with #3',
+    );
+    expect(
+      formatSoloHintLabel({
+        type: 'power-deviance',
+        coordA: { q: 0, r: 0 },
+        coordB: { q: 1, r: 0 },
+        rotationA: 1,
+        rotationB: 3,
+      }),
+    ).toBe('Hint: swap (0, 0) ↔ (1, 0) rot NE/S');
   });
 
   it('exercises listed solo model fetch fallback and plays through all 4 solo presets deterministically', async () => {

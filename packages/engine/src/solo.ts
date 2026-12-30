@@ -13,7 +13,20 @@ import { parseWasmJson } from './wasmJson';
 type WasmModule = ReturnType<typeof ensureWasmReady>;
 type WasmSoloSessionHandle = InstanceType<WasmModule['WasmSoloSession']>;
 
-export type SoloPresetId = 'shadow-hunt' | 'usurpers-wake' | 'the-other-you' | 'patron-tour';
+export const SOLO_PRESET_IDS = [
+  'shadow-hunt',
+  'usurpers-wake',
+  'the-other-you',
+  'patron-tour',
+  'shadow-hunt-clean',
+  'usurpers-wake-clean',
+  'the-other-you-cross-twin',
+  'patron-tour-dual-lens',
+] as const;
+
+export type SoloPresetId = (typeof SOLO_PRESET_IDS)[number];
+
+export type SoloPresetVariant = 'v7' | 'wave1';
 
 export type SoloHintDifficulty =
   | 'greedy'
@@ -26,16 +39,21 @@ export type SoloHintDifficulty =
 
 export type SoloModePreset = WireSoloPresetMeta & {
   readonly id: SoloPresetId;
+  readonly variant: SoloPresetVariant;
+  readonly recommendedHintEngine: SoloHintDifficulty;
 };
 
 /**
- * Canonical catalog of the 4 crowned `solo-v7` 1-player modes.
+ * Canonical catalog of the 8 playable 1-player modes (4 `v7` baselines + 4 `wave1` winners).
  * Cross-checked against Rust `wasm_solo_mode_presets_json()` in unit tests.
  */
 export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
   {
     id: 'shadow-hunt',
     archetype: 'shadow-hunt',
+    variant: 'v7',
+    configId: 'shadow-hunt-f5af78d6e2ae5c7b',
+    recommendedHintEngine: 'az',
     title: 'Shadow Hunt',
     description: "Score 11 points across 3 open goals while dodging the stalking Hunter's Gaze.",
     configLabel: 'v7-shadow/r2-s5-1entry-t11-d30-l3',
@@ -47,6 +65,9 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
   {
     id: 'usurpers-wake',
     archetype: 'usurpers-wake',
+    variant: 'v7',
+    configId: 'usurpers-wake-c776b361aa183094',
+    recommendedHintEngine: 'az',
     title: "Auditor's Spotlight",
     description: 'Out-score the roaming Rival to 12 points before it steals 4 market cards.',
     configLabel: 'v7-rival/r3-r4-moatpause-burn2-t12-r4-d30',
@@ -59,6 +80,9 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
   {
     id: 'the-other-you',
     archetype: 'the-other-you',
+    variant: 'v7',
+    configId: 'the-other-you-c288091ce52b1ad0',
+    recommendedHintEngine: 'az',
     title: 'Twin Sightline',
     description:
       'Guide two linked explorers to bank 4 goals each before the 30-card deck runs dry.',
@@ -71,6 +95,9 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
   {
     id: 'patron-tour',
     archetype: 'patron-tour',
+    variant: 'v7',
+    configId: 'patron-tour-7d01d4510851ac77',
+    recommendedHintEngine: 'az',
     title: 'The Grand Tour',
     description:
       "Score 14 points along the wandering Celebrity Patron's open commission sightlines.",
@@ -79,6 +106,71 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     deckSize: 30,
     resourceLabel: 'Deck',
     resourceCount: 30,
+  },
+  {
+    id: 'shadow-hunt-clean',
+    archetype: 'shadow-hunt',
+    variant: 'wave1',
+    configId: 'shadow-hunt-e174b6cf154cd1c3',
+    recommendedHintEngine: 'ismcts32',
+    title: 'Shadow Hunt',
+    description:
+      'Score 12 points (2 entries/goal) with 4 torches — cleaner rules with Stalker Stun removed.',
+    configLabel:
+      'bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=12|torches=4',
+    targetPoints: 12,
+    deckSize: 32,
+    resourceLabel: 'Torches',
+    resourceCount: 4,
+  },
+  {
+    id: 'usurpers-wake-clean',
+    archetype: 'usurpers-wake',
+    variant: 'wave1',
+    configId: 'usurpers-wake-b9c6fe4962a0e7fa',
+    recommendedHintEngine: 'ismcts32',
+    title: "Auditor's Spotlight",
+    description:
+      'Race the advancing Auditor to 11 points before 5 claims — cleaner rules with Obsession removed.',
+    configLabel:
+      'bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|win_race_target=11',
+    targetPoints: 11,
+    deckSize: 28,
+    resourceLabel: 'Deck',
+    resourceCount: 28,
+    rivalTarget: 5,
+  },
+  {
+    id: 'the-other-you-cross-twin',
+    archetype: 'the-other-you',
+    variant: 'wave1',
+    configId: 'the-other-you-0a7e937b617cd12a',
+    recommendedHintEngine: 'ismcts32',
+    title: 'Twin Sightline',
+    description:
+      'Bank 5 goals per twin via Cross-Twin Resonance — cleaner rules with Muse and Death Burn removed.',
+    configLabel:
+      'bx/the-other-you:collision_rule=swap-goals|deck_size=32|follow_steps=3|goal_quota_each=5|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0',
+    targetPoints: 20,
+    deckSize: 32,
+    resourceLabel: 'Deck',
+    resourceCount: 32,
+  },
+  {
+    id: 'patron-tour-dual-lens',
+    archetype: 'patron-tour',
+    variant: 'wave1',
+    configId: 'patron-tour-2387fa4a1f9bff0b',
+    recommendedHintEngine: 'ismcts32',
+    title: 'The Grand Tour',
+    description:
+      "Score 14 points with the rotating Patron's Dual Lens & Taste Persona — no Diva Selfie burn.",
+    configLabel:
+      'bx/patron-tour:deck_size=28|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=1|scoring=dual-lens|target_points=14|taste_persona=true',
+    targetPoints: 14,
+    deckSize: 28,
+    resourceLabel: 'Deck',
+    resourceCount: 28,
   },
 ];
 
@@ -92,7 +184,7 @@ const toWireError = (cause: unknown, code: WireEngineError['code'] = 'INVALID_AC
   message: cause instanceof Error ? cause.message : String(cause),
 });
 
-/** Reads live Rust metadata for the 4 crowned solo presets (for drift verification / diagnostics). */
+/** Reads live Rust metadata for all 8 playable solo presets (for drift verification / diagnostics). */
 export const getRustSoloModePresets = (): Result<WireSoloPresetMeta[], WireEngineError> => {
   try {
     const raw = ensureWasmReady().wasm_solo_mode_presets_json();

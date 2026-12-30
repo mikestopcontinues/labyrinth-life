@@ -1159,7 +1159,7 @@ fn wasm_wire_types_ts_matches_generated_contract() {
 }
 
 #[test]
-fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
+fn solo_wasm_sessions_cover_all_eight_presets_replay_rewind_and_hints() {
     use lablife_wasm::WasmSoloSession;
     use lablife_wasm::solo::{
         ALL_SOLO_PRESET_IDS, WireSoloAction, WireSoloState, all_solo_preset_meta,
@@ -1167,9 +1167,33 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
     };
 
     let presets = all_solo_preset_meta().expect("solo preset metadata");
-    assert_eq!(presets.len(), 4);
+    assert_eq!(presets.len(), 8);
+
+    // Pin exact Wave 1 solo-bayes.sqlite config_id hashes + hint engine routing.
+    let expected_wave1 = [
+        ("shadow-hunt-clean", "shadow-hunt-e174b6cf154cd1c3"),
+        ("patron-tour-dual-lens", "patron-tour-2387fa4a1f9bff0b"),
+        ("usurpers-wake-clean", "usurpers-wake-b9c6fe4962a0e7fa"),
+        ("the-other-you-cross-twin", "the-other-you-0a7e937b617cd12a"),
+    ];
+    for (id, expected_cfg_id) in expected_wave1 {
+        let meta = presets
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing wave1 preset {id}"));
+        assert_eq!(meta.variant, "wave1");
+        assert_eq!(meta.recommended_hint_engine, "ismcts32");
+        assert_eq!(meta.config_id, expected_cfg_id, "config_id drift for {id}");
+    }
+    for meta in presets.iter().filter(|p| p.variant == "v7") {
+        assert_eq!(meta.recommended_hint_engine, "az");
+    }
 
     for &preset_id in &ALL_SOLO_PRESET_IDS {
+        let meta = presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .expect("preset meta");
         let seed = format!("solo-wire-{preset_id}");
         let mut sess =
             WasmSoloSession::from_preset_inner(&seed, preset_id).expect("create solo session");
@@ -1180,6 +1204,17 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
         assert_eq!(full.events.len(), 1);
         assert_eq!(full.events[0].kind, "game-start");
         assert_eq!(full.action_count, 0);
+        if let lablife_wasm::solo::WireSoloModeState::TheOtherYou {
+            goal_quota_each, ..
+        } = full.mode
+        {
+            let expected_quota = if preset_id == "the-other-you-cross-twin" {
+                5
+            } else {
+                4
+            };
+            assert_eq!(goal_quota_each, expected_quota);
+        }
 
         let slim_raw = sess.state_json_inner(false).expect("slim solo state");
         let slim: WireSoloState = serde_json::from_str(&slim_raw).expect("parse slim solo state");
@@ -1221,7 +1256,12 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
                 break;
             }
             let hint_raw = sess
-                .choose_hint_action_json_inner("az", &format!("{seed}-{step}"), 16, None)
+                .choose_hint_action_json_inner(
+                    &meta.recommended_hint_engine,
+                    &format!("{seed}-{step}"),
+                    16,
+                    None,
+                )
                 .expect("hint action");
             let hint_act: WireSoloAction =
                 serde_json::from_str(&hint_raw).expect("parse hint action");
@@ -1256,6 +1296,28 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
             restored.state_json_inner(false).expect("restored state"),
             sess.state_json_inner(false).expect("orig state")
         );
+
+        // Label/is_control mutations on Wave 1 replays must still preserve exact Wave 1 presetId.
+        if meta.variant == "wave1" {
+            let mut altered: serde_json::Value =
+                serde_json::from_str(&replay_json).expect("parse replay json");
+            altered["config"]["label"] = serde_json::json!("custom/altered-label");
+            altered["config"]["is_control"] = serde_json::json!(true);
+            let altered_restored = WasmSoloSession::from_replay_json_inner(
+                &serde_json::to_string(&altered).expect("serialize altered replay"),
+            )
+            .expect("restore altered-label wave1 replay");
+            let altered_state: WireSoloState = serde_json::from_str(
+                &altered_restored
+                    .state_json_inner(false)
+                    .expect("altered state"),
+            )
+            .expect("parse altered state");
+            assert_eq!(
+                altered_state.preset_id, preset_id,
+                "altered label/is_control must still detect {preset_id}"
+            );
+        }
 
         // Rewind deterministically to action 0 and reject out-of-range.
         assert!(sess.rewind_to_inner(count_after + 1, false).is_err());
