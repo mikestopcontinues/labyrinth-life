@@ -2,6 +2,10 @@
 //! contracts verbatim (re-exporting sweep config & priority queue helpers from `sweep_api`).
 
 use super::audience::{load_overview_audience_summary_cached, load_rater_overview_stats_cached};
+use super::convergence::{
+    CONVERGENCE_AUDIENCE_FILES, ConvergenceSoloStamps, load_release_convergence_cached,
+    probe_solo_stamps,
+};
 pub use super::sweep::{
     PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_priority_requests,
     load_priority_requests_cached, load_sweep_data, load_sweep_data_cached, save_sweep_config,
@@ -13,7 +17,7 @@ use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cach
 use crate::rules::load_rules_snapshot_arc_cached;
 use crate::solo::SOLO_RULES_REPORT_FILENAME;
 use axum::body::Bytes;
-use lablife_audience::BggCqrModelV3;
+use lablife_audience::{BggCqrModelV3, ReleaseConvergenceReport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -196,10 +200,14 @@ fn probe_overview_cache_key(
     cfg: &LabdConfig,
     rules_snap_id: u64,
     has_cqr_model: bool,
+    solo_stamps: &ConvergenceSoloStamps,
 ) -> OverviewCacheKey {
     let mut seen_aud = HashSet::new();
     let mut audience_stamps = Vec::new();
-    for name in OVERVIEW_AUDIENCE_CANDIDATES {
+    for name in OVERVIEW_AUDIENCE_CANDIDATES
+        .iter()
+        .chain(CONVERGENCE_AUDIENCE_FILES.iter())
+    {
         for (_, path) in cfg.audience_candidate_paths(name) {
             if seen_aud.insert(path.clone())
                 && let Some((stamp, _)) = stat_file(&path)
@@ -222,6 +230,9 @@ fn probe_overview_cache_key(
         solo_rules_report_stamp: safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
             .and_then(|p| stat_file(&p))
             .map(|(st, _)| st),
+        solo_confirm_stamp: solo_stamps.confirm_summary.clone(),
+        solo_per_seed_stamp: solo_stamps.confirm_per_seed.clone(),
+        solo_bayes_status_stamp: solo_stamps.bayes_status.clone(),
         page_stamps: probe_overview_pages(cfg),
         ratings_stamp: stat_file(&cfg.ratings_store_path()).map(|(st, _)| st),
         base_roles_stamp: super::deck_tiles::stat_canonical_tile_loops(cfg).map(|(_, st)| st),
@@ -239,6 +250,7 @@ struct OverviewWire<'a> {
     rater: Value,
     reports: Value,
     canonical_tile_loops: Option<&'a super::deck_tiles::CanonicalTileLoops>,
+    release_convergence: Option<ReleaseConvergenceReport>,
 }
 
 /// `GET /api/overview` returning pre-serialized JSON `Bytes` cached in `LabdCache`, avoiding
@@ -250,7 +262,8 @@ pub async fn load_overview_bytes_arc_cached(
 ) -> LabdResult<Bytes> {
     let has_cqr = cqr_model.is_some();
     let rules_snap = load_rules_snapshot_arc_cached(cfg, cache, cqr_model).await?;
-    let pre_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+    let solo_stamps = probe_solo_stamps(cfg);
+    let pre_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr, &solo_stamps);
     if let Some(hit) = cache.get_overview_bytes(&pre_key) {
         return Ok(hit);
     }
@@ -262,6 +275,14 @@ pub async fn load_overview_bytes_arc_cached(
         load_rater_overview_stats_cached(cfg, cache),
         load_manifest_cached(cfg, cache, has_cqr),
     );
+    let release_convergence = load_release_convergence_cached(
+        cfg,
+        cache,
+        &rules_snap.overview_ruleset,
+        &rater,
+        &solo_stamps,
+    )
+    .await;
     let prio_count = prio_reqs.len();
 
     let pages = manifest
@@ -296,6 +317,7 @@ pub async fn load_overview_bytes_arc_cached(
             rater,
             reports,
             canonical_tile_loops: tile_loops.as_deref(),
+            release_convergence,
         };
         Ok(Bytes::from(serde_json::to_vec(&wire)?))
     })
@@ -303,7 +325,9 @@ pub async fn load_overview_bytes_arc_cached(
     .map_err(|e| LabdError::Internal(anyhow::anyhow!("overview serialize task failed: {e}")))??;
 
     if rules_snap.cacheable {
-        let post_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+        let post_solo_stamps = probe_solo_stamps(cfg);
+        let post_key =
+            probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr, &post_solo_stamps);
         if post_key == pre_key {
             cache.set_overview_bytes(post_key, bytes.clone());
         }

@@ -14,6 +14,19 @@ test('Overview (/) summarizes active config across Rules, Sweep, Roles, and Icon
 
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(page.locator('#overview-release-convergence')).toBeVisible();
+  await expect(page.getByText('Expected 1–6P Box BGG').first()).toBeVisible();
+  await expect(page.locator('#overview-gaps')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: "Where We're Losing the Most" }),
+  ).toBeVisible();
+  await expect(page.locator('#overview-opportunities')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Best Opportunities to Improve' }),
+  ).toBeVisible();
+  await expect(page.locator('#overview-release-convergence details')).toHaveCount(0);
+  await expect(page.locator('#overview-gaps details')).toHaveCount(0);
+  await expect(page.locator('#overview-opportunities details')).toHaveCount(0);
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Active Sweep' })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Roles', exact: true })).toBeVisible();

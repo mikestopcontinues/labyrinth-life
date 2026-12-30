@@ -1,5 +1,5 @@
 import { ArrowRight } from '@lucide/solid';
-import { CANONICAL_POWER_META, CardSvg, EIGHT_SHOWCASE_PAIRS, HUE_PAIRED_ORDER } from '@lablife/ui';
+import { HUE_PAIRED_ORDER } from '@lablife/ui';
 import { createDeferred, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
@@ -22,20 +22,13 @@ import {
 } from '~/lib/domain/iconPresets';
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
 import { buildPlaytestHref } from '~/lib/domain/playtestLink';
-import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
-import { resolveDeckCorridors } from '~/lib/domain/deckTiles';
+import { formatAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
 import { curatePlaytestShortlist } from '~/lib/domain/shortlist';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
-import { RULES_STORAGE_KEY } from './rules/rulesLandscapeHelpers';
 import {
   Badge,
-  Cluster,
-  DefinitionGrid,
-  DefinitionItem,
-  Disclosure,
-  Grid,
   LinkButton,
   MetricGrid,
   MetricTile,
@@ -43,11 +36,14 @@ import {
   PageShell,
   Plate,
   PlateBody,
-  PlateFooter,
   PlateHeader,
   PowerSwatch,
   Stack,
 } from '~/ui';
+import { ConvergenceActionsPlates } from './overview/ConvergenceActionsPlates';
+import { OverviewSecondaryPlates } from './overview/OverviewSecondaryPlates';
+import { ReleaseConvergenceHeroPlate } from './overview/ReleaseConvergenceHeroPlate';
+import { RULES_STORAGE_KEY } from './rules/rulesLandscapeHelpers';
 import styles from './OverviewPage.module.css';
 
 const SavedKeySchema = v.object({
@@ -60,8 +56,6 @@ const SavedRolesSchema = v.object({
   customPrint: v.optional(v.record(v.string(), v.string())),
   queuedMap: v.optional(v.record(v.string(), v.boolean())),
 });
-
-const PREVIEW_CARDS = EIGHT_SHOWCASE_PAIRS.slice(0, 4);
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -186,7 +180,6 @@ export default function OverviewPage() {
       activeSetName,
       changedFromWorking,
       meanIconScore: scoreCount > 0 ? scoreSum / scoreCount : null,
-      totalCandidates: icons.totalCandidates ?? null,
       customOverrides,
     };
   });
@@ -209,7 +202,15 @@ export default function OverviewPage() {
         }
       />
 
-      {/* 1. Selected Ruleset */}
+      <Show when={data().releaseConvergence}>
+        {(report) => (
+          <>
+            <ReleaseConvergenceHeroPlate report={report()} />
+            <ConvergenceActionsPlates gaps={report().gaps} opportunities={report().opportunities} />
+          </>
+        )}
+      </Show>
+
       <Plate>
         <PlateHeader
           title="Selected Ruleset"
@@ -371,7 +372,6 @@ export default function OverviewPage() {
         </PlateBody>
       </Plate>
 
-      {/* 2. Curated Playtest Shortlist */}
       <PlaytestShortlistPlate
         items={shortlist()}
         selectedKey={selectedRecord()?.key ?? null}
@@ -379,244 +379,13 @@ export default function OverviewPage() {
         hrefForKey={(key) => paths.rules({ key })}
       />
 
-      {/* 3 & 4. Active Sweep + Roles */}
-      <Grid columns={2}>
-        <Plate>
-          <PlateHeader
-            title="Active Sweep"
-            controls={
-              <LinkButton href={paths.rules.progress()}>
-                Multi Progress <ArrowRight size={12} strokeWidth={1.8} />
-              </LinkButton>
-            }
-          />
-
-          <PlateBody>
-            <MetricGrid columns={2}>
-              <MetricTile
-                label="Status"
-                value={data().sweep.status?.status ?? data().ruleset.bayesianRun?.status ?? 'idle'}
-                note={
-                  data().sweep.status?.evalsPerSec
-                    ? `${Math.round(data().sweep.status!.evalsPerSec).toLocaleString()} evals/s`
-                    : undefined
-                }
-              />
-              <MetricTile
-                label="Search Space"
-                value={sweepStats().totalConfigs.toLocaleString()}
-                note={`${(
-                  data().sweep.status?.measuredConfigs ??
-                  data().ruleset.bayesianRun?.measuredConfigs ??
-                  0
-                ).toLocaleString()} measured`}
-              />
-              <MetricTile
-                label="Point Targets"
-                value={`${targetRange().min}–${targetRange().max} pts`}
-                note={`step ${targetRange().coarseStep}`}
-              />
-              <MetricTile
-                label="GPU Queue"
-                value={data().sweep.pendingPriorityCount}
-                note={`${(
-                  data().sweep.status?.totalGames ??
-                  data().ruleset.bayesianRun?.totalGames ??
-                  0
-                ).toLocaleString()} games`}
-              />
-            </MetricGrid>
-
-            <Disclosure
-              title="Grid & model details"
-              summary={data().ruleset.model ?? `${data().sweep.config.axes.board.length} boards`}
-            >
-              <DefinitionGrid columns={2} class={styles.fullWidth}>
-                <DefinitionItem label="Boards">
-                  <Cluster gap="xs">
-                    <For each={data().sweep.config.axes.board}>
-                      {(b) => <Badge>{formatAxisValue('board', b)}</Badge>}
-                    </For>
-                  </Cluster>
-                </DefinitionItem>
-                <DefinitionItem label="Turn Order">
-                  <Cluster gap="xs">
-                    <For each={data().sweep.config.axes.turn_order}>
-                      {(t) => <Badge>{formatAxisValue('turn_order', t)}</Badge>}
-                    </For>
-                  </Cluster>
-                </DefinitionItem>
-                <DefinitionItem label="Hazards">
-                  <Cluster gap="xs">
-                    <For each={data().sweep.config.axes.hazards}>
-                      {(h) => <Badge>{formatCompactAxisValue('hazards', h)}</Badge>}
-                    </For>
-                  </Cluster>
-                </DefinitionItem>
-                <Show when={data().ruleset.model}>
-                  {(model) => (
-                    <DefinitionItem label="AI Model">
-                      <span class="mono">{model()}</span>
-                    </DefinitionItem>
-                  )}
-                </Show>
-              </DefinitionGrid>
-            </Disclosure>
-          </PlateBody>
-        </Plate>
-
-        <Plate>
-          <PlateHeader
-            title="Roles"
-            controls={
-              <>
-                <LinkButton href={paths.roles.health()} variant="quiet">
-                  Deck Health
-                </LinkButton>
-                <LinkButton href={paths.roles.rater()} variant="quiet">
-                  Role Rater
-                </LinkButton>
-                <LinkButton href={paths.roles.cards()}>
-                  Cards <ArrowRight size={12} strokeWidth={1.8} />
-                </LinkButton>
-              </>
-            }
-          />
-
-          <PlateBody>
-            <MetricGrid columns={2}>
-              <MetricTile
-                label="Working Deck"
-                value={
-                  roleStats().workingBaselineObjective !== null
-                    ? roleStats().workingBaselineObjective!.toFixed(1)
-                    : roleStats().meanScore !== null
-                      ? roleStats().meanScore!.toFixed(1)
-                      : '—'
-                }
-                note={`${roleStats().totalCards} cards`}
-              />
-              <MetricTile
-                label="Edited / Custom"
-                value={`${roleStats().editedCount} / ${roleStats().customCount}`}
-                note={`${roleStats().queuedCount} queued`}
-              />
-              <MetricTile
-                label="Human Ratings"
-                value={data().rater.totalRatings}
-                note={pluralize(data().rater.ratersCount, 'rater')}
-              />
-              <MetricTile
-                label="Top Classics"
-                value={roleStats().tierCounts?.top_classic ?? '—'}
-                note={
-                  roleStats().tierCounts
-                    ? `${roleStats().tierCounts!.iterate ?? 0} to iterate`
-                    : undefined
-                }
-              />
-            </MetricGrid>
-          </PlateBody>
-
-          <PlateFooter>
-            <Show
-              when={roleStats().tierCounts}
-              fallback={
-                <span class={styles.footerCaption}>
-                  Open <a href={paths.roles.health()}>Deck Health</a> to inspect role quality tiers.
-                </span>
-              }
-            >
-              {(tiers) => {
-                const top = () => tiers().top_classic ?? 0;
-                const solid = () => tiers().solid_keeper ?? 0;
-                const border = () => tiers().borderline ?? 0;
-                const iter = () => tiers().iterate ?? 0;
-                const sum = () => Math.max(1, top() + solid() + border() + iter());
-                return (
-                  <Stack gap="sm" class={styles.fullWidth}>
-                    <div class={styles.tierBar} role="img" aria-label="Role quality tier breakdown">
-                      <span class={styles.tierTop} style={{ width: `${(top() / sum()) * 100}%` }} />
-                      <span
-                        class={styles.tierSolid}
-                        style={{ width: `${(solid() / sum()) * 100}%` }}
-                      />
-                      <span
-                        class={styles.tierBorder}
-                        style={{ width: `${(border() / sum()) * 100}%` }}
-                      />
-                      <span
-                        class={styles.tierIterate}
-                        style={{ width: `${(iter() / sum()) * 100}%` }}
-                      />
-                    </div>
-                    <span class={`${styles.footerCaption} mono`}>
-                      Top {top()} · Solid {solid()} · Borderline {border()} · Iterate {iter()}
-                    </span>
-                  </Stack>
-                );
-              }}
-            </Show>
-          </PlateFooter>
-        </Plate>
-      </Grid>
-
-      {/* 5. Icons & Cards */}
-      <Plate>
-        <PlateHeader
-          title={
-            <>
-              Icons &amp; Cards
-              <Show when={iconOverview()}>
-                {(io) => (
-                  <span class={styles.subTitle}>
-                    {' '}
-                    · {io().activeSetName}
-                    <Show when={io().meanIconScore !== null}>
-                      {` · ${io().meanIconScore!.toFixed(1)} avg`}
-                    </Show>
-                    <Show when={io().changedFromWorking > 0}>
-                      {` · ${io().changedFromWorking}/16 custom`}
-                    </Show>
-                  </span>
-                )}
-              </Show>
-            </>
-          }
-          controls={
-            <>
-              <LinkButton href={paths.style.overview()} variant="quiet">
-                Style Overview
-              </LinkButton>
-              <LinkButton href={paths.style.icons()}>
-                Icon Config <ArrowRight size={12} strokeWidth={1.8} />
-              </LinkButton>
-            </>
-          }
-        />
-
-        <PlateBody>
-          <Show when={iconOverview()} fallback={<p class="prose-muted">Icon study not loaded.</p>}>
-            {(io) => (
-              <div class={styles.cardPreviewGrid}>
-                <For each={PREVIEW_CARDS}>
-                  {(pair, idx) => (
-                    <div class={styles.previewCardCell}>
-                      <CardSvg
-                        roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
-                        powers={pair}
-                        corridors={resolveDeckCorridors(data().canonicalTileLoops, null, pair)}
-                        clipId={`ov-card-${idx()}`}
-                        iconOverrides={io().customOverrides}
-                      />
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
-          </Show>
-        </PlateBody>
-      </Plate>
+      <OverviewSecondaryPlates
+        data={data()}
+        sweepStats={sweepStats()}
+        targetRange={targetRange()}
+        roleStats={roleStats()}
+        iconOverview={iconOverview()}
+      />
     </PageShell>
   );
 }
