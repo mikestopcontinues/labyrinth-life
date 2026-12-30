@@ -130,7 +130,7 @@ export default function RolesPage() {
             )
           }
           onDismissGenNotice={() => jobs.setGenNotice(null)}
-          onDismissGenError={() => jobs.setGenError(null)}
+          onDismissGenError={() => jobs.dismissGenError()}
           onCancelJob={(jobId) => void jobs.handleCancelJob(jobId)}
         />
 

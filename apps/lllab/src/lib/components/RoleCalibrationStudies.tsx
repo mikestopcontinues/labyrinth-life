@@ -66,7 +66,7 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
       const a = asNum(pw[critic]);
       const b = asNum(pl[critic]);
       return {
-        critic: critic[0]!.toUpperCase() + critic.slice(1),
+        critic: critic === 'carbon' ? 'Helium' : critic[0]!.toUpperCase() + critic.slice(1),
         pointwise: a,
         tournament: b,
         delta: a !== null && b !== null ? b - a : null,

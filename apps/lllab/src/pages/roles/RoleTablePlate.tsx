@@ -33,7 +33,7 @@ export function RoleTablePlate(props: RoleTablePlateProps) {
               <th class="num">Grok</th>
               <th class="num">Fable</th>
               <th class="num">Astra</th>
-              <th class="num">Carbon</th>
+              <th class="num">Helium</th>
               <th class="num" title="Playtest / player-appeal decision model score">
                 Playtest
               </th>
