@@ -7,8 +7,8 @@ use lablife_jury::{
     RoleOntology, RoleRegister, RoleSyntacticFrame, SetFitScoreInput, UpsertHumanRatingInput,
     UpsertOptionMetadata, WritersRoomPayload, assert_zero_rule_blurbs,
     build_queued_writer_pod_prompt, classify_role_syntactic_frame,
-    compute_human_ppi_calibration_summary, compute_syntactic_compression_gate_z,
-    compute_unified_set_fit_score_100, credible_band_kl_divergence, evaluate_canonical_icon_system,
+    compute_human_ppi_calibration_summary, compute_unified_set_fit_score_100,
+    credible_band_kl_divergence, evaluate_canonical_icon_system,
     evaluate_single_role_with_providers, interleave_seeds_across_writers,
     measure_multiline_role_clearance_mm, parse_svg_path_segments, pointy_top_hex_half_width_at_y,
     remove_human_role_rating, resolve_custom_role_formatting, transform_svg_path_uniform,
@@ -40,7 +40,7 @@ fn role_clearance_preserves_explicit_breaks_and_auto_wraps_long_lines() {
 }
 
 #[test]
-fn linguistics_and_set_fit_penalize_ai_slop_and_enforce_zero_rule_blurbs() {
+fn unified_prompt_v2_scoring_removes_stratum_bias_and_double_penalties() {
     assert_eq!(
         classify_role_syntactic_frame("the mayor (by default)"),
         RoleSyntacticFrame::ParentheticalOrAppositiveTwist
@@ -50,26 +50,14 @@ fn linguistics_and_set_fit_penalize_ai_slop_and_enforce_zero_rule_blurbs() {
         RoleSyntacticFrame::ParticipialOrRelativeClause
     );
 
-    let slop_z =
-        compute_syntactic_compression_gate_z("lola, invoicing the moonlight of pun-parish", false);
-    let clean_z = compute_syntactic_compression_gate_z("a nihilist with a five-year plan", false);
-    assert!(
-        slop_z < -1.5,
-        "expected steep AI-slop penalty, got {slop_z}"
-    );
-    assert!(
-        clean_z >= 0.0,
-        "expected clean archetype >= 0, got {clean_z}"
-    );
-
     let raw10 = RawModelScores10 {
-        grok: 8.2,
+        grok: 2.0, // zero weight under lambda=0.25 3-family vector
         fable: 8.5,
         astra: 8.4,
-        carbon: 8.1,
+        carbon: 2.0, // zero weight under lambda=0.25 3-family vector
         decision2: 7.2,
     };
-    let good = compute_unified_set_fit_score_100(&SetFitScoreInput {
+    let ai_score = compute_unified_set_fit_score_100(&SetFitScoreInput {
         flat_name: "a nihilist with a five-year plan",
         raw10,
         powers: [Power::Logic, Power::Philosophy],
@@ -79,25 +67,69 @@ fn linguistics_and_set_fit_penalize_ai_slop_and_enforce_zero_rule_blurbs() {
         comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
         is_canonical_original: false,
         set_harmony_pts: 2.0,
-        plackett_luce_log_worth: 0.4,
+        plackett_luce_log_worth: 0.0,
         pooled_stats: None,
     });
-    let bad = compute_unified_set_fit_score_100(&SetFitScoreInput {
-        flat_name: "lola, invoicing the epistemological pun-parish",
+    // Canonical vs AI receive the exact same score given identical Prompt-v2 inputs.
+    let canon_score = compute_unified_set_fit_score_100(&SetFitScoreInput {
+        flat_name: "a nihilist with a five-year plan",
         raw10,
+        powers: [Power::Logic, Power::Philosophy],
+        inhabitable_agency10: 9.0,
+        ontology: Some(RoleOntology::HumanVocationalAspirational),
+        register: Some(RoleRegister::DeadpanMetaRestraint),
+        comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
+        is_canonical_original: true,
+        set_harmony_pts: 2.0,
+        plackett_luce_log_worth: 0.0,
+        pooled_stats: None,
+    });
+    assert_eq!(
+        ai_score, canon_score,
+        "Prompt-v2 must eliminate canonical-vs-AI stratum bias"
+    );
+
+    // Changing grok and carbon (weight 0.0) does not perturb the score; changing register
+    // or syntactic frame without changing raw model scores does NOT double-penalize!
+    let alt_zero_weight = compute_unified_set_fit_score_100(&SetFitScoreInput {
+        flat_name: "lola, invoicing the epistemological pun-parish",
+        raw10: RawModelScores10 {
+            grok: 10.0,
+            carbon: 10.0,
+            ..raw10
+        },
         powers: [Power::Logic, Power::Philosophy],
         inhabitable_agency10: 9.0,
         ontology: Some(RoleOntology::HumanVocationalAspirational),
         register: Some(RoleRegister::AspirationalHumanWarmth),
         comedic_device: Some(RoleComedicDevice::NamedCharacterPathos),
         is_canonical_original: false,
-        set_harmony_pts: -10.0,
-        plackett_luce_log_worth: -0.4,
+        set_harmony_pts: 2.0,
+        plackett_luce_log_worth: 0.0,
+        pooled_stats: None,
+    });
+    assert_eq!(
+        ai_score, alt_zero_weight,
+        "grok/carbon weight=0.0 and no Prompt-v1 double-penalties"
+    );
+
+    // Orthogonal agency gate and peer set harmony remain active.
+    let low_harmony_low_agency = compute_unified_set_fit_score_100(&SetFitScoreInput {
+        flat_name: "a porcelain doorknob",
+        raw10,
+        powers: [Power::Logic, Power::Philosophy],
+        inhabitable_agency10: 1.5,
+        ontology: Some(RoleOntology::MythicCreatureOrOddity),
+        register: Some(RoleRegister::DeadpanMetaRestraint),
+        comedic_device: Some(RoleComedicDevice::SelfDetonatingOxymoron),
+        is_canonical_original: false,
+        set_harmony_pts: -15.0,
+        plackett_luce_log_worth: 0.0,
         pooled_stats: None,
     });
     assert!(
-        good > bad + 25.0,
-        "expected strong separation: good={good} vs bad={bad}"
+        ai_score > low_harmony_low_agency + 20.0,
+        "expected orthogonal agency+harmony separation: {ai_score} vs {low_harmony_low_agency}"
     );
 
     assert!(assert_zero_rule_blurbs("clean character prompt", "test").is_ok());
@@ -1014,7 +1046,7 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
     use std::time::Duration;
     use tokio::sync::{Barrier, Notify};
 
-    const CARD_COUNT: usize = 16; // 4 writer pod chunks (5 + 5 + 5 + 1)
+    const CARD_COUNT: usize = 10; // 4 writer pod chunks (3 + 3 + 3 + 1)
     const EXPECTED_POD_CONCURRENCY: usize = 4;
     const EXPECTED_CRITIC_CONCURRENCY: usize = 6;
 
@@ -1089,6 +1121,17 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
         name: "pod-and-critic-fable".to_owned(),
         handler: move |req: &lablife_jury::JudgeRequest| {
             let is_pod = req.json_schema.is_none();
+            if is_pod {
+                assert!(
+                    req.max_tokens >= 8192,
+                    "writer pod max_tokens must be >= 8192 to avoid thinking truncation, got {}",
+                    req.max_tokens
+                );
+                assert_eq!(
+                    req.timeout_secs, 180,
+                    "writer pod timeout_secs must match critic panel (180s)"
+                );
+            }
             let pod_idx = if req.user_prompt.contains("queued-pod-1-of-4") {
                 1usize
             } else if req.user_prompt.contains("queued-pod-2-of-4") {
@@ -1135,10 +1178,10 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
                     }
                     pod_in_f.fetch_sub(1, Ordering::SeqCst);
                     let (start, end) = match pod_idx {
-                        1 => (1usize, 5usize),
-                        2 => (6, 10),
-                        3 => (11, 15),
-                        _ => (16, 16),
+                        1 => (1usize, 3usize),
+                        2 => (4, 6),
+                        3 => (7, 9),
+                        _ => (10, 10),
                     };
                     let pitches: Vec<serde_json::Value> = (start..=end)
                         .map(|idx| {
