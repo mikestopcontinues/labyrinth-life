@@ -11,18 +11,20 @@ pub use scoring::{
 pub use types::{
     AI_1222_POOLED_STATS, All120Audit, All120AuditRow, CANONICAL_120_POOLED_STATS, CriticNotes,
     DEFAULT_POOLED_582_STATS, Decision2SingleEvaluation, EvaluatedWritersRoomOption,
-    FiveModelPanelResult, ModelStatPair, PooledModelStats, QueuedGenRequest, QueuedGenStatus,
-    RawModelScores10, RawWriterSeed, SingleCriticEvaluation, WritersRoomCardEntry,
+    FiveModelPanelResult, ModelStatPair, PanelModelIds, PooledModelStats, QueuedGenRequest,
+    QueuedGenStatus, RawModelScores10, RawWriterSeed, SingleCriticEvaluation, WritersRoomCardEntry,
     WritersRoomPayload,
 };
 
 use crate::clearance::FormattedCustomRoleText;
 use crate::error::{JuryError, JuryResult};
 use crate::linguistics::classify_role_syntactic_frame;
-use crate::provider::{JudgeProvider, JudgeRequest};
+use crate::provider::{
+    DecisionJudgeProvider, DecisionRequest, JudgeProvider, JudgeRequest, MIN_FRONTIER_MAX_TOKENS,
+};
 use crate::role_prompts::{build_single_critic_prompt, single_critic_json_schema};
 use lablife_core::Power;
-use scoring::{round2, round4};
+use scoring::round2;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -403,8 +405,8 @@ pub fn interleave_seeds_across_writers(seeds: &[RawWriterSeed]) -> Vec<RawWriter
     out
 }
 
-/// Evaluates one candidate role across a 4-critic `JudgeProvider` panel concurrently,
-/// deriving the Decision2 equivalent calibration anchor from the panel consensus.
+/// Evaluates one candidate role across all 5 live frontier providers concurrently
+/// (`grok`, `fable`, `astra`, `carbon`, and the real `decision2` ordinal PMF provider).
 pub async fn evaluate_single_role_with_providers(
     powers: [Power; 2],
     flat_name: &str,
@@ -412,6 +414,7 @@ pub async fn evaluate_single_role_with_providers(
     fable: (&dyn JudgeProvider, &str),
     astra: (&dyn JudgeProvider, &str),
     carbon: (&dyn JudgeProvider, &str),
+    decision2: (&dyn DecisionJudgeProvider, &str),
 ) -> JuryResult<FiveModelPanelResult> {
     let prompt = build_single_critic_prompt(powers, flat_name)?;
     let schema = single_critic_json_schema();
@@ -421,7 +424,13 @@ pub async fn evaluate_single_role_with_providers(
             .to_owned(),
         user_prompt: prompt.clone(),
         json_schema: Some(schema.clone()),
-        max_tokens: 768,
+        max_tokens: MIN_FRONTIER_MAX_TOKENS,
+        timeout_secs: 90,
+    };
+    let decision_req = DecisionRequest {
+        model: decision2.1.to_owned(),
+        powers,
+        flat_name: flat_name.to_owned(),
         timeout_secs: 90,
     };
 
@@ -431,11 +440,12 @@ pub async fn evaluate_single_role_with_providers(
         make_req(astra.1),
         make_req(carbon.1),
     );
-    let (v_g, v_f, v_a, v_c) = tokio::try_join!(
+    let (v_g, v_f, v_a, v_c, ev_d2) = tokio::try_join!(
         grok.0.judge_json(&r_g),
         fable.0.judge_json(&r_f),
         astra.0.judge_json(&r_a),
         carbon.0.judge_json(&r_c),
+        decision2.0.evaluate_decision(&decision_req),
     )?;
 
     let ev_g: SingleCriticEvaluation = serde_json::from_value(v_g)?;
@@ -443,28 +453,19 @@ pub async fn evaluate_single_role_with_providers(
     let ev_a: SingleCriticEvaluation = serde_json::from_value(v_a)?;
     let ev_c: SingleCriticEvaluation = serde_json::from_value(v_c)?;
 
-    let mean_wit =
-        (ev_g.labyrinth_wit10 + ev_f.labyrinth_wit10 + ev_a.labyrinth_wit10 + ev_c.labyrinth_wit10)
-            / 4.0;
-    let mean_ag = (ev_g.inhabitable_agency10
-        + ev_f.inhabitable_agency10
-        + ev_a.inhabitable_agency10
-        + ev_c.inhabitable_agency10)
-        / 4.0;
-    let voice_1_5 = ((mean_wit - 1.0) / 2.25 + 1.0).clamp(1.0, 5.0);
-    let agency_1_5 = ((mean_ag - 1.0) / 2.25 + 1.0).clamp(1.0, 5.0);
-    let score10_equiv = round2(1.0 + 2.25 * (0.7 * voice_1_5 + 0.3 * agency_1_5 - 1.0));
-
     Ok(FiveModelPanelResult {
         grok: ev_g,
         fable: ev_f,
         astra: ev_a,
         carbon: ev_c,
-        decision2: Decision2SingleEvaluation {
-            voice1_to5: round4(voice_1_5),
-            agency1_to5: round4(agency_1_5),
-            score10_equiv,
-        },
+        decision2: ev_d2,
+        panel_models: Some(PanelModelIds {
+            grok: grok.1.to_owned(),
+            fable: fable.1.to_owned(),
+            astra: astra.1.to_owned(),
+            carbon: carbon.1.to_owned(),
+            decision2: decision2.1.to_owned(),
+        }),
     })
 }
 

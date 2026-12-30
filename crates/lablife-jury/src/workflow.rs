@@ -1,5 +1,5 @@
 //! Reusable role-evaluation and queued role-brainstorming workflows, data-dir resolution,
-//! audience artifact path management, and 4-critic panel construction.
+//! audience artifact path management, and 5-model frontier critic panel construction.
 
 mod panel;
 
