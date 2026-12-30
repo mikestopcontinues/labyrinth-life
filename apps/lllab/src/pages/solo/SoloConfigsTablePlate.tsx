@@ -6,6 +6,7 @@ import {
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
+  isSoloBayesDataset,
   type SoloAudienceModeOverlay,
   type SoloConfigAblationSummary,
   type SoloConfigEntry,
@@ -188,7 +189,11 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                 );
                 const aud = createMemo(() => {
                   if (exactVariantAud()) return exactVariantAud();
-                  if (isChampions() && props.audienceByArchetype && props.dataset !== 'bayes') {
+                  if (
+                    isChampions() &&
+                    props.audienceByArchetype &&
+                    !isSoloBayesDataset(props.dataset)
+                  ) {
                     return props.audienceByArchetype[cfg().archetype] ?? null;
                   }
                   return null;

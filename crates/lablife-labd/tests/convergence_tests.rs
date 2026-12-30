@@ -244,13 +244,14 @@ async fn overview_emits_release_convergence_on_minimal_and_full_fixtures() -> Te
             "cvdAudits": [
                 { "mode": "normal", "pairsUnder6Indistinguishable": 0 },
                 { "mode": "deuteranopia", "pairsUnder6Indistinguishable": 15 },
-                { "mode": "protanopia", "pairsUnder6Indistinguishable": 10 }
+                { "mode": "protanopia", "pairsUnder6Indistinguishable": 10 },
+                { "mode": "tritanopia", "pairsUnder6Indistinguishable": 6 }
             ],
             "typographyAudit": {
                 "rolesWith4PlusLines": 34,
-                "linesExceedingSafeHexChord": 26,
-                "powerBlurbBelowSnellen2020Limit": true,
-                "table4To6PlayerRedGreenCvdIncidencePct": 26.6
+                "powerTitleArcminutesTilted": 5.3401,
+                "roleArcminutesTilted": 5.2539,
+                "powerBlurbXHeightMm": 1.2765
             }
         }),
     )?;
@@ -276,7 +277,10 @@ async fn overview_emits_release_convergence_on_minimal_and_full_fixtures() -> Te
         gaps.iter()
             .any(|g| g["id"] == json!("role_concordance_low"))
     );
-    assert!(gaps.iter().any(|g| g["id"] == json!("craft_cvd")));
+    assert!(gaps.iter().any(|g| g["id"] == json!("craft_severe_rg_cvd")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_icon_iou")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_snellen")));
+    assert!(gaps.iter().all(|g| g["id"] != json!("craft_role_chord")));
     Ok(())
 }
 
@@ -306,6 +310,21 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
         .and_then(|arr| arr.iter().find(|p| p["pillar"] == json!("role_deck")))
         .ok_or("missing role_deck pillar")?;
     assert_eq!(role_pillar["bggContribution"], json!(0.0));
+    // Visual craft drag must reflect population-weighted residual friction (not distorted -0.123 BGG).
+    let craft_pillar = rc["pillars"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["pillar"] == json!("visual_print_craft"))
+        })
+        .ok_or("missing visual_print_craft pillar")?;
+    let craft_drag = craft_pillar["bggContribution"]
+        .as_f64()
+        .ok_or("craft bggContribution")?;
+    assert!(
+        (-0.015..=0.0).contains(&craft_drag),
+        "unexpected live craft drag {craft_drag}"
+    );
     Ok(())
 }
 
@@ -507,5 +526,60 @@ async fn overview_config_key_selects_candidate_and_falls_back_on_unknown_or_empt
     };
     let empty_ov = load_overview_data_cached(&empty_cfg, &LabdCache::new(), None).await?;
     assert!(empty_ov["releaseConvergence"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_base_roles_abstains_from_zero_clip_readiness_credit() -> TestResult {
+    let dir = tempdir()?;
+    let data = dir.path();
+    minimal_mp_sqlite(&data.join("mp-sweep.sqlite")).await?;
+    write_json(
+        &data.join("audience/icon-system-audit.json"),
+        &json!({
+            "totalGlyphs": 16,
+            "minWcagBlackContrastAcross16Colors": 11.17
+        }),
+    )?;
+    write_json(
+        &data.join("audience/visual-legibility-audit.json"),
+        &json!({
+            "cvdAudits": [
+                { "mode": "normal", "pairsUnder6Indistinguishable": 0 },
+                { "mode": "deuteranopia", "pairsUnder6Indistinguishable": 0 },
+                { "mode": "protanopia", "pairsUnder6Indistinguishable": 0 }
+            ],
+            "typographyAudit": {
+                "rolesWith4PlusLines": 0,
+                "powerTitleArcminutesTilted": 5.3401,
+                "roleArcminutesTilted": 5.2539,
+                "powerBlurbXHeightMm": 1.2765
+            }
+        }),
+    )?;
+    // repo_root points to tempdir with NO data/roles/base.json.
+    let cfg = LabdConfig {
+        data_dir: data.to_path_buf(),
+        audience_dir: data.join("audience"),
+        solo_dir: data.to_path_buf(),
+        repo_root: data.to_path_buf(),
+        static_dir: None,
+    };
+    let ov = load_overview_data_cached(&cfg, &LabdCache::new(), None).await?;
+    let rc = &ov["releaseConvergence"];
+    let craft = rc["pillars"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["pillar"] == json!("visual_print_craft"))
+        })
+        .ok_or("missing visual_print_craft pillar")?;
+    // Only geometry (25%) + WCAG/normal-vision (20%) = 45.0%, NOT 55.0%.
+    assert_eq!(craft["currentValue"], json!(45.0));
+    assert!(
+        rc["gaps"]
+            .as_array()
+            .is_some_and(|gaps| gaps.iter().all(|g| g["id"] != json!("craft_hard_clipping")))
+    );
     Ok(())
 }

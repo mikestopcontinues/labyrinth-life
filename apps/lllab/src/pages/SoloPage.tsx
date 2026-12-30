@@ -16,6 +16,7 @@ import {
   getPrimaryEvalTier,
   humanSoloArchetype,
   humanSoloTier,
+  isSoloBayesDataset,
   isSoloOracleTier,
   mapAblationSummariesByConfig,
   mapControlsByArchetype,
@@ -131,7 +132,7 @@ export default function SoloPage() {
     if (!sel) return null;
     const exact = data().audienceByVariant[sel.label];
     if (exact) return exact;
-    if (data().dataset === 'bayes') return null;
+    if (isSoloBayesDataset(data().dataset)) return null;
     return data().audienceByArchetype[sel.archetype] ?? null;
   });
 
@@ -289,6 +290,9 @@ export default function SoloPage() {
               configs={data().configs}
               selectedConfigId={sel().configId}
               portfolio={data().livePortfolio ?? null}
+              deckMode={
+                isSoloBayesDataset(data().dataset) ? (data().bayesStatus?.deckMode ?? null) : null
+              }
               onSelectConfig={selectConfig}
             />
 

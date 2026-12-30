@@ -158,7 +158,11 @@ impl PhysicalReleaseGates {
     }
 }
 
-/// Current visual, icon, typography, CVD, and physical print-readiness audit inputs.
+/// Current visual, icon, typography, buyer-cohort vision, and physical print-readiness inputs.
+///
+/// Binary 32x32 pixel-IoU fields are strictly informational and never contribute BGG drag or
+/// readiness cliffs. Subtitle legibility is evaluated from `power_blurb_x_height_mm` at in-hand
+/// distance (`400 mm / 0°`), never across-table (`900 mm / 45°`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualCraftConvergenceInput {
@@ -167,19 +171,77 @@ pub struct VisualCraftConvergenceInput {
     pub geometry_composite100: Option<f64>,
     pub icon_count: usize,
     pub min_wcag_contrast: f64,
+    /// Informational only — never penalized in BGG drag or readiness.
+    #[serde(default)]
     pub max_pairwise_rotational_iou: f64,
+    /// Informational only — never penalized in BGG drag or readiness.
+    #[serde(default)]
     pub pairs_above_iou_060: usize,
+    /// Informational only — never penalized in BGG drag or readiness.
+    #[serde(default)]
     pub max_cvd_pair_rotational_iou: f64,
+    /// Informational count of roles wrapping to 4+ lines (safe margin != hard clipping).
+    #[serde(default)]
     pub roles_with_4plus_lines: usize,
-    pub lines_exceeding_safe_chord: usize,
-    pub power_blurb_below_snellen_20_20: bool,
-    pub deuteranopia_indistinguishable_pairs: usize,
-    pub protanopia_indistinguishable_pairs: usize,
+    /// Count of roles with analytical print border clearance `< 0.0 mm` (genuine hard clipping).
+    /// `None` indicates no clip census ran (readiness abstains from the `+10%` zero-clip credit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_clipped_roles: Option<usize>,
+    /// Total roles checked for hard clipping (must be `> 0` when `hard_clipped_roles` is `Some`).
+    #[serde(default)]
+    pub total_roles_audited: usize,
+    /// Across-table (`900 mm / 45°`) angular height of the power title in arcminutes (`>= 5.0'`).
+    pub power_title_table_arcminutes: f64,
+    /// Across-table (`900 mm / 45°`) angular height of the role title in arcminutes (`>= 5.0'`).
+    pub role_table_arcminutes: f64,
+    /// Physical x-height of the power subtitle blurb in mm, evaluated in hand at `400 mm / 0°`.
+    pub power_blurb_x_height_mm: f64,
+    /// Color pairs under ΔE2000 < 6 for normal trichromatic vision.
     pub normal_indistinguishable_pairs: usize,
-    pub table_rg_cvd_incidence_pct: f64,
+    /// Color pairs under ΔE2000 < 6 for mild anomalous trichromacy (severity ~0.5).
+    #[serde(default)]
+    pub mild_rg_cvd_indistinguishable_pairs: usize,
+    /// Worst-case full R–G dichromacy collisions (`deuteranopia.max(protanopia)`).
+    pub severe_rg_cvd_indistinguishable_pairs: usize,
+    /// Color pairs under ΔE2000 < 6 for tritanopia.
+    #[serde(default)]
+    pub tritanopia_indistinguishable_pairs: usize,
     #[serde(default)]
     pub release_gates: PhysicalReleaseGates,
     pub human_playtest_games_completed: usize,
+}
+
+/// Per-rater buyer-cohort vision and ergonomics prevalence aligned with a ~75% M / 25% F hobby
+/// tabletop BGG audience.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionCohortWeights {
+    /// Share of buyers with normal trichromatic vision (`0.935`).
+    pub normal_vision_share: f64,
+    /// Share of buyers with mild/moderate R–G anomalous trichromacy (`0.045`, severity `~0.5`).
+    pub mild_rg_cvd_share: f64,
+    /// Share of buyers with full R–G dichromacy (`0.018`, severity `1.0`).
+    pub severe_rg_cvd_share: f64,
+    /// Share of buyers with tritanopia (`0.0001`).
+    pub tritanopia_share: f64,
+    /// Share of buyers benefiting from extra in-hand reading-acuity comfort (`0.18`).
+    pub presbyopia_hand_share: f64,
+    /// Residual-friction relief fraction when cards are triple-coded
+    /// (color + `icon_count >= 16` + `min_wcag_contrast >= 7.0` + printed power name).
+    pub triple_coding_relief_factor: f64,
+}
+
+impl Default for VisionCohortWeights {
+    fn default() -> Self {
+        Self {
+            normal_vision_share: 0.935,
+            mild_rg_cvd_share: 0.045,
+            severe_rg_cvd_share: 0.018,
+            tritanopia_share: 0.0001,
+            presbyopia_hand_share: 0.18,
+            triple_coding_relief_factor: 0.85,
+        }
+    }
 }
 
 /// Transparent calibration constants controlling release convergence computation.
@@ -194,8 +256,11 @@ pub struct ReleaseConvergenceConfig {
     pub external_deck_baseline_mean: f64,
     /// Conservative cap on linear role-deck BGG delta relative to baseline deck.
     pub max_role_delta_bgg: f64,
-    /// Maximum modeled BGG drag from unresolved visual/icon/legibility audit defects.
+    /// Maximum modeled BGG drag from unresolved visual/ergonomic/clipping defects.
     pub craft_max_penalty_bgg: f64,
+    /// Buyer-cohort prevalence weights for population-weighted vision and ergonomics modeling.
+    #[serde(default)]
+    pub vision_cohort: VisionCohortWeights,
     /// Box-level release target BGG used for pillar gaps and executive readout.
     pub release_target_bgg: f64,
     /// Target natural human playtest games before locking rules & box print.
@@ -214,6 +279,7 @@ impl Default for ReleaseConvergenceConfig {
             external_deck_baseline_mean: EXTERNAL_DECK_OBJECTIVE_MEAN,
             max_role_delta_bgg: 0.25,
             craft_max_penalty_bgg: 0.18,
+            vision_cohort: VisionCohortWeights::default(),
             release_target_bgg: 7.75,
             human_playtest_target_games: 20,
             default_pair_rules_overhead_bgg: DEFAULT_PAIR_RULES_OVERHEAD_BGG,
@@ -383,6 +449,29 @@ pub(super) fn validate_inputs(
             "invalid ReleaseConvergenceConfig bounds".to_owned(),
         ));
     }
+    let vc = &cfg.vision_cohort;
+    for (n, v) in [
+        ("visionCohort.normalVisionShare", vc.normal_vision_share),
+        ("visionCohort.mildRgCvdShare", vc.mild_rg_cvd_share),
+        ("visionCohort.severeRgCvdShare", vc.severe_rg_cvd_share),
+        ("visionCohort.tritanopiaShare", vc.tritanopia_share),
+        ("visionCohort.presbyopiaHandShare", vc.presbyopia_hand_share),
+        (
+            "visionCohort.tripleCodingReliefFactor",
+            vc.triple_coding_relief_factor,
+        ),
+    ] {
+        require_range(n, v, 0.0, 1.0)?;
+    }
+    let cv_sum = vc.normal_vision_share
+        + vc.mild_rg_cvd_share
+        + vc.severe_rg_cvd_share
+        + vc.tritanopia_share;
+    if cv_sum > 1.0 + 1e-6 {
+        return Err(AudienceError::InvalidInput(format!(
+            "visionCohort color-vision shares sum to {cv_sum:.4}, exceeding 1.0"
+        )));
+    }
 
     let mp = input.multi.cqr_bgg;
     require_finite("multi.cqrBgg", mp)?;
@@ -475,12 +564,43 @@ pub(super) fn validate_inputs(
             0.0,
             1.0,
         )?;
-        require_range(
-            "craft.tableRgCvdIncidencePct",
-            craft.table_rg_cvd_incidence_pct,
-            0.0,
-            100.0,
-        )?;
+        for (n, v) in [
+            (
+                "craft.powerTitleTableArcminutes",
+                craft.power_title_table_arcminutes,
+            ),
+            ("craft.roleTableArcminutes", craft.role_table_arcminutes),
+            ("craft.powerBlurbXHeightMm", craft.power_blurb_x_height_mm),
+        ] {
+            require_finite(n, v)?;
+            if v < 0.0 {
+                return Err(AudienceError::InvalidInput(format!(
+                    "{n} must be non-negative, got {v}"
+                )));
+            }
+        }
+        match craft.hard_clipped_roles {
+            Some(clipped) => {
+                if craft.total_roles_audited == 0 {
+                    return Err(AudienceError::InvalidInput(
+                        "craft.totalRolesAudited must be > 0 when hardClippedRoles is present"
+                            .to_owned(),
+                    ));
+                }
+                if clipped > craft.total_roles_audited {
+                    return Err(AudienceError::InvalidInput(format!(
+                        "craft.hardClippedRoles ({clipped}) exceeds totalRolesAudited ({})",
+                        craft.total_roles_audited
+                    )));
+                }
+            }
+            None if craft.total_roles_audited > 0 => {
+                return Err(AudienceError::InvalidInput(
+                    "craft.totalRolesAudited must be 0 when hardClippedRoles is absent".to_owned(),
+                ));
+            }
+            None => {}
+        }
     }
     Ok(())
 }

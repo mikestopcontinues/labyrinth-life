@@ -5,10 +5,12 @@ import * as v from 'valibot';
 import { getSoloQuery } from '~/lib/client/queries';
 import {
   computeSoloParetoFrontier,
+  formatSoloDeckMode,
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
   humanSoloTier,
+  isSoloBayesDataset,
   isSoloOracleTier,
   mapAblationSummariesByConfig,
   mapControlsByArchetype,
@@ -20,6 +22,7 @@ import {
 import { summarizeBayesStatus } from '~/lib/domain/soloPareto';
 import { paths } from '~/router';
 import {
+  Badge,
   Button,
   EmptyState,
   FilterBar,
@@ -130,9 +133,14 @@ export default function SoloProgressPage() {
     return data().convergenceByArchetype[sel.archetype] ?? [];
   });
 
+  const activeBayesStatus = createMemo(() =>
+    isSoloBayesDataset(data().dataset) ? (data().bayesStatus ?? null) : null,
+  );
+  const bayesDeckModeLabel = createMemo(() => formatSoloDeckMode(activeBayesStatus()?.deckMode));
   const bayesStatusItems = createMemo(() => {
-    if (data().dataset !== 'bayes' || !data().bayesStatus) return [];
-    return summarizeBayesStatus(data().bayesStatus!);
+    const status = activeBayesStatus();
+    if (!status) return [];
+    return summarizeBayesStatus(status);
   });
 
   function selectConfig(configId: string) {
@@ -256,7 +264,14 @@ export default function SoloProgressPage() {
 
             <Show when={bayesStatusItems().length > 0}>
               <Plate id="solo-bayes-status" aria-label="Cross-mode Bayes explorer status">
-                <PlateHeader title="Cross-Mode Bayes Status" />
+                <PlateHeader
+                  title="Cross-Mode Bayes Status"
+                  controls={
+                    <Show when={bayesDeckModeLabel()}>
+                      {(label) => <Badge tone="baseline">{label()}</Badge>}
+                    </Show>
+                  }
+                />
                 <PlateBody>
                   <MetricGrid
                     columns={

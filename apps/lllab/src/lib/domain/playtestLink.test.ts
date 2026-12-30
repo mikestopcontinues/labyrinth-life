@@ -387,6 +387,30 @@ describe('resolveSoloPlaytestTarget and buildSoloPlaytestHref', () => {
     expect(
       resolveSoloPlaytestTarget('shadow-hunt', {
         configId: 'shadow-hunt-other',
+        dataset: 'bayes-wave6',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean',
+      presetId: 'shadow-hunt-clean',
+      variant: 'wave1',
+      exactMatch: false,
+    });
+    expect(
+      resolveSoloPlaytestTarget('usurpers-wake', {
+        configId: 'usurpers-wake-c776b361aa183094',
+        dataset: 'bayes-wave6',
+        origin: 'http://localhost:4173',
+      }),
+    ).toEqual({
+      href: 'http://localhost:4173/play?mode=solo&solo=usurpers-wake',
+      presetId: 'usurpers-wake',
+      variant: 'v7',
+      exactMatch: true,
+    });
+    expect(
+      resolveSoloPlaytestTarget('shadow-hunt', {
+        configId: 'shadow-hunt-other',
         dataset: 'bayes',
         origin: 'http://localhost:4173',
       }),

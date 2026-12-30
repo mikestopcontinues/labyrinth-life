@@ -13,6 +13,9 @@
 
 use super::cqr::round4;
 use super::error::AudienceResult;
+use super::release_convergence_craft::{
+    compute_craft_penalty_bgg, craft_readiness_pct, in_hand_arcminutes,
+};
 use super::release_convergence_gaps::{build_gaps, build_opportunities};
 use super::release_convergence_types::validate_inputs;
 pub use super::release_convergence_types::{
@@ -20,118 +23,9 @@ pub use super::release_convergence_types::{
     EvidenceTier, GapAttributionItem, MAX_SOLO_VOTER_SHARE, MultiRulesConvergenceInput,
     OpportunityLever, PhysicalReleaseGates, PillarScorecard, ReleaseConvergenceConfig,
     ReleaseConvergenceInput, ReleaseConvergenceReport, ReleasePillarId, RoleDeckConvergenceInput,
-    SoloConvergenceInput, VisualCraftConvergenceInput,
+    SoloConvergenceInput, VisionCohortWeights, VisualCraftConvergenceInput,
 };
 use super::solo::{SoloAudienceResult, try_evaluate_shared_box_uplift};
-
-#[derive(Debug, Clone)]
-pub(crate) struct CraftDefect {
-    pub id: &'static str,
-    pub title: String,
-    pub apportioned_bgg_drag: f64,
-    pub evidence: String,
-}
-
-/// Computes the monotone visual/icon/typography drag (`<= 0.0`) and proportionally apportioned
-/// per-defect drags whose values sum exactly to `-craft_penalty_bgg`.
-pub(crate) fn compute_craft_penalty_bgg(
-    craft: &VisualCraftConvergenceInput,
-    cfg: &ReleaseConvergenceConfig,
-) -> (f64, Vec<CraftDefect>) {
-    let mut raw: Vec<(&'static str, String, f64, String)> = Vec::new();
-    if !craft.geometry_locked {
-        raw.push((
-            "craft_geometry_unlocked",
-            "Card geometry not locked".to_owned(),
-            0.025,
-            "Locked micro-rounded Card_N beats sharp geometry (+16.22 composite100)".to_owned(),
-        ));
-    }
-    if craft.pairs_above_iou_060 > 0 {
-        let p = (craft.pairs_above_iou_060 as f64 * 0.008).min(0.040);
-        raw.push((
-            "craft_icon_iou",
-            format!(
-                "{} icon pairs >0.60 rotational IoU",
-                craft.pairs_above_iou_060
-            ),
-            p,
-            format!(
-                "max rotational IoU = {:.4}",
-                craft.max_pairwise_rotational_iou
-            ),
-        ));
-    }
-    if craft.lines_exceeding_safe_chord > 0 {
-        let p = (craft.lines_exceeding_safe_chord as f64 * 0.0012).min(0.032);
-        raw.push((
-            "craft_role_chord",
-            format!(
-                "{} role lines exceed safe hex chord",
-                craft.lines_exceeding_safe_chord
-            ),
-            p,
-            format!("{} roles span 4+ lines", craft.roles_with_4plus_lines),
-        ));
-    }
-    if craft.power_blurb_below_snellen_20_20 {
-        raw.push((
-            "craft_snellen",
-            "Power blurb below Snellen 20/20 limit".to_owned(),
-            0.028,
-            "Seated 45° / 900 mm tilted arcminute audit fails 20/20 threshold".to_owned(),
-        ));
-    }
-    let cvd_pairs = craft
-        .deuteranopia_indistinguishable_pairs
-        .max(craft.protanopia_indistinguishable_pairs);
-    if cvd_pairs > 0 {
-        let incidence = (craft.table_rg_cvd_incidence_pct / 100.0).clamp(0.0, 1.0);
-        let p = (cvd_pairs as f64 * 0.006 * incidence).min(0.045);
-        raw.push((
-            "craft_cvd",
-            format!(
-                "{cvd_pairs} indistinguishable red-green CVD pairs ({:.1}% table incidence)",
-                craft.table_rg_cvd_incidence_pct
-            ),
-            p,
-            format!(
-                "deuteranopia={}, protanopia={}",
-                craft.deuteranopia_indistinguishable_pairs,
-                craft.protanopia_indistinguishable_pairs
-            ),
-        ));
-    }
-    if craft.normal_indistinguishable_pairs > 0 {
-        let p = (craft.normal_indistinguishable_pairs as f64 * 0.015).min(0.045);
-        raw.push((
-            "craft_normal_color",
-            format!(
-                "{} normal-vision indistinguishable color pairs",
-                craft.normal_indistinguishable_pairs
-            ),
-            p,
-            "Normal-vision ΔE2000 < 6 pair collision".to_owned(),
-        ));
-    }
-    let raw_sum: f64 = raw.iter().map(|(_, _, v, _)| *v).sum();
-    let clamped = raw_sum.min(cfg.craft_max_penalty_bgg);
-    let scale = if raw_sum > 1e-12 {
-        clamped / raw_sum
-    } else {
-        0.0
-    };
-    let defects = raw
-        .into_iter()
-        .map(|(id, title, v, evidence)| CraftDefect {
-            id,
-            title,
-            apportioned_bgg_drag: v * scale,
-            evidence,
-        })
-        .collect();
-    (-clamped, defects)
-}
 
 /// Maps human-model pairwise concordance (%) onto `[0.0, 1.0]` trust.
 /// `<= 50.0%` (random chance or anti-correlated) and `None` both return `0.0`.
@@ -175,39 +69,6 @@ pub(crate) fn effective_solo_selection(solo: &SoloConvergenceInput) -> (f64, f64
         }
     }
     (solo.solo_bgg, solo.solo_not_rec_pct, false)
-}
-
-fn craft_readiness_pct(craft: &VisualCraftConvergenceInput, cfg: &ReleaseConvergenceConfig) -> f64 {
-    let mut score = 0.0;
-    if craft.geometry_locked {
-        score += 20.0;
-    }
-    if craft.min_wcag_contrast >= 7.0 {
-        score += 15.0;
-    }
-    if craft.pairs_above_iou_060 == 0 {
-        score += 15.0;
-    }
-    if !craft.power_blurb_below_snellen_20_20 && craft.lines_exceeding_safe_chord == 0 {
-        score += 15.0;
-    }
-    if craft.deuteranopia_indistinguishable_pairs == 0
-        && craft.protanopia_indistinguishable_pairs == 0
-    {
-        score += 10.0;
-    }
-    if craft.release_gates.print_proof_verified {
-        score += 10.0;
-    }
-    if craft.release_gates.rulebook_verified {
-        score += 5.0;
-    }
-    if craft.release_gates.box_art_verified {
-        score += 5.0;
-    }
-    let pt_denom = cfg.human_playtest_target_games.max(1) as f64;
-    score += 5.0 * (craft.human_playtest_games_completed as f64 / pt_denom).clamp(0.0, 1.0);
-    score.clamp(0.0, 100.0)
 }
 
 /// Computes a transparent, strictly typed [`ReleaseConvergenceReport`] from live studio inputs.
@@ -425,18 +286,24 @@ pub fn try_compute_release_convergence(
         let (cd, _) = compute_craft_penalty_bgg(craft, cfg);
         craft_delta = cd;
         contributions.push(ConvergenceContribution {
-            label: "Visual, icon & legibility craft drag".to_owned(),
+            label: "Population-weighted visual & ergonomic drag".to_owned(),
             pillar: ReleasePillarId::VisualPrintCraft,
             delta_bgg: round4(craft_delta),
             evidence_tier: EvidenceTier::ModeledAssumption,
             note: format!(
-                "Zero drag at full CVD/Snellen/IoU pass; capped modeled drag (<= {:.2} BGG) from audited defects",
+                "Buyer-cohort weighted (normal {:.1}%, mild R–G {:.1}%, severe R–G {:.1}%, triple-coding relief {:.0}%); in-hand 400 mm blurb ({:.1}'); pixel IoU unpenalized (cap <= {:.2} BGG)",
+                cfg.vision_cohort.normal_vision_share * 100.0,
+                cfg.vision_cohort.mild_rg_cvd_share * 100.0,
+                cfg.vision_cohort.severe_rg_cvd_share * 100.0,
+                cfg.vision_cohort.triple_coding_relief_factor * 100.0,
+                in_hand_arcminutes(craft.power_blurb_x_height_mm),
                 cfg.craft_max_penalty_bgg
             ),
         });
         assumptions.push(
             format!(
-                "Visual/icon/legibility defect drag is a modeled conservative ceiling (<= {:.2} BGG); physical proofs are tracked as release gates rather than fake BGG bonuses.",
+                "Visual craft drag weights vision metrics by buyer-cohort per-rater prevalence (~75% M / 25% F), credits {:.0}% triple-coding relief when 16+ icons meet WCAG >= 7:1, evaluates blurb acuity in hand (400 mm), and ignores binary pixel IoU (cap <= {:.2} BGG).",
+                cfg.vision_cohort.triple_coding_relief_factor * 100.0,
                 cfg.craft_max_penalty_bgg
             ),
         );

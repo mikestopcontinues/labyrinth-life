@@ -25,15 +25,20 @@ pub use calibration::{
     upsert_human_role_rating,
 };
 pub use clearance::{
-    FormattedCustomRoleText, measure_multiline_role_clearance_mm, pointy_top_hex_half_width_at_y,
+    ClearanceStatus, DEFAULT_SAFE_MARGIN_MM, DeckClearanceAuditReport, FormattedCustomRoleText,
+    RoleClearanceAuditRow, audit_roles_clearance, audit_roles_json_file, classify_clearance,
+    measure_multiline_role_clearance_mm, pointy_top_hex_half_width_at_y,
     resolve_custom_role_formatting,
 };
 pub use error::{JuryError, JuryResult};
 pub use icons::{
-    GlyphOpticalMeta, GlyphPairRotationalSimilarity, HEX_ROTATION_DEGREES, IconSystemAuditReport,
-    ParsedSvgSegment, RasterizedGlyphRotations, compute_fuzzy_mask_iou,
-    evaluate_canonical_icon_system, evaluate_icon_system_orthogonality, parse_svg_path_segments,
-    rasterize_svg_path_rotations, transform_svg_path_uniform,
+    CanonicalCvdDiagnostics, CvdMode, CvdModeReport, CvdPairDelta, GlyphOpticalMeta,
+    GlyphPairRotationalSimilarity, HEX_ROTATION_DEGREES, IconReadabilityGate,
+    IconSystemAuditReport, MAX_BALANCED_INK_RATIO, MILD_CVD_SEVERITY, MIN_BALANCED_INK_RATIO,
+    MIN_WCAG_AAA_BLACK_CONTRAST, ParsedSvgSegment, RasterizedGlyphRotations, SEVERE_CVD_SEVERITY,
+    ciede2000, compute_fuzzy_mask_iou, evaluate_canonical_cvd_diagnostics,
+    evaluate_canonical_icon_system, evaluate_icon_system_orthogonality, oklch_to_linear_srgb,
+    parse_svg_path_segments, rasterize_svg_path_rotations, transform_svg_path_uniform,
 };
 pub use linguistics::{
     RoleComedicDevice, RoleHumanDomain, RoleLinguisticFeatures, RoleOntology, RoleRegister,

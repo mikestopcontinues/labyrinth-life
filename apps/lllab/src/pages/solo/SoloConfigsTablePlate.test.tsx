@@ -184,4 +184,67 @@ describe('SoloConfigsTablePlate playtest link accuracy', () => {
     expect(host.textContent).not.toContain('7.92');
     expect(host.textContent).not.toContain('99%');
   });
+
+  it('applies identical live-BGG and wave1 fallback rules on bayes-wave6', () => {
+    const w6Champ: SoloConfigEntry = {
+      ...makeConfig('shadow-hunt-w6-cell', 'shadow-hunt', 'bx/shadow-hunt:target_points=9'),
+      liveAudience: {
+        profileTier: 'az',
+        soloBgg: 7.55,
+        soloBestPct: 58,
+        soloRecPct: 31,
+        soloNotRecPct: 11,
+        puzzleTacticianBgg: 7.8,
+        briskLunchbreakBgg: 7.5,
+        automaSkepticBgg: 6.8,
+        bounceFlags: [],
+        baseMpBgg: 7.4,
+        combinedBoxBgg: 7.44,
+        soloUpliftDelta: 0.04,
+        recommended1POnBox: true,
+      },
+    };
+    const host = mount(() => (
+      <SoloConfigsTablePlate
+        mode="champions"
+        distilled
+        showPlayAction
+        dataset="bayes-wave6"
+        title="Archetype Champions"
+        configs={[w6Champ]}
+        selectedConfigId="shadow-hunt-w6-cell"
+        hasControls={false}
+        hasAudienceOverlay
+        audienceStudyLabel="Stale v7 CQR"
+        hasAblations={false}
+        hasOracleTier={false}
+        hasStallRotary={false}
+        primaryTierColLabel="AZ%"
+        oracleTierColLabel="Oracle"
+        controlsByArchetype={new Map()}
+        ablationByConfig={new Map()}
+        audienceByVariant={{}}
+        audienceByArchetype={{
+          'shadow-hunt': {
+            archetype: 'shadow-hunt',
+            variantId: 'v7-old',
+            unifiedSoloBgg: 7.99,
+            quantSoloCqrBgg: 7.9,
+            quantCqr80: null,
+            unified1PApprovalPct: 98,
+            topChoiceSharePct: 50,
+            byCohort: {},
+          },
+        }}
+        onSelectConfig={vi.fn()}
+      />
+    ));
+
+    const link = host.querySelector('tbody tr a');
+    expect(link?.textContent?.trim()).toBe('Play Wave 1 preset');
+    expect(host.textContent).toContain('7.55');
+    expect(host.textContent).toContain('89%');
+    expect(host.textContent).not.toContain('7.99');
+    expect(host.textContent).not.toContain('98%');
+  });
 });

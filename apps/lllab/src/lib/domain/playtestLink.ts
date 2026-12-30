@@ -6,7 +6,7 @@ import {
 } from '@lablife/contract';
 import { ownLookup } from './narrow';
 import type { ConfigAxes } from './schemas';
-import type { SoloDatasetKey } from './soloSchemas';
+import { isSoloBayesDataset, type SoloDatasetKey } from './soloSchemas';
 
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
 
@@ -19,7 +19,7 @@ interface SoloPresetRef {
 
 /**
  * Canonical mapping of all 8 compiled Playtest solo preset `configId`s (4 `v7` + 4 `wave1`).
- * Checked BEFORE any dataset/archetype fallback because `solo-bayes.sqlite` includes `v7`
+ * Checked BEFORE any dataset/archetype fallback because `solo-bayes*.sqlite` includes `v7`
  * anchor configs verbatim. Pinned against Rust/engine sources in `playtestLink.test.ts`.
  */
 export const SOLO_PRESETS_BY_CONFIG_ID: Readonly<Record<string, SoloPresetRef>> = {
@@ -100,7 +100,7 @@ export function resolveSoloPlaytestTarget(
     presetId = exact.presetId;
     variant = exact.variant;
     exactMatch = true;
-  } else if (options?.dataset === 'bayes') {
+  } else if (isSoloBayesDataset(options?.dataset)) {
     presetId = ownLookup(WAVE1_SOLO_PRESETS_BY_ARCHETYPE, archetype);
     variant = 'wave1';
     exactMatch = false;

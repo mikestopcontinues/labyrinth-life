@@ -40,6 +40,7 @@
     "lllab:build": "pnpm --filter @lablife/lllab build",
     "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
     "simulate": "pnpm --filter @lablife/engine simulate",
+    "solo:sync-wave6": "sh scripts/sync-solo-wave6.sh",
     "spec:check": "everystate spec/PowerChains.tla && everystate spec/DeckExhaustion.tla && everystate -workers auto -config spec/LabyrinthLifeSmall.cfg spec/LabyrinthLife.tla && everystate -simulate num=200 -depth 100 spec/LabyrinthLife.tla",
     "clean": "rm -rf pnpm-lock.yaml node_modules .out .test",
     "run:pack": "cargo run --release --bin lablife-print -- pack",

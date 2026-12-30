@@ -1,5 +1,6 @@
-//! Solo confirmation bundle, `per_seed.jsonl` defeat-reason, and `solo-bayes-status.json`
-//! loader for Release Convergence (`GET /api/overview` and `liveSync` stamps).
+//! Solo confirmation bundle, `per_seed.jsonl` defeat-reason, and Bayes status sidecar
+//! (`solo-bayes-wave6-status.json`, falling back to `solo-bayes-status.json`) loader for
+//! Release Convergence (`GET /api/overview` and `liveSync` stamps).
 
 use crate::cache::{FileStamp, LabdCache, read_json_value_blocking, stat_file};
 use crate::config::{LabdConfig, safe_resolve};
@@ -9,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 const CONFIRM_DIRS: [&str; 2] = ["solo-confirm-v1-per-seed", "solo-confirm-v1"];
-const BAYES_STATUS_FILE: &str = "solo-bayes-status.json";
+const BAYES_STATUS_FILES: [&str; 2] = ["solo-bayes-wave6-status.json", "solo-bayes-status.json"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConvergenceSoloStamps {
@@ -46,11 +47,13 @@ fn resolve_confirm_summary(cfg: &LabdConfig) -> Option<(PathBuf, FileStamp)> {
 }
 
 fn resolve_bayes_status(cfg: &LabdConfig) -> Option<(PathBuf, FileStamp)> {
-    for root in solo_roots(cfg) {
-        if let Some(path) = safe_resolve(root, BAYES_STATUS_FILE)
-            && let Some((stamp, _)) = stat_file(&path)
-        {
-            return Some((path, stamp));
+    for file in BAYES_STATUS_FILES {
+        for root in solo_roots(cfg) {
+            if let Some(path) = safe_resolve(root, file)
+                && let Some((stamp, _)) = stat_file(&path)
+            {
+                return Some((path, stamp));
+            }
         }
     }
     None

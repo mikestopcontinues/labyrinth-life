@@ -1,13 +1,44 @@
 //! Analytical print-scale `Card_N` Role Hexagon text clearance & auto-line-wrap solver
 //! built directly on `lablife_core::card_geometry::build_static_card_geometry().print`
 //! (`90,090 / 84,084` exact print coordinates, zero native C/sharp dependencies).
+//!
+//! Strictly separates:
+//! - **Hard physical border clipping** (`min_clearance_mm < 0.0`) — text crosses the hex border.
+//! - **Tight safe-margin advisories** (`0.0 <= min_clearance_mm < safe_margin_mm`) — inside
+//!   the border, flagged for human 1:1 proof inspection rather than blind font shrinking.
 
 use crate::error::{JuryError, JuryResult};
 use lablife_core::build_static_card_geometry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 const MM_PER_PRINT_UNIT: f64 = 88.9 / 180_180.0;
+/// Recommended print safe margin inside the `Card_N` Role Hexagon inner border (mm).
+pub const DEFAULT_SAFE_MARGIN_MM: f64 = 1.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClearanceStatus {
+    /// Text physically touches or crosses the inner hex border (`min_clearance_mm < 0.0`).
+    HardClip,
+    /// Inside border, but tighter than the recommended print safe margin (`0.0 <= mm < safe_margin_mm`).
+    TightMarginAdvisory,
+    /// Meets or exceeds the recommended print safe margin (`mm >= safe_margin_mm`).
+    Comfortable,
+}
+
+/// Classifies a measured print clearance (mm) into hard clip vs. safe-margin advisory vs. comfortable.
+#[must_use]
+pub fn classify_clearance(min_clearance_mm: f64, safe_margin_mm: f64) -> ClearanceStatus {
+    if min_clearance_mm < 0.0 {
+        ClearanceStatus::HardClip
+    } else if min_clearance_mm < safe_margin_mm {
+        ClearanceStatus::TightMarginAdvisory
+    } else {
+        ClearanceStatus::Comfortable
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,8 +46,33 @@ pub struct FormattedCustomRoleText {
     pub flat_name: String,
     pub print_name: String,
     pub min_clearance_mm: f64,
+    pub safe_margin_mm: f64,
+    pub clearance_status: ClearanceStatus,
     pub line_count: usize,
     pub preserved_explicit_line_breaks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleClearanceAuditRow {
+    pub id: String,
+    pub print_name: String,
+    pub line_count: usize,
+    pub min_clearance_mm: f64,
+    pub clearance_status: ClearanceStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckClearanceAuditReport {
+    pub safe_margin_mm: f64,
+    pub total_roles: usize,
+    pub hard_clip_count: usize,
+    pub tight_margin_advisory_count: usize,
+    pub comfortable_count: usize,
+    pub worst_clearance_mm: f64,
+    pub hard_clips: Vec<RoleClearanceAuditRow>,
+    pub tight_margin_advisories: Vec<RoleClearanceAuditRow>,
 }
 
 /// Estimates Avenir-family advance width in font-size units for a single character.
@@ -42,11 +98,6 @@ const HALF_SQRT3: f64 = SQRT3 * 0.5;
 /// Exact horizontal half-width inside a pointy-top regular hexagon of circumradius `R`
 /// at vertical offset `y` (matching `lablife_core::card_geometry` where `role_hex_path` is
 /// built with `pointy_top = true`, shrunk inward by `half_stroke` along all 6 edge normals).
-///
-/// - `a' = R * sqrt(3)/2 - half_stroke` (inner apothem to vertical walls `x = ±a'`)
-/// - `R' = a' / (sqrt(3)/2)` (inner circumradius to top/bottom apices `y = ±R'`)
-/// - For `|y| <= R'/2`: vertical wall at `x = ±a'`
-/// - For `R'/2 < |y| <= R'`: slanted edges `x = ±(R' - |y|) * sqrt(3)`
 #[must_use]
 pub fn pointy_top_hex_half_width_at_y(y: f64, hex_circumradius: f64, half_stroke: f64) -> f64 {
     let a_prime = hex_circumradius * HALF_SQRT3 - half_stroke;
@@ -64,10 +115,6 @@ pub fn pointy_top_hex_half_width_at_y(y: f64, hex_circumradius: f64, half_stroke
     }
 }
 
-/// Exact minimum signed perpendicular distance from symmetric point `(±half_w, y)` to all 6
-/// inner edges of the pointy-top regular hexagon (`a' = R * sqrt(3)/2 - half_stroke`).
-///
-/// The 6 outward unit edge normals are `(±1, 0)` and `(±1/2, ±sqrt(3)/2)`.
 fn pointy_top_signed_normal_margin(half_w: f64, y: f64, a_prime: f64) -> f64 {
     let abs_x = half_w.abs();
     let abs_y = y.abs();
@@ -114,6 +161,92 @@ pub fn measure_multiline_role_clearance_mm(print_text: &str) -> f64 {
 
     let mm = min_clearance_units * MM_PER_PRINT_UNIT;
     (mm * 100.0).round() / 100.0
+}
+
+/// Audits a collection of `(id, print_name)` roles, separating hard border clips (`< 0.0 mm`)
+/// from tight safe-margin advisories (`0.0 <= mm < safe_margin_mm`).
+#[must_use]
+pub fn audit_roles_clearance(
+    roles: &[(String, String)],
+    safe_margin_mm: f64,
+) -> DeckClearanceAuditReport {
+    let mut hard_clips = Vec::new();
+    let mut tight_margin_advisories = Vec::new();
+    let mut comfortable_count = 0usize;
+    let mut worst_clearance_mm = f64::INFINITY;
+
+    for (id, raw_name) in roles {
+        let normalized = raw_name.replace("\\n", "\n");
+        let lines: Vec<&str> = normalized
+            .split('\n')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let print_name = lines.join("\n");
+        let mm = measure_multiline_role_clearance_mm(&print_name);
+        worst_clearance_mm = worst_clearance_mm.min(mm);
+        let status = classify_clearance(mm, safe_margin_mm);
+        let row = RoleClearanceAuditRow {
+            id: id.clone(),
+            print_name,
+            line_count: lines.len(),
+            min_clearance_mm: mm,
+            clearance_status: status,
+        };
+        match status {
+            ClearanceStatus::HardClip => hard_clips.push(row),
+            ClearanceStatus::TightMarginAdvisory => tight_margin_advisories.push(row),
+            ClearanceStatus::Comfortable => comfortable_count += 1,
+        }
+    }
+
+    hard_clips.sort_by(|a, b| a.min_clearance_mm.total_cmp(&b.min_clearance_mm));
+    tight_margin_advisories.sort_by(|a, b| a.min_clearance_mm.total_cmp(&b.min_clearance_mm));
+
+    DeckClearanceAuditReport {
+        safe_margin_mm,
+        total_roles: roles.len(),
+        hard_clip_count: hard_clips.len(),
+        tight_margin_advisory_count: tight_margin_advisories.len(),
+        comfortable_count,
+        worst_clearance_mm: if worst_clearance_mm.is_finite() {
+            worst_clearance_mm
+        } else {
+            0.0
+        },
+        hard_clips,
+        tight_margin_advisories,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BaseRolesFile {
+    roles: Vec<BaseRoleEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BaseRoleEntry {
+    id: String,
+    name: String,
+}
+
+/// Reads a `data/roles/base.json`-formatted file and audits Role Hexagon clearance across all entries.
+pub fn audit_roles_json_file(
+    path: &Path,
+    safe_margin_mm: f64,
+) -> JuryResult<DeckClearanceAuditReport> {
+    if !safe_margin_mm.is_finite() || safe_margin_mm < 0.0 {
+        return Err(JuryError::InvalidInput(format!(
+            "safe_margin_mm must be finite and non-negative, got {safe_margin_mm}"
+        )));
+    }
+    let raw = std::fs::read_to_string(path).map_err(|source| JuryError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let parsed: BaseRolesFile = serde_json::from_str(&raw)?;
+    let pairs: Vec<(String, String)> = parsed.roles.into_iter().map(|r| (r.id, r.name)).collect();
+    Ok(audit_roles_clearance(&pairs, safe_margin_mm))
 }
 
 fn join_hyphenated_tokens(slice: &[String]) -> String {
@@ -183,6 +316,8 @@ pub fn resolve_custom_role_formatting(raw_input: &str) -> JuryResult<FormattedCu
             flat_name,
             print_name,
             min_clearance_mm,
+            safe_margin_mm: DEFAULT_SAFE_MARGIN_MM,
+            clearance_status: classify_clearance(min_clearance_mm, DEFAULT_SAFE_MARGIN_MM),
             line_count: explicit_lines.len(),
             preserved_explicit_line_breaks: true,
         });
@@ -210,6 +345,8 @@ pub fn resolve_custom_role_formatting(raw_input: &str) -> JuryResult<FormattedCu
             flat_name: flat_name.clone(),
             print_name: flat_name,
             min_clearance_mm,
+            safe_margin_mm: DEFAULT_SAFE_MARGIN_MM,
+            clearance_status: classify_clearance(min_clearance_mm, DEFAULT_SAFE_MARGIN_MM),
             line_count: 1,
             preserved_explicit_line_breaks: false,
         });
@@ -242,11 +379,14 @@ pub fn resolve_custom_role_formatting(raw_input: &str) -> JuryResult<FormattedCu
         }
     }
 
+    let rounded_mm = (best_mm * 100.0).round() / 100.0;
     let line_count = best_text.split('\n').count();
     Ok(FormattedCustomRoleText {
         flat_name,
         print_name: best_text,
-        min_clearance_mm: (best_mm * 100.0).round() / 100.0,
+        min_clearance_mm: rounded_mm,
+        safe_margin_mm: DEFAULT_SAFE_MARGIN_MM,
+        clearance_status: classify_clearance(rounded_mm, DEFAULT_SAFE_MARGIN_MM),
         line_count,
         preserved_explicit_line_breaks: false,
     })
