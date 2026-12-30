@@ -16,6 +16,8 @@ metal-train = ["dep:burn", "dep:rand"]
 [dependencies]
 lablife-core = { path = "../lablife-core" }
 lablife-store = { path = "../lablife-store" }
+lablife-lab = { path = "../lablife-lab" }
+lablife-audience = { path = "../lablife-audience" }
 lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }
