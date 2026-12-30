@@ -942,3 +942,161 @@ fn gpu_lease_acquire_busy_stale_recovery_and_drop_ownership() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn solo_upsert_cell_atomic_commits_all_rows_and_rolls_back_on_error() {
+    use lablife_store::{
+        RunMetadata, SoloAblationRow, SoloConfigRow, SoloSqliteReader, SoloSqliteWriter,
+    };
+    use sqlx::Row;
+
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-atomic-test-")
+        .tempdir()
+        .expect("temp dir");
+    let db_path = dir.path().join("solo-atomic.sqlite");
+    let writer = SoloSqliteWriter::open(&db_path)
+        .await
+        .expect("open solo db");
+    let run_meta = RunMetadata::capture(
+        "lablife-solo-az bayes-explore",
+        "mode=cross;games=16",
+        None,
+        Some("atomic".to_owned()),
+    );
+    writer
+        .insert_run("atomic-run-1", &run_meta, 16, "atomic cell test")
+        .await
+        .expect("insert_run");
+
+    let cfg = SoloConfigRow {
+        config_id: "cfg-hunt-atomic".to_owned(),
+        archetype: "shadow-hunt".to_owned(),
+        label: "Hunt Atomic".to_owned(),
+        is_control: false,
+        config_json: r#"{"common":{},"archetype":"shadow-hunt"}"#.to_owned(),
+    };
+    let evals = vec![
+        sample_solo_eval("atomic-run-1", "cfg-hunt-atomic", "greedy"),
+        sample_solo_eval("atomic-run-1", "cfg-hunt-atomic", "clb32"),
+    ];
+    let score = sample_solo_score("atomic-run-1", "cfg-hunt-atomic", 84.25);
+    let ablations = vec![SoloAblationRow {
+        run_id: "atomic-run-1".to_owned(),
+        base_config_id: "cfg-hunt-atomic".to_owned(),
+        ablation_config_id: "cfg-hunt-abl".to_owned(),
+        ablation_kind: "no-torch".to_owned(),
+        win_rate_delta: -0.15,
+        progress_delta: -0.08,
+        policy_jsd: 0.22,
+        num_seeds: 64,
+    }];
+
+    // 1. Non-finite score rejects BEFORE opening the transaction, leaving zero partial rows.
+    let mut nan_score = score.clone();
+    nan_score.total = f64::NAN;
+    assert!(
+        writer
+            .upsert_cell_atomic(&cfg, &evals, &nan_score, &ablations)
+            .await
+            .is_err()
+    );
+
+    // 2. Non-finite ablation rejects BEFORE opening the transaction, leaving zero partial rows.
+    let mut nan_abl = ablations.clone();
+    nan_abl[0].progress_delta = f64::NAN;
+    assert!(
+        writer
+            .upsert_cell_atomic(&cfg, &evals, &score, &nan_abl)
+            .await
+            .is_err()
+    );
+
+    for (table, sql) in [
+        ("solo_configs", "SELECT COUNT(*) FROM solo_configs"),
+        ("solo_evaluations", "SELECT COUNT(*) FROM solo_evaluations"),
+        ("solo_scores", "SELECT COUNT(*) FROM solo_scores"),
+        ("solo_ablations", "SELECT COUNT(*) FROM solo_ablations"),
+    ] {
+        let count: i64 = sqlx::query(sql)
+            .fetch_one(writer.pool())
+            .await
+            .expect("count query")
+            .try_get(0)
+            .expect("decode count");
+        assert_eq!(count, 0, "{table} must have zero rows after rejected batch");
+    }
+
+    // 3. Mid-transaction SQL failure rolls back config and evaluations cleanly.
+    sqlx::query(
+        "CREATE TRIGGER fail_score_insert BEFORE INSERT ON solo_scores
+         WHEN NEW.config_id = 'cfg-hunt-rollback'
+         BEGIN SELECT RAISE(ABORT, 'simulated score failure'); END",
+    )
+    .execute(writer.pool())
+    .await
+    .expect("create rollback trigger");
+    let rb_cfg = SoloConfigRow {
+        config_id: "cfg-hunt-rollback".to_owned(),
+        ..cfg.clone()
+    };
+    let rb_evals = vec![sample_solo_eval(
+        "atomic-run-1",
+        "cfg-hunt-rollback",
+        "greedy",
+    )];
+    let rb_score = sample_solo_score("atomic-run-1", "cfg-hunt-rollback", 70.0);
+    assert!(
+        writer
+            .upsert_cell_atomic(&rb_cfg, &rb_evals, &rb_score, &[])
+            .await
+            .is_err()
+    );
+    for (table, sql) in [
+        ("solo_configs", "SELECT COUNT(*) FROM solo_configs"),
+        ("solo_evaluations", "SELECT COUNT(*) FROM solo_evaluations"),
+        ("solo_scores", "SELECT COUNT(*) FROM solo_scores"),
+    ] {
+        let count: i64 = sqlx::query(sql)
+            .fetch_one(writer.pool())
+            .await
+            .expect("count query after rollback")
+            .try_get(0)
+            .expect("decode count after rollback");
+        assert_eq!(
+            count, 0,
+            "{table} must have zero rows after mid-tx rollback"
+        );
+    }
+
+    // 4. Valid batch commits config + multi-tier evals + score + ablations atomically.
+    writer
+        .upsert_cell_atomic(&cfg, &evals, &score, &ablations)
+        .await
+        .expect("atomic upsert");
+    writer.close(true).await;
+
+    let reader = SoloSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open solo ro");
+    let mut tx = reader.pool().begin().await.expect("tx");
+    let ds = SoloSqliteReader::read_dataset_snapshot(&mut tx)
+        .await
+        .expect("read dataset");
+    tx.commit().await.expect("commit");
+    reader.close().await;
+
+    assert_eq!(ds.configs.len(), 1);
+    assert_eq!(ds.configs[0].config_id, cfg.config_id);
+    assert_eq!(ds.configs[0].archetype, cfg.archetype);
+    assert_eq!(ds.configs[0].label, cfg.label);
+    assert_eq!(ds.configs[0].config_json, cfg.config_json);
+    assert_eq!(ds.configs[0].total, score.total);
+    assert_eq!(ds.evals.len(), 2);
+    let mut tiers: Vec<&str> = ds.evals.iter().map(|e| e.agent_tier.as_str()).collect();
+    tiers.sort_unstable();
+    assert_eq!(tiers, vec!["clb32", "greedy"]);
+    assert_eq!(ds.ablations.len(), 1);
+    assert_eq!(ds.ablations[0].ablation_config_id, "cfg-hunt-abl");
+    assert_eq!(ds.ablations[0].policy_jsd, ablations[0].policy_jsd);
+}

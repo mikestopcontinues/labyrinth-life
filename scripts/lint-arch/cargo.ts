@@ -115,12 +115,14 @@ const ALLOWED_INTERNAL_DEPS: Readonly<Record<string, ReadonlySet<string>>> = {
     'lablife-store',
   ]),
   'lablife-solo-train': new Set([
-    'lablife-core',
-    'lablife-store',
     'lablife-nn',
+    'lablife-core',
     'lablife-rules',
     'lablife-solo',
     'lablife-solo-ai',
+    'lablife-audience',
+    'lablife-lab',
+    'lablife-store',
   ]),
 };
 
