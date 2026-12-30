@@ -17,6 +17,7 @@ temp.svg
 *.tsbuildinfo
 .env
 .env*.local
+.env.op
 build/
 dist/
 /target
