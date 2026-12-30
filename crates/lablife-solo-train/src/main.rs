@@ -149,7 +149,7 @@ enum Command {
     },
     /// Run the unified CPU/Rayon 2-stage multi-fidelity Cross-Mode Solo Bayesian Explorer.
     BayesExplore {
-        /// Target SQLite DB path (defaults to `~/.local/share/lablife/solo-bayes.sqlite`).
+        /// Target SQLite DB path (defaults to `~/.local/share/lablife/solo-bayes-wave6.sqlite`).
         #[arg(long)]
         db: Option<PathBuf>,
         /// Optional `LLNN` checkpoint path. Omitting runs OOD-free heuristic mode (`Exp128`+`Orc128`); passing `--model` opts into neural `AZ`+`Oracle` and fails loudly if missing.
@@ -390,7 +390,7 @@ async fn main() -> Result<()> {
             if continuous && batches > 0 {
                 anyhow::bail!("cannot combine --continuous with --batches {batches}");
             }
-            let db = db.unwrap_or_else(|| default_solo_db("solo-bayes.sqlite"));
+            let db = db.unwrap_or_else(|| default_solo_db("solo-bayes-wave6.sqlite"));
             let stop_flag = Arc::new(AtomicBool::new(false));
             spawn_shutdown_signal_listener(Arc::clone(&stop_flag))?;
             let args = bayes::BayesExploreArgs {

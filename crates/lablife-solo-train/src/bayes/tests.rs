@@ -554,11 +554,13 @@ fn wave6_champions_round_trip_and_auditor_threat_produces_rival_defeats() {
         assert_eq!(rt.config_id(), cfg.config_id());
     }
 
-    // Positive control: confirm Wave-6 Auditor rival-threat knobs generate genuine RivalBeatTarget defeats.
-    let mut threat = champs
+    // Positive/negative control: confirm Wave-6 Auditor rival-threat knobs generate genuine
+    // RivalBeatTarget defeats and strictly more than baseline `auditor-4` on the same 24 deals.
+    let base_auditor = champs
         .into_iter()
         .find(|c| c.archetype.key() == MODE_USURPERS_WAKE)
         .expect("auditor champ");
+    let mut threat = base_auditor.clone();
     threat.common.charm_command = CharmCommandTreatment::VerbatimPawn;
     threat.common.erosion = ErosionRule::None;
     threat.common.clock = ClockCoupling::DeckAsClock { deck_size: 34 };
@@ -578,22 +580,34 @@ fn wave6_champions_round_trip_and_auditor_threat_produces_rival_defeats() {
     assert!(solo_config_to_cell(&space, &threat).is_some());
     let canonical = build_canonical_cards(SoloDeckMode::Canonical).expect("cards");
     let cards = canonical.expect("canonical cards");
-    let mut rival_defeats = 0usize;
+    let mut base_rival_defeats = 0usize;
+    let mut threat_rival_defeats = 0usize;
     for i in 0..24u64 {
-        let res = play_solo_game(
-            &format!("w6-auditor-threat:{i}"),
-            threat.clone(),
+        let seed = format!("w6-auditor-threat:{i}");
+        let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
+        let base_res = play_solo_game(
+            &seed,
+            base_auditor.clone(),
             cards.clone(),
-            SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+            agent,
             0x5EED_0000 + i,
         )
-        .expect("play");
+        .expect("play baseline auditor-4");
+        if base_res.defeat_reason.as_deref() == Some("RivalBeatTarget") {
+            base_rival_defeats += 1;
+        }
+        let res = play_solo_game(&seed, threat.clone(), cards.clone(), agent, 0x5EED_0000 + i)
+            .expect("play threat");
         if res.defeat_reason.as_deref() == Some("RivalBeatTarget") {
-            rival_defeats += 1;
+            threat_rival_defeats += 1;
         }
     }
     assert!(
-        rival_defeats >= 3,
-        "expected >=3/24 RivalBeatTarget defeats with Wave-6 threat knobs, got {rival_defeats}"
+        threat_rival_defeats >= 3,
+        "expected >=3/24 RivalBeatTarget defeats with Wave-6 threat knobs, got {threat_rival_defeats}"
+    );
+    assert!(
+        base_rival_defeats < threat_rival_defeats,
+        "expected baseline auditor-4 ({base_rival_defeats}/24) < high-pressure Wave-6 threat ({threat_rival_defeats}/24)"
     );
 }

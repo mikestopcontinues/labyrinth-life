@@ -1,5 +1,6 @@
-//! Atomic JSON status sidecar (`solo-bayes-status.json`) summarizing cross-mode progress,
-//! Pareto frontier, 1-mode vs. 2-mode shared-box portfolio uplift, and multi-fidelity residuals.
+//! Atomic JSON status sidecar (`<db-stem>-status.json`, e.g. `solo-bayes-wave6-status.json`)
+//! summarizing cross-mode progress, Pareto frontier, 1-mode vs. 2-mode shared-box portfolio
+//! uplift, and multi-fidelity residuals.
 
 use super::eval_cell::EvaluatedCellRecord;
 use anyhow::Result;
@@ -64,23 +65,27 @@ pub struct BayesStatusSnapshot {
     pub portfolio: Option<SharedBoxPortfolioSummary>,
 }
 
-/// Reads an existing `solo-bayes-status.json` sidecar (returning `None` if missing or unreadable).
+/// Reads an existing `<db-stem>-status.json` sidecar (returning `None` if missing or unreadable).
 #[must_use]
 pub fn read_existing_status(db_path: &Path) -> Option<BayesStatusSnapshot> {
     let raw = std::fs::read_to_string(status_path_for_db(db_path)).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-/// Returns the default atomic status JSON sidecar path next to `--db`.
+/// Returns the default atomic status JSON sidecar path derived from `--db`'s file stem
+/// (`<stem>-status.json`, so `solo-bayes-wave6.sqlite` never overwrites `solo-bayes-status.json`).
 #[must_use]
 pub fn status_path_for_db(db_path: &Path) -> PathBuf {
+    let stem = db_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("solo-bayes");
+    let filename = format!("{stem}-status.json");
     db_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(
-            || PathBuf::from("solo-bayes-status.json"),
-            |p| p.join("solo-bayes-status.json"),
-        )
+        .map_or_else(|| PathBuf::from(&filename), |p| p.join(&filename))
 }
 
 /// Run-level metadata required to serialize `solo-bayes-status.json`.
@@ -239,4 +244,26 @@ pub fn write_status_snapshot(
     let out_path = status_path_for_db(db_path);
     write_json_atomic(&out_path, &snapshot, true)?;
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_path_for_db;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn status_path_for_db_derives_sidecar_from_db_stem() {
+        assert_eq!(
+            status_path_for_db(Path::new("/tmp/data/solo-bayes.sqlite")),
+            PathBuf::from("/tmp/data/solo-bayes-status.json")
+        );
+        assert_eq!(
+            status_path_for_db(Path::new("/tmp/data/solo-bayes-wave6.sqlite")),
+            PathBuf::from("/tmp/data/solo-bayes-wave6-status.json")
+        );
+        assert_eq!(
+            status_path_for_db(Path::new("solo-bayes-wave6.sqlite")),
+            PathBuf::from("solo-bayes-wave6-status.json")
+        );
+    }
 }
