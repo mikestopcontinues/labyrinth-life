@@ -22,7 +22,7 @@ Design, iterate, and rigorously evaluate 1-player non-campaign solo modes for La
 
 1. **Encoder & slot stability:** Never alter `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`) or crowned `arch_idx` slots `{0, 1, 4, 7}` without a planned, `LL Captain`-approved retraining wave (e.g., `solo-v8`).
 2. **Pure WASM & zero-`toml` hygiene:** Keep `lablife-solo` and `lablife-solo-ai` `#![forbid(unsafe_code)]`, `wasm32`-safe, zero-Rayon (`lablife-solo-ai`), and `lablife-core` with `default-features = false` (zero `toml`) so solo modes can ship cleanly into `LL Playtest` (Web & future UniFFI mobile) without dependency bloat.
-3. **Persistence via `lablife-store`:** Persist all solo runs through `lablife-store::SoloSqliteWriter` with finite-float checks, `RunMetadata`, and clean `wal_checkpoint_truncate` shutdowns; keep `lablife-solo-train` free of direct `sqlx`, `lablife-lab`, and `lablife-audience` dependencies.
+3. **Persistence & shared surrogates:** Persist all solo runs through `lablife-store::SoloSqliteWriter` (including atomic cell upserts `upsert_cell_atomic`) with finite-float checks, `RunMetadata`, and clean `wal_checkpoint_truncate` shutdowns; consume `lablife-lab` (`MultiModeFactorSpace` / multi-fidelity surrogates) and `lablife-audience` (`try_evaluate_solo_eval_profile`) cleanly while keeping `lablife-solo-train` free of direct `sqlx` dependencies.
 4. **Do not lock mode count prematurely:** Surface crisp candidate ladders and playable solo configs for Mike to test rather than declaring a final box-count prematurely.
 
 ## Compute Discipline (Metal GPU + Cosmo CPU)

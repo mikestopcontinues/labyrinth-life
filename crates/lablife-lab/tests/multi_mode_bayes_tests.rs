@@ -642,6 +642,10 @@ fn validator_pass1_guards_level_fill_blup_mismatch_overflow_and_nan_pareto() {
         obs_p.push(mk_obs(cells[0], EvalFidelity::High, sc));
         obs_p.push(mk_obs(cells[1], EvalFidelity::Screen, sc));
     }
+    // Give mode 0 two extra high-scoring promotion candidates so Pass 2 alone would pick {0}
+    // without Pass 1's min_need water-filling floor.
+    obs_p.push(mk_obs(m0[2], EvalFidelity::Screen, 95.0));
+    obs_p.push(mk_obs(m0[3], EvalFidelity::Screen, 95.0));
     let sp = fit_multi_mode_surrogate(&space3, &obs_p, &MultiModeSurrogateConfig::default())
         .expect("sp");
     let cfg = MultiModeBatchConfig {
