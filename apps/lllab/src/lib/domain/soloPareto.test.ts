@@ -91,8 +91,9 @@ describe('soloPareto domain helpers', () => {
     expect(soloModeColor('constructor')).toBe('#5c6970');
   });
 
-  it('formats single-knob swap axis names and scalar values cleanly', () => {
-    expect(humanSoloSwapAxis('common.clock.deck-as-clock.deck_size')).toBe('Deck Clock Size');
+  it('formats single-knob swap axis names and scalar/enum values cleanly', () => {
+    expect(humanSoloSwapAxis('common.clock')).toBe('Clock');
+    expect(humanSoloSwapAxis('archetype.scoring')).toBe('Scoring');
     expect(humanSoloSwapAxis('archetype.target_points')).toBe('Target Points');
     expect(humanSoloSwapAxis('archetype.custom_new_knob')).toBe('Custom New Knob');
     expect(humanSoloSwapAxis('constructor')).toBe('Constructor');
@@ -102,6 +103,10 @@ describe('soloPareto domain helpers', () => {
     expect(formatSoloSwapValue('null')).toBe('None');
     expect(formatSoloSwapValue('30')).toBe('30');
     expect(formatSoloSwapValue('always-one-hex-toward')).toBe('always one hex toward');
+    expect(formatSoloSwapValue('deck-as-clock(30)')).toBe('deck as clock (30)');
+    expect(formatSoloSwapValue('simple-coup(margin=6,target=10)')).toBe(
+      'simple coup (margin=6, target=10)',
+    );
   });
 
   it('computes cross-mode Pareto frontier excluding controls and unrated configs', () => {
@@ -123,6 +128,9 @@ describe('soloPareto domain helpers', () => {
     ]);
 
     const opt = buildAllModesSoloParetoOption(pareto, 'sh-1');
+    const yAxis = opt['yAxis'] as { min: number; max: number };
+    expect(Number(((yAxis.min * 100) % 5).toFixed(4))).toBeCloseTo(0, 4);
+    expect(Number(((yAxis.max * 100) % 5).toFixed(4))).toBeCloseTo(0, 4);
     const series = opt['series'] as Array<{ name: string }>;
     expect(series.map((s) => s.name)).toContain('Cross-Mode Frontier');
     expect(series.map((s) => s.name)).toContain('Shadow Hunt');
@@ -146,27 +154,101 @@ describe('soloPareto domain helpers', () => {
     expect(html).toContain('Win%: 45.0%');
   });
 
-  it('summarizes solo-bayes-status.json entries in priority order with safe formatting', () => {
+  it('summarizes typed BayesStatusSnapshot entries into KPI tiles', () => {
     const items = summarizeBayesStatus({
+      runId: 'bayes-r1',
       state: 'running',
-      iteration: 3,
-      completedConfigs: 18,
-      totalConfigs: 40,
-      bestSoloBgg: 7.4567,
+      engineMode: 'neural',
       host: 'cosmo',
-      isActive: true,
-      nestedObj: { ignore: true },
-      blankNote: '   ',
-      nanVal: Number.NaN,
+      iteration: 3,
+      totalCoherentCells: 120,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [
+        {
+          modeId: 'shadow-hunt',
+          totalCells: 60,
+          screened: 12,
+          promoted: 3,
+          calibrationPairs: 3,
+          scoreDeltaMean: 1.1,
+          scoreDeltaSd: 0.4,
+          appealDeltaMean: 0.04,
+          appealDeltaSd: 0.02,
+        },
+        {
+          modeId: 'patron-tour',
+          totalCells: 60,
+          screened: 6,
+          promoted: 1,
+          calibrationPairs: 1,
+          scoreDeltaMean: 0.5,
+          scoreDeltaSd: 0.3,
+          appealDeltaMean: 0.02,
+          appealDeltaSd: 0.01,
+        },
+      ],
+      paretoHypervolume: 14.25,
+      paretoFrontier: [
+        {
+          modeId: 'shadow-hunt',
+          cellKey: 'k1',
+          label: 'sh/top',
+          fidelity: 'high',
+          score: 86.2,
+          appeal: 7.58,
+        },
+      ],
+      portfolio: null,
     });
     expect(items).toEqual([
-      { label: 'State', value: 'running' },
-      { label: 'Iteration', value: '3' },
-      { label: 'Completed', value: '18' },
-      { label: 'Target', value: '40' },
-      { label: 'Leading 1P BGG', value: '7.46' },
-      { label: 'Host', value: 'cosmo' },
-      { label: 'Is Active', value: 'Yes' },
+      { label: 'Iteration', value: '3', note: 'Running · neural' },
+      { label: 'Screened', value: '18 / 120', note: '15% explored' },
+      { label: 'Promoted (High)', value: '4', note: '2 modes' },
+      { label: 'Calibration Pairs', value: '4' },
+      { label: 'Pareto Frontier', value: '1', note: 'HV 14.25' },
+      { label: 'Leading 1P BGG', value: '7.58', note: 'Shadow Hunt' },
+      { label: 'Host / Mode', value: 'cosmo', note: 'neural' },
     ]);
+
+    const withPortfolio = summarizeBayesStatus({
+      runId: 'bayes-r2',
+      iteration: 5,
+      totalCoherentCells: 0,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [],
+      paretoHypervolume: 8.5,
+      paretoFrontier: [],
+      portfolio: {
+        baseMpBgg: 7.4,
+        soloVoterShare: 0.22,
+        pairRulesOverheadBgg: 0.06,
+        candidatesEvaluated: 4,
+        bestSingleCombinedBoxBgg: 7.46,
+        bestSingleUpliftDelta: 0.06,
+        bestSingle: {
+          configId: 'cfg-1',
+          archetype: 'patron-tour',
+          audience: {
+            modeId: 'pt/best',
+            soloBgg: 7.64,
+            soloBestPct: 50,
+            soloRecPct: 40,
+            soloNotRecPct: 10,
+            puzzleTacticianBgg: 7.6,
+            briskLunchbreakBgg: 7.8,
+            automaSkepticBgg: 7.4,
+            bounceFlags: [],
+          },
+        },
+        bestPair: null,
+      },
+    });
+    expect(withPortfolio.find((i) => i.label === 'Leading 1P BGG')).toEqual({
+      label: 'Leading 1P BGG',
+      value: '7.64',
+      note: 'The Grand Tour',
+    });
   });
 });

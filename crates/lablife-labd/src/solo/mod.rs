@@ -435,15 +435,17 @@ pub async fn load_solo_dataset_bytes_cached(
         let mut configs_owned = db_snap
             .as_ref()
             .map_or_else(Vec::new, |s| s.configs.clone());
+        let empty_jsons = HashMap::new();
+        let jsons = db_snap.as_ref().map_or(&empty_jsons, |s| &s.config_jsons);
         let (live_shared_box_summary, live_portfolio) = attach_live_solo_audience(
             &mut configs_owned,
+            jsons,
             base_mp_bgg,
             base_mp_source,
             DEFAULT_SOLO_VOTER_SHARE,
         );
-        let single_knob_swaps_by_config = db_snap.as_ref().map_or_else(BTreeMap::new, |s| {
-            compute_single_knob_swaps_by_config(&configs_owned, &s.config_jsons)
-        });
+        let single_knob_swaps_by_config =
+            compute_single_knob_swaps_by_config(&configs_owned, jsons);
         let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
         let wire = SoloDatasetWire {
             ready: !configs_owned.is_empty(),
@@ -462,7 +464,7 @@ pub async fn load_solo_dataset_bytes_cached(
             live_shared_box_summary: live_shared_box_summary.as_ref(),
             live_portfolio: live_portfolio.as_ref(),
             single_knob_swaps_by_config,
-            bayes_status: bayes_status.as_deref(),
+            bayes_status: bayes_status.as_deref().filter(|v| v.is_object()),
             convergence_by_archetype: convergence,
             rules_report: rules_report.as_deref(),
         };

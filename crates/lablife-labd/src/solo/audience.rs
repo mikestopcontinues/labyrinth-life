@@ -15,7 +15,11 @@ pub const DEFAULT_BASE_MP_BGG: f64 = 7.40;
 /// Share of box voters weighing the 1P mode when computing shared-box 1–6P uplift.
 pub const DEFAULT_SOLO_VOTER_SHARE: f64 = 0.22;
 
-const TIER_PREFERENCE: &[&str] = &["az", "pol", "exp128", "clb32", "grd", "rnd"];
+/// Search tiers strictly outrank 0-sim policy-only priors (`exp128`/`clb32` > `pol`).
+const TIER_PREFERENCE: &[&str] = &["az", "exp128", "clb32", "pol", "grd", "rnd"];
+/// Neutral `SF`/`MN` placeholders for screened-only (`!az && !exp128`) rows matching `lablife-solo-train`.
+const SCREEN_AUDIENCE_SF_PLACEHOLDER: f64 = 75.0;
+const SCREEN_AUDIENCE_MN_PLACEHOLDER: f64 = 65.0;
 
 /// Combined live `lablife_audience::solo` rating and shared-box uplift for one solo config.
 #[derive(Debug, Clone, Serialize)]
@@ -118,8 +122,118 @@ fn get_f64(obj: &Value, key: &str, fallback: f64) -> f64 {
         .unwrap_or(fallback)
 }
 
+fn bool_is_true(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+    obj.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn str_not_none(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| s != "none" && !s.is_empty())
+}
+
+/// Counts active common + archetype optional rules directly from `config_json`,
+/// matching `lablife-solo-train`'s Research-Critic-synchronized rule complexity contract.
+#[must_use]
+pub fn extra_rules_count_from_config_json(archetype: &str, config_json: &str) -> Option<usize> {
+    let parsed: Value = serde_json::from_str(config_json).ok()?;
+    let root = parsed.as_object()?;
+    let mut count = 0usize;
+    if let Some(common) = root.get("common").and_then(Value::as_object) {
+        if str_not_none(common, "erosion") {
+            count += 1;
+        }
+        if bool_is_true(common, "restless_labyrinth") {
+            count += 1;
+        }
+        if common.get("defense_slot").and_then(Value::as_str) == Some("sanctuary") {
+            count += 1;
+        }
+    }
+    if let Some(arch) = root.get("archetype").and_then(Value::as_object) {
+        match archetype {
+            "shadow-hunt" => {
+                if bool_is_true(arch, "stalker_stun_on_match") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "gaze_dare") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "dare_bonus") {
+                    count += 1;
+                }
+            }
+            "usurpers-wake" => {
+                if str_not_none(arch, "obsession") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "auditor_spotlight") {
+                    count += 1;
+                }
+                if let Some(coup) = arch.get("coup") {
+                    let active = coup
+                        .as_str()
+                        .map_or_else(|| coup.is_object(), |s| s != "none" && !s.is_empty());
+                    if active {
+                        count += 1;
+                    }
+                }
+            }
+            "the-other-you" => {
+                if bool_is_true(arch, "muse_on_bank") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "mentor_persona") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "spent_reunion") {
+                    count += 1;
+                }
+                if arch
+                    .get("zero_death_burn_cards")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|n| n > 0)
+                {
+                    count += 1;
+                }
+            }
+            "patron-tour" => {
+                if bool_is_true(arch, "taste_persona") {
+                    count += 1;
+                }
+                if bool_is_true(arch, "diva_selfie") {
+                    count += 1;
+                }
+                if arch.get("scoring").and_then(Value::as_str) == Some("dual-lens") {
+                    count += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(count)
+}
+
+fn fallback_extra_rules_from_chips(config: &Value) -> usize {
+    config
+        .get("commonAxes")
+        .and_then(Value::as_array)
+        .map_or(0, |arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|c| {
+                    c.contains("Wake collapse")
+                        || c.contains("Erode")
+                        || c.contains("Restless Labyrinth")
+                        || c.contains("Sanctuary")
+                })
+                .count()
+        })
+}
+
 fn evaluate_config_live_audience_with_result(
     config: &Value,
+    config_json: Option<&str>,
     base_mp_bgg: f64,
     solo_voter_share: f64,
 ) -> Option<(LiveSoloAudienceEval, SoloAudienceResult)> {
@@ -135,20 +249,30 @@ fn evaluate_config_live_audience_with_result(
         .and_then(|t| t.get("agentTier").and_then(Value::as_str))
         .map(ToOwned::to_owned);
 
-    let extra_rules_count = config
-        .get("commonAxes")
-        .and_then(Value::as_array)
-        .map_or(0, |arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .filter(|c| {
-                    c.contains("Wake collapse")
-                        || c.contains("Erode")
-                        || c.contains("Restless Labyrinth")
-                        || c.contains("Sanctuary")
-                })
-                .count()
-        });
+    // Prefer human-calibrated clb32 winRate for SoloEvalProfileInput's 0.42 sweet spot.
+    let clb32 = tiers
+        .iter()
+        .find(|t| t.get("agentTier").and_then(Value::as_str) == Some("clb32"));
+    let extra_rules_count = config_json
+        .and_then(|raw| extra_rules_count_from_config_json(archetype, raw))
+        .unwrap_or_else(|| fallback_extra_rules_from_chips(config));
+
+    let has_high_tier = tiers.iter().any(|t| {
+        matches!(
+            t.get("agentTier").and_then(Value::as_str),
+            Some("az" | "exp128")
+        )
+    });
+    let raw_sf = get_f64(score, "sf", 50.0);
+    let raw_mn = get_f64(score, "mn", 50.0);
+    let (sf, mn) = if !has_high_tier && raw_sf == 0.0 && raw_mn == 0.0 {
+        (
+            SCREEN_AUDIENCE_SF_PLACEHOLDER,
+            SCREEN_AUDIENCE_MN_PLACEHOLDER,
+        )
+    } else {
+        (raw_sf, raw_mn)
+    };
 
     let input = SoloEvalProfileInput {
         archetype: archetype.to_owned(),
@@ -157,9 +281,10 @@ fn evaluate_config_live_audience_with_result(
         dr: get_f64(score, "dr", 50.0),
         tn: get_f64(score, "tn", 50.0),
         ae: get_f64(score, "ae", 50.0),
-        sf: get_f64(score, "sf", 50.0),
-        mn: get_f64(score, "mn", 50.0),
-        win_rate: primary
+        sf,
+        mn,
+        win_rate: clb32
+            .or(primary)
             .map_or(0.42, |t| get_f64(t, "winRate", 0.42))
             .clamp(0.0, 1.0),
         avg_turns: primary
@@ -207,10 +332,11 @@ fn evaluate_config_live_audience_with_result(
 #[must_use]
 pub fn evaluate_config_live_audience(
     config: &Value,
+    config_json: Option<&str>,
     base_mp_bgg: f64,
     solo_voter_share: f64,
 ) -> Option<LiveSoloAudienceEval> {
-    evaluate_config_live_audience_with_result(config, base_mp_bgg, solo_voter_share)
+    evaluate_config_live_audience_with_result(config, config_json, base_mp_bgg, solo_voter_share)
         .map(|(eval, _)| eval)
 }
 
@@ -260,12 +386,26 @@ fn map_portfolio_summary(
     }
 }
 
+fn should_replace_best(
+    prev: Option<&(f64, String, String, String, LiveSoloAudienceEval)>,
+    cand: &(f64, String, String, String, LiveSoloAudienceEval),
+) -> bool {
+    match prev {
+        None => true,
+        Some(b) => {
+            let ord = cand.0.total_cmp(&b.0);
+            ord.is_gt() || (ord.is_eq() && cand.1 < b.1)
+        }
+    }
+}
+
 /// Attaches `liveAudience` to each config and returns both the dataset-level
 /// [`LiveSharedBoxSummary`] and the 1-mode vs. 2-mode [`LiveSharedBoxPortfolio`]
 /// evaluated across all scored non-control configs.
 #[must_use]
-pub fn attach_live_solo_audience(
+pub fn attach_live_solo_audience<S: std::hash::BuildHasher>(
     configs: &mut [Value],
+    config_jsons: &HashMap<String, String, S>,
     base_mp_bgg: f64,
     base_mp_bgg_source: &'static str,
     solo_voter_share: f64,
@@ -287,9 +427,18 @@ pub fn attach_live_solo_audience(
     let mut labels_by_id: HashMap<String, String> = HashMap::new();
 
     for cfg in configs.iter_mut() {
-        let Some((eval, audience)) =
-            evaluate_config_live_audience_with_result(cfg, safe_base_mp, safe_voter_share)
-        else {
+        let cfg_id = cfg
+            .get("configId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let raw_json = config_jsons.get(&cfg_id).map(String::as_str);
+        let Some((eval, audience)) = evaluate_config_live_audience_with_result(
+            cfg,
+            raw_json,
+            safe_base_mp,
+            safe_voter_share,
+        ) else {
             continue;
         };
         scored_count += 1;
@@ -297,11 +446,6 @@ pub fn attach_live_solo_audience(
             .get("isControl")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let cfg_id = cfg
-            .get("configId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
         let arch = cfg
             .get("archetype")
             .and_then(Value::as_str)
@@ -329,10 +473,10 @@ pub fn attach_live_solo_audience(
         }
 
         let cand = (eval.solo_bgg, cfg_id, arch, label, eval);
-        if !is_control && best_non_ctrl.as_ref().is_none_or(|b| cand.0 > b.0) {
+        if !is_control && should_replace_best(best_non_ctrl.as_ref(), &cand) {
             best_non_ctrl = Some(cand.clone());
         }
-        if best_any.as_ref().is_none_or(|b| cand.0 > b.0) {
+        if should_replace_best(best_any.as_ref(), &cand) {
             best_any = Some(cand);
         }
     }
@@ -370,110 +514,5 @@ pub fn attach_live_solo_audience(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn live_solo_audience_and_portfolio_score_canonical_profile_and_distinct_pair() {
-        let mut configs = vec![
-            json!({
-                "configId": "cfg-shadow",
-                "archetype": "shadow-hunt",
-                "label": "shadow/strong",
-                "isControl": false,
-                "commonAxes": ["Open table", "Sanctuary"],
-                "score": { "total": 88.6, "sk": 92.0, "dr": 88.0, "tn": 98.1, "ae": 89.1, "sf": 90.0, "mn": 94.8 },
-                "tiers": [{
-                    "agentTier": "az",
-                    "winRate": 0.44,
-                    "avgTurns": 30.0,
-                    "pureRotaryRate": 0.05,
-                    "stallRotaryRate": 0.01
-                }]
-            }),
-            json!({
-                "configId": "cfg-tour",
-                "archetype": "patron-tour",
-                "label": "tour/brisk",
-                "isControl": false,
-                "commonAxes": ["Open table"],
-                "score": { "total": 85.4, "sk": 76.0, "dr": 82.0, "tn": 88.0, "ae": 94.0, "sf": 80.0, "mn": 86.0 },
-                "tiers": [{
-                    "agentTier": "az",
-                    "winRate": 0.42,
-                    "avgTurns": 12.0,
-                    "pureRotaryRate": 0.02,
-                    "stallRotaryRate": 0.00
-                }]
-            }),
-            json!({
-                "configId": "cfg-ctrl",
-                "archetype": "shadow-hunt",
-                "label": "shadow/control",
-                "isControl": true,
-                "commonAxes": ["Open table"],
-                "score": { "total": 52.0, "sk": 40.0, "dr": 40.0, "tn": 40.0, "ae": 40.0, "sf": 40.0, "mn": 40.0 },
-                "tiers": [{
-                    "agentTier": "clb32",
-                    "winRate": 0.90,
-                    "avgTurns": 22.0,
-                    "pureRotaryRate": 0.35,
-                    "stallRotaryRate": 0.12
-                }]
-            }),
-        ];
-
-        let (summary, portfolio) =
-            attach_live_solo_audience(&mut configs, 7.50, "mp-snapshot", 0.22);
-        let s = summary.as_ref();
-        assert!(s.is_some());
-        if let Some(sum) = s {
-            assert_eq!(sum.best_config_id, "cfg-tour");
-            assert_eq!(sum.base_mp_bgg_source, "mp-snapshot");
-            assert_eq!(sum.mode_count_scored, 3);
-            assert!(sum.best_solo_bgg > 6.5);
-            assert!(sum.combined_box_bgg > 3.0 && sum.combined_box_bgg < 9.5);
-        }
-        let p = portfolio.as_ref();
-        assert!(p.is_some());
-        if let Some(port) = p {
-            assert_eq!(port.candidates_evaluated, 2);
-            assert_eq!(port.best_single.config_id, "cfg-tour");
-            assert!((port.pair_rules_overhead_bgg - DEFAULT_PAIR_RULES_OVERHEAD_BGG).abs() < 1e-6);
-            let pair = port.best_pair.as_ref();
-            assert!(pair.is_some());
-            if let Some(bp) = pair {
-                assert_ne!(bp.first_archetype, bp.second_archetype);
-                assert_eq!(bp.first_config_id, "cfg-shadow");
-                assert_eq!(bp.second_config_id, "cfg-tour");
-                assert!(bp.pair_solo_bgg.is_finite());
-                assert!(bp.pair_combined_box_bgg.is_finite());
-                assert!(bp.pair_incremental_uplift.is_finite());
-            }
-        }
-        assert!(configs[0].get("liveAudience").is_some());
-        assert!(
-            configs[2]["liveAudience"]["soloBgg"].as_f64()
-                < configs[0]["liveAudience"]["soloBgg"].as_f64()
-        );
-        assert!(
-            configs[2]["liveAudience"]["bounceFlags"]
-                .as_array()
-                .is_some_and(|flags| !flags.is_empty())
-        );
-
-        let (non_finite_sum, non_finite_port) =
-            attach_live_solo_audience(&mut configs, f64::NAN, "fallback", f64::INFINITY);
-        assert!(non_finite_sum.as_ref().is_some_and(|s| {
-            (s.base_mp_bgg - DEFAULT_BASE_MP_BGG).abs() < 1e-6
-                && (s.solo_voter_share - DEFAULT_SOLO_VOTER_SHARE).abs() < 1e-6
-                && s.combined_box_bgg.is_finite()
-        }));
-        assert!(
-            non_finite_port
-                .as_ref()
-                .is_some_and(|p| p.best_pair.is_some())
-        );
-    }
-}
+#[path = "audience_tests.rs"]
+mod tests;

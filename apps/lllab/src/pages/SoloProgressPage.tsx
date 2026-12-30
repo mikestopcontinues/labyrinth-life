@@ -29,6 +29,7 @@ import {
   PageHeader,
   PageShell,
   Plate,
+  PlateBody,
   PlateHeader,
   Select,
 } from '~/ui';
@@ -256,19 +257,23 @@ export default function SoloProgressPage() {
             <Show when={bayesStatusItems().length > 0}>
               <Plate id="solo-bayes-status" aria-label="Cross-mode Bayes explorer status">
                 <PlateHeader title="Cross-Mode Bayes Status" />
-                <MetricGrid
-                  columns={
-                    bayesStatusItems().length >= 4
-                      ? 4
-                      : bayesStatusItems().length === 3
-                        ? 3
-                        : 'auto'
-                  }
-                >
-                  <For each={bayesStatusItems()} keyed={(item) => item.label}>
-                    {(item) => <MetricTile label={item().label} value={item().value} />}
-                  </For>
-                </MetricGrid>
+                <PlateBody>
+                  <MetricGrid
+                    columns={
+                      bayesStatusItems().length >= 4
+                        ? 4
+                        : bayesStatusItems().length === 3
+                          ? 3
+                          : 'auto'
+                    }
+                  >
+                    <For each={bayesStatusItems()} keyed={(item) => item.label}>
+                      {(item) => (
+                        <MetricTile label={item().label} value={item().value} note={item().note} />
+                      )}
+                    </For>
+                  </MetricGrid>
+                </PlateBody>
               </Plate>
             </Show>
 

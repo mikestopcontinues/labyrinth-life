@@ -26,53 +26,73 @@ fn round4(val: f64) -> f64 {
     (val * 10_000.0).round() / 10_000.0
 }
 
-fn flatten_json_value(val: &Value, prefix: &str, out: &mut BTreeMap<String, String>) {
+fn format_canonical_axis_value(val: &Value) -> String {
     match val {
-        Value::Null => {
-            out.insert(prefix.to_owned(), "null".to_owned());
-        }
-        Value::Bool(b) => {
-            out.insert(prefix.to_owned(), b.to_string());
-        }
-        Value::Number(n) => {
-            out.insert(prefix.to_owned(), n.to_string());
-        }
-        Value::String(s) => {
-            out.insert(prefix.to_owned(), s.clone());
-        }
-        Value::Array(arr) => {
-            if let Ok(encoded) = serde_json::to_string(arr) {
-                out.insert(prefix.to_owned(), encoded);
-            }
-        }
+        Value::Null => "null".to_owned(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => serde_json::to_string(arr).unwrap_or_else(|_| "[]".to_owned()),
         Value::Object(map) => {
-            for (k, v) in map {
-                if prefix == "archetype" && k == "archetype" {
-                    continue;
-                }
-                let next_key = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
+            if map.len() == 1
+                && let Some((tag, inner)) = map.iter().next()
+            {
+                return match inner {
+                    Value::Object(fields) if fields.is_empty() => tag.clone(),
+                    Value::Object(fields) => {
+                        let mut entries: Vec<(&String, &Value)> = fields.iter().collect();
+                        entries.sort_by_key(|(a, _)| *a);
+                        if entries.len() == 1
+                            && matches!(entries[0].0.as_str(), "deck_size" | "clock_turns")
+                        {
+                            format!("{tag}({})", format_canonical_axis_value(entries[0].1))
+                        } else {
+                            let joined: Vec<String> = entries
+                                .into_iter()
+                                .map(|(k, v)| format!("{k}={}", format_canonical_axis_value(v)))
+                                .collect();
+                            format!("{tag}({})", joined.join(","))
+                        }
+                    }
+                    other @ (Value::Null
+                    | Value::Bool(_)
+                    | Value::Number(_)
+                    | Value::String(_)
+                    | Value::Array(_)) => format!("{tag}({})", format_canonical_axis_value(other)),
                 };
-                flatten_json_value(v, &next_key, out);
             }
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(a, _)| *a);
+            let joined: Vec<String> = entries
+                .into_iter()
+                .map(|(k, v)| format!("{k}={}", format_canonical_axis_value(v)))
+                .collect();
+            format!("{{{}}}", joined.join(","))
         }
     }
 }
 
-/// Flattens `common.*` and `archetype.*` scalar/enum fields from a solo config's `config_json`
-/// into a canonical sorted axis map suitable for `find_single_knob_neighbors`.
+/// Flattens direct fields of `common` and `archetype` (excluding redundant inner `archetype`
+/// discriminator) as **1-level axis keys** so externally-tagged serde enum swaps such as
+/// `strict-sightline` ↔ `distance-scaled(cap=3)` or `none` ↔ `simple-coup(target=10,margin=6)`
+/// share identical key sets for `find_single_knob_neighbors`.
 #[must_use]
 pub fn flatten_solo_config_axes(config_json: &str) -> Option<BTreeMap<String, String>> {
     let parsed: Value = serde_json::from_str(config_json).ok()?;
     let obj = parsed.as_object()?;
     let mut out = BTreeMap::new();
-    if let Some(common) = obj.get("common") {
-        flatten_json_value(common, "common", &mut out);
+    if let Some(common) = obj.get("common").and_then(Value::as_object) {
+        for (k, v) in common {
+            out.insert(format!("common.{k}"), format_canonical_axis_value(v));
+        }
     }
-    if let Some(archetype) = obj.get("archetype") {
-        flatten_json_value(archetype, "archetype", &mut out);
+    if let Some(archetype) = obj.get("archetype").and_then(Value::as_object) {
+        for (k, v) in archetype {
+            if k == "archetype" {
+                continue;
+            }
+            out.insert(format!("archetype.{k}"), format_canonical_axis_value(v));
+        }
     }
     if out.is_empty() { None } else { Some(out) }
 }
@@ -221,7 +241,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn flattens_common_and_archetype_preserving_null_keys() {
+    fn flattens_common_and_archetype_as_one_level_keys_with_canonical_enum_values() {
         let raw = r#"{
             "common": {
                 "board": "open-table",
@@ -229,7 +249,8 @@ mod tests {
                 "restless_labyrinth": true
             },
             "archetype": {
-                "archetype": "the-other-you",
+                "archetype": "patron-tour",
+                "scoring": { "distance-scaled": { "cap": 3 } },
                 "tether_radius": null,
                 "lives": 4
             }
@@ -243,9 +264,12 @@ mod tests {
                 Some("open-table")
             );
             assert_eq!(
-                m.get("common.clock.deck-as-clock.deck_size")
-                    .map(String::as_str),
-                Some("30")
+                m.get("common.clock").map(String::as_str),
+                Some("deck-as-clock(30)")
+            );
+            assert_eq!(
+                m.get("archetype.scoring").map(String::as_str),
+                Some("distance-scaled(cap=3)")
             );
             assert_eq!(
                 m.get("common.restless_labyrinth").map(String::as_str),
@@ -258,6 +282,59 @@ mod tests {
             assert_eq!(m.get("archetype.lives").map(String::as_str), Some("4"));
             assert!(!m.contains_key("archetype.archetype"));
         }
+    }
+
+    #[test]
+    fn finds_tagged_enum_one_knob_swaps_for_scoring_clock_and_coup() {
+        let patron_strict = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"patron-tour","scoring":"strict-sightline"}}"#;
+        let patron_dist = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"patron-tour","scoring":{"distance-scaled":{"cap":3}}}}"#;
+        let patron_sep_clock = r#"{"common":{"clock":{"separate-clock":{"clock_turns":24}}},"archetype":{"archetype":"patron-tour","scoring":"strict-sightline"}}"#;
+
+        let wake_none = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"usurpers-wake","coup":"none"}}"#;
+        let wake_coup = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"usurpers-wake","coup":{"simple-coup":{"target":10,"margin":6}}}}"#;
+
+        let sh_a = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"shadow-hunt","hunter_motion":"always-one-hex-toward"}}"#;
+        let sh_b = r#"{"common":{"clock":{"deck-as-clock":{"deck_size":30}}},"archetype":{"archetype":"shadow-hunt","hunter_motion":{"path-follow":{"quiet":4,"surge":6}}}}"#;
+
+        let configs = vec![
+            json!({ "configId": "p1", "archetype": "patron-tour", "label": "p/strict", "isControl": false, "score": { "total": 80.0 }, "liveAudience": { "soloBgg": 7.40 }, "tiers": [{ "agentTier": "az", "winRate": 0.42 }] }),
+            json!({ "configId": "p2", "archetype": "patron-tour", "label": "p/dist", "isControl": false, "score": { "total": 83.0 }, "liveAudience": { "soloBgg": 7.52 }, "tiers": [{ "agentTier": "az", "winRate": 0.46 }] }),
+            json!({ "configId": "p3", "archetype": "patron-tour", "label": "p/sep", "isControl": false, "score": { "total": 79.0 }, "liveAudience": { "soloBgg": 7.36 }, "tiers": [{ "agentTier": "az", "winRate": 0.40 }] }),
+            json!({ "configId": "w1", "archetype": "usurpers-wake", "label": "w/none", "isControl": false, "score": { "total": 81.0 }, "liveAudience": { "soloBgg": 7.41 }, "tiers": [{ "agentTier": "az", "winRate": 0.44 }] }),
+            json!({ "configId": "w2", "archetype": "usurpers-wake", "label": "w/coup", "isControl": false, "score": { "total": 84.0 }, "liveAudience": { "soloBgg": 7.55 }, "tiers": [{ "agentTier": "az", "winRate": 0.49 }] }),
+            json!({ "configId": "s1", "archetype": "shadow-hunt", "label": "s/toward", "isControl": false, "score": { "total": 82.0 }, "liveAudience": { "soloBgg": 7.45 }, "tiers": [{ "agentTier": "az", "winRate": 0.45 }] }),
+            json!({ "configId": "s2", "archetype": "shadow-hunt", "label": "s/path", "isControl": false, "score": { "total": 85.0 }, "liveAudience": { "soloBgg": 7.60 }, "tiers": [{ "agentTier": "az", "winRate": 0.48 }] }),
+        ];
+        let mut jsons = HashMap::new();
+        jsons.insert("p1".to_owned(), patron_strict.to_owned());
+        jsons.insert("p2".to_owned(), patron_dist.to_owned());
+        jsons.insert("p3".to_owned(), patron_sep_clock.to_owned());
+        jsons.insert("w1".to_owned(), wake_none.to_owned());
+        jsons.insert("w2".to_owned(), wake_coup.to_owned());
+        jsons.insert("s1".to_owned(), sh_a.to_owned());
+        jsons.insert("s2".to_owned(), sh_b.to_owned());
+
+        let swaps = compute_single_knob_swaps_by_config(&configs, &jsons);
+        let p1 = swaps.get("p1").map_or(&[][..], Vec::as_slice);
+        assert_eq!(p1.len(), 2);
+        assert_eq!(p1[0].axis, "archetype.scoring");
+        assert_eq!(p1[0].from_value, "strict-sightline");
+        assert_eq!(p1[0].to_value, "distance-scaled(cap=3)");
+        assert_eq!(p1[1].axis, "common.clock");
+        assert_eq!(p1[1].from_value, "deck-as-clock(30)");
+        assert_eq!(p1[1].to_value, "separate-clock(24)");
+
+        let w1 = swaps.get("w1").map_or(&[][..], Vec::as_slice);
+        assert_eq!(w1.len(), 1);
+        assert_eq!(w1[0].axis, "archetype.coup");
+        assert_eq!(w1[0].from_value, "none");
+        assert_eq!(w1[0].to_value, "simple-coup(margin=6,target=10)");
+
+        let s1 = swaps.get("s1").map_or(&[][..], Vec::as_slice);
+        assert_eq!(s1.len(), 1);
+        assert_eq!(s1[0].axis, "archetype.hunter_motion");
+        assert_eq!(s1[0].from_value, "always-one-hex-toward");
+        assert_eq!(s1[0].to_value, "path-follow(quiet=4,surge=6)");
     }
 
     #[test]
@@ -305,11 +382,10 @@ mod tests {
         let swaps = compute_single_knob_swaps_by_config(&configs, &jsons);
         let a_swaps = swaps.get("a").map_or(&[][..], Vec::as_slice);
         assert_eq!(a_swaps.len(), 2);
-        // Non-control rule swap sorts before control ablation swap
         assert_eq!(a_swaps[0].neighbor_config_id, "b");
-        assert_eq!(a_swaps[0].axis, "common.clock.deck-as-clock.deck_size");
-        assert_eq!(a_swaps[0].from_value, "30");
-        assert_eq!(a_swaps[0].to_value, "32");
+        assert_eq!(a_swaps[0].axis, "common.clock");
+        assert_eq!(a_swaps[0].from_value, "deck-as-clock(30)");
+        assert_eq!(a_swaps[0].to_value, "deck-as-clock(32)");
         assert!((a_swaps[0].delta_solo_score - 2.5).abs() < 1e-6);
         assert_eq!(a_swaps[0].delta_solo_bgg, Some(0.13));
         assert_eq!(a_swaps[0].delta_win_rate, Some(0.06));

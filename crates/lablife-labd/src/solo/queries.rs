@@ -62,6 +62,7 @@ pub(crate) async fn load_single_wave_convergence_raw(
                     .remove(&best.config_id)
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|e| !e.agent_tier.starts_with("screen_"))
                     .map(|e| {
                         let mm = parse_json_str(&e.mode_metrics_json, json!({}));
                         (e.agent_tier, e.win_rate, mm)
@@ -156,6 +157,9 @@ pub(crate) async fn load_solo_dataset_db_snap(
 
             let mut evals_by_cfg: HashMap<String, Vec<Value>> = HashMap::new();
             for e in snap.evals {
+                if e.agent_tier.starts_with("screen_") {
+                    continue;
+                }
                 evals_by_cfg.entry(e.config_id).or_default().push(json!({
                     "agentTier": e.agent_tier,
                     "numGames": e.num_games,

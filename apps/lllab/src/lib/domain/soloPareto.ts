@@ -36,8 +36,10 @@ const SWAP_AXIS_LABELS: Readonly<Record<string, string>> = {
   'common.restless_labyrinth': 'Restless Labyrinth',
   'common.greed_chain_limit': 'Greed Chain Limit',
   'common.starting_flower': 'Starting Flower',
+  'common.clock': 'Clock',
   'common.clock.deck-as-clock.deck_size': 'Deck Clock Size',
   'common.clock.separate-clock.clock_turns': 'Turn Clock',
+  'archetype.scoring': 'Scoring',
   'archetype.target_points': 'Target Points',
   'archetype.torches': 'Torches',
   'archetype.lives': 'Lives',
@@ -86,6 +88,12 @@ export function formatSoloSwapValue(raw: string): string {
   if (raw === 'false') return 'Off';
   if (raw === 'null') return 'None';
   if (/^-?\d+(?:\.\d+)?$/.test(raw)) return raw;
+  const parens = raw.indexOf('(');
+  if (parens > 0 && raw.endsWith(')')) {
+    const tag = raw.slice(0, parens).replaceAll('-', ' ');
+    const args = raw.slice(parens + 1, -1).replaceAll(',', ', ');
+    return `${tag} (${args})`;
+  }
   return raw.replaceAll('-', ' ');
 }
 
@@ -320,8 +328,8 @@ export function buildAllModesSoloParetoOption(
       name: '1P BGG',
       nameGap: 10,
       nameTextStyle: { color: '#5a605e', fontSize: 10.5, align: 'left' },
-      min: Number((yMinRaw - yPad).toFixed(2)),
-      max: Number((yMaxRaw + yPad).toFixed(2)),
+      min: Number((Math.floor((yMinRaw - yPad) / 0.05) * 0.05).toFixed(2)),
+      max: Number((Math.ceil((yMaxRaw + yPad) / 0.05) * 0.05).toFixed(2)),
       axisLine: { show: false },
       splitLine: { lineStyle: { color: '#ecefed' } },
       axisLabel: {
@@ -353,55 +361,71 @@ export function buildAllModesSoloParetoOption(
 export interface BayesStatusSummaryItem {
   readonly label: string;
   readonly value: string;
-}
-
-const BAYES_KEY_ORDER: readonly { readonly key: string; readonly label: string }[] = [
-  { key: 'state', label: 'State' },
-  { key: 'phase', label: 'Phase' },
-  { key: 'iteration', label: 'Iteration' },
-  { key: 'round', label: 'Round' },
-  { key: 'completedConfigs', label: 'Completed' },
-  { key: 'totalConfigs', label: 'Target' },
-  { key: 'bestConfigLabel', label: 'Leading Variant' },
-  { key: 'bestSoloBgg', label: 'Leading 1P BGG' },
-  { key: 'host', label: 'Host' },
-  { key: 'updatedAt', label: 'Updated' },
-];
-
-function formatPrimitiveValue(key: string, val: unknown): string | null {
-  if (typeof val === 'string') return val.trim().length > 0 ? val : null;
-  if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return null;
-    if (key.toLowerCase().includes('bgg')) return val.toFixed(2);
-    return Number.isInteger(val) ? String(val) : val.toFixed(2);
-  }
-  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-  return null;
+  readonly note?: string;
 }
 
 export function summarizeBayesStatus(status: SoloBayesStatus): readonly BayesStatusSummaryItem[] {
-  const seen = new Set<string>();
-  const out: BayesStatusSummaryItem[] = [];
-  for (const spec of BAYES_KEY_ORDER) {
-    if (!Object.prototype.hasOwnProperty.call(status, spec.key)) continue;
-    const formatted = formatPrimitiveValue(spec.key, status[spec.key]);
-    if (formatted !== null) {
-      out.push({ label: spec.label, value: formatted });
-      seen.add(spec.key);
-    }
+  const screened = status.modes.reduce((sum, mode) => sum + mode.screened, 0);
+  const promoted = status.modes.reduce((sum, mode) => sum + mode.promoted, 0);
+  const calibrationPairs = status.modes.reduce((sum, mode) => sum + mode.calibrationPairs, 0);
+  const stateLabel = status.state
+    ? `${status.state[0]!.toUpperCase()}${status.state.slice(1)}`
+    : undefined;
+  const iterNote = [stateLabel, status.engineMode].filter(Boolean).join(' · ') || undefined;
+
+  const out: BayesStatusSummaryItem[] = [
+    {
+      label: 'Iteration',
+      value: String(status.iteration),
+      ...(iterNote ? { note: iterNote } : {}),
+    },
+    {
+      label: 'Screened',
+      value: `${screened} / ${status.totalCoherentCells}`,
+      note:
+        status.totalCoherentCells > 0
+          ? `${Math.round((screened / status.totalCoherentCells) * 100)}% explored`
+          : undefined,
+    },
+    {
+      label: 'Promoted (High)',
+      value: String(promoted),
+      note: `${status.modes.length} ${status.modes.length === 1 ? 'mode' : 'modes'}`,
+    },
+    {
+      label: 'Calibration Pairs',
+      value: String(calibrationPairs),
+    },
+    {
+      label: 'Pareto Frontier',
+      value: `${status.paretoFrontier.length}`,
+      note: `HV ${status.paretoHypervolume.toFixed(2)}`,
+    },
+  ];
+
+  const topSingle = status.portfolio?.bestSingle;
+  const topFrontier = status.paretoFrontier[0];
+  if (topSingle) {
+    out.push({
+      label: 'Leading 1P BGG',
+      value: topSingle.audience.soloBgg.toFixed(2),
+      note: humanSoloArchetype(topSingle.archetype),
+    });
+  } else if (topFrontier) {
+    out.push({
+      label: 'Leading 1P BGG',
+      value: topFrontier.appeal.toFixed(2),
+      note: humanSoloArchetype(topFrontier.modeId),
+    });
   }
-  for (const key of Object.keys(status).toSorted()) {
-    if (seen.has(key) || out.length >= 8) continue;
-    const formatted = formatPrimitiveValue(key, status[key]);
-    if (formatted !== null) {
-      out.push({
-        label: key
-          .replace(/([a-z])([A-Z])/g, '$1 $2')
-          .replaceAll('_', ' ')
-          .replace(/^\w/, (ch) => ch.toUpperCase()),
-        value: formatted,
-      });
-    }
+
+  if (status.host || status.engineMode) {
+    out.push({
+      label: 'Host / Mode',
+      value: status.host ?? status.engineMode ?? 'local',
+      ...(status.host && status.engineMode ? { note: status.engineMode } : {}),
+    });
   }
+
   return out;
 }

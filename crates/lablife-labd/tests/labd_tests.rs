@@ -6521,6 +6521,12 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
             .execute(&pool)
             .await
             .unwrap();
+        // Seed internal screen_* tier row to confirm queries.rs filters it out cleanly
+        sqlx::query("INSERT INTO solo_evaluations VALUES ('r1', ?, 'screen_rnd', 16, 0.01, 10.0, 0.1, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, '{}', '[]', '[]', '{}')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     pool.close().await;
 
@@ -6528,10 +6534,35 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
     write_json_atomic(
         &status_path,
         &json!({
+            "runId": "bayes-r1",
             "state": "running",
+            "engineMode": "neural",
+            "host": "cosmo",
             "iteration": 2,
-            "completedConfigs": 3,
-            "host": "cosmo"
+            "totalCoherentCells": 120,
+            "baseMpBgg": 7.40,
+            "soloVoterShare": 0.22,
+            "modes": [{
+                "modeId": "shadow-hunt",
+                "totalCells": 60,
+                "screened": 10,
+                "promoted": 2,
+                "calibrationPairs": 2,
+                "scoreDeltaMean": 1.2,
+                "scoreDeltaSd": 0.4,
+                "appealDeltaMean": 0.05,
+                "appealDeltaSd": 0.02
+            }],
+            "paretoHypervolume": 12.34,
+            "paretoFrontier": [{
+                "modeId": "shadow-hunt",
+                "cellKey": "k1",
+                "label": "sh/a",
+                "fidelity": "high",
+                "score": 86.0,
+                "appeal": 7.52
+            }],
+            "portfolio": null
         }),
     )
     .unwrap();
@@ -6582,18 +6613,27 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
     );
     assert_eq!(pair["pairRulesOverheadBgg"], 0.06);
 
-    // Exact 1-knob swap connects sh-a <-> sh-b, excluding pt-a
+    // Internal screen_* rows must be filtered out of solo_evaluations
+    for cfg_val in payload["configs"].as_array().unwrap() {
+        for tier in cfg_val["tiers"].as_array().unwrap() {
+            assert!(
+                !tier["agentTier"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("screen_")
+            );
+        }
+    }
+
+    // Exact 1-knob swap connects sh-a <-> sh-b on 1-level common.clock, excluding pt-a
     let sh_a_swaps = payload["singleKnobSwapsByConfig"]["sh-a"]
         .as_array()
         .unwrap();
     assert_eq!(sh_a_swaps.len(), 1);
     assert_eq!(sh_a_swaps[0]["neighborConfigId"], "sh-b");
-    assert_eq!(
-        sh_a_swaps[0]["axis"],
-        "common.clock.deck-as-clock.deck_size"
-    );
-    assert_eq!(sh_a_swaps[0]["fromValue"], "30");
-    assert_eq!(sh_a_swaps[0]["toValue"], "32");
+    assert_eq!(sh_a_swaps[0]["axis"], "common.clock");
+    assert_eq!(sh_a_swaps[0]["fromValue"], "deck-as-clock(30)");
+    assert_eq!(sh_a_swaps[0]["toValue"], "deck-as-clock(32)");
     assert_eq!(sh_a_swaps[0]["deltaSoloScore"], -2.0);
     assert!(payload["singleKnobSwapsByConfig"].get("pt-a").is_none());
 
@@ -6601,10 +6641,16 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
     write_json_atomic(
         &status_path,
         &json!({
-            "state": "complete",
+            "runId": "bayes-r1",
+            "state": "completed",
             "iteration": 4,
-            "completedConfigs": 12,
-            "host": "cosmo"
+            "totalCoherentCells": 120,
+            "baseMpBgg": 7.40,
+            "soloVoterShare": 0.22,
+            "modes": [],
+            "paretoHypervolume": 15.0,
+            "paretoFrontier": [],
+            "portfolio": null
         }),
     )
     .unwrap();
@@ -6615,6 +6661,14 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
         .unwrap();
     assert_ne!(first_bytes.as_ptr(), second_bytes.as_ptr());
     let payload2: Value = serde_json::from_slice(&second_bytes).unwrap();
-    assert_eq!(payload2["bayesStatus"]["state"], "complete");
+    assert_eq!(payload2["bayesStatus"]["state"], "completed");
     assert_eq!(payload2["bayesStatus"]["iteration"], 4);
+
+    // Non-object solo-bayes-status.json (e.g. array) must be guarded to null on wire
+    write_json_atomic(&status_path, &json!([1, 2, 3])).unwrap();
+    let third_bytes = load_solo_dataset_bytes_cached(&cfg, &cache, None)
+        .await
+        .unwrap();
+    let payload3: Value = serde_json::from_slice(&third_bytes).unwrap();
+    assert!(payload3["bayesStatus"].is_null());
 }

@@ -360,7 +360,91 @@ const SoloSingleKnobSwapSchema = v.object({
 });
 export type SoloSingleKnobSwap = v.InferOutput<typeof SoloSingleKnobSwapSchema>;
 
-const SoloBayesStatusSchema = v.record(v.string(), v.unknown());
+const SoloBayesAudienceResultSchema = v.object({
+  modeId: v.string(),
+  soloBgg: v.number(),
+  soloBestPct: v.number(),
+  soloRecPct: v.number(),
+  soloNotRecPct: v.number(),
+  puzzleTacticianBgg: v.number(),
+  briskLunchbreakBgg: v.number(),
+  automaSkepticBgg: v.number(),
+  bounceFlags: v.array(v.string()),
+});
+
+const SoloBayesPortfolioEntrySchema = v.object({
+  configId: v.string(),
+  archetype: v.string(),
+  audience: SoloBayesAudienceResultSchema,
+});
+
+const SoloBayesPairUpliftSchema = v.object({
+  firstConfigId: v.string(),
+  firstArchetype: v.string(),
+  secondConfigId: v.string(),
+  secondArchetype: v.string(),
+  puzzleTacticianBgg: v.number(),
+  briskLunchbreakBgg: v.number(),
+  automaSkepticBgg: v.number(),
+  envelopeSoloBgg: v.number(),
+  pairRulesOverheadBgg: v.number(),
+  effectivePairSoloBgg: v.number(),
+  pairIncrementalUplift: v.number(),
+  combinedBoxBgg: v.number(),
+  soloUpliftDelta: v.number(),
+  recommendedTwoModes: v.boolean(),
+});
+
+const SharedBoxPortfolioSummarySchema = v.object({
+  baseMpBgg: v.number(),
+  soloVoterShare: v.number(),
+  pairRulesOverheadBgg: v.number(),
+  bestSingle: SoloBayesPortfolioEntrySchema,
+  bestSingleCombinedBoxBgg: v.number(),
+  bestSingleUpliftDelta: v.number(),
+  bestPair: v.nullable(SoloBayesPairUpliftSchema),
+  candidatesEvaluated: v.number(),
+});
+
+const SoloBayesModeStatusSchema = v.object({
+  modeId: v.string(),
+  totalCells: v.number(),
+  screened: v.number(),
+  promoted: v.number(),
+  calibrationPairs: v.number(),
+  scoreDeltaMean: v.number(),
+  scoreDeltaSd: v.number(),
+  appealDeltaMean: v.number(),
+  appealDeltaSd: v.number(),
+  inversionRate: v.optional(v.number()),
+  meanHighMinusClb32: v.optional(v.number()),
+});
+
+const SoloBayesParetoEntrySchema = v.object({
+  modeId: v.string(),
+  cellKey: v.string(),
+  label: v.string(),
+  fidelity: v.picklist(['screen', 'high']),
+  score: v.number(),
+  appeal: v.number(),
+});
+
+/** Mirrors `crates/lablife-solo-train/src/bayes/status.rs` `BayesStatusSnapshot`. */
+const SoloBayesStatusSchema = v.object({
+  runId: v.string(),
+  state: v.optional(v.picklist(['running', 'completed', 'stopped'])),
+  engineMode: v.optional(v.picklist(['heuristic', 'neural'])),
+  host: v.optional(v.string()),
+  updatedAt: v.optional(v.string()),
+  iteration: v.number(),
+  totalCoherentCells: v.number(),
+  baseMpBgg: v.number(),
+  soloVoterShare: v.number(),
+  modes: v.array(SoloBayesModeStatusSchema),
+  paretoHypervolume: v.number(),
+  paretoFrontier: v.array(SoloBayesParetoEntrySchema),
+  portfolio: v.nullable(SharedBoxPortfolioSummarySchema),
+});
 export type SoloBayesStatus = v.InferOutput<typeof SoloBayesStatusSchema>;
 
 const SoloConfigEntrySchema = v.object({

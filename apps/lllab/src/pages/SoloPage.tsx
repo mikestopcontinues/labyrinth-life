@@ -161,7 +161,7 @@ export default function SoloPage() {
   });
 
   function selectConfig(configId: string) {
-    setSearchParams({ config: configId }, { replace: false, scroll: false });
+    setSearchParams({ config: configId, archetype: undefined }, { replace: false, scroll: false });
   }
 
   return (

@@ -372,7 +372,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   ).toBeVisible();
   await expect(page.locator('#solo-single-knob-swaps')).toBeVisible();
   const deckSwapRow = page
-    .locator('#solo-single-knob-swaps tbody tr', { hasText: 'Deck Clock Size' })
+    .locator('#solo-single-knob-swaps tbody tr', { hasText: 'Clock' })
     .first();
   await expect(deckSwapRow).toBeVisible();
   await deckSwapRow.click();
@@ -380,7 +380,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
     new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.usurperTight)}`),
   );
   await expect(page.getByRole('heading', { level: 2, name: /e2e-tight-clock/i })).toBeVisible();
-  await page.locator('#solo-single-knob-swaps tbody tr', { hasText: 'Deck Clock Size' }).click();
+  await page.locator('#solo-single-knob-swaps tbody tr', { hasText: 'Clock' }).click();
   await expect(page).toHaveURL(
     new RegExp(`config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.usurper)}`),
   );
