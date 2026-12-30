@@ -393,6 +393,11 @@ fn canonical_16_power_icon_system_passes_rotational_orthogonality_and_wcag() {
     assert_eq!(report.total_glyphs, 16);
     assert_eq!(report.total_pairs_evaluated, 120);
     assert_eq!(report.total_rotated_comparisons, 720);
+    // Readability gate checks real legibility (WCAG AAA + balanced ink), NOT binary pixel-IoU.
+    assert!(report.readability_gate_passed);
+    assert!(report.readability_gate.wcag_aaa_passed);
+    assert!(report.readability_gate.ink_balance_passed);
+    assert!(report.readability_gate.passed);
     assert!(
         report.max_pairwise_rotational_iou < 0.85,
         "unexpectedly high rotational IoU: {}",
@@ -403,6 +408,103 @@ fn canonical_16_power_icon_system_passes_rotational_orthogonality_and_wcag() {
         "WCAG black-on-fill contrast dropped below 7:1: {}",
         report.min_wcag_black_contrast_across_16_colors
     );
+
+    // Machado 2009 CVD diagnostics computed live from canonical OKLCH across mild (0.5) & severe (1.0).
+    let find_mode = |m: lablife_jury::CvdMode| {
+        report
+            .cvd_diagnostics
+            .iter()
+            .find(|r| r.mode == m)
+            .expect("missing CVD mode")
+    };
+    let normal = find_mode(lablife_jury::CvdMode::Normal);
+    let deut_mild = find_mode(lablife_jury::CvdMode::DeuteranomalyMild);
+    let prot_mild = find_mode(lablife_jury::CvdMode::ProtanomalyMild);
+    let deut_sev = find_mode(lablife_jury::CvdMode::DeuteranopiaSevere);
+    let prot_sev = find_mode(lablife_jury::CvdMode::ProtanopiaSevere);
+    let trit_sev = find_mode(lablife_jury::CvdMode::TritanopiaSevere);
+
+    assert_eq!(normal.pairs_under_6_count, 0);
+    assert!((normal.min_delta_e_2000 - 8.0807).abs() < 0.01);
+    assert_eq!(deut_sev.pairs_under_6_count, 15);
+    assert!((deut_sev.min_delta_e_2000 - 0.8660).abs() < 0.01);
+    assert_eq!(prot_sev.pairs_under_6_count, 10);
+    assert!((prot_sev.min_delta_e_2000 - 0.1776).abs() < 0.01);
+    assert_eq!(trit_sev.pairs_under_6_count, 6);
+    assert!((trit_sev.min_delta_e_2000 - 2.3812).abs() < 0.01);
+    // Mild anomalous trichromacy (s = 0.5) has strictly fewer/milder collisions than full dichromacy.
+    assert!(deut_mild.pairs_under_6_count <= deut_sev.pairs_under_6_count);
+    assert!(prot_mild.pairs_under_6_count <= prot_sev.pairs_under_6_count);
+    assert!(deut_mild.min_delta_e_2000 > deut_sev.min_delta_e_2000);
+    assert!(prot_mild.min_delta_e_2000 > prot_sev.min_delta_e_2000);
+    assert_eq!(report.severe_cvd_pair_checks.len(), 21);
+    // Computed severe set contains real Machado pair (gusto, faith), not stale hardcoded (charm, greed).
+    assert!(
+        report
+            .severe_cvd_pair_checks
+            .iter()
+            .any(|p| p.power_a == "gusto" && p.power_b == "faith"
+                || p.power_a == "faith" && p.power_b == "gusto")
+    );
+    assert!(
+        !report
+            .severe_cvd_pair_checks
+            .iter()
+            .any(|p| p.power_a == "charm" && p.power_b == "greed"
+                || p.power_a == "greed" && p.power_b == "charm")
+    );
+}
+
+#[test]
+fn base_120_roles_clearance_separates_hard_clips_from_safe_margin_advisories() {
+    use lablife_jury::{ClearanceStatus, DEFAULT_SAFE_MARGIN_MM, audit_roles_json_file};
+    use std::path::Path;
+
+    let base_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/roles/base.json");
+    let report = audit_roles_json_file(&base_path, DEFAULT_SAFE_MARGIN_MM).unwrap();
+
+    assert_eq!(report.total_roles, 120);
+    assert_eq!(
+        report.hard_clip_count + report.tight_margin_advisory_count + report.comfortable_count,
+        120
+    );
+    // Exact verified baseline on data/roles/base.json: 1 hard clip (base-091 @ -0.22 mm),
+    // 5 tight safe-margin advisories (0.0 <= mm < 1.5), 114 comfortable (>= 1.5 mm).
+    assert_eq!(report.hard_clip_count, 1);
+    assert_eq!(report.hard_clips[0].id, "base-091");
+    assert_eq!(
+        report.hard_clips[0].clearance_status,
+        ClearanceStatus::HardClip
+    );
+    assert!((report.hard_clips[0].min_clearance_mm - (-0.22)).abs() < 0.01);
+    assert_eq!(report.tight_margin_advisory_count, 5);
+    assert!(report.tight_margin_advisories.iter().all(|r| {
+        r.clearance_status == ClearanceStatus::TightMarginAdvisory
+            && r.min_clearance_mm >= 0.0
+            && r.min_clearance_mm < DEFAULT_SAFE_MARGIN_MM
+    }));
+    assert_eq!(report.comfortable_count, 114);
+}
+
+#[test]
+fn check_clearance_rejects_negative_safe_margin_and_classifies_boundaries() {
+    use lablife_jury::{ClearanceStatus, audit_roles_json_file, classify_clearance};
+    use std::path::Path;
+
+    assert_eq!(classify_clearance(-0.01, 1.5), ClearanceStatus::HardClip);
+    assert_eq!(
+        classify_clearance(0.0, 1.5),
+        ClearanceStatus::TightMarginAdvisory
+    );
+    assert_eq!(
+        classify_clearance(1.49, 1.5),
+        ClearanceStatus::TightMarginAdvisory
+    );
+    assert_eq!(classify_clearance(1.5, 1.5), ClearanceStatus::Comfortable);
+
+    let base_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/roles/base.json");
+    assert!(audit_roles_json_file(&base_path, -0.5).is_err());
+    assert!(audit_roles_json_file(&base_path, f64::NAN).is_err());
 }
 
 #[test]
