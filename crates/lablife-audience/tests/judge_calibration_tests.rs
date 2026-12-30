@@ -89,7 +89,18 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
 
     assert!(rep.loco_overall_concordance_pct.unwrap_or(0.0) > 99.0);
     assert!(rep.loco_spearman_rho.unwrap_or(0.0) > 0.98);
-    assert!(rep.loco_kendall_tau_b.unwrap_or(0.0) > 0.95);
+    // Fold-varying (mean_-g, sd_-g) splits cross-card ties on identical truth levels (so
+    // un-clamped oof_z hits oracle_tau = 0.9434 rather than artificially clamped 1.0/5.0 ties).
+    assert!(
+        rep.loco_kendall_tau_b.unwrap_or(0.0) > 0.90,
+        "tau={:?}, oracle_tau={:?}",
+        rep.loco_kendall_tau_b,
+        rep.per_judge_metrics[0].kendall_tau_b,
+    );
+    assert_eq!(
+        rep.loco_kendall_tau_b,
+        rep.per_judge_metrics[0].kendall_tau_b
+    );
     assert!(rep.loco_per_rater_concordance_pct.contains_key("mike"));
     assert!(rep.loco_per_rater_concordance_pct.contains_key("alvaro"));
     assert!(
@@ -394,4 +405,107 @@ fn judge_calibration_rejects_invalid_duplicate_mismatch_and_non_finite_inputs() 
         len_err.contains("item.scores") && len_err.contains('2') && len_err.contains('1'),
         "{len_err}"
     );
+}
+
+#[test]
+fn rank_metrics_use_oof_z_without_loo_fold_mean_subtraction_bias() {
+    let judges = vec!["neg_noisy".to_owned()];
+    let ratings = [5.0, 4.0, 3.0, 2.0, 1.0, 5.0, 4.0, 2.0];
+    let scores = [3.0, 2.0, 4.0, 5.0, 4.0, 1.0, 3.0, 3.0];
+    let items: Vec<JudgeItemScore> = scores
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| JudgeItemScore {
+            item_id: format!("i{i}"),
+            group_id: format!("g{i}"),
+            scores: vec![s],
+            category: None,
+            // Strictly distinct baseline values so paired tie-skipping matches overall pairs.
+            baseline_score: Some(i as f64),
+        })
+        .collect();
+    let labels: Vec<HumanRaterLabel> = ratings
+        .iter()
+        .enumerate()
+        .map(|(i, &y)| HumanRaterLabel {
+            item_id: format!("i{i}"),
+            rater_id: "r1".to_owned(),
+            rating: y,
+        })
+        .collect();
+    let cfg = JudgeCalibrationConfig::default();
+
+    let rep = try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).expect("neg fit");
+    assert_eq!(rep.full_fit_slope, 0.0);
+    // Confirm oof_rating_pred really equals the anti-correlated LOO fold mean (26 - y_i) / 7.
+    for p in &rep.oof_predictions {
+        let expected = (((26.0 - p.human_consensus) / 7.0) * 10_000.0).round() / 10_000.0;
+        assert!((p.oof_rating_pred - expected).abs() <= 1e-4, "{p:?}");
+    }
+    let conc = rep
+        .loco_overall_concordance_pct
+        .expect("overall concordance");
+    let rho = rep.loco_spearman_rho.expect("overall rho");
+    assert!(
+        conc > 10.0,
+        "expected oof_z concordance > 10%, got {conc}% (fold-mean trap gives 0%)"
+    );
+    assert!(
+        rho > -0.9,
+        "expected oof_z rho > -0.9, got {rho} (fold-mean trap gives -1.0)"
+    );
+    assert_eq!(
+        rep.loco_overall_concordance_pct,
+        rep.per_judge_metrics[0].pairwise_concordance_pct
+    );
+    assert_eq!(rep.loco_spearman_rho, rep.per_judge_metrics[0].spearman_rho);
+    assert_eq!(
+        rep.loco_kendall_tau_b,
+        rep.per_judge_metrics[0].kendall_tau_b
+    );
+    assert_eq!(
+        rep.loco_per_rater_concordance_pct.get("r1").copied(),
+        rep.loco_overall_concordance_pct
+    );
+    assert_eq!(
+        rep.paired_comparator
+            .as_ref()
+            .and_then(|c| c.refit_loco_concordance_pct),
+        rep.loco_overall_concordance_pct
+    );
+    for row in &rep.lambda_sensitivity {
+        assert_eq!(
+            row.loco_pairwise_concordance_pct,
+            rep.loco_overall_concordance_pct
+        );
+        assert_eq!(row.loco_spearman_rho, rep.loco_spearman_rho);
+    }
+    assert!(rep.loco_rmse.is_finite() && rep.loco_rmse > 0.0);
+
+    // Constant judge has tied oof_z == 0: rank metrics must be None, never 0% / -1.0.
+    let const_items: Vec<JudgeItemScore> = (0..5)
+        .map(|i| JudgeItemScore {
+            item_id: format!("c{i}"),
+            group_id: format!("cg{i}"),
+            scores: vec![5.0],
+            category: None,
+            baseline_score: None,
+        })
+        .collect();
+    let const_labels: Vec<HumanRaterLabel> = (0..5)
+        .map(|i| HumanRaterLabel {
+            item_id: format!("c{i}"),
+            rater_id: "r1".to_owned(),
+            rating: 1.0 + (i as f64),
+        })
+        .collect();
+    let const_rep =
+        try_fit_loco_judge_calibration(&["const".to_owned()], &const_items, &const_labels, &cfg)
+            .expect("const fit");
+    assert_eq!(const_rep.full_fit_slope, 0.0);
+    assert_eq!(const_rep.loco_n_pairs, 0);
+    assert!(const_rep.loco_overall_concordance_pct.is_none());
+    assert!(const_rep.loco_spearman_rho.is_none());
+    assert!(const_rep.loco_kendall_tau_b.is_none());
+    assert!(const_rep.loco_per_rater_concordance_pct.is_empty());
 }

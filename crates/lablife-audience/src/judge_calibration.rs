@@ -280,7 +280,7 @@ fn select_inner_lambda(
     let mut best_lam = cfg.lambda_grid[0];
     let mut best_key = (-1.0_f64, -2.0_f64, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for &lam in &cfg.lambda_grid {
-        let (_, pred_y, _) = eval_fixed_lambda_cv(
+        let (pred_z, pred_y, _) = eval_fixed_lambda_cv(
             judge_names,
             train_items,
             raw_labels_by_item,
@@ -288,8 +288,8 @@ fn select_inner_lambda(
             lam,
             cfg,
         );
-        let (_, _, conc) = pairwise_concordance(train_raw_ys, &pred_y, cfg.min_pair_human_diff);
-        let rho = spearman_rho(train_raw_ys, &pred_y).unwrap_or(-1.0);
+        let (_, _, conc) = pairwise_concordance(train_raw_ys, &pred_z, cfg.min_pair_human_diff);
+        let rho = spearman_rho(train_raw_ys, &pred_z).unwrap_or(-1.0);
         let err = rmse(train_raw_ys, &pred_y);
         let key = (conc.unwrap_or(0.0), rho, -err, lam);
         if key > best_key {
@@ -304,7 +304,7 @@ fn build_paired_comparator(
     group_folds: &[Vec<usize>],
     labeled: &[&JudgeItemScore],
     raw_ys: &[f64],
-    oof_y: &[f64],
+    oof_z: &[f64],
     cfg: &JudgeCalibrationConfig,
 ) -> Option<PairedComparatorSummary> {
     let mut idxs = Vec::new();
@@ -317,7 +317,7 @@ fn build_paired_comparator(
             orig_to_pos.insert(i, idxs.len());
             idxs.push(i);
             h.push(raw_ys[i]);
-            r.push(oof_y[i]);
+            r.push(oof_z[i]);
             b.push(base);
         }
     }
@@ -501,13 +501,13 @@ pub fn try_fit_loco_judge_calibration(
     // Sensitivity rows use mean_fold_weights from the exact folds that scored each row
     let mut lambda_sensitivity = Vec::with_capacity(cfg.lambda_grid.len());
     for &lam in &cfg.lambda_grid {
-        let (_, py, mean_w) =
+        let (pz, py, mean_w) =
             eval_fixed_lambda_cv(judge_names, &labeled, &raw_labels_by_item, &folds, lam, cfg);
-        let (_, _, conc) = pairwise_concordance(&raw_ys, &py, cfg.min_pair_human_diff);
+        let (_, _, conc) = pairwise_concordance(&raw_ys, &pz, cfg.min_pair_human_diff);
         lambda_sensitivity.push(LambdaSensitivityRow {
             lambda: lam,
             loco_pairwise_concordance_pct: conc.map(round4),
-            loco_spearman_rho: spearman_rho(&raw_ys, &py).map(round4),
+            loco_spearman_rho: spearman_rho(&raw_ys, &pz).map(round4),
             loco_rmse: round4(rmse(&raw_ys, &py)),
             mean_fold_weights: mean_w.into_iter().map(round4).collect(),
         });
@@ -529,7 +529,7 @@ pub fn try_fit_loco_judge_calibration(
     let (full_fit_intercept, full_fit_slope) = fit_monotone_linear_cal(&s_full, &full_aligned_ys);
 
     let (_, loco_n_pairs, loco_conc) =
-        pairwise_concordance(&raw_ys, &oof_y, cfg.min_pair_human_diff);
+        pairwise_concordance(&raw_ys, &oof_z, cfg.min_pair_human_diff);
 
     // Per-rater concordance against raw human ratings (zero global alignment leakage)
     let mut rater_raw_map: BTreeMap<&str, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
@@ -537,7 +537,7 @@ pub fn try_fit_loco_judge_calibration(
         for l in &raw_labels_by_item[it.item_id.as_str()] {
             let entry = rater_raw_map.entry(l.rater_id.as_str()).or_default();
             entry.0.push(l.rating);
-            entry.1.push(oof_y[i]);
+            entry.1.push(oof_z[i]);
         }
     }
     let mut loco_per_rater_concordance_pct = BTreeMap::new();
@@ -606,7 +606,7 @@ pub fn try_fit_loco_judge_calibration(
         });
     }
 
-    let paired_comparator = build_paired_comparator(&folds, &labeled, &raw_ys, &oof_y, cfg);
+    let paired_comparator = build_paired_comparator(&folds, &labeled, &raw_ys, &oof_z, cfg);
     let oof_predictions = labeled
         .iter()
         .enumerate()
@@ -634,8 +634,8 @@ pub fn try_fit_loco_judge_calibration(
         selected_lambda,
         lambda_sensitivity,
         loco_overall_concordance_pct: loco_conc.map(round4),
-        loco_spearman_rho: spearman_rho(&raw_ys, &oof_y).map(round4),
-        loco_kendall_tau_b: kendall_tau_b(&raw_ys, &oof_y).map(round4),
+        loco_spearman_rho: spearman_rho(&raw_ys, &oof_z).map(round4),
+        loco_kendall_tau_b: kendall_tau_b(&raw_ys, &oof_z).map(round4),
         loco_rmse: round4(rmse(&raw_ys, &oof_y)),
         loco_n_pairs,
         loco_per_rater_concordance_pct,
