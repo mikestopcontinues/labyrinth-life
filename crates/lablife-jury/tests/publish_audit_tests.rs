@@ -398,3 +398,188 @@ fn publish_audit_writes_valid_audit_and_heldout_ppi_with_anchor_flags() {
         1
     );
 }
+
+#[test]
+fn publish_audit_ranks_oof_blended_z_not_fold_shifted_oof_rating_pred() {
+    let dir = temp_dir("lablife-publish-z-rank");
+    let raw_path = dir.path().join("raw.json");
+    let report_path = dir.path().join("report.json");
+    let ratings_path = dir.path().join("ratings.json");
+    let pool_path = dir.path().join("pool.json");
+    let pilot_path = dir.path().join("pilot.json");
+    let roles_path = dir.path().join("base.json");
+    let out_audit_path = dir.path().join("out-audit.json");
+    let out_ppi_path = dir.path().join("out-ppi.json");
+
+    // 4 canonical cards (1 pilot + 3 held-out).
+    let defs = [
+        ("base-001", "pilot card", 5u8, 5u8),
+        ("base-002", "held high", 5u8, 5u8),
+        ("base-003", "held mid", 3u8, 3u8),
+        ("base-004", "held low", 1u8, 1u8),
+    ];
+    let mut cards = BTreeMap::new();
+    let mut pool_roles = Vec::new();
+    let mut ratings = Vec::new();
+    let mut pilot_roles = Vec::new();
+    let mut base_roles = Vec::new();
+    for (idx, (cid, flat, mr, ar)) in defs.iter().enumerate() {
+        let (rk, card) = make_card(cid, flat, 6.0, RoleRegister::DeadpanMetaRestraint);
+        cards.insert(rk.clone(), card);
+        pool_roles.push(json!({
+            "roleKey": rk, "cardId": cid, "powers": ["brawn", "command"],
+            "flatName": flat, "printName": flat, "isCanonicalOriginal": true,
+            "modelComposite100": 50.0, "register": "deadpan_meta_restraint",
+            "ontology": "human_vocational_aspirational", "worldLayer": "life_navigation_metaphor"
+        }));
+        base_roles.push(json!({
+            "id": cid, "powers": ["brawn", "command"], "name": flat, "canon": true
+        }));
+        for (name, slug, r) in [("Mike", "mike", *mr), ("Alvaro", "alvaro", *ar)] {
+            ratings.push(HumanRoleRatingEntry {
+                rater_name: name.to_owned(),
+                rater_slug: slug.to_owned(),
+                role_key: rk.clone(),
+                card_id: (*cid).to_owned(),
+                flat_name: (*flat).to_owned(),
+                rating1_to5: r,
+                response_ms: Some(1000),
+                rated_at: "2026-12-24T00:00:00Z".to_owned(),
+            });
+        }
+        if idx == 0 {
+            pilot_roles.push(json!({
+                "roleKey": rk, "cardId": cid, "powers": ["brawn", "command"],
+                "flatName": flat, "printName": flat, "isCanonicalOriginal": true,
+                "modelComposite100": 50.0
+            }));
+        }
+    }
+
+    write_json_atomically(
+        &raw_path,
+        &Rescore120Checkpoint {
+            schema_version: RESCORE_SCHEMA_VERSION,
+            study_id: "z-rank-test".to_owned(),
+            generated_at: "2026-12-30T20:00:00Z".to_owned(),
+            updated_at: "2026-12-30T20:00:00Z".to_owned(),
+            sources: vec![RescoreSourceProvenance {
+                path: "pool.json".to_owned(),
+                fnv1a64: "0123456789abcdef".to_owned(),
+            }],
+            prompt_fnv1a64: "53a32fcd2d6c9c70".to_owned(),
+            raw10_formula: RESCORE_RAW10_FORMULA.to_owned(),
+            is_mock: false,
+            panel_models: PanelModelIds::frontier(),
+            total_target_cards: cards.len(),
+            completed_count: cards.len(),
+            failed_cards: BTreeMap::new(),
+            cards,
+        },
+    )
+    .unwrap();
+    write_json_atomically(
+        &ratings_path,
+        &HumanRoleRatingsStore {
+            version: 1,
+            updated_at: "2026-12-24T00:00:00Z".to_owned(),
+            ratings,
+        },
+    )
+    .unwrap();
+    write_json_atomically(
+        &pool_path,
+        &json!({ "poolId": "pool", "roles": pool_roles }),
+    )
+    .unwrap();
+    write_json_atomically(
+        &pilot_path,
+        &json!({ "poolId": "pilot", "roles": pilot_roles }),
+    )
+    .unwrap();
+    write_json_atomically(&roles_path, &json!({ "version": 1, "roles": base_roles })).unwrap();
+
+    // Craft a report where `oofBlendedZ` ranks 100% concordantly while fold-shifted
+    // `oofRatingPred` ranks 0% concordantly on the 3 held-out cards!
+    let oof_predictions = json!([
+        { "itemId": "base-001::pilot card", "groupId": "base-001", "category": "deadpan_meta_restraint", "humanConsensus": 5.0, "oofBlendedZ": 2.0, "oofRatingPred": 1.0, "foldLambda": 0.25 },
+        { "itemId": "base-002::held high",  "groupId": "base-002", "category": "deadpan_meta_restraint", "humanConsensus": 5.0, "oofBlendedZ": 1.5, "oofRatingPred": 1.5, "foldLambda": 0.25 },
+        { "itemId": "base-003::held mid",   "groupId": "base-003", "category": "deadpan_meta_restraint", "humanConsensus": 3.0, "oofBlendedZ": 0.0, "oofRatingPred": 3.0, "foldLambda": 0.25 },
+        { "itemId": "base-004::held low",   "groupId": "base-004", "category": "deadpan_meta_restraint", "humanConsensus": 1.0, "oofBlendedZ": -1.5, "oofRatingPred": 4.5, "foldLambda": 0.25 }
+    ]);
+    let register_report = json!({
+        "nTotalItems": 4, "nLabeledItems": 4, "nGroups": 4,
+        "judgeNames": ["grok-4.7", "claude-fable-5-2", "openai/gpt-6.3-astra", "gemini-4-helium", "gemini-decision-2"],
+        "pooledNormStats": [],
+        "fullFitWeights": [0.0, 0.357, 0.125, 0.0, 0.518],
+        "fullFitIntercept": 2.5, "fullFitSlope": 1.0,
+        "selectedLambda": 0.25, "lambdaSensitivity": [],
+        "locoOverallConcordancePct": 100.0,
+        "locoSpearmanRho": 1.0, "locoKendallTauB": 1.0,
+        "locoRmse": 1.0, "locoNPairs": 3,
+        "locoPerRaterConcordancePct": { "alvaro": 100.0, "mike": 100.0 },
+        "perJudgeMetrics": [],
+        "categoryPpiResiduals": [],
+        "oofPredictions": oof_predictions,
+        "warnings": []
+    });
+    write_json_atomically(
+        &report_path,
+        &json!({
+            "generatedAt": "2026-12-30T20:00:00Z",
+            "rawStudyId": "z-rank-test",
+            "rawIsMock": false,
+            "raw10Formula": RESCORE_RAW10_FORMULA,
+            "promptFnv1a64": "53a32fcd2d6c9c70",
+            "poolId": "pool",
+            "alignMode": "mean_offset",
+            "raterWeights": { "alvaro": 0.4, "mike": 0.6 },
+            "panelModels": PanelModelIds::frontier(),
+            "coverage": {
+                "poolTotalRoles": 4, "poolPresentInRaw": 4, "missingPoolRoleKeys": [],
+                "totalRatingsInput": 8, "matchedRatingsUsed": 8,
+                "missingRatedRoleKeys": [], "unmatchedRatingRoleKeys": [],
+                "rawTotalCards": 4, "nonPoolExtraCount": 0
+            },
+            "equalWeightBaseline": {
+                "penaltyLambda": 1e12, "locoOverallConcordancePct": 50.0,
+                "locoSpearmanRho": 0.0, "locoKendallTauB": 0.0, "locoRmse": 1.0,
+                "locoNPairs": 3, "weights": [0.2, 0.2, 0.2, 0.2, 0.2]
+            },
+            "registerReport": register_report,
+            "ontologyPpiResiduals": [],
+            "worldLayerPpiResiduals": [],
+            "allScoredNormStats": [],
+            "warnings": []
+        }),
+    )
+    .unwrap();
+
+    run_publish_audit(&PublishAuditInput {
+        raw_path,
+        report_path,
+        ratings_path,
+        pool_path,
+        pilot_path,
+        roles_path,
+        existing_audit_path: None,
+        existing_ppi_path: None,
+        out_audit_path,
+        out_ppi_path: out_ppi_path.clone(),
+    })
+    .unwrap();
+
+    let ppi_val: Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_ppi_path).unwrap()).unwrap();
+    assert_eq!(ppi_val["all120LocoConcordancePct"], 100.0);
+    assert_eq!(ppi_val["heldOut90LocoConcordancePct"], 100.0);
+    assert_eq!(ppi_val["cardPure73LocoConcordancePct"], 100.0);
+    assert_eq!(
+        ppi_val["ppiSummary"]["overallHumanModelPairwiseConcordancePct"],
+        100.0
+    );
+    for rater in ppi_val["ppiSummary"]["raters"].as_array().unwrap() {
+        assert_eq!(rater["modelPairwiseAgreementPct"], 100.0);
+        assert_eq!(rater["all120ModelPairwiseAgreementPct"], 100.0);
+    }
+}

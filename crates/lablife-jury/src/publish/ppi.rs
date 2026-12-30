@@ -156,10 +156,11 @@ fn slice_oof_concordance<F>(oof: &[OofItemPrediction], pred: F) -> Option<f64>
 where
     F: Fn(&OofItemPrediction) -> bool,
 {
+    // Rank strictly on fold-invariant standardized `oof_blended_z` (never fold-shifted `oof_rating_pred`).
     let pairs: Vec<(f64, f64)> = oof
         .iter()
         .filter(|p| pred(p))
-        .map(|p| (p.human_consensus, p.oof_rating_pred))
+        .map(|p| (p.human_consensus, p.oof_blended_z))
         .collect();
     pairwise_pct(&pairs)
 }
@@ -185,7 +186,7 @@ pub(super) fn build_published_ppi_document(
 
     let oof_by_role: HashMap<&str, f64> = oof
         .iter()
-        .map(|p| (p.item_id.as_str(), p.oof_rating_pred))
+        .map(|p| (p.item_id.as_str(), p.oof_blended_z))
         .collect();
     let reg_by_role: HashMap<&str, &str> = pool
         .roles

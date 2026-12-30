@@ -53,11 +53,8 @@ pub fn compute_unified_set_fit_score_100(input: &SetFitScoreInput<'_>) -> f64 {
     let ontology = input
         .ontology
         .unwrap_or_else(|| infer_default_ontology_from_agency(input.inhabitable_agency10));
-    let gate_z = compute_ontology_agency_gate_z(
-        ontology,
-        input.inhabitable_agency10,
-        input.is_canonical_original,
-    );
+    // Apply the orthogonal agency gate symmetrically regardless of `is_canonical_original`.
+    let gate_z = compute_ontology_agency_gate_z(ontology, input.inhabitable_agency10, false);
     let harm_z = (input.set_harmony_pts / 28.0).clamp(-2.2, 0.65);
     let eta = z_voice + gate_z + harm_z;
     let logit = 0.55 + 0.92 * eta;
