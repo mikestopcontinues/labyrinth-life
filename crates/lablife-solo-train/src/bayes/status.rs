@@ -1,0 +1,237 @@
+//! Atomic JSON status sidecar (`solo-bayes-status.json`) summarizing cross-mode progress,
+//! Pareto frontier, 1-mode vs. 2-mode shared-box portfolio uplift, and multi-fidelity residuals.
+
+use super::eval_cell::EvaluatedCellRecord;
+use anyhow::Result;
+use jiff::Timestamp;
+use lablife_audience::solo::{
+    DEFAULT_PAIR_RULES_OVERHEAD_BGG, SharedBoxPortfolioSummary, SoloPortfolioEntry,
+    try_evaluate_shared_box_portfolio,
+};
+use lablife_lab::surrogate::{
+    EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeSurrogate,
+    compute_multi_mode_pareto,
+};
+use lablife_store::io::write_json_atomic;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeStatusRow {
+    pub mode_id: String,
+    pub total_cells: usize,
+    pub screened: usize,
+    pub promoted: usize,
+    pub calibration_pairs: usize,
+    pub score_delta_mean: f64,
+    pub score_delta_sd: f64,
+    pub appeal_delta_mean: f64,
+    pub appeal_delta_sd: f64,
+    pub inversion_rate: f64,
+    pub mean_high_minus_clb32: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParetoStatusEntry {
+    pub mode_id: String,
+    pub cell_key: String,
+    pub label: String,
+    pub fidelity: EvalFidelity,
+    pub score: f64,
+    pub appeal: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BayesStatusSnapshot {
+    pub run_id: String,
+    pub state: String,
+    pub engine_mode: String,
+    pub host: String,
+    pub updated_at: String,
+    pub iteration: usize,
+    pub total_coherent_cells: usize,
+    pub base_mp_bgg: f64,
+    pub solo_voter_share: f64,
+    pub modes: Vec<ModeStatusRow>,
+    pub pareto_hypervolume: f64,
+    pub pareto_frontier: Vec<ParetoStatusEntry>,
+    pub portfolio: Option<SharedBoxPortfolioSummary>,
+}
+
+/// Reads an existing `solo-bayes-status.json` sidecar (returning `None` if missing or unreadable).
+#[must_use]
+pub fn read_existing_status(db_path: &Path) -> Option<BayesStatusSnapshot> {
+    let raw = std::fs::read_to_string(status_path_for_db(db_path)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Returns the default atomic status JSON sidecar path next to `--db`.
+#[must_use]
+pub fn status_path_for_db(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || PathBuf::from("solo-bayes-status.json"),
+            |p| p.join("solo-bayes-status.json"),
+        )
+}
+
+/// Run-level metadata required to serialize `solo-bayes-status.json`.
+#[derive(Debug, Clone, Copy)]
+pub struct StatusWriteCtx<'a> {
+    pub db_path: &'a Path,
+    pub run_id: &'a str,
+    pub state: &'a str,
+    pub engine_mode: &'a str,
+    pub host: &'a str,
+    pub iteration: usize,
+    pub base_mp_bgg: f64,
+    pub solo_voter_share: f64,
+}
+
+/// Builds and atomically writes `solo-bayes-status.json` next to `ctx.db_path`.
+pub fn write_status_snapshot(
+    ctx: &StatusWriteCtx<'_>,
+    space: &MultiModeFactorSpace,
+    surrogate: &MultiModeSurrogate,
+    records: &HashMap<MultiModeCellId, EvaluatedCellRecord>,
+) -> Result<BayesStatusSnapshot> {
+    let StatusWriteCtx {
+        db_path,
+        run_id,
+        state,
+        engine_mode,
+        host,
+        iteration,
+        base_mp_bgg,
+        solo_voter_share,
+    } = *ctx;
+    let mut modes = Vec::with_capacity(space.mode_count());
+    let mut total_coherent_cells = 0usize;
+    for m_idx in 0..space.mode_count() {
+        let mode_id = space.mode_id(m_idx).unwrap_or("").to_owned();
+        let total_cells = space.enumerate_mode_cells(m_idx).len();
+        total_coherent_cells += total_cells;
+        let screened = records.keys().filter(|c| c.mode_idx == m_idx).count();
+        let promoted = records
+            .values()
+            .filter(|r| r.cell.mode_idx == m_idx && r.fidelity == EvalFidelity::High)
+            .count();
+        let (score_delta_mean, score_delta_sd) = surrogate.mode_score_delta(m_idx);
+        let (appeal_delta_mean, appeal_delta_sd) = surrogate.mode_appeal_delta(m_idx);
+        let high_deltas: Vec<(f64, bool)> = records
+            .values()
+            .filter(|r| r.cell.mode_idx == m_idx && r.fidelity == EvalFidelity::High)
+            .filter_map(|r| Some((r.high_minus_clb32?, r.is_inverted?)))
+            .collect();
+        let (inversion_rate, mean_high_minus_clb32) = if high_deltas.is_empty() {
+            (0.0, 0.0)
+        } else {
+            let n = high_deltas.len() as f64;
+            let inv = high_deltas.iter().filter(|&&(_, i)| i).count() as f64 / n;
+            let mean_d = high_deltas.iter().map(|&(d, _)| d).sum::<f64>() / n;
+            (inv, mean_d)
+        };
+        modes.push(ModeStatusRow {
+            mode_id,
+            total_cells,
+            screened,
+            promoted,
+            calibration_pairs: surrogate.pair_count(m_idx),
+            score_delta_mean,
+            score_delta_sd,
+            appeal_delta_mean,
+            appeal_delta_sd,
+            inversion_rate,
+            mean_high_minus_clb32,
+        });
+    }
+
+    let cands: Vec<(MultiModeCellId, f64, f64)> = records
+        .values()
+        .map(|r| (r.cell, r.score, r.audience.solo_bgg))
+        .collect();
+    let pareto = compute_multi_mode_pareto(&cands, 40.0, 5.5);
+    let mut pareto_frontier: Vec<ParetoStatusEntry> = pareto
+        .points
+        .iter()
+        .filter(|p| p.is_pareto)
+        .filter_map(|p| {
+            let rec = records.get(&p.cell)?;
+            let cell_key = space.key_for_cell(p.cell).ok()?;
+            Some(ParetoStatusEntry {
+                mode_id: rec.archetype.clone(),
+                cell_key,
+                label: rec.label.clone(),
+                fidelity: rec.fidelity,
+                score: p.score,
+                appeal: p.appeal,
+            })
+        })
+        .collect();
+    pareto_frontier.sort_by(|a, b| {
+        b.appeal
+            .total_cmp(&a.appeal)
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
+
+    // Prefer promoted High-fidelity records for portfolio recommendation; fall back to all if none yet.
+    let high_entries: Vec<SoloPortfolioEntry> = records
+        .values()
+        .filter(|r| r.fidelity == EvalFidelity::High)
+        .map(|r| SoloPortfolioEntry {
+            config_id: r.config_id.clone(),
+            archetype: r.archetype.clone(),
+            audience: r.audience.clone(),
+        })
+        .collect();
+    let portfolio_entries = if high_entries.is_empty() {
+        records
+            .values()
+            .map(|r| SoloPortfolioEntry {
+                config_id: r.config_id.clone(),
+                archetype: r.archetype.clone(),
+                audience: r.audience.clone(),
+            })
+            .collect()
+    } else {
+        high_entries
+    };
+    let portfolio = if portfolio_entries.is_empty() {
+        None
+    } else {
+        Some(
+            try_evaluate_shared_box_portfolio(
+                &portfolio_entries,
+                base_mp_bgg,
+                solo_voter_share,
+                DEFAULT_PAIR_RULES_OVERHEAD_BGG,
+            )
+            .map_err(|e| anyhow::anyhow!("portfolio evaluation failed: {e}"))?,
+        )
+    };
+
+    let snapshot = BayesStatusSnapshot {
+        run_id: run_id.to_owned(),
+        state: state.to_owned(),
+        engine_mode: engine_mode.to_owned(),
+        host: host.to_owned(),
+        updated_at: Timestamp::now().to_string(),
+        iteration,
+        total_coherent_cells,
+        base_mp_bgg,
+        solo_voter_share,
+        modes,
+        pareto_hypervolume: pareto.hypervolume,
+        pareto_frontier,
+        portfolio,
+    };
+    let out_path = status_path_for_db(db_path);
+    write_json_atomic(&out_path, &snapshot, true)?;
+    Ok(snapshot)
+}

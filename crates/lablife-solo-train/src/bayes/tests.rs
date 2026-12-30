@@ -1,0 +1,536 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
+use super::eval_cell::{
+    EvalStageParams, SeSample, estimate_obs_se, evaluate_cell_high, evaluate_cell_screen,
+    extra_rules_count_for_config,
+};
+use super::snapshot::{archive_screen_rows, reconstruct_from_snapshot};
+use super::space::{
+    MODE_PATRON_TOUR, MODE_SHADOW_HUNT, MODE_THE_OTHER_YOU, MODE_USURPERS_WAKE,
+    build_solo_multi_mode_space, cell_to_solo_config,
+};
+use super::space_map::{crowned_v7_anchor_configs, signature_ablations_for, solo_config_to_cell};
+use super::status::{BayesStatusSnapshot, status_path_for_db};
+use super::{BayesExploreArgs, run_bayes_explore};
+use lablife_core::DeckGenerationConfig;
+use lablife_lab::surrogate::EvalFidelity;
+use lablife_rules::types::default_canonical_deck;
+use lablife_solo::config::{
+    DefenseSlot, ErosionRule, PatronScoring, SoloArchetypeConfig, SoloConfig, UsurperCoupRule,
+    UsurperObsession,
+};
+use lablife_solo_ai::{SOLO_ENCODER_HASH, encode_solo_rule_features};
+use lablife_store::io::RunMetadata;
+use lablife_store::solo::{SoloSqliteReader, SoloSqliteWriter};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+const EXPECTED_CROWNED_ARCH_INDICES: [usize; 4] = [0, 1, 4, 7];
+
+#[test]
+fn space_counts_validation_no_rule_collisions_and_encoder_hash() {
+    assert_eq!(SOLO_ENCODER_HASH, 0xe2b9_57c3_8b25_e161);
+    let space = build_solo_multi_mode_space().expect("build 4-mode space");
+    assert_eq!(space.mode_count(), 4);
+
+    let mode_ids: Vec<&str> = (0..space.mode_count())
+        .map(|i| space.mode_id(i).expect("mode_id"))
+        .collect();
+    assert_eq!(
+        mode_ids,
+        vec![
+            MODE_SHADOW_HUNT,
+            MODE_USURPERS_WAKE,
+            MODE_THE_OTHER_YOU,
+            MODE_PATRON_TOUR,
+        ]
+    );
+
+    let cells = space.enumerate_coherent_cells();
+    assert_eq!(cells.len(), 4_248);
+    let per_mode: Vec<usize> = (0..4)
+        .map(|i| space.enumerate_mode_cells(i).len())
+        .collect();
+    assert_eq!(per_mode, vec![1_152, 864, 1_080, 1_152]);
+
+    let mut seen_config_ids = HashSet::with_capacity(cells.len());
+    let mut seen_rule_vecs: HashSet<Vec<u32>> = HashSet::with_capacity(cells.len());
+    let mut seen_arch_indices = HashSet::new();
+
+    for cell in cells {
+        let cfg = cell_to_solo_config(&space, cell).expect("decode cell");
+        cfg.validate().expect("validate decoded SoloConfig");
+
+        let raw_feats = encode_solo_rule_features(&cfg);
+        let one_hot_idx: Vec<usize> = raw_feats[..8]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &v)| (v > 0.5).then_some(i))
+            .collect();
+        assert_eq!(one_hot_idx.len(), 1);
+        seen_arch_indices.insert(one_hot_idx[0]);
+
+        let rt = solo_config_to_cell(&space, &cfg).expect("round-trip cell");
+        assert_eq!(rt, cell, "round-trip mismatch for {}", cfg.label);
+        assert!(seen_config_ids.insert(cfg.config_id()));
+        let feats: Vec<u32> = raw_feats.into_iter().map(f32::to_bits).collect();
+        assert!(
+            seen_rule_vecs.insert(feats),
+            "rule encoder collision on {}",
+            cfg.label
+        );
+    }
+
+    let mut arch_sorted: Vec<usize> = seen_arch_indices.into_iter().collect();
+    arch_sorted.sort_unstable();
+    assert_eq!(arch_sorted, EXPECTED_CROWNED_ARCH_INDICES);
+}
+
+#[test]
+fn all_crowned_v7_anchors_round_trip_in_space() {
+    let space = build_solo_multi_mode_space().expect("build 4-mode space");
+    let anchors = crowned_v7_anchor_configs();
+    assert_eq!(
+        anchors.len(),
+        7,
+        "expected 7 Batch-0 anchor/control configs"
+    );
+
+    for anchor in anchors {
+        let cell = solo_config_to_cell(&space, &anchor)
+            .unwrap_or_else(|| panic!("anchor `{}` missing from factor space", anchor.label));
+        let mut decoded = cell_to_solo_config(&space, cell).expect("decode anchor cell");
+        decoded.label.clone_from(&anchor.label);
+        assert_eq!(decoded.config_id(), anchor.config_id());
+    }
+}
+
+#[test]
+fn solo_config_to_cell_rejects_unmapped_structural_differences() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let anchors = crowned_v7_anchor_configs();
+
+    let mut sh = anchors
+        .iter()
+        .find(|c| c.archetype.key() == MODE_SHADOW_HUNT)
+        .expect("shadow anchor")
+        .clone();
+    if let SoloArchetypeConfig::ShadowHunt { dare_bonus, .. } = &mut sh.archetype {
+        *dare_bonus = true;
+    }
+    assert!(
+        solo_config_to_cell(&space, &sh).is_none(),
+        "unmapped dare_bonus must reject"
+    );
+
+    let mut rw = anchors
+        .iter()
+        .find(|c| c.archetype.key() == MODE_USURPERS_WAKE)
+        .expect("rival anchor")
+        .clone();
+    if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut rw.archetype {
+        *market_width = 4;
+    }
+    assert!(
+        solo_config_to_cell(&space, &rw).is_none(),
+        "unmapped market_width must reject"
+    );
+
+    let mut pt = anchors
+        .iter()
+        .find(|c| c.archetype.key() == MODE_PATRON_TOUR)
+        .expect("patron anchor")
+        .clone();
+    if let SoloArchetypeConfig::PatronTour {
+        taste_bonus_pts, ..
+    } = &mut pt.archetype
+    {
+        *taste_bonus_pts = 2;
+    }
+    assert!(
+        solo_config_to_cell(&space, &pt).is_none(),
+        "unmapped taste_bonus_pts must reject"
+    );
+}
+
+#[test]
+fn extra_rules_count_dual_lens_ablation_and_multi_tier_se() {
+    let mut sh = SoloConfig::shadow_hunt_baseline();
+    sh.common.erosion = ErosionRule::None;
+    sh.common.restless_labyrinth = false;
+    sh.common.defense_slot = DefenseSlot::KnowHow;
+    if let SoloArchetypeConfig::ShadowHunt {
+        stalker_stun_on_match,
+        gaze_dare,
+        dare_bonus,
+        ..
+    } = &mut sh.archetype
+    {
+        *stalker_stun_on_match = false;
+        *gaze_dare = false;
+        *dare_bonus = false;
+    }
+    assert_eq!(extra_rules_count_for_config(&sh), 0);
+    sh.common.erosion = ErosionRule::WakeCollapse;
+    sh.common.restless_labyrinth = true;
+    sh.common.defense_slot = DefenseSlot::Sanctuary;
+    if let SoloArchetypeConfig::ShadowHunt {
+        stalker_stun_on_match,
+        gaze_dare,
+        dare_bonus,
+        ..
+    } = &mut sh.archetype
+    {
+        *stalker_stun_on_match = true;
+        *gaze_dare = true;
+        *dare_bonus = true;
+    }
+    assert_eq!(extra_rules_count_for_config(&sh), 6);
+
+    let mut rw = SoloConfig::usurpers_wake_baseline();
+    rw.common.erosion = ErosionRule::None;
+    rw.common.restless_labyrinth = false;
+    rw.common.defense_slot = DefenseSlot::KnowHow;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        auditor_spotlight,
+        coup,
+        ..
+    } = &mut rw.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *auditor_spotlight = true;
+        *coup = UsurperCoupRule::None;
+    }
+    assert_eq!(extra_rules_count_for_config(&rw), 2);
+
+    let mut pt = SoloConfig::patron_tour_baseline();
+    pt.common.erosion = ErosionRule::None;
+    pt.common.restless_labyrinth = true;
+    pt.common.defense_slot = DefenseSlot::KnowHow;
+    if let SoloArchetypeConfig::PatronTour {
+        taste_persona,
+        diva_selfie,
+        scoring,
+        ..
+    } = &mut pt.archetype
+    {
+        *taste_persona = true;
+        *diva_selfie = true;
+        *scoring = PatronScoring::DualLens;
+    }
+    assert_eq!(extra_rules_count_for_config(&pt), 4);
+    let abl_kinds: HashSet<&str> = signature_ablations_for(&pt)
+        .into_iter()
+        .map(|a| a.kind)
+        .collect();
+    assert!(abl_kinds.contains("no-diva-selfie"));
+    assert!(abl_kinds.contains("no-dual-lens"));
+    assert!(abl_kinds.contains("no-taste-persona"));
+
+    let (scr_s, scr_a) = estimate_obs_se(SeSample {
+        fidelity: EvalFidelity::Screen,
+        clb_win_rate: 0.45,
+        clb_games: 32,
+        primary_win_rate: 0.45,
+        primary_games: 32,
+        oracle_win_rate: None,
+        oracle_games: 0,
+    });
+    let (hi_s, hi_a) = estimate_obs_se(SeSample {
+        fidelity: EvalFidelity::High,
+        clb_win_rate: 0.45,
+        clb_games: 96,
+        primary_win_rate: 0.65,
+        primary_games: 96,
+        oracle_win_rate: Some(0.85),
+        oracle_games: 64,
+    });
+    assert!(
+        (4.5..=6.5).contains(&scr_s),
+        "screen SE out of range: {scr_s}"
+    );
+    assert!((2.3..=3.5).contains(&hi_s), "high SE out of range: {hi_s}");
+    assert!(scr_a > hi_a && hi_a > 0.0);
+}
+
+#[tokio::test]
+async fn sibling_diva_promotion_has_no_collision_in_both_orders() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
+        .expect("canonical deck");
+    let anchors = crowned_v7_anchor_configs();
+    let cfg_diva = anchors
+        .iter()
+        .find(|c| c.label == "v7-patron/alt-panorama-diva-notaste-t13-d30")
+        .expect("diva anchor");
+    let cfg_nodiva = anchors
+        .iter()
+        .find(|c| c.label == "v7-patron/alt-panorama-nodiva-notaste-t13-d30")
+        .expect("nodiva anchor");
+    let cell_diva = solo_config_to_cell(&space, cfg_diva).expect("cell diva");
+    let cell_nodiva = solo_config_to_cell(&space, cfg_nodiva).expect("cell nodiva");
+
+    for (order_name, promote_diva_first) in
+        [("diva-then-nodiva", true), ("nodiva-then-diva", false)]
+    {
+        let dir = tempfile::Builder::new()
+            .prefix("lablife-solo-sibling-")
+            .tempdir()
+            .expect("tempdir");
+        let db_path = dir.path().join("sib.sqlite");
+        let writer = SoloSqliteWriter::open(&db_path).await.expect("open db");
+        let run_meta = RunMetadata::capture("test", order_name, None, None);
+        let run_id = "bayes-explore-sib";
+        writer
+            .insert_run(run_id, &run_meta, 2, "sibling regression")
+            .await
+            .expect("insert run");
+        let params = EvalStageParams {
+            run_id,
+            games: 2,
+            az_sims: 4,
+            oracle_games: 2,
+            base_mp_bgg: 7.40,
+            solo_voter_share: 0.22,
+        };
+
+        // Screen BOTH siblings, then promote only one (`nodiva` stays Screen-only when diva promoted!).
+        let scr_diva = evaluate_cell_screen(&space, cell_diva, &cards, &params).expect("scr diva");
+        let scr_nodiva =
+            evaluate_cell_screen(&space, cell_nodiva, &cards, &params).expect("scr nodiva");
+        writer
+            .upsert_cell_atomic(
+                &scr_diva.config_row,
+                &scr_diva.eval_rows,
+                &scr_diva.score_row,
+                &[],
+            )
+            .await
+            .expect("write scr diva");
+        writer
+            .upsert_cell_atomic(
+                &scr_nodiva.config_row,
+                &scr_nodiva.eval_rows,
+                &scr_nodiva.score_row,
+                &[],
+            )
+            .await
+            .expect("write scr nodiva");
+
+        let (promo_cell, promo_arch, stay_cell) = if promote_diva_first {
+            (
+                cell_diva,
+                archive_screen_rows(&scr_diva.eval_rows),
+                cell_nodiva,
+            )
+        } else {
+            (
+                cell_nodiva,
+                archive_screen_rows(&scr_nodiva.eval_rows),
+                cell_diva,
+            )
+        };
+        let hi =
+            evaluate_cell_high(&space, promo_cell, &cards, None, &promo_arch, &params).expect("hi");
+        writer
+            .upsert_cell_atomic(
+                &hi.config_row,
+                &hi.eval_rows,
+                &hi.score_row,
+                &hi.ablation_rows,
+            )
+            .await
+            .expect("write hi");
+
+        let snap = {
+            let mut conn = writer.pool().acquire().await.expect("conn");
+            SoloSqliteReader::read_dataset_snapshot(&mut conn)
+                .await
+                .expect("snap")
+        };
+        writer.close(false).await;
+
+        assert_eq!(snap.configs.len(), 2, "{order_name}: exact 2 configs");
+        assert!(
+            snap.configs.iter().all(|c| !c.is_control),
+            "{order_name}: no control config overwrite"
+        );
+        for abl in &snap.ablations {
+            assert!(
+                abl.ablation_config_id.contains("#abl:"),
+                "ablation id must be namespaced: {}",
+                abl.ablation_config_id
+            );
+        }
+        let (obs, records) =
+            reconstruct_from_snapshot(&space, &snap.configs, &snap.evals, 7.40, 0.22)
+                .expect("reconstruct");
+        assert_eq!(
+            records
+                .get(&stay_cell)
+                .expect("unpromoted sibling")
+                .fidelity,
+            EvalFidelity::Screen,
+            "{order_name}: unpromoted sibling must NOT get phantom High score"
+        );
+        assert_eq!(
+            records.get(&promo_cell).expect("promoted sibling").fidelity,
+            EvalFidelity::High
+        );
+        assert_eq!(
+            obs.iter()
+                .filter(|o| o.fidelity == EvalFidelity::High)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
+    let t0 = Instant::now();
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-bayes-smoke-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes.sqlite");
+    let stop = AtomicBool::new(false);
+
+    let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+    args.threads = 4;
+    args.batches = 1;
+    args.screen_budget = 4;
+    args.promote_budget = 2;
+    args.min_per_mode_screen = 1;
+    args.min_pairs_per_mode = 1;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.oracle_games = 2;
+    args.seed = 42;
+    args.seed_anchors = false;
+
+    let st1 = run_bayes_explore(args.clone(), &stop)
+        .await
+        .expect("batch 1")
+        .expect("batch 1 status");
+    assert_eq!(st1.iteration, 1);
+    assert_eq!(st1.state, "completed");
+    assert_eq!(st1.engine_mode, "heuristic");
+    assert_ne!(st1.host, "");
+    assert_ne!(st1.updated_at, "");
+    assert_eq!(st1.total_coherent_cells, 4_248);
+    let screened_1: usize = st1.modes.iter().map(|m| m.screened).sum();
+    let promoted_1: usize = st1.modes.iter().map(|m| m.promoted).sum();
+    assert_eq!(screened_1, 4);
+    assert_eq!(promoted_1, 2);
+
+    let st2 = run_bayes_explore(args.clone(), &stop)
+        .await
+        .expect("batch 2 resume")
+        .expect("batch 2 status");
+    assert_eq!(st2.run_id, st1.run_id);
+    assert_eq!(st2.iteration, 2, "iteration must advance monotonically");
+    let screened_2: usize = st2.modes.iter().map(|m| m.screened).sum();
+    let promoted_2: usize = st2.modes.iter().map(|m| m.promoted).sum();
+    assert_eq!(screened_2, 8);
+    assert_eq!(promoted_2, 4);
+
+    let parsed: BayesStatusSnapshot = serde_json::from_str(
+        &std::fs::read_to_string(status_path_for_db(&db_path)).expect("read status"),
+    )
+    .expect("parse status json");
+    assert_eq!(parsed.iteration, 2);
+    assert_eq!(parsed.state, "completed");
+
+    let writer = SoloSqliteWriter::open(&db_path).await.expect("reopen db");
+    let snap = {
+        let mut conn = writer.pool().acquire().await.expect("acquire conn");
+        SoloSqliteReader::read_dataset_snapshot(&mut conn)
+            .await
+            .expect("read snapshot")
+    };
+    writer.close(false).await;
+
+    let tiers: HashSet<&str> = snap.evals.iter().map(|e| e.agent_tier.as_str()).collect();
+    for expected in [
+        "rnd",
+        "grd",
+        "clb32",
+        "exp128",
+        "orc128",
+        "screen_rnd",
+        "screen_grd",
+        "screen_clb32",
+    ] {
+        assert!(tiers.contains(expected), "missing tier `{expected}`");
+    }
+    assert!(!tiers.contains("pol"), "Stage A must NOT run weak pol");
+    assert!(!snap.ablations.is_empty());
+
+    let space = build_solo_multi_mode_space().expect("space");
+    let (obs, records) = reconstruct_from_snapshot(&space, &snap.configs, &snap.evals, 7.40, 0.22)
+        .expect("reconstruct");
+    assert_eq!(
+        obs.iter()
+            .filter(|o| o.fidelity == EvalFidelity::Screen)
+            .count(),
+        screened_2
+    );
+    assert_eq!(
+        obs.iter()
+            .filter(|o| o.fidelity == EvalFidelity::High)
+            .count(),
+        promoted_2
+    );
+    let mut hi_by_label: HashMap<&str, f64> = HashMap::new();
+    for p in &st2.pareto_frontier {
+        if p.fidelity == EvalFidelity::High {
+            hi_by_label.insert(p.label.as_str(), p.score);
+        }
+    }
+    for rec in records.values() {
+        if rec.fidelity == EvalFidelity::High
+            && let Some(&expected) = hi_by_label.get(rec.label.as_str())
+        {
+            assert!(
+                (rec.score - expected).abs() < 1e-5,
+                "High score resume drift on {}: {} vs {}",
+                rec.label,
+                rec.score,
+                expected
+            );
+        }
+    }
+    assert!(t0.elapsed().as_secs() < 45);
+}
+
+#[tokio::test]
+async fn batch0_anchor_wave_seeds_all_seven_configs() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-batch0-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("anchors.sqlite");
+    let stop = AtomicBool::new(false);
+
+    let mut args = BayesExploreArgs::with_defaults(db_path, None);
+    args.threads = 4;
+    args.batches = 1;
+    args.screen_budget = 0;
+    args.promote_budget = 0;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.oracle_games = 2;
+    args.seed_anchors = true;
+
+    let st = run_bayes_explore(args, &stop)
+        .await
+        .expect("batch0")
+        .expect("status");
+    assert_eq!(st.iteration, 1);
+    assert_eq!(st.state, "completed");
+    assert_eq!(st.modes.iter().map(|m| m.screened).sum::<usize>(), 7);
+    assert_eq!(st.modes.iter().map(|m| m.promoted).sum::<usize>(), 7);
+}

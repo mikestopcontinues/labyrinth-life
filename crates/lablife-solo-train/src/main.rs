@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
+mod bayes;
 mod cmd_diagnose;
 mod cmd_eval_nn;
 mod cmd_sweep;
@@ -141,6 +142,42 @@ enum Command {
         init_llnn: Option<PathBuf>,
         #[arg(long, default_value_t = 10)]
         threads: usize,
+    },
+    /// Run the unified CPU/Rayon 2-stage multi-fidelity Cross-Mode Solo Bayesian Explorer.
+    BayesExplore {
+        /// Target SQLite DB path (defaults to `~/.local/share/lablife/solo-bayes.sqlite`).
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Optional `LLNN` checkpoint path. Omitting runs OOD-free heuristic mode (`Exp128`+`Orc128`); passing `--model` opts into neural `AZ`+`Oracle` and fails loudly if missing.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long, default_value_t = 6)]
+        threads: usize,
+        /// Number of adaptive batches to execute after Batch-0 anchors (`0` = run continuously until `SIGINT`/`SIGTERM`).
+        #[arg(long, default_value_t = 0)]
+        batches: usize,
+        #[arg(long, default_value_t = 12)]
+        screen_budget: usize,
+        #[arg(long, default_value_t = 4)]
+        promote_budget: usize,
+        #[arg(long, default_value_t = 32)]
+        screen_games: u32,
+        #[arg(long, default_value_t = 96)]
+        promote_games: u32,
+        #[arg(long, default_value_t = 128)]
+        az_sims: usize,
+        #[arg(long, default_value_t = 64)]
+        oracle_games: u32,
+        #[arg(long, default_value_t = 0.65)]
+        frontier_alpha: f64,
+        #[arg(long, default_value_t = 1)]
+        min_per_mode_screen: usize,
+        #[arg(long, default_value_t = 3)]
+        min_pairs_per_mode: usize,
+        #[arg(long, default_value_t = 7.40)]
+        base_mp_bgg: f64,
+        #[arg(long, default_value_t = 2026)]
+        seed: u64,
     },
     /// Print top-ranked configs stored in a solo sweep SQLite DB.
     Summary {
@@ -314,6 +351,48 @@ async fn main() -> Result<()> {
             };
             cfg.rounds = cfg.rounds.max(1);
             trainer::run_solo_training(&cfg, &stop_flag)?;
+        }
+        Command::BayesExplore {
+            db,
+            model,
+            threads,
+            batches,
+            screen_budget,
+            promote_budget,
+            screen_games,
+            promote_games,
+            az_sims,
+            oracle_games,
+            frontier_alpha,
+            min_per_mode_screen,
+            min_pairs_per_mode,
+            base_mp_bgg,
+            seed,
+        } => {
+            let db = db.unwrap_or_else(|| default_solo_db("solo-bayes.sqlite"));
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            spawn_shutdown_signal_listener(Arc::clone(&stop_flag))?;
+            let args = bayes::BayesExploreArgs {
+                db,
+                model,
+                threads,
+                batches,
+                screen_budget,
+                promote_budget,
+                screen_games,
+                promote_games,
+                az_sims,
+                oracle_games,
+                frontier_alpha,
+                min_per_mode_screen,
+                min_pairs_per_mode,
+                base_mp_bgg,
+                solo_voter_share: bayes::BayesExploreArgs::with_defaults(PathBuf::new(), None)
+                    .solo_voter_share,
+                seed,
+                seed_anchors: true,
+            };
+            bayes::run_bayes_explore(args, &stop_flag).await?;
         }
         Command::Summary { db } => {
             let db = db.unwrap_or_else(|| default_solo_db("solo-sweep.sqlite"));
