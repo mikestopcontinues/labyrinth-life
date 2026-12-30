@@ -5,10 +5,11 @@
 //! and severe full dichromacy (`severity = 1.0`, ~1.8% general population), alongside
 //! normal vision (`severity = 0.0`, ~93.5%), with zero hardcoded pair lists.
 //!
-//! Severity `0.5` uses linear interpolation between identity and Machado 2009's published
-//! full-dichromacy linear-sRGB matrix (`I + s * (M_1 - I)`). All cards triple-code every
-//! power (color + `WCAG >= 11:1` icon + power name), so color-only `ΔE2000 < 6` pairs are
-//! informational friction indicators — never standalone mutation gates.
+//! Uses the exact published **Machado, Oliveira, & Fernandes (IEEE TVCG 2009, UFRGS Table 1)**
+//! linear-sRGB matrices for both `severity = 0.5` and `severity = 1.0` (never linear endpoint
+//! blending, which is inaccurate because spectral cone-peak shifts are nonlinear in severity).
+//! All cards triple-code every power (color + `WCAG >= 11:1` icon + power name), so color-only
+//! `ΔE2000 < 6` pairs are informational friction indicators — never standalone mutation gates.
 
 use lablife_core::canonical_theme_catalog;
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,14 @@ pub struct CanonicalCvdDiagnostics {
     pub srgb_gamut_outliers: Vec<String>,
 }
 
+const MACHADO_DEUTERANOMALY_05: [f64; 9] = [
+    0.547_494, 0.607_765, -0.155_259, 0.181_692, 0.781_742, 0.036_566, -0.010_410, 0.027_275,
+    0.983_136,
+];
+const MACHADO_PROTANOMALY_05: [f64; 9] = [
+    0.458_064, 0.679_578, -0.137_642, 0.092_785, 0.846_313, 0.060_902, -0.007_494, -0.016_807,
+    1.024_301,
+];
 const MACHADO_DEUTERANOPIA: [f64; 9] = [
     0.367_322, 0.860_646, -0.227_968, 0.280_085, 0.672_501, 0.047_413, -0.011_820, 0.042_940,
     0.968_881,
@@ -100,24 +109,11 @@ pub fn oklch_to_linear_srgb(oklch: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn interpolate_matrix(target: [f64; 9], severity: f64) -> [f64; 9] {
-    let s = severity.clamp(0.0, 1.0);
-    std::array::from_fn(|i| IDENTITY_3X3[i] + s * (target[i] - IDENTITY_3X3[i]))
-}
-
 fn matrix_for_mode(mode: CvdMode) -> ([f64; 9], f64, f64) {
     match mode {
         CvdMode::Normal => (IDENTITY_3X3, 0.0, 93.5),
-        CvdMode::DeuteranomalyMild => (
-            interpolate_matrix(MACHADO_DEUTERANOPIA, MILD_CVD_SEVERITY),
-            MILD_CVD_SEVERITY,
-            3.5,
-        ),
-        CvdMode::ProtanomalyMild => (
-            interpolate_matrix(MACHADO_PROTANOPIA, MILD_CVD_SEVERITY),
-            MILD_CVD_SEVERITY,
-            1.0,
-        ),
+        CvdMode::DeuteranomalyMild => (MACHADO_DEUTERANOMALY_05, MILD_CVD_SEVERITY, 3.5),
+        CvdMode::ProtanomalyMild => (MACHADO_PROTANOMALY_05, MILD_CVD_SEVERITY, 1.0),
         CvdMode::DeuteranopiaSevere => (MACHADO_DEUTERANOPIA, SEVERE_CVD_SEVERITY, 1.0),
         CvdMode::ProtanopiaSevere => (MACHADO_PROTANOPIA, SEVERE_CVD_SEVERITY, 0.8),
         CvdMode::TritanopiaSevere => (MACHADO_TRITANOPIA, SEVERE_CVD_SEVERITY, 0.01),
@@ -315,5 +311,43 @@ pub fn evaluate_canonical_cvd_diagnostics() -> CanonicalCvdDiagnostics {
         mild_red_green_pairs_under_6: mild_rg,
         severe_red_green_pairs_under_6: severe_rg,
         srgb_gamut_outliers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machado_2009_mild_matrices_preserve_white_point_and_differ_from_linear_blend() {
+        for (name, mat, severe) in [
+            (
+                "deuteranomaly-0.5",
+                MACHADO_DEUTERANOMALY_05,
+                MACHADO_DEUTERANOPIA,
+            ),
+            (
+                "protanomaly-0.5",
+                MACHADO_PROTANOMALY_05,
+                MACHADO_PROTANOPIA,
+            ),
+        ] {
+            for row in 0..3 {
+                let row_sum = mat[row * 3] + mat[row * 3 + 1] + mat[row * 3 + 2];
+                assert!(
+                    (row_sum - 1.0).abs() < 2e-6,
+                    "{name} row {row} sum drifted from 1.0: {row_sum}"
+                );
+            }
+            let linear_blend_00 = f64::midpoint(IDENTITY_3X3[0], severe[0]);
+            let linear_blend_01 = f64::midpoint(IDENTITY_3X3[1], severe[1]);
+            assert!(
+                (mat[0] - linear_blend_00).abs() > 0.10 && (mat[1] - linear_blend_01).abs() > 0.10,
+                "{name} must use nonlinear published Machado 2009 entries, not (I + M_1) / 2"
+            );
+        }
+        // Exact Table 1 row-0 anchors
+        assert!((MACHADO_DEUTERANOMALY_05[0] - 0.547_494).abs() < 1e-9);
+        assert!((MACHADO_PROTANOMALY_05[0] - 0.458_064).abs() < 1e-9);
     }
 }
