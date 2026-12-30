@@ -282,6 +282,7 @@ pub struct SoloResponseCacheKey {
     pub dbs: Vec<(&'static str, PathBuf, SqliteWalStamp)>,
     pub overlay_stamps: Vec<(PathBuf, FileStamp)>,
     pub rules_report_stamp: Option<(PathBuf, FileStamp)>,
+    pub bayes_status_stamp: Option<(PathBuf, FileStamp)>,
     pub mp_base_bgg_bits: Option<u64>,
 }
 

@@ -17,8 +17,22 @@ import {
   SoloDatasetKeySchema,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
+import { summarizeBayesStatus } from '~/lib/domain/soloPareto';
 import { paths } from '~/router';
-import { Button, EmptyState, FilterBar, LinkButton, PageHeader, PageShell, Select } from '~/ui';
+import {
+  Button,
+  EmptyState,
+  FilterBar,
+  LinkButton,
+  MetricGrid,
+  MetricTile,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateBody,
+  PlateHeader,
+  Select,
+} from '~/ui';
 import { SoloCalibrationPlate } from './solo/SoloCalibrationPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
 import { SoloFrontierPlate } from './solo/SoloFrontierPlate';
@@ -114,6 +128,11 @@ export default function SoloProgressPage() {
     const sel = selectedConfig();
     if (!sel) return [];
     return data().convergenceByArchetype[sel.archetype] ?? [];
+  });
+
+  const bayesStatusItems = createMemo(() => {
+    if (data().dataset !== 'bayes' || !data().bayesStatus) return [];
+    return summarizeBayesStatus(data().bayesStatus!);
   });
 
   function selectConfig(configId: string) {
@@ -234,6 +253,29 @@ export default function SoloProgressPage() {
                 Hide controls
               </Button>
             </FilterBar>
+
+            <Show when={bayesStatusItems().length > 0}>
+              <Plate id="solo-bayes-status" aria-label="Cross-mode Bayes explorer status">
+                <PlateHeader title="Cross-Mode Bayes Status" />
+                <PlateBody>
+                  <MetricGrid
+                    columns={
+                      bayesStatusItems().length >= 4
+                        ? 4
+                        : bayesStatusItems().length === 3
+                          ? 3
+                          : 'auto'
+                    }
+                  >
+                    <For each={bayesStatusItems()} keyed={(item) => item.label}>
+                      {(item) => (
+                        <MetricTile label={item().label} value={item().value} note={item().note} />
+                      )}
+                    </For>
+                  </MetricGrid>
+                </PlateBody>
+              </Plate>
+            </Show>
 
             <Show when={selectedPareto().points.length >= 2 || selectedConvergence().length >= 2}>
               <SoloFrontierPlate

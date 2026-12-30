@@ -9,6 +9,7 @@ import {
   SoloEvaluatedVariationsPlate,
   SoloUpcomingVariationsPlate,
 } from '~/lib/components/SoloVariationsPlates';
+import { ownLookup } from '~/lib/domain/narrow';
 import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
 import {
   getOracleEvalTier,
@@ -34,9 +35,11 @@ import {
   SegmentedControl,
   Select,
 } from '~/ui';
+import { SoloAllModesParetoPlate } from './solo/SoloAllModesParetoPlate';
 import { SoloConfigDetailPlate } from './solo/SoloConfigDetailPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
 import { SoloDeepDiagnosticsPlate } from './solo/SoloDeepDiagnosticsPlate';
+import { SoloSingleKnobSwapsPlate } from './solo/SoloSingleKnobSwapsPlate';
 
 export default function SoloPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo);
@@ -151,8 +154,14 @@ export default function SoloPage() {
     return report.modes.find((m) => m.archetype === sel.archetype) ?? null;
   });
 
+  const selectedSwaps = createMemo(() => {
+    const sel = selectedConfig();
+    if (!sel) return [];
+    return ownLookup(data().singleKnobSwapsByConfig, sel.configId) ?? [];
+  });
+
   function selectConfig(configId: string) {
-    setSearchParams({ config: configId }, { replace: false, scroll: false });
+    setSearchParams({ config: configId, archetype: undefined }, { replace: false, scroll: false });
   }
 
   return (
@@ -257,6 +266,13 @@ export default function SoloPage() {
               )}
             </Show>
 
+            <SoloAllModesParetoPlate
+              configs={data().configs}
+              selectedConfigId={sel().configId}
+              portfolio={data().livePortfolio ?? null}
+              onSelectConfig={selectConfig}
+            />
+
             <SoloConfigsTablePlate
               mode="champions"
               distilled
@@ -285,6 +301,8 @@ export default function SoloPage() {
               oracleTier={selectedOracleTier()}
               audience={selectedAudience()}
             />
+
+            <SoloSingleKnobSwapsPlate swaps={selectedSwaps()} onSelectConfig={selectConfig} />
 
             <SoloDeepDiagnosticsPlate
               config={sel()}

@@ -5,10 +5,13 @@ pub mod audience;
 pub mod overlay;
 mod overlay_types;
 mod queries;
+pub mod swaps;
 
 use audience::{
-    DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxSummary, attach_live_solo_audience,
+    DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxPortfolio, LiveSharedBoxSummary,
+    attach_live_solo_audience,
 };
+use swaps::{SoloSingleKnobSwap, compute_single_knob_swaps_by_config};
 
 use crate::cache::{
     FileStamp, LabdCache, SoloResponseCacheKey, SqliteWalStamp, read_json_value_blocking,
@@ -31,8 +34,19 @@ use std::sync::Arc;
 use std::task::Poll;
 
 pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
+pub const SOLO_BAYES_STATUS_FILENAME: &str = "solo-bayes-status.json";
 
 const SOLO_DATASETS: &[(&str, &str, &str)] = &[
+    (
+        "bayes",
+        "solo-bayes.sqlite",
+        "Solo Explorer · Cross-Mode Bayes",
+    ),
+    (
+        "v7b-cosmo",
+        "solo-v7b-llnn-cosmo.sqlite",
+        "Wave 5 Final · solo-v7b Cosmo",
+    ),
     ("v7", "solo-v7-final.sqlite", "Wave 5 Final · solo-v7 AZ"),
     ("wave55", "solo-wave55.sqlite", "Wave 5.5 · Centering"),
     ("wave5", "solo-wave5.sqlite", "Wave 5 · 8.00+"),
@@ -95,6 +109,28 @@ fn resolve_solo_dbs_with_stamps(cfg: &LabdConfig) -> Vec<FoundSoloDb> {
     out
 }
 
+fn resolve_bayes_status_path(cfg: &LabdConfig, found: &[FoundSoloDb]) -> Option<PathBuf> {
+    if let Some((_, _, _, bayes_db, _)) = found.iter().find(|(k, _, _, _, _)| *k == "bayes")
+        && let Some(parent) = bayes_db.parent()
+        && let Some(p) = safe_resolve(parent, SOLO_BAYES_STATUS_FILENAME)
+        && stat_file(&p).is_some()
+    {
+        return Some(p);
+    }
+    if let Some(p) = safe_resolve(&cfg.data_dir, SOLO_BAYES_STATUS_FILENAME)
+        && stat_file(&p).is_some()
+    {
+        return Some(p);
+    }
+    if cfg.data_dir != cfg.solo_dir
+        && let Some(p) = safe_resolve(&cfg.solo_dir, SOLO_BAYES_STATUS_FILENAME)
+        && stat_file(&p).is_some()
+    {
+        return Some(p);
+    }
+    None
+}
+
 fn probe_solo_response_key(
     cfg: &LabdConfig,
     found: &[FoundSoloDb],
@@ -116,11 +152,14 @@ fn probe_solo_response_key(
     }
     let rules_report_stamp = safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
         .and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
+    let bayes_status_stamp =
+        resolve_bayes_status_path(cfg, found).and_then(|p| stat_file(&p).map(|(st, _)| (p, st)));
     SoloResponseCacheKey {
         dataset: ds_key.to_owned(),
         dbs,
         overlay_stamps,
         rules_report_stamp,
+        bayes_status_stamp,
         mp_base_bgg_bits: mp_base_bgg.map(f64::to_bits),
     }
 }
@@ -152,10 +191,19 @@ pub async fn load_solo_rules_report_cached(cfg: &LabdConfig, cache: &LabdCache) 
 #[must_use]
 pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     let mut parts = Vec::new();
-    for (key, _, _, path, _) in resolve_solo_dbs_with_stamps(cfg) {
-        if let Some((sz, ms, _)) = stat_sqlite_with_wal(&path) {
+    let found = resolve_solo_dbs_with_stamps(cfg);
+    for (key, _, _, path, _) in &found {
+        if let Some((sz, ms, _)) = stat_sqlite_with_wal(path) {
             parts.push(format!("s/{key}:{sz}:{ms}"));
         }
+    }
+    if let Some(status_path) = resolve_bayes_status_path(cfg, &found)
+        && let Some((stamp, _)) = stat_file(&status_path)
+    {
+        parts.push(format!(
+            "bayes-status:{:x}:{}:{}.{}",
+            stamp.inode.ino, stamp.len, stamp.mtime_sec, stamp.mtime_nsec
+        ));
     }
     // Include ALL existing calibration candidates (not breaking at the first file) so editing
     // a lower-priority fallback file while a higher-priority file is corrupt still advances liveSync.
@@ -318,6 +366,9 @@ struct SoloDatasetWire<'a> {
     audience_by_variant: &'a Value,
     audience_calibration: &'a Value,
     live_shared_box_summary: Option<&'a LiveSharedBoxSummary>,
+    live_portfolio: Option<&'a LiveSharedBoxPortfolio>,
+    single_knob_swaps_by_config: BTreeMap<String, Vec<SoloSingleKnobSwap>>,
+    bayes_status: Option<&'a Value>,
     convergence_by_archetype: Value,
     rules_report: Option<&'a Value>,
 }
@@ -350,13 +401,24 @@ pub async fn load_solo_dataset_bytes_cached(
         .map(|&(k, _, l, _, _)| (k.to_owned(), Value::from(l)))
         .collect();
 
-    let (rules_report, overlay, db_snap_res) = tokio::join!(
+    let bayes_status_path = resolve_bayes_status_path(cfg, &found);
+    let (rules_report, overlay, db_snap_res, bayes_status) = tokio::join!(
         load_solo_rules_report_arc_cached(cfg, cache),
         load_solo_audience_overlay_cached(cfg, cache),
         async {
             match chosen_path {
                 Some(p) => Ok(Some(load_solo_dataset_db_snap(p, cache).await?)),
                 None => Ok::<_, crate::error::LabdError>(None),
+            }
+        },
+        async {
+            match bayes_status_path.as_deref() {
+                Some(p) => cache
+                    .json_files
+                    .get_or_load_path(p, read_json_value_blocking)
+                    .await
+                    .map(|(v, _)| v),
+                None => None,
             }
         }
     );
@@ -373,12 +435,17 @@ pub async fn load_solo_dataset_bytes_cached(
         let mut configs_owned = db_snap
             .as_ref()
             .map_or_else(Vec::new, |s| s.configs.clone());
-        let live_shared_box_summary = attach_live_solo_audience(
+        let empty_jsons = HashMap::new();
+        let jsons = db_snap.as_ref().map_or(&empty_jsons, |s| &s.config_jsons);
+        let (live_shared_box_summary, live_portfolio) = attach_live_solo_audience(
             &mut configs_owned,
+            jsons,
             base_mp_bgg,
             base_mp_source,
             DEFAULT_SOLO_VOTER_SHARE,
         );
+        let single_knob_swaps_by_config =
+            compute_single_knob_swaps_by_config(&configs_owned, jsons);
         let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
         let wire = SoloDatasetWire {
             ready: !configs_owned.is_empty(),
@@ -395,6 +462,9 @@ pub async fn load_solo_dataset_bytes_cached(
             audience_by_variant: &overlay.by_variant,
             audience_calibration: &overlay.calibration,
             live_shared_box_summary: live_shared_box_summary.as_ref(),
+            live_portfolio: live_portfolio.as_ref(),
+            single_knob_swaps_by_config,
+            bayes_status: bayes_status.as_deref().filter(|v| v.is_object()),
             convergence_by_archetype: convergence,
             rules_report: rules_report.as_deref(),
         };
