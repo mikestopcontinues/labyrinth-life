@@ -19,13 +19,14 @@ export interface SoloVariationSpec {
 
 const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   erosion: {
-    none: '',
+    none: 'No erosion',
     'wake-collapse': 'Wake collapse',
   },
   hunter_motion: {
     'always-1': 'Hunter steps 1 toward',
     'always-one-hex-toward': 'Hunter steps 1 toward',
     'score-1': 'Hunter advances on score',
+    'score-triggered-one-hex': 'Hunter advances on score',
     'clockwork-pursue': 'Clockwork pursuit',
   },
   strike_severity: {
@@ -40,6 +41,7 @@ const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'gap-pause': 'Moat pause',
     'clockwork-advance-gap-pause': 'Moat pause',
     'seek-fast': 'Fast seek',
+    'hex-arrow-seek-fast': 'Fast seek',
   },
   obsession: {
     none: 'No obsession',
@@ -57,8 +59,9 @@ const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> =
   motion: {
     wandering: 'Wandering patron',
     'wandering-celebrity': 'Wandering patron',
-    'rotate-60': 'Rotate 60°',
-    'rotate-60-cw': 'Rotate 60°',
+    'rotate-60': 'Rotate 60° CW',
+    'rotate-60-cw': 'Rotate 60° CW',
+    'rotate60-cw': 'Rotate 60° CW',
   },
   scoring: {
     'panorama-3': 'Distance-scaled (cap 3)',
@@ -72,6 +75,7 @@ const FLAT_SWAP_VALUE_LABELS: Readonly<Record<string, string>> = {
   'always-1': 'Hunter steps 1 toward',
   'always-one-hex-toward': 'Hunter steps 1 toward',
   'score-1': 'Advances on score',
+  'score-triggered-one-hex': 'Advances on score',
   'clockwork-pursue': 'Clockwork pursuit',
   'torch-only': 'Torch only',
   'one-torch-only': 'Torch only',
@@ -80,6 +84,7 @@ const FLAT_SWAP_VALUE_LABELS: Readonly<Record<string, string>> = {
   'clockwork-advance': 'Clockwork advance',
   'clockwork-advance-gap-pause': 'Moat pause',
   'seek-fast': 'Fast seek',
+  'hex-arrow-seek-fast': 'Fast seek',
   'fixed-redirect-deny-stun': 'Obsession stun',
   'fixed-stun': 'Obsession stun',
   'cross-twin': 'Cross-twin resonance',
@@ -88,7 +93,8 @@ const FLAT_SWAP_VALUE_LABELS: Readonly<Record<string, string>> = {
   'lose-life': 'Lose life',
   'swap-goals': 'Swap goals',
   'wandering-celebrity': 'Wandering patron',
-  'rotate-60-cw': 'Rotate 60°',
+  'rotate-60-cw': 'Rotate 60° CW',
+  'rotate60-cw': 'Rotate 60° CW',
   'dual-lens': 'Dual lens',
   'strict-sightline': 'Strict sightline',
   'wake-collapse': 'Wake collapse',
@@ -268,10 +274,15 @@ function parseHistoricalWaveLabel(label: string): SoloVariationSpec | null {
     segments.some((s) => /^(?:t\d+|d\d+|l\d+|r\d+)$/.test(s));
   if (!looksLikeWaveSlug) return null;
 
+  const isOrbit = label.includes('orbit') || segments.includes('lives');
+  const isShadow = label.includes('shadow');
+  const isRival = label.includes('rival');
+
   let targetToken: string | null = null;
   let deckToken: string | null = null;
-  let torchToken: string | null = null;
+  let resourceToken: string | null = null;
   let rivalToken: string | null = null;
+  let stalkerToken: string | null = null;
   const ruleTokens: string[] = [];
   const modifierTokens: string[] = [];
 
@@ -283,13 +294,21 @@ function parseHistoricalWaveLabel(label: string): SoloVariationSpec | null {
     } else if ((m = /^d(\d+)$/.exec(seg))) {
       deckToken = `${m[1]}-card deck`;
     } else if ((m = /^l(\d+)$/.exec(seg))) {
-      torchToken = `${m[1]} ${m[1] === '1' ? 'torch' : 'torches'}`;
-    } else if ((m = /^r(\d+)$/.exec(seg)) && label.includes('rival') && i > 0) {
+      resourceToken = isOrbit
+        ? `${m[1]} ${m[1] === '1' ? 'life' : 'lives'}`
+        : `${m[1]} ${m[1] === '1' ? 'torch' : 'torches'}`;
+    } else if ((m = /^r(\d+)$/.exec(seg)) && isRival && i > 0) {
       rivalToken = `Rival ${m[1]} claims`;
     } else if ((m = /^burn(\d+)$/.exec(seg))) {
-      modifierTokens.push(`Burn ${m[1]}/stall`);
+      modifierTokens.push(isOrbit ? `Death burn ${m[1]}` : `Burn ${m[1]}/stall`);
     } else if ((m = /^(\d+)entry$/.exec(seg))) {
       ruleTokens.push(m[1] === '1' ? '1 entry/goal' : `${m[1]} entries/goal`);
+    } else if (seg === 'lives' && isOrbit) {
+      if (!ruleTokens.includes('Collision loses life')) {
+        ruleTokens.push('Collision loses life');
+      }
+    } else if (isShadow && (seg === 's5' || seg === 'stun')) {
+      stalkerToken = 'Stalker stun';
     } else if (seg === 'moatpause') {
       ruleTokens.push('Moat pause');
     } else if (seg === 'panorama') {
@@ -310,7 +329,14 @@ function parseHistoricalWaveLabel(label: string): SoloVariationSpec | null {
       modifierTokens.push('Cozy tier');
     }
   }
-  const primaryTokens = [targetToken, deckToken, torchToken, rivalToken].filter(
+  if (isShadow) {
+    if (stalkerToken) {
+      modifierTokens.unshift(stalkerToken);
+    } else if (segments.some((s) => /^s[23]$/.test(s))) {
+      modifierTokens.unshift('No stalker stun');
+    }
+  }
+  const primaryTokens = [targetToken, deckToken, resourceToken, rivalToken].filter(
     (tok): tok is string => tok !== null,
   );
   if (hasAblation) {

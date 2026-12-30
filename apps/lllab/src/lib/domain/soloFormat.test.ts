@@ -47,6 +47,16 @@ describe('soloFormat', () => {
     const v7Shadow = formatSoloVariationSpec('v7-shadow/r3-s5-1entry-t12-d30-l3');
     expect(v7Shadow.headline).toBe('Target 12 · 30-card deck · 3 torches');
     expect(v7Shadow.ruleTokens).toEqual(['1 entry/goal']);
+    expect(v7Shadow.modifierTokens).toEqual(['Stalker stun']);
+
+    const v7ShadowR2 = formatSoloVariationSpec('v7-shadow/r2-s5-1entry-t11-d30-l3');
+    expect(v7ShadowR2.modifierTokens).toEqual(['Stalker stun']);
+
+    const w5NoStun = formatSoloVariationSpec('w5-shadow/s3-s2-1entry-t10-d30-l3');
+    const w5Stun = formatSoloVariationSpec('w5-shadow/s5-stalker-stun-1entry-t10-d30-l3');
+    expect(w5NoStun.modifierTokens).toEqual(['No stalker stun']);
+    expect(w5Stun.modifierTokens).toEqual(['Stalker stun']);
+    expect(w5NoStun.allTokens).not.toEqual(w5Stun.allTokens);
 
     const v7Wake = formatSoloVariationSpec('v7-rival/r3-r4-moatpause-burn2-t12-r4-d30');
     expect(v7Wake.headline).toBe('Target 12 · 30-card deck · Rival 4 claims');
@@ -56,18 +66,28 @@ describe('soloFormat', () => {
     const v7Orbit = formatSoloVariationSpec('v7-orbit/r3-o5-muse-zerodeath-53-burn2-d29');
     expect(v7Orbit.headline).toBe('29-card deck');
     expect(v7Orbit.ruleTokens).toEqual(['5-lead / 3-follow']);
-    expect(v7Orbit.modifierTokens).toEqual(['Twin muse', 'Zero-death', 'Burn 2/stall']);
+    expect(v7Orbit.modifierTokens).toEqual(['Twin muse', 'Zero-death', 'Death burn 2']);
+
+    const v7OrbitLives = formatSoloVariationSpec('v7-orbit/alt-o5-muse-lives-53-d32-l3');
+    expect(v7OrbitLives.headline).toBe('32-card deck · 3 lives');
+    expect(v7OrbitLives.headline).not.toContain('torches');
+    expect(v7OrbitLives.ruleTokens).toEqual(['Collision loses life', '5-lead / 3-follow']);
+
+    const w5OrbitLives = formatSoloVariationSpec('w5-orbit/o5-muse-lives-53-d32-l3');
+    expect(w5OrbitLives.headline).toBe('32-card deck · 3 lives');
+    expect(w5OrbitLives.ruleTokens).toEqual(['Collision loses life', '5-lead / 3-follow']);
 
     const fixture = formatSoloVariationSpec('uw/e2e-tight-clock');
     expect(fixture.headline).toBe('e2e-tight-clock');
     expect(fixture.isStructured).toBe(false);
   });
 
-  it('handles unknown bx keys and prototype values safely', () => {
+  it('handles unknown bx keys, erosion=none, serde swap spellings, and prototype values safely', () => {
     const custom = formatSoloVariationSpec(
-      'bx/shadow-hunt:target_points=10|custom_flag=true|constructor=foo',
+      'bx/shadow-hunt:target_points=10|erosion=none|custom_flag=true|constructor=foo',
     );
     expect(custom.headline).toBe('Target 10');
+    expect(custom.modifierTokens).toContain('No erosion');
     expect(custom.modifierTokens).toContain('Custom Flag: On');
     expect(custom.modifierTokens).toContain('Constructor: foo');
 
@@ -76,6 +96,9 @@ describe('soloFormat', () => {
     expect(humanizeSoloSwapValue('distance-scaled(cap=3)')).toBe('Distance-scaled (cap 3)');
     expect(humanizeSoloSwapValue('one-torch-minus1')).toBe('−1 torch & −1 pt');
     expect(humanizeSoloSwapValue('one-torch-only')).toBe('Torch only');
+    expect(humanizeSoloSwapValue('rotate60-cw')).toBe('Rotate 60° CW');
+    expect(humanizeSoloSwapValue('score-triggered-one-hex')).toBe('Advances on score');
+    expect(humanizeSoloSwapValue('hex-arrow-seek-fast')).toBe('Fast seek');
     expect(humanizeSoloSwapValue('true')).toBe('On');
     expect(humanizeSoloSwapValue('false')).toBe('Off');
     expect(humanizeSoloSwapValue('null')).toBe('None');
