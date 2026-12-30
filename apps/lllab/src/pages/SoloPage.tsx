@@ -70,7 +70,12 @@ export default function SoloPage() {
 
   const soloPlayHref = createMemo(() => {
     const sel = selectedConfig();
-    return sel ? buildSoloPlaytestHref(sel.archetype) : null;
+    return sel
+      ? buildSoloPlaytestHref(sel.archetype, {
+          configId: sel.configId,
+          dataset: data().dataset,
+        })
+      : null;
   });
 
   const modeOptions = createMemo(() =>
@@ -277,6 +282,7 @@ export default function SoloPage() {
               mode="champions"
               distilled
               showPlayAction
+              dataset={data().dataset}
               title="Archetype Champions"
               configs={champions()}
               selectedConfigId={sel().configId}
@@ -319,6 +325,8 @@ export default function SoloPage() {
                 <>
                   <SoloRulesModeCard
                     mode={mode()}
+                    configId={sel().configId}
+                    dataset={data().dataset}
                     headerAction={
                       <a
                         href={paths.reports('solo-rules')}

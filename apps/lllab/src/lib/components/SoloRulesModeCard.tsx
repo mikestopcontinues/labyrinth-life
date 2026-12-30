@@ -2,7 +2,11 @@ import { ExternalLink } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { buildSoloPlaytestHref } from '~/lib/domain/playtestLink';
-import { formatSoloVariantLabel, type SoloRulesModeSpec } from '~/lib/domain/solo';
+import {
+  formatSoloVariantLabel,
+  type SoloDatasetKey,
+  type SoloRulesModeSpec,
+} from '~/lib/domain/solo';
 import {
   Badge,
   Cluster,
@@ -18,11 +22,18 @@ import styles from './SoloRulesModeCard.module.css';
 export interface SoloRulesModeCardProps {
   readonly number?: string;
   readonly mode: SoloRulesModeSpec;
+  readonly configId?: string;
+  readonly dataset?: SoloDatasetKey;
   readonly headerAction?: JSX.Element;
 }
 
 export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
-  const playHref = createMemo(() => buildSoloPlaytestHref(props.mode.archetype));
+  const playHref = createMemo(() =>
+    buildSoloPlaytestHref(props.mode.archetype, {
+      configId: props.configId,
+      dataset: props.dataset,
+    }),
+  );
 
   return (
     <Plate aria-label={`${props.mode.name} rules`}>

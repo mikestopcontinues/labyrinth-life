@@ -10,6 +10,7 @@ import {
   type SoloAudienceModeOverlay,
   type SoloConfigAblationSummary,
   type SoloConfigEntry,
+  type SoloDatasetKey,
 } from '~/lib/domain/solo';
 import {
   formatSoloPct,
@@ -24,6 +25,7 @@ export interface SoloConfigsTablePlateProps {
   readonly mode: 'champions' | 'all';
   readonly distilled?: boolean;
   readonly showPlayAction?: boolean;
+  readonly dataset?: SoloDatasetKey;
   readonly number?: string;
   readonly title: string;
   readonly configs: readonly SoloConfigEntry[];
@@ -255,7 +257,13 @@ export function SoloConfigsTablePlate(props: SoloConfigsTablePlateProps) {
                     </Show>
                     <Show when={props.showPlayAction}>
                       <td class="num">
-                        <Show when={buildSoloPlaytestHref(cfg().archetype)} fallback="—">
+                        <Show
+                          when={buildSoloPlaytestHref(cfg().archetype, {
+                            configId: cfg().configId,
+                            dataset: props.dataset,
+                          })}
+                          fallback="—"
+                        >
                           {(href) => (
                             <a
                               href={href()}

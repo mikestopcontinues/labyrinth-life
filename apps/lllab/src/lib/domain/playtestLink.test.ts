@@ -276,12 +276,85 @@ describe('buildSoloPlaytestHref', () => {
     );
   });
 
+  it('prefers exact Wave 1 Bayes winner configIds regardless of dataset or legacy archetype spelling', () => {
+    expect(
+      buildSoloPlaytestHref('shadow-hunt', {
+        configId: 'shadow-hunt-e174b6cf154cd1c3',
+        dataset: 'v7',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean');
+    expect(
+      buildSoloPlaytestHref('usurpers-wake', {
+        configId: 'usurpers-wake-b9c6fe4962a0e7fa',
+        origin: 'http://localhost:4173/',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=usurpers-wake-clean');
+    expect(
+      buildSoloPlaytestHref('TheOtherYou', {
+        configId: 'the-other-you-0a7e937b617cd12a',
+        dataset: 'v7b-cosmo',
+        origin: 'https://playtest.example',
+      }),
+    ).toBe('https://playtest.example/play?mode=solo&solo=the-other-you-cross-twin');
+    expect(
+      buildSoloPlaytestHref('patron-tour', {
+        configId: 'patron-tour-2387fa4a1f9bff0b',
+        origin: 'https://playtest.example/',
+      }),
+    ).toBe('https://playtest.example/play?mode=solo&solo=patron-tour-dual-lens');
+  });
+
+  it('falls back to Wave 1 presets on dataset=bayes and v7 defaults otherwise', () => {
+    expect(
+      buildSoloPlaytestHref('shadow-hunt', {
+        configId: 'shadow-hunt-other',
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean');
+    expect(
+      buildSoloPlaytestHref('UsurpersWake', {
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=usurpers-wake-clean');
+    expect(
+      buildSoloPlaytestHref('the-other-you', {
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=the-other-you-cross-twin');
+    expect(
+      buildSoloPlaytestHref('PatronTour', {
+        dataset: 'bayes',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=patron-tour-dual-lens');
+
+    expect(
+      buildSoloPlaytestHref('shadow-hunt', {
+        configId: 'shadow-hunt-other',
+        dataset: 'v7',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt');
+  });
+
   it('returns null for legacy/non-playable archetypes and unknown strings', () => {
     expect(buildSoloPlaytestHref('devils-arithmetic', 'http://localhost:4173')).toBeNull();
     expect(buildSoloPlaytestHref('no-honor-among-thieves', 'http://localhost:4173')).toBeNull();
     expect(buildSoloPlaytestHref('the-ferryman', 'http://localhost:4173')).toBeNull();
     expect(buildSoloPlaytestHref('ouroboros-hex', 'http://localhost:4173')).toBeNull();
-    expect(buildSoloPlaytestHref('toString', 'http://localhost:4173')).toBeNull();
+    expect(
+      buildSoloPlaytestHref('toString', { dataset: 'bayes', origin: 'http://localhost:4173' }),
+    ).toBeNull();
+    expect(
+      buildSoloPlaytestHref('shadow-hunt', {
+        configId: 'constructor',
+        origin: 'http://localhost:4173',
+      }),
+    ).toBe('http://localhost:4173/play?mode=solo&solo=shadow-hunt');
     expect(buildSoloPlaytestHref('', 'http://localhost:4173')).toBeNull();
   });
 });

@@ -4,9 +4,29 @@ import {
   resolveCoupledRulesetAxes,
   type AxisId,
 } from '@lablife/contract';
+import { ownLookup } from './narrow';
 import type { ConfigAxes } from './schemas';
+import type { SoloDatasetKey } from './soloSchemas';
 
 const DEFAULT_PLAYTEST_ORIGIN = 'http://localhost:4173';
+
+const WAVE1_SOLO_PRESETS_BY_CONFIG_ID: Readonly<Record<string, string>> = {
+  'shadow-hunt-e174b6cf154cd1c3': 'shadow-hunt-clean',
+  'usurpers-wake-b9c6fe4962a0e7fa': 'usurpers-wake-clean',
+  'the-other-you-0a7e937b617cd12a': 'the-other-you-cross-twin',
+  'patron-tour-2387fa4a1f9bff0b': 'patron-tour-dual-lens',
+};
+
+const WAVE1_SOLO_PRESETS_BY_ARCHETYPE: Readonly<Record<string, string>> = {
+  'shadow-hunt': 'shadow-hunt-clean',
+  ShadowHunt: 'shadow-hunt-clean',
+  'usurpers-wake': 'usurpers-wake-clean',
+  UsurpersWake: 'usurpers-wake-clean',
+  'the-other-you': 'the-other-you-cross-twin',
+  TheOtherYou: 'the-other-you-cross-twin',
+  'patron-tour': 'patron-tour-dual-lens',
+  PatronTour: 'patron-tour-dual-lens',
+};
 
 const PLAYABLE_SOLO_PRESETS: Readonly<Record<string, string>> = {
   'shadow-hunt': 'shadow-hunt',
@@ -31,17 +51,36 @@ function resolvePlaytestBase(origin?: string): string {
   return base.replace(/\/$/, '');
 }
 
+export interface SoloPlaytestHrefOptions {
+  readonly configId?: string;
+  readonly dataset?: SoloDatasetKey;
+  readonly origin?: string;
+}
+
 /**
- * Builds a 1-click deep link into `apps/playtest` (`/play?mode=solo&solo=<presetId>`)
- * for the 4 playable 1P solo modes. Returns `null` for non-playable/legacy historical modes.
+ * Builds a 1-click deep link into `apps/playtest` (`/play?mode=solo&solo=<presetId>`).
+ * Resolves exact Wave 1 Cross-Mode Solo Bayes winner `configId`s first, falls back to Wave 1
+ * presets when browsing the `bayes` dataset, and otherwise uses the 4 `v7` solo presets.
+ * Returns `null` for non-playable/legacy historical modes.
  */
-export function buildSoloPlaytestHref(archetype: string, origin?: string): string | null {
-  const presetId = Object.prototype.hasOwnProperty.call(PLAYABLE_SOLO_PRESETS, archetype)
-    ? PLAYABLE_SOLO_PRESETS[archetype]
+export function buildSoloPlaytestHref(
+  archetype: string,
+  originOrOptions?: string | SoloPlaytestHrefOptions,
+): string | null {
+  const opts: SoloPlaytestHrefOptions =
+    typeof originOrOptions === 'string' ? { origin: originOrOptions } : (originOrOptions ?? {});
+  const wave1ByConfig = opts.configId
+    ? ownLookup(WAVE1_SOLO_PRESETS_BY_CONFIG_ID, opts.configId)
     : undefined;
+  const presetId =
+    wave1ByConfig ??
+    (opts.dataset === 'bayes'
+      ? ownLookup(WAVE1_SOLO_PRESETS_BY_ARCHETYPE, archetype)
+      : undefined) ??
+    ownLookup(PLAYABLE_SOLO_PRESETS, archetype);
   if (!presetId) return null;
   const params = new URLSearchParams({ mode: 'solo', solo: presetId });
-  return `${resolvePlaytestBase(origin)}/play?${params.toString()}`;
+  return `${resolvePlaytestBase(opts.origin)}/play?${params.toString()}`;
 }
 
 /**
