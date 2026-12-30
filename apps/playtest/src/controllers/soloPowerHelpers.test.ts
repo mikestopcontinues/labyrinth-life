@@ -459,7 +459,14 @@ describe('soloPowerHelpers & soloStaging', () => {
         dest: { cardKey: '0,0', worldEdge: 1, portal: 'outer' },
         facing: 'out',
       }),
-    ).toBe('Hint: stealth to (0,0 e1 out)');
+    ).toBe('Hint: stealth to (0,0 e1 outer out)');
+    expect(
+      formatSoloHintLabel({
+        type: 'power-stealth',
+        dest: { cardKey: '0,0', worldEdge: 1, portal: 'cw' },
+        facing: 'out',
+      }),
+    ).toBe('Hint: stealth to (0,0 e1 cw out)');
     expect(formatSoloHintLabel({ type: 'power-logic', coord: { q: 1, r: 0 }, rotation: 3 })).toBe(
       'Hint: rotate (1, 0) → S',
     );
@@ -476,9 +483,9 @@ describe('soloPowerHelpers & soloStaging', () => {
         type: 'power-creativity',
         handCardId: 8,
         target: { q: 0, r: -1 },
-        rotation: 0,
+        rotation: 2,
       }),
-    ).toBe('Hint: exchange #8 at (0, -1)');
+    ).toBe('Hint: exchange #8 at (0, -1) rot SE');
     expect(formatSoloHintLabel({ type: 'power-know-how', coord: { q: -1, r: 1 } })).toBe(
       'Hint: remove (-1, 1)',
     );

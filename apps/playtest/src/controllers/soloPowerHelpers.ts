@@ -68,15 +68,15 @@ export const formatSoloHintLabel = (act: WireSoloAction): string => {
     case 'power-command-rival-place':
       return `Hint: place Auditor slot ${String(act.slot + 1)}${act.swapOthers ? ' (swap)' : ''}`;
     case 'power-stealth':
-      return `Hint: stealth to (${act.dest.cardKey} e${String(act.dest.worldEdge)} ${act.facing})`;
+      return `Hint: stealth to (${act.dest.cardKey} e${String(act.dest.worldEdge)} ${act.dest.portal} ${act.facing})`;
     case 'power-logic':
       return `Hint: rotate (${String(act.coord.q)}, ${String(act.coord.r)}) → ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
     case 'power-brawn':
       return `Hint: move (${String(act.from.q)}, ${String(act.from.r)}) → (${String(act.to.q)}, ${String(act.to.r)}) rot ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
     case 'power-deviance':
-      return `Hint: swap (${String(act.coordA.q)}, ${String(act.coordA.r)}) ↔ (${String(act.coordB.q)}, ${String(act.coordB.r)})`;
+      return `Hint: swap (${String(act.coordA.q)}, ${String(act.coordA.r)}) ↔ (${String(act.coordB.q)}, ${String(act.coordB.r)}) rot ${EDGE_COMPASS[toEdgeIdx(act.rotationA)] ?? String(act.rotationA)}/${EDGE_COMPASS[toEdgeIdx(act.rotationB)] ?? String(act.rotationB)}`;
     case 'power-creativity':
-      return `Hint: exchange #${String(act.handCardId)} at (${String(act.target.q)}, ${String(act.target.r)})`;
+      return `Hint: exchange #${String(act.handCardId)} at (${String(act.target.q)}, ${String(act.target.r)}) rot ${EDGE_COMPASS[toEdgeIdx(act.rotation)] ?? String(act.rotation)}`;
     case 'power-know-how':
       return `Hint: remove (${String(act.coord.q)}, ${String(act.coord.r)})`;
     case 'power-sanctuary':

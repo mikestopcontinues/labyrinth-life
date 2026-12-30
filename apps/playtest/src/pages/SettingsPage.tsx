@@ -105,10 +105,16 @@ function SettingsPage() {
   const [seed, setSeed] = createSignal(initial.seed);
 
   createEffect(
-    () => ({ solo: search.solo, seed: search.seed }),
-    ({ solo, seed: nextSeed }) => {
-      if (isSoloPresetId(solo)) setSoloPreset(solo);
+    () => search.solo,
+    (solo) => {
+      setSoloPreset(isSoloPresetId(solo) ? solo : 'shadow-hunt');
+    },
+  );
+  createEffect(
+    () => search.seed,
+    (nextSeed, prevSeed) => {
       if (nextSeed !== undefined) setSeed(nextSeed);
+      else if (prevSeed !== undefined) setSeed(rollSeed());
     },
   );
   const [copied, setCopied] = createSignal(false);
