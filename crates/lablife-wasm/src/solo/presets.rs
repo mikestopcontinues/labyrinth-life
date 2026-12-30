@@ -79,11 +79,14 @@ pub fn build_solo_preset_config(preset_id: &str) -> WasmResult<SoloConfig> {
 }
 
 /// Identifies the matching canonical preset ID for a `SoloConfig`, falling back to its archetype key.
+/// Matches `common` and `archetype` structurally so altered `label` / `is_control` metadata on
+/// imported replays never misclassifies a Wave 1 preset as `v7` or a raw archetype key.
 #[must_use]
 pub fn detect_solo_preset_id(config: &SoloConfig) -> String {
     for &id in &ALL_SOLO_PRESET_IDS {
         if let Ok(preset) = build_solo_preset_config(id)
-            && preset == *config
+            && preset.common == config.common
+            && preset.archetype == config.archetype
         {
             return id.to_owned();
         }
@@ -100,9 +103,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "az",
             "Shadow Hunt",
             "Score 11 points across 3 open goals while dodging the stalking Hunter's Gaze.",
-            "Torches",
-            3u8,
-            None,
         ),
         (
             SOLO_PRESET_USURPERS_WAKE,
@@ -110,9 +110,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "az",
             "Auditor's Spotlight",
             "Out-score the roaming Rival to 12 points before it steals 4 market cards.",
-            "Deck",
-            30u8,
-            Some(4u8),
         ),
         (
             SOLO_PRESET_THE_OTHER_YOU,
@@ -120,9 +117,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "az",
             "Twin Sightline",
             "Guide two linked explorers to bank 4 goals each before the 30-card deck runs dry.",
-            "Deck",
-            30u8,
-            None,
         ),
         (
             SOLO_PRESET_PATRON_TOUR,
@@ -130,9 +124,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "az",
             "The Grand Tour",
             "Score 14 points along the wandering Celebrity Patron's open commission sightlines.",
-            "Deck",
-            30u8,
-            None,
         ),
         (
             SOLO_PRESET_SHADOW_HUNT_CLEAN,
@@ -140,9 +131,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "ismcts32",
             "Shadow Hunt",
             "Score 12 points (2 entries/goal) with 4 torches — cleaner rules with Stalker Stun removed.",
-            "Torches",
-            4u8,
-            None,
         ),
         (
             SOLO_PRESET_USURPERS_WAKE_CLEAN,
@@ -150,9 +138,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "ismcts32",
             "Auditor's Spotlight",
             "Race the advancing Auditor to 11 points before 5 claims — cleaner rules with Obsession removed.",
-            "Deck",
-            28u8,
-            Some(5u8),
         ),
         (
             SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN,
@@ -160,9 +145,6 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "ismcts32",
             "Twin Sightline",
             "Bank 5 goals per twin via Cross-Twin Resonance — cleaner rules with Muse and Death Burn removed.",
-            "Deck",
-            32u8,
-            None,
         ),
         (
             SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
@@ -170,28 +152,24 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "ismcts32",
             "The Grand Tour",
             "Score 14 points with the rotating Patron's Dual Lens & Taste Persona — no Diva Selfie burn.",
-            "Deck",
-            28u8,
-            None,
         ),
     ];
     let mut out = Vec::with_capacity(entries.len());
-    for (
-        id,
-        variant,
-        recommended_hint_engine,
-        title,
-        description,
-        resource_label,
-        resource_count,
-        rival_target,
-    ) in entries
-    {
+    for (id, variant, recommended_hint_engine, title, description) in entries {
         let cfg = build_solo_preset_config(id)?;
         let config_id = cfg.config_id();
         let deck_size = match cfg.common.clock {
             ClockCoupling::DeckAsClock { deck_size } => deck_size,
             ClockCoupling::SeparateClock { clock_turns } => clock_turns,
+        };
+        let (resource_label, resource_count, rival_target) = match &cfg.archetype {
+            SoloArchetypeConfig::ShadowHunt { torches, .. } => ("Torches", *torches, None),
+            SoloArchetypeConfig::UsurpersWake {
+                rival_race_target, ..
+            } => ("Deck", deck_size, *rival_race_target),
+            SoloArchetypeConfig::TheOtherYou { .. } | SoloArchetypeConfig::PatronTour { .. } => {
+                ("Deck", deck_size, None)
+            }
         };
         out.push(WireSoloPresetMeta {
             id: id.to_owned(),

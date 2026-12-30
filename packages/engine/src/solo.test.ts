@@ -94,6 +94,7 @@ describe('SoloSessionClient WASM bridge', () => {
           const origState = client.getState();
           expect(restoredState.ok && origState.ok).toBe(true);
           if (restoredState.ok && origState.ok) {
+            expect(restoredState.value.presetId).toBe(preset.id);
             expect(restoredState.value.turn).toBe(origState.value.turn);
             expect(restoredState.value.phase).toEqual(origState.value.phase);
             expect(restoredState.value.board).toEqual(origState.value.board);

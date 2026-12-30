@@ -1159,7 +1159,7 @@ fn wasm_wire_types_ts_matches_generated_contract() {
 }
 
 #[test]
-fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
+fn solo_wasm_sessions_cover_all_eight_presets_replay_rewind_and_hints() {
     use lablife_wasm::WasmSoloSession;
     use lablife_wasm::solo::{
         ALL_SOLO_PRESET_IDS, WireSoloAction, WireSoloState, all_solo_preset_meta,
@@ -1296,6 +1296,28 @@ fn solo_wasm_sessions_cover_all_four_crowned_presets_replay_rewind_and_hints() {
             restored.state_json_inner(false).expect("restored state"),
             sess.state_json_inner(false).expect("orig state")
         );
+
+        // Label/is_control mutations on Wave 1 replays must still preserve exact Wave 1 presetId.
+        if meta.variant == "wave1" {
+            let mut altered: serde_json::Value =
+                serde_json::from_str(&replay_json).expect("parse replay json");
+            altered["config"]["label"] = serde_json::json!("custom/altered-label");
+            altered["config"]["is_control"] = serde_json::json!(true);
+            let altered_restored = WasmSoloSession::from_replay_json_inner(
+                &serde_json::to_string(&altered).expect("serialize altered replay"),
+            )
+            .expect("restore altered-label wave1 replay");
+            let altered_state: WireSoloState = serde_json::from_str(
+                &altered_restored
+                    .state_json_inner(false)
+                    .expect("altered state"),
+            )
+            .expect("parse altered state");
+            assert_eq!(
+                altered_state.preset_id, preset_id,
+                "altered label/is_control must still detect {preset_id}"
+            );
+        }
 
         // Rewind deterministically to action 0 and reject out-of-range.
         assert!(sess.rewind_to_inner(count_after + 1, false).is_err());

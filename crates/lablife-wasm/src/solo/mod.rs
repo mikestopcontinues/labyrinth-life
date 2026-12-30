@@ -86,7 +86,7 @@ fn build_wire_events(init_event: &WireSoloEvent, core_events: &[SoloEvent]) -> V
     out
 }
 
-/// Returns JSON metadata for all 4 crowned `solo-v7` presets.
+/// Returns JSON metadata for all 8 playable solo presets (4 `v7` baselines + 4 `wave1` winners).
 #[wasm_bindgen]
 pub fn wasm_solo_mode_presets_json() -> Result<String, JsValue> {
     all_solo_preset_meta()
@@ -96,7 +96,7 @@ pub fn wasm_solo_mode_presets_json() -> Result<String, JsValue> {
 
 /// Stateful WASM handle over `lablife_solo::SoloSession` providing strict legality validation,
 /// deterministic event synthesis, rewind, replay export/import, invariant checking, and optional
-/// neural/heuristic hint actions across all 4 crowned 1P solo modes.
+/// neural/heuristic hint actions across all 8 playable 1P solo presets (`v7` + `wave1`).
 #[wasm_bindgen]
 pub struct WasmSoloSession {
     inner: SoloSession,

@@ -36,7 +36,7 @@ export class WasmGameSession {
 /**
  * Stateful WASM handle over `lablife_solo::SoloSession` providing strict legality validation,
  * deterministic event synthesis, rewind, replay export/import, invariant checking, and optional
- * neural/heuristic hint actions across all 4 crowned 1P solo modes.
+ * neural/heuristic hint actions across all 8 playable 1P solo presets (`v7` + `wave1`).
  */
 export class WasmSoloSession {
     free(): void;
@@ -105,7 +105,7 @@ export function wasm_load_solo_model_slot(slot: string, bytes: Uint8Array | numb
 export function wasm_run_simulation(options_json: string): string;
 
 /**
- * Returns JSON metadata for all 4 crowned `solo-v7` presets.
+ * Returns JSON metadata for all 8 playable solo presets (4 `v7` baselines + 4 `wave1` winners).
  */
 export function wasm_solo_mode_presets_json(): string;
 
