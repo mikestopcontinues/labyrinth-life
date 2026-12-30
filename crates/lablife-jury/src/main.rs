@@ -4,12 +4,13 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
-    AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput, PublishAuditInput,
-    RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput, Rescore120Input,
-    default_rescore_out_path, evaluate_canonical_icon_system, format_recalibrate_summary,
-    load_queued_gen_request, resolve_custom_role_formatting, run_calibrate_files,
-    run_eval_role_workflow, run_gen_roles_workflow, run_publish_audit, run_recalibrate_panel,
-    run_rescore_120_workflow, write_json_atomically,
+    AudienceArtifactPaths, DEFAULT_SAFE_MARGIN_MM, EvalRoleWorkflowInput, GenRolesWorkflowInput,
+    PublishAuditInput, RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput,
+    Rescore120Input, audit_roles_json_file, default_rescore_out_path,
+    evaluate_canonical_icon_system, format_recalibrate_summary, load_queued_gen_request,
+    resolve_custom_role_formatting, run_calibrate_files, run_eval_role_workflow,
+    run_gen_roles_workflow, run_publish_audit, run_recalibrate_panel, run_rescore_120_workflow,
+    write_json_atomically,
 };
 use std::path::PathBuf;
 
@@ -60,15 +61,24 @@ enum Command {
         #[arg(long)]
         mock_panel: bool,
     },
-    /// Audit all 16 canonical locked icons for 6-way rotational orthogonality and WCAG contrast.
+    /// Audit all 16 canonical locked icons for readability (WCAG/ink balance), Machado 2009 CVD context, and informational rotational overlap.
     AuditIcons {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Measure Role Hexagon print clearance and optimal multi-line wrap for role text.
+    /// Measure Role Hexagon print clearance for single role text (--text) or an entire roles JSON file (--roles), separating hard border clips from safe-margin advisories.
+    #[command(group(
+        clap::ArgGroup::new("clearance_target")
+            .required(true)
+            .args(["text", "roles"])
+    ))]
     CheckClearance {
         #[arg(long)]
-        text: String,
+        text: Option<String>,
+        #[arg(long)]
+        roles: Option<PathBuf>,
+        #[arg(long, default_value_t = DEFAULT_SAFE_MARGIN_MM)]
+        safe_margin_mm: f64,
     },
     /// Compute human-vs-model PPI++ calibration summary from a ratings store, calibration pool, and/or audit JSON.
     Calibrate {
@@ -202,9 +212,26 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
-        Command::CheckClearance { text } => {
-            let formatted = resolve_custom_role_formatting(&text)?;
-            println!("{}", serde_json::to_string_pretty(&formatted)?);
+        Command::CheckClearance {
+            text,
+            roles,
+            safe_margin_mm,
+        } => {
+            if let Some(raw_text) = text {
+                if !safe_margin_mm.is_finite() || safe_margin_mm < 0.0 {
+                    anyhow::bail!(
+                        "safe_margin_mm must be finite and non-negative, got {safe_margin_mm}"
+                    );
+                }
+                let mut formatted = resolve_custom_role_formatting(&raw_text)?;
+                formatted.safe_margin_mm = safe_margin_mm;
+                formatted.clearance_status =
+                    lablife_jury::classify_clearance(formatted.min_clearance_mm, safe_margin_mm);
+                println!("{}", serde_json::to_string_pretty(&formatted)?);
+            } else if let Some(roles_path) = roles {
+                let report = audit_roles_json_file(&roles_path, safe_margin_mm)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
             Ok(())
         }
         Command::Calibrate {
