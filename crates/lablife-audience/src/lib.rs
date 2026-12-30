@@ -21,6 +21,9 @@ pub mod axes;
 pub mod coalition;
 pub mod cqr;
 pub mod error;
+pub mod release_convergence;
+mod release_convergence_gaps;
+mod release_convergence_types;
 pub mod solo;
 mod solo_portfolio;
 
@@ -47,6 +50,13 @@ pub use cqr::{
     parse_and_validate_cqr_model_v3,
 };
 pub use error::{AudienceError, AudienceResult};
+pub use release_convergence::{
+    ConvergenceContribution, EffortLevel, EvidenceTier, GapAttributionItem,
+    MultiRulesConvergenceInput, OpportunityLever, PhysicalReleaseGates, PillarScorecard,
+    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleaseConvergenceReport, ReleasePillarId,
+    RoleDeckConvergenceInput, SoloConvergenceInput, VisualCraftConvergenceInput,
+    try_compute_release_convergence,
+};
 pub use solo::{
     DEFAULT_PAIR_RULES_OVERHEAD_BGG, PpiEstimate, SharedBoxPairUplift, SharedBoxPortfolioSummary,
     SharedBoxUplift, SoloAudienceResult, SoloEvalAudienceBundle, SoloEvalProfileInput,
