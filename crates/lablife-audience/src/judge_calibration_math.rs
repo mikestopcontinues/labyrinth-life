@@ -1,6 +1,6 @@
 //! Pure mathematical kernels for [`super::judge_calibration`]: Euclidean simplex projection,
 //! L2-regularized simplex ridge regression, exact tie-adjusted Spearman/Kendall/pairwise metrics,
-//! exact two-sided `McNemar` binomial p-values, and group-clustered bootstrap intervals.
+//! and group-clustered paired bootstrap inference (no anti-conservative all-pairs binomial test).
 
 /// Euclidean projection onto the probability simplex `{ w >= 0, sum(w) = 1 }` (Duchi et al. 2008).
 #[must_use]
@@ -55,7 +55,6 @@ pub(super) fn fit_simplex_ridge(
         *m /= nf;
     }
 
-    // Centered normal matrix G = (1/n) Z_c^T Z_c and g = (1/n) Z_c^T y_c
     let mut gram = vec![0.0; k * k];
     let mut rhs = vec![0.0; k];
     let mut c_row = vec![0.0; k];
@@ -171,6 +170,40 @@ pub(super) fn pairwise_concordance(
     (wins, total, pct)
 }
 
+/// Single shared paired-concordance evaluator used for BOTH the point delta AND every
+/// group-clustered bootstrap draw so tie exclusions never disagree.
+#[must_use]
+pub(super) fn paired_concordance_counts(
+    indices: &[usize],
+    human: &[f64],
+    refit_pred: &[f64],
+    base_pred: &[f64],
+    min_diff: f64,
+) -> (usize, usize, usize) {
+    let mut rw = 0usize;
+    let mut bw = 0usize;
+    let mut tot = 0usize;
+    for a in 0..indices.len() {
+        let ia = indices[a];
+        for &ib in &indices[(a + 1)..] {
+            let dh = human[ia] - human[ib];
+            let dr = refit_pred[ia] - refit_pred[ib];
+            let db = base_pred[ia] - base_pred[ib];
+            if dh.abs() < min_diff || dr.abs() <= 1e-12 || db.abs() <= 1e-12 {
+                continue;
+            }
+            tot += 1;
+            if dh * dr > 0.0 {
+                rw += 1;
+            }
+            if dh * db > 0.0 {
+                bw += 1;
+            }
+        }
+    }
+    (rw, bw, tot)
+}
+
 fn average_ranks(vals: &[f64]) -> Vec<f64> {
     let n = vals.len();
     let mut order: Vec<usize> = (0..n).collect();
@@ -255,38 +288,15 @@ pub(super) fn kendall_tau_b(xs: &[f64], ys: &[f64]) -> Option<f64> {
     (denom > 1e-12).then(|| ((conc - disc) as f64 / denom).clamp(-1.0, 1.0))
 }
 
-/// Exact two-sided `McNemar` binomial p-value computed in log-space (overflow/underflow safe).
-#[must_use]
-pub(super) fn mcnemar_exact_two_sided(b: usize, c: usize) -> f64 {
-    let n = b + c;
-    if n == 0 {
-        return 1.0;
-    }
-    let k = b.min(c);
-    let mut log_fact = vec![0.0_f64; n + 1];
-    for i in 1..=n {
-        log_fact[i] = log_fact[i - 1] + (i as f64).ln();
-    }
-    let log_half_n = -(n as f64) * std::f64::consts::LN_2;
-    let mut tail = 0.0;
-    for i in 0..=k {
-        let log_p = log_fact[n] - log_fact[i] - log_fact[n - i] + log_half_n;
-        if log_p > -745.0 {
-            tail += log_p.exp();
-        }
-    }
-    (2.0 * tail).clamp(0.0, 1.0)
-}
-
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SplitMix64(u64);
+struct SplitMix64(u64);
 
 impl SplitMix64 {
-    pub(super) const fn new(seed: u64) -> Self {
+    const fn new(seed: u64) -> Self {
         Self(seed)
     }
 
-    pub(super) fn next_usize(&mut self, bound: usize) -> usize {
+    fn next_usize(&mut self, bound: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -296,9 +306,11 @@ impl SplitMix64 {
     }
 }
 
-/// Group-clustered bootstrap CI95 for `(refit_concordance_pct - baseline_concordance_pct)`.
+/// Group-clustered bootstrap `(se, ci95, p_two_sided)` over the exact same paired-concordance
+/// functional as the point estimate. Returns `(None, None, None)` when `< 2` paired groups or
+/// `< 2` valid bootstrap draws exist (never emits fake zero-width intervals).
 #[must_use]
-pub(super) fn group_bootstrap_delta_ci(
+pub(super) fn group_bootstrap_delta_stats(
     group_indices: &[Vec<usize>],
     human: &[f64],
     refit_pred: &[f64],
@@ -306,10 +318,10 @@ pub(super) fn group_bootstrap_delta_ci(
     min_diff: f64,
     draws: usize,
     seed: u64,
-) -> (f64, [f64; 2]) {
+) -> (Option<f64>, Option<[f64; 2]>, Option<f64>) {
     let g = group_indices.len();
     if g < 2 || draws == 0 {
-        return (0.0, [0.0, 0.0]);
+        return (None, None, None);
     }
     let mut rng = SplitMix64::new(seed);
     let mut deltas = Vec::with_capacity(draws);
@@ -319,37 +331,22 @@ pub(super) fn group_bootstrap_delta_ci(
         for _ in 0..g {
             sampled.extend_from_slice(&group_indices[rng.next_usize(g)]);
         }
-        let mut rw = 0usize;
-        let mut bw = 0usize;
-        let mut tot = 0usize;
-        for a in 0..sampled.len() {
-            let ia = sampled[a];
-            for &ib in &sampled[(a + 1)..] {
-                let dh = human[ia] - human[ib];
-                let dr = refit_pred[ia] - refit_pred[ib];
-                let db = base_pred[ia] - base_pred[ib];
-                if dh.abs() < min_diff || dr.abs() <= 1e-12 || db.abs() <= 1e-12 {
-                    continue;
-                }
-                tot += 1;
-                if dh * dr > 0.0 {
-                    rw += 1;
-                }
-                if dh * db > 0.0 {
-                    bw += 1;
-                }
-            }
-        }
+        let (rw, bw, tot) =
+            paired_concordance_counts(&sampled, human, refit_pred, base_pred, min_diff);
         if tot > 0 {
             deltas.push(((rw as f64) - (bw as f64)) * 100.0 / (tot as f64));
         }
     }
     if deltas.len() < 2 {
-        return (0.0, [0.0, 0.0]);
+        return (None, None, None);
     }
     let nf = deltas.len() as f64;
     let mean = deltas.iter().sum::<f64>() / nf;
     let var = deltas.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (nf - 1.0);
+    let n_pos = deltas.iter().filter(|&&d| d >= 0.0).count() as f64;
+    let n_neg = deltas.iter().filter(|&&d| d <= 0.0).count() as f64;
+    let p_two_sided = (2.0 * ((n_pos + 1.0) / (nf + 1.0)).min((n_neg + 1.0) / (nf + 1.0))).min(1.0);
+
     deltas.sort_by(f64::total_cmp);
     let q = |p: f64| -> f64 {
         let pos = p * ((deltas.len() - 1) as f64);
@@ -361,5 +358,9 @@ pub(super) fn group_bootstrap_delta_ci(
             deltas[lo] * ((hi as f64) - pos) + deltas[hi] * (pos - (lo as f64))
         }
     };
-    (var.max(0.0).sqrt(), [q(0.025), q(0.975)])
+    (
+        Some(var.max(0.0).sqrt()),
+        Some([q(0.025), q(0.975)]),
+        Some(p_two_sided),
+    )
 }

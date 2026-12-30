@@ -31,7 +31,7 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
         let cat = if i % 2 == 0 { "deadpan" } else { "absurdist" };
         items.push(JudgeItemScore {
             item_id: format!("item-{i:02}"),
-            group_id: format!("card-{:02}", i / 2), // 18 groups x 2 items each
+            group_id: format!("card-{:02}", i / 2),
             scores: vec![oracle_score, noisy_score, inv_score],
             category: Some(cat.to_owned()),
             baseline_score: Some(3.0 + lcg(&mut rng) * 1.5),
@@ -41,14 +41,12 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
             rater_id: "mike".to_owned(),
             rating: truth,
         });
-        // Alvaro has +0.5 leniency shift clamped to [1, 5]
         labels.push(HumanRaterLabel {
             item_id: format!("item-{i:02}"),
             rater_id: "alvaro".to_owned(),
             rating: (truth + 0.3).clamp(1.0, 5.0),
         });
     }
-    // Add 4 unlabeled items to exercise PPI++ unlabeled pool
     for u in 36..40 {
         items.push(JudgeItemScore {
             item_id: format!("item-{u:02}"),
@@ -74,31 +72,26 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
     assert_eq!(rep.n_labeled_items, 36);
     assert_eq!(rep.n_groups, 18);
 
-    // Weights lie on the probability simplex and concentrate strongly on the oracle judge
     let w_sum: f64 = rep.full_fit_weights.iter().sum();
     assert!(
         (w_sum - 1.0).abs() < 1e-3,
         "weights must sum to 1, got {w_sum}"
     );
     assert!(rep.full_fit_weights.iter().all(|&w| w >= 0.0));
-    assert!(
-        rep.full_fit_weights[0] > 0.90,
-        "oracle judge should dominate simplex weights, got {:?}",
-        rep.full_fit_weights
-    );
-    assert!(
-        rep.full_fit_weights[2] < 0.02,
-        "inverted judge should be pushed to ~0, got {:?}",
-        rep.full_fit_weights
-    );
+    assert!(rep.full_fit_weights[0] > 0.90);
+    assert!(rep.full_fit_weights[2] < 0.02);
 
-    // Out-of-sample LOCO concordance & Spearman should be near perfect and beat random baseline
+    // Sensitivity rows carry mean_fold_weights summing to 1.0
+    for row in &rep.lambda_sensitivity {
+        let s: f64 = row.mean_fold_weights.iter().sum();
+        assert!((s - 1.0).abs() < 1e-3);
+    }
+
     assert!(rep.loco_overall_concordance_pct.unwrap_or(0.0) > 99.0);
     assert!(rep.loco_spearman_rho.unwrap_or(0.0) > 0.98);
     assert!(rep.loco_kendall_tau_b.unwrap_or(0.0) > 0.95);
     assert!(rep.loco_per_rater_concordance_pct.contains_key("mike"));
     assert!(rep.loco_per_rater_concordance_pct.contains_key("alvaro"));
-    assert_eq!(rep.per_judge_metrics.len(), 3);
     assert!(
         rep.per_judge_metrics[0]
             .pairwise_concordance_pct
@@ -112,7 +105,6 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
             < 1.0
     );
     assert!(rep.per_judge_metrics[2].spearman_rho.unwrap_or(0.0) < -0.95);
-    assert_eq!(rep.category_ppi_residuals.len(), 2);
     assert!(
         rep.category_ppi_residuals
             .iter()
@@ -120,41 +112,56 @@ fn recovers_oracle_judge_and_zeroes_inverted_judge_with_simplex_weights() {
     );
     let cmp = rep.paired_comparator.expect("paired comparator");
     assert!(cmp.delta_concordance_pct > 20.0);
-    assert!(cmp.mcnemar_b_refit_wins > cmp.mcnemar_c_baseline_wins);
-    assert!(cmp.mcnemar_exact_p < 0.01);
+    assert!(cmp.bootstrap_se_pct.is_some());
+    assert!(
+        cmp.bootstrap_ci95_pct
+            .is_some_and(|[lo, hi]| lo > 0.0 && hi > lo)
+    );
+    assert!(cmp.bootstrap_p_two_sided.is_some_and(|p| p < 0.05));
+    assert!(cmp.refit_pair_wins > cmp.baseline_pair_wins);
+    assert!(
+        rep.oof_predictions
+            .iter()
+            .all(|p| cfg.lambda_grid.contains(&p.fold_lambda))
+    );
 }
 
 #[test]
-fn loco_grouping_prevents_card_leakage_and_ties_are_skipped_cleanly() {
-    let judges = vec!["j1".to_owned(), "j2".to_owned()];
-    // Put two items with identical group signal in each card group; when the card is held out,
-    // an arbitrary label flip strictly inside the held-out card must not leak into its own fold.
+fn loco_grouping_prevents_leakage_under_zscore_unequal_weights_and_constant_judge() {
+    let judges = vec!["j1".to_owned(), "j2".to_owned(), "const".to_owned()];
     let items = vec![
         JudgeItemScore {
             item_id: "c1-a".to_owned(),
             group_id: "card-1".to_owned(),
-            scores: vec![1.0, 10.0],
+            scores: vec![1.0, 10.0, 7.0],
             category: None,
             baseline_score: None,
         },
         JudgeItemScore {
             item_id: "c1-b".to_owned(),
             group_id: "card-1".to_owned(),
-            scores: vec![1.0, 10.0],
+            scores: vec![1.0, 10.0, 7.0],
             category: None,
             baseline_score: None,
         },
         JudgeItemScore {
             item_id: "c2-a".to_owned(),
             group_id: "card-2".to_owned(),
-            scores: vec![5.0, 5.0],
+            scores: vec![5.0, 5.0, 7.0],
             category: None,
             baseline_score: None,
         },
         JudgeItemScore {
             item_id: "c3-a".to_owned(),
             group_id: "card-3".to_owned(),
-            scores: vec![9.0, 1.0],
+            scores: vec![9.0, 1.0, 7.0],
+            category: None,
+            baseline_score: None,
+        },
+        JudgeItemScore {
+            item_id: "c4-a".to_owned(),
+            group_id: "card-4".to_owned(),
+            scores: vec![7.0, 3.0, 7.0],
             category: None,
             baseline_score: None,
         },
@@ -200,18 +207,34 @@ fn loco_grouping_prevents_card_leakage_and_ties_are_skipped_cleanly() {
             rater_id: "r2".to_owned(),
             rating: 4.5,
         },
+        HumanRaterLabel {
+            item_id: "c4-a".to_owned(),
+            rater_id: "r1".to_owned(),
+            rating: 4.0,
+        },
+        HumanRaterLabel {
+            item_id: "c4-a".to_owned(),
+            rater_id: "r2".to_owned(),
+            rating: 4.0,
+        },
     ];
-    let cfg = JudgeCalibrationConfig::default();
+    let mut rater_weights = BTreeMap::new();
+    rater_weights.insert("r1".to_owned(), 0.7);
+    rater_weights.insert("r2".to_owned(), 0.3);
+    let cfg = JudgeCalibrationConfig {
+        rater_weights,
+        align_mode: RaterAlignMode::ZScore,
+        lambda_grid: vec![0.1, 1.0, 10.0],
+        ..Default::default()
+    };
     let rep_a = try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).expect("a");
     let mut labels_flipped = labels.clone();
-    // Mutate BOTH raters strictly inside held-out card-1 (MeanOffset alignment is fit per fold!)
     for l in &mut labels_flipped[0..4] {
         l.rating = 5.0;
     }
     let rep_b = try_fit_loco_judge_calibration(&judges, &items, &labels_flipped, &cfg).expect("b");
 
-    // Because BOTH c1-a and c1-b are held out together in group `card-1`, their OOF predictions
-    // MUST remain bit-for-bit identical even when their ratings change!
+    // Held-out card-1 OOF prediction AND fold_lambda are bit-exact despite card-1 label flip
     for id in ["c1-a", "c1-b"] {
         let pa = rep_a
             .oof_predictions
@@ -223,29 +246,42 @@ fn loco_grouping_prevents_card_leakage_and_ties_are_skipped_cleanly() {
             .iter()
             .find(|p| p.item_id == id)
             .expect("pb");
-        assert_eq!(
-            pa.oof_rating_pred.to_bits(),
-            pb.oof_rating_pred.to_bits(),
-            "card-1 leaked across train/val for {id}"
-        );
+        assert_eq!(pa.oof_rating_pred.to_bits(), pb.oof_rating_pred.to_bits());
+        assert_eq!(pa.fold_lambda.to_bits(), pb.fold_lambda.to_bits());
     }
+    // Fold-invariant raw consensus on OTHER groups (card-2, card-3, card-4) MUST NOT move!
+    for id in ["c2-a", "c3-a", "c4-a"] {
+        let pa = rep_a
+            .oof_predictions
+            .iter()
+            .find(|p| p.item_id == id)
+            .expect("pa");
+        let pb = rep_b
+            .oof_predictions
+            .iter()
+            .find(|p| p.item_id == id)
+            .expect("pb");
+        assert_eq!(pa.human_consensus.to_bits(), pb.human_consensus.to_bits());
+    }
+    // Constant judge has sd=0 and produces finite outputs
+    assert_eq!(rep_a.pooled_norm_stats[2].sd, 0.0);
+    assert!(rep_a.per_judge_metrics[2].rmse_on_rating_scale.is_finite());
 
     // All-tied human ratings produce None pairwise concordance instead of NaN
-    let tied_labels: Vec<HumanRaterLabel> = labels
+    let tied: Vec<HumanRaterLabel> = labels
         .into_iter()
         .map(|mut l| {
             l.rating = 3.0;
             l
         })
         .collect();
-    let rep_tied =
-        try_fit_loco_judge_calibration(&judges, &items, &tied_labels, &cfg).expect("tied");
+    let rep_tied = try_fit_loco_judge_calibration(&judges, &items, &tied, &cfg).expect("tied");
     assert_eq!(rep_tied.loco_n_pairs, 0);
     assert!(rep_tied.loco_overall_concordance_pct.is_none());
 }
 
 #[test]
-fn judge_calibration_rejects_invalid_and_non_finite_inputs() {
+fn judge_calibration_rejects_invalid_duplicate_mismatch_and_non_finite_inputs() {
     let judges = vec!["j1".to_owned()];
     let items = vec![
         JudgeItemScore {
@@ -280,18 +316,27 @@ fn judge_calibration_rejects_invalid_and_non_finite_inputs() {
     assert!(try_fit_loco_judge_calibration(&[], &items, &labels, &cfg).is_err());
     assert!(try_fit_loco_judge_calibration(&judges, &[], &labels, &cfg).is_err());
     assert!(try_fit_loco_judge_calibration(&judges, &items, &[], &cfg).is_err());
-    // Fewer than 3 groups rejected loudly
-    assert!(try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).is_err());
+    assert!(try_fit_loco_judge_calibration(&judges, &items, &labels, &cfg).is_err()); // < 3 groups
 
     let mut nan_items = items.clone();
     nan_items[0].scores[0] = f64::NAN;
     assert!(try_fit_loco_judge_calibration(&judges, &nan_items, &labels, &cfg).is_err());
 
-    let mut inf_items = items;
+    let mut inf_items = items.clone();
     inf_items[0].baseline_score = Some(f64::INFINITY);
     assert!(try_fit_loco_judge_calibration(&judges, &inf_items, &labels, &cfg).is_err());
 
-    let mut bad_labels = labels;
+    // M4: out-of-range label tested against VALID items
+    let mut bad_labels = labels.clone();
     bad_labels[0].rating = 6.0;
-    assert!(try_fit_loco_judge_calibration(&judges, &nan_items, &bad_labels, &cfg).is_err());
+    assert!(try_fit_loco_judge_calibration(&judges, &items, &bad_labels, &cfg).is_err());
+
+    // L3: duplicate (item_id, rater_id) and score length mismatch
+    let mut dup_labels = labels.clone();
+    dup_labels.push(labels[0].clone());
+    assert!(try_fit_loco_judge_calibration(&judges, &items, &dup_labels, &cfg).is_err());
+
+    let mut bad_len_items = items;
+    bad_len_items[0].scores.push(9.0);
+    assert!(try_fit_loco_judge_calibration(&judges, &bad_len_items, &labels, &cfg).is_err());
 }

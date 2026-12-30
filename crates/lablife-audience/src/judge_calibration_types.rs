@@ -1,19 +1,19 @@
 //! Game-agnostic schemas and input validation for Leave-One-Group-Out (LOCO)
-//! multi-judge calibration and PPI++ residual auditing.
+//! multi-judge calibration and cross-fit PPI++ residual auditing.
 
 use super::error::{AudienceError, AudienceResult};
 use super::solo::{PpiEstimate, require_finite};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// Alignment applied to raw human ratings from different raters prior to consensus averaging.
+/// Alignment applied strictly inside training folds to human ratings from different raters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RaterAlignMode {
-    /// Subtracts each rater's additive leniency offset vs the global mean (preserving spread).
+    /// Subtracts each rater's additive leniency offset vs the training fold's global mean.
     #[default]
     MeanOffset,
-    /// Maps each rater to global mean & SD via z-standardization.
+    /// Maps each rater to the training fold's global mean & SD via z-standardization.
     ZScore,
     /// Uses raw unaligned human ratings.
     None,
@@ -52,7 +52,7 @@ pub struct JudgeCalibrationConfig {
     pub rater_weights: BTreeMap<String, f64>,
     #[serde(default)]
     pub align_mode: RaterAlignMode,
-    /// Minimum aligned human rating difference required to count a pair in pairwise concordance.
+    /// Minimum raw weighted human consensus difference required to count a pair in concordance.
     pub min_pair_human_diff: f64,
     /// L2 shrinkage penalties toward the uniform simplex prior `1/K` (selected via inner group CV).
     pub lambda_grid: Vec<f64>,
@@ -99,7 +99,7 @@ pub struct JudgeStandaloneMetrics {
     pub n_pairs: usize,
 }
 
-/// Fixed-`lambda` Leave-One-Group-Out sensitivity row.
+/// Fixed-`lambda` Leave-One-Group-Out sensitivity row with fold-averaged weights.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LambdaSensitivityRow {
@@ -107,10 +107,11 @@ pub struct LambdaSensitivityRow {
     pub loco_pairwise_concordance_pct: Option<f64>,
     pub loco_spearman_rho: Option<f64>,
     pub loco_rmse: f64,
-    pub weights: Vec<f64>,
+    /// Mean simplex weights across the exact LOCO folds that produced this row's metrics.
+    pub mean_fold_weights: Vec<f64>,
 }
 
-/// Per-category PPI++ residual diagnostics comparing aligned human ratings against OOF predictions.
+/// Per-category cross-fit PPI++ residual diagnostics (`f_OOF` on labeled, mean `f_-g` on unlabeled).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryPpiResidual {
@@ -124,20 +125,24 @@ pub struct CategoryPpiResidual {
     pub ppi_estimate: Option<PpiEstimate>,
 }
 
-/// Paired out-of-sample comparison against an optional legacy/baseline score vector.
+/// Paired out-of-sample comparison using exact group-clustered bootstrap on the pairwise functional.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairedComparatorSummary {
     pub baseline_loco_concordance_pct: Option<f64>,
     pub refit_loco_concordance_pct: Option<f64>,
     pub delta_concordance_pct: f64,
-    pub bootstrap_se_pct: f64,
-    pub bootstrap_ci95_pct: [f64; 2],
+    /// `None` when fewer than 2 paired groups or 2 valid bootstrap draws exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_se_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_ci95_pct: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_p_two_sided: Option<f64>,
     pub n_paired_items: usize,
     pub n_paired_pairs: usize,
-    pub mcnemar_b_refit_wins: usize,
-    pub mcnemar_c_baseline_wins: usize,
-    pub mcnemar_exact_p: f64,
+    pub refit_pair_wins: usize,
+    pub baseline_pair_wins: usize,
 }
 
 /// Out-of-fold prediction record for one labeled item.
@@ -148,15 +153,17 @@ pub struct OofItemPrediction {
     pub group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Fold-invariant raw weighted human consensus target.
     pub human_consensus: f64,
     pub oof_blended_z: f64,
     pub oof_rating_pred: f64,
-    pub selected_lambda: f64,
+    /// Actual penalty `lambda` selected inside this item's outer training fold.
+    pub fold_lambda: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_score: Option<f64>,
 }
 
-/// Complete leak-free LOCO judge-calibration and PPI++ diagnostic report.
+/// Complete leak-free LOCO judge-calibration and cross-fit PPI++ diagnostic report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JudgeCalibrationReport {
