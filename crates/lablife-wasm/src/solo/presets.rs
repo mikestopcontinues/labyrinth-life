@@ -130,28 +130,28 @@ pub fn all_solo_preset_meta() -> WasmResult<Vec<WireSoloPresetMeta>> {
             "wave1",
             "ismcts32",
             "Shadow Hunt",
-            "Score 12 points (2 entries/goal) with 4 torches — cleaner rules with Stalker Stun removed.",
+            "Score 9 points (1 entry/goal) across 3 open goals with 3 torches and a 26-card deck — no Stalker Stun.",
         ),
         (
             SOLO_PRESET_USURPERS_WAKE_CLEAN,
             "wave1",
             "ismcts32",
             "Auditor's Spotlight",
-            "Race the advancing Auditor to 11 points before 5 claims — cleaner rules with Obsession removed.",
+            "Race the advancing Auditor to 11 points before 4 claims (28-card deck) — cleaner rules with Erosion and Obsession removed.",
         ),
         (
             SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN,
             "wave1",
             "ismcts32",
             "Twin Sightline",
-            "Bank 5 goals per twin via Cross-Twin Resonance — cleaner rules with Muse and Death Burn removed.",
+            "Bank 5 goals per twin via Cross-Twin Resonance with Muse on Bank (29-card deck, no Death Burn).",
         ),
         (
             SOLO_PRESET_PATRON_TOUR_DUAL_LENS,
             "wave1",
             "ismcts32",
             "The Grand Tour",
-            "Score 14 points with the rotating Patron's Dual Lens & Taste Persona — no Diva Selfie burn.",
+            "Score 13 points along the wandering Patron's 3 open commissions (Panorama cap 3, 1 burn, 26-card deck) — no Taste Persona or Diva Selfie.",
         ),
     ];
     let mut out = Vec::with_capacity(entries.len());
@@ -359,17 +359,17 @@ fn wave1_common(deck_size: u8, erosion: ErosionRule) -> CommonSoloAxes {
 
 fn build_shadow_hunt_clean() -> SoloConfig {
     SoloConfig {
-        label: "bx/shadow-hunt:deck_size=32|goal_entries_to_bank=2|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=12|torches=4".into(),
+        label: "bx/shadow-hunt:deck_size=26|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3".into(),
         is_control: false,
-        common: wave1_common(32, ErosionRule::None),
+        common: wave1_common(26, ErosionRule::None),
         archetype: SoloArchetypeConfig::ShadowHunt {
             hunter_count: 1,
             hunter_motion: HunterMotion::AlwaysOneHexToward,
             hunger_ambush: false,
             strike_severity: StrikeSeverity::OneTorchOnly,
-            torches: 4,
-            target_points: 12,
-            goal_entries_to_bank: 2,
+            torches: 3,
+            target_points: 9,
+            goal_entries_to_bank: 1,
             strike_relocation: HunterRelocation::StayPutStun1,
             stalker_signature: false,
             predator_mode: ShadowPredatorMode::TheGaze,
@@ -384,15 +384,15 @@ fn build_shadow_hunt_clean() -> SoloConfig {
 
 fn build_patron_tour_dual_lens() -> SoloConfig {
     SoloConfig {
-        label: "bx/patron-tour:deck_size=28|diva_selfie=false|motion=rotate-60|open_commissions=3|restless_burn_cards=1|scoring=dual-lens|target_points=14|taste_persona=true".into(),
+        label: "bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=3|restless_burn_cards=1|scoring=panorama-3|target_points=13|taste_persona=false".into(),
         is_control: false,
-        common: wave1_common(28, ErosionRule::None),
+        common: wave1_common(26, ErosionRule::None),
         archetype: SoloArchetypeConfig::PatronTour {
             open_commissions: 3,
-            target_points: 14,
-            motion: PatronMotion::Rotate60Cw,
-            scoring: PatronScoring::DualLens,
-            taste_persona: true,
+            target_points: 13,
+            motion: PatronMotion::WanderingCelebrity,
+            scoring: PatronScoring::DistanceScaled { cap: 3 },
+            taste_persona: false,
             taste_bonus_pts: 1,
             restless_burn_cards: 1,
             diva_selfie: false,
@@ -402,9 +402,9 @@ fn build_patron_tour_dual_lens() -> SoloConfig {
 
 fn build_usurpers_wake_clean() -> SoloConfig {
     SoloConfig {
-        label: "bx/usurpers-wake:deck_size=28|erosion=wake-collapse|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|win_race_target=11".into(),
+        label: "bx/usurpers-wake:deck_size=28|erosion=none|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=4|win_race_target=11".into(),
         is_control: false,
-        common: wave1_common(28, ErosionRule::WakeCollapse),
+        common: wave1_common(28, ErosionRule::None),
         archetype: SoloArchetypeConfig::UsurpersWake {
             market_width: 3,
             rival_motion: RivalMotion::Bounce,
@@ -417,7 +417,7 @@ fn build_usurpers_wake_clean() -> SoloConfig {
             rival_board_mode: RivalBoardMode::ClockworkAdvance,
             auditor_spotlight: true,
             win_race_target: Some(11),
-            rival_race_target: Some(5),
+            rival_race_target: Some(4),
             restless_burn_cards: 1,
         },
     }
@@ -425,9 +425,9 @@ fn build_usurpers_wake_clean() -> SoloConfig {
 
 fn build_the_other_you_cross_twin() -> SoloConfig {
     SoloConfig {
-        label: "bx/the-other-you:collision_rule=swap-goals|deck_size=32|follow_steps=3|goal_quota_each=5|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0".into(),
+        label: "bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=3|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=0".into(),
         is_control: false,
-        common: wave1_common(32, ErosionRule::None),
+        common: wave1_common(29, ErosionRule::None),
         archetype: SoloArchetypeConfig::TheOtherYou {
             tether_radius: None,
             max_sync_gap: None,
@@ -442,7 +442,7 @@ fn build_the_other_you_cross_twin() -> SoloConfig {
             mentor_persona: false,
             spent_reunion: false,
             zero_death_burn_cards: 0,
-            muse_on_bank: false,
+            muse_on_bank: true,
         },
     }
 }

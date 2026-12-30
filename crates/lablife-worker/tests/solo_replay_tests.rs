@@ -179,15 +179,15 @@ fn all_eight_solo_configs() -> Vec<(&'static str, SoloConfig)> {
     let sh_wave1 = SoloConfig {
         label: "wave1/shadow-hunt-clean".into(),
         is_control: false,
-        common: wave1_common(32, ErosionRule::None),
+        common: wave1_common(26, ErosionRule::None),
         archetype: SoloArchetypeConfig::ShadowHunt {
             hunter_count: 1,
             hunter_motion: HunterMotion::AlwaysOneHexToward,
             hunger_ambush: false,
             strike_severity: StrikeSeverity::OneTorchOnly,
-            torches: 4,
-            target_points: 12,
-            goal_entries_to_bank: 2,
+            torches: 3,
+            target_points: 9,
+            goal_entries_to_bank: 1,
             strike_relocation: HunterRelocation::StayPutStun1,
             stalker_signature: false,
             predator_mode: ShadowPredatorMode::TheGaze,
@@ -202,7 +202,7 @@ fn all_eight_solo_configs() -> Vec<(&'static str, SoloConfig)> {
     let uw_wave1 = SoloConfig {
         label: "wave1/usurpers-wake-clean".into(),
         is_control: false,
-        common: wave1_common(28, ErosionRule::WakeCollapse),
+        common: wave1_common(28, ErosionRule::None),
         archetype: SoloArchetypeConfig::UsurpersWake {
             market_width: 3,
             rival_motion: RivalMotion::Bounce,
@@ -215,7 +215,7 @@ fn all_eight_solo_configs() -> Vec<(&'static str, SoloConfig)> {
             rival_board_mode: RivalBoardMode::ClockworkAdvance,
             auditor_spotlight: true,
             win_race_target: Some(11),
-            rival_race_target: Some(5),
+            rival_race_target: Some(4),
             restless_burn_cards: 1,
         },
     };
@@ -223,7 +223,7 @@ fn all_eight_solo_configs() -> Vec<(&'static str, SoloConfig)> {
     let oy_wave1 = SoloConfig {
         label: "wave1/the-other-you-cross-twin".into(),
         is_control: false,
-        common: wave1_common(32, ErosionRule::None),
+        common: wave1_common(29, ErosionRule::None),
         archetype: SoloArchetypeConfig::TheOtherYou {
             tether_radius: None,
             max_sync_gap: None,
@@ -238,20 +238,20 @@ fn all_eight_solo_configs() -> Vec<(&'static str, SoloConfig)> {
             mentor_persona: false,
             spent_reunion: false,
             zero_death_burn_cards: 0,
-            muse_on_bank: false,
+            muse_on_bank: true,
         },
     };
 
     let pt_wave1 = SoloConfig {
         label: "wave1/patron-tour-dual-lens".into(),
         is_control: false,
-        common: wave1_common(28, ErosionRule::None),
+        common: wave1_common(26, ErosionRule::None),
         archetype: SoloArchetypeConfig::PatronTour {
             open_commissions: 3,
-            target_points: 14,
-            motion: PatronMotion::Rotate60Cw,
-            scoring: PatronScoring::DualLens,
-            taste_persona: true,
+            target_points: 13,
+            motion: PatronMotion::WanderingCelebrity,
+            scoring: PatronScoring::DistanceScaled { cap: 3 },
+            taste_persona: false,
             taste_bonus_pts: 1,
             restless_burn_cards: 1,
             diva_selfie: false,

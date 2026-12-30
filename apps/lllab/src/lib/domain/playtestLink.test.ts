@@ -352,7 +352,7 @@ describe('resolveSoloPlaytestTarget and buildSoloPlaytestHref', () => {
 
     expect(
       resolveSoloPlaytestTarget('shadow-hunt', {
-        configId: 'shadow-hunt-e174b6cf154cd1c3',
+        configId: 'shadow-hunt-f8cd55a158d18e8e',
         dataset: 'v7',
         origin: 'http://localhost:4173',
       }),
@@ -364,20 +364,20 @@ describe('resolveSoloPlaytestTarget and buildSoloPlaytestHref', () => {
     });
     expect(
       buildSoloPlaytestHref('usurpers-wake', {
-        configId: 'usurpers-wake-b9c6fe4962a0e7fa',
+        configId: 'usurpers-wake-5f592673edd14b9a',
         origin: 'http://localhost:4173/',
       }),
     ).toBe('http://localhost:4173/play?mode=solo&solo=usurpers-wake-clean');
     expect(
       buildSoloPlaytestHref('TheOtherYou', {
-        configId: 'the-other-you-0a7e937b617cd12a',
+        configId: 'the-other-you-e0eb804cc036cdf1',
         dataset: 'v7b-cosmo',
         origin: 'https://playtest.example',
       }),
     ).toBe('https://playtest.example/play?mode=solo&solo=the-other-you-cross-twin');
     expect(
       buildSoloPlaytestHref('patron-tour', {
-        configId: 'patron-tour-2387fa4a1f9bff0b',
+        configId: 'patron-tour-9ac81a18ce80104a',
         origin: 'https://playtest.example/',
       }),
     ).toBe('https://playtest.example/play?mode=solo&solo=patron-tour-dual-lens');

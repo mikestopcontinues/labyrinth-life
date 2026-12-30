@@ -72,6 +72,24 @@ const CURATED_PRESETS: readonly {
       'Canonical rules keeping printed Luck (discard and replace hand) for zero hand-sifting downtime.',
   },
   {
+    id: 'mp-frontier-open',
+    title: 'Frontier · Open Table (n=17)',
+    summary:
+      'Exploratory #1 measured Open candidate (Joint5 92.10, T* 26/21/20/18): KH→Sanctuary, Hijack-3, Optional Power, 3-Act Chapters, Greed+, Faith table fallback.',
+  },
+  {
+    id: 'mp-frontier-pm18',
+    title: 'Frontier · PM18 Play Mat (n=14)',
+    summary:
+      'Exploratory #1 measured PM18 candidate (Joint5 92.27, T* 29/22/21/18): Ricochet walls/stop voids, KH→Sanctuary, Late-Twist Chapters, KH Side Hustle, Last Lap.',
+  },
+  {
+    id: 'mp-frontier-pm9',
+    title: 'Frontier · PM9 Play Mat (n=11)',
+    summary:
+      'Exploratory #1 measured PM9 candidate (Joint5 91.98, T* 27/21/20/18): Draw2-Keep3 Luck, Fresh Hex, 3-Act Chapters, Greed Side Hustle, Greed+.',
+  },
+  {
     id: 'sudden-death-armageddon',
     title: 'Classic PDF Rules',
     summary:

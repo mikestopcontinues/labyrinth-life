@@ -1169,12 +1169,12 @@ fn solo_wasm_sessions_cover_all_eight_presets_replay_rewind_and_hints() {
     let presets = all_solo_preset_meta().expect("solo preset metadata");
     assert_eq!(presets.len(), 8);
 
-    // Pin exact Wave 1 solo-bayes.sqlite config_id hashes + hint engine routing.
+    // Pin exact confirmed solo-confirm-v1-26 champion config_id hashes + hint engine routing.
     let expected_wave1 = [
-        ("shadow-hunt-clean", "shadow-hunt-e174b6cf154cd1c3"),
-        ("patron-tour-dual-lens", "patron-tour-2387fa4a1f9bff0b"),
-        ("usurpers-wake-clean", "usurpers-wake-b9c6fe4962a0e7fa"),
-        ("the-other-you-cross-twin", "the-other-you-0a7e937b617cd12a"),
+        ("shadow-hunt-clean", "shadow-hunt-f8cd55a158d18e8e"),
+        ("patron-tour-dual-lens", "patron-tour-9ac81a18ce80104a"),
+        ("usurpers-wake-clean", "usurpers-wake-5f592673edd14b9a"),
+        ("the-other-you-cross-twin", "the-other-you-e0eb804cc036cdf1"),
     ];
     for (id, expected_cfg_id) in expected_wave1 {
         let meta = presets
