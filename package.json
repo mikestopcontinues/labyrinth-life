@@ -34,6 +34,8 @@
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
     "dev": "cargo run --release --bin lablife-labd -- dev",
     "lllab": "cargo run --release --bin lablife-labd -- dev",
+    "lllab:op": "sh scripts/run-with-op.sh cargo run --release --bin lablife-labd -- dev",
+    "jury:op": "sh scripts/run-with-op.sh cargo run --release --bin lablife-jury --",
     "lllab:spa": "pnpm --filter @lablife/lllab dev:spa",
     "lllab:build": "pnpm --filter @lablife/lllab build",
     "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
