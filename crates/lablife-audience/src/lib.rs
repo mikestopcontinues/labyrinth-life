@@ -25,6 +25,7 @@ pub mod judge_calibration;
 mod judge_calibration_math;
 mod judge_calibration_types;
 pub mod release_convergence;
+mod release_convergence_craft;
 mod release_convergence_gaps;
 mod release_convergence_types;
 pub mod solo;
@@ -63,7 +64,8 @@ pub use release_convergence::{
     EvidenceTier, GapAttributionItem, MAX_SOLO_VOTER_SHARE, MultiRulesConvergenceInput,
     OpportunityLever, PhysicalReleaseGates, PillarScorecard, ReleaseConvergenceConfig,
     ReleaseConvergenceInput, ReleaseConvergenceReport, ReleasePillarId, RoleDeckConvergenceInput,
-    SoloConvergenceInput, VisualCraftConvergenceInput, try_compute_release_convergence,
+    SoloConvergenceInput, VisionCohortWeights, VisualCraftConvergenceInput,
+    try_compute_release_convergence,
 };
 pub use solo::{
     DEFAULT_PAIR_RULES_OVERHEAD_BGG, PpiEstimate, SharedBoxPairUplift, SharedBoxPortfolioSummary,

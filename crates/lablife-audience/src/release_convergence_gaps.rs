@@ -7,9 +7,9 @@
 use super::cqr::round4;
 use super::release_convergence::{
     AttributionKind, EffortLevel, EvidenceTier, GapAttributionItem, OpportunityLever,
-    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleasePillarId, compute_craft_penalty_bgg,
-    compute_role_delta_bgg,
+    ReleaseConvergenceConfig, ReleaseConvergenceInput, ReleasePillarId, compute_role_delta_bgg,
 };
+use super::release_convergence_craft::compute_craft_penalty_bgg;
 
 pub(super) fn build_gaps(
     input: &ReleaseConvergenceInput,
@@ -304,22 +304,39 @@ pub(super) fn build_opportunities(
     }
 
     if let Some(craft) = &input.craft {
-        let (neg_pen, _) = compute_craft_penalty_bgg(craft, cfg);
+        let (neg_pen, defects) = compute_craft_penalty_bgg(craft, cfg);
         let recoverable = (-neg_pen).max(0.0);
         if recoverable > 1e-6 {
+            let has_normal_issue =
+                craft.normal_indistinguishable_pairs > 0 || craft.min_wcag_contrast < 7.0;
+            let title = if has_normal_issue {
+                "Restore normal-vision color separation & WCAG ink contrast"
+            } else if craft.hard_clipped_roles.unwrap_or(0) > 0 {
+                "Fix hard-clipped role border wrap & evaluate non-destructive cues"
+            } else {
+                "Evaluate non-destructive accessibility cues or digital assist"
+            };
+            let rationale = if has_normal_issue {
+                format!(
+                    "Majority-vision issues impact {:.1}% of buyers directly and outweigh minority CVD adjustments.",
+                    cfg.vision_cohort.normal_vision_share * 100.0
+                )
+            } else {
+                format!(
+                    "{} defect(s) remain under buyer-cohort weighting; prefer non-destructive cues, clean line breaks, or digital assist — preserve normal-vision palette vibrancy.",
+                    defects.len()
+                )
+            };
             opps.push(OpportunityLever {
-                id: "close_cvd_legibility_icon_defects".to_owned(),
+                id: "close_craft_ergonomic_defects".to_owned(),
                 kind: AttributionKind::DirectBoxBgg,
                 pillar: ReleasePillarId::VisualPrintCraft,
-                title: "Fix CVD color pairs, Snellen blurb sizing & tight role wraps".to_owned(),
+                title: title.to_owned(),
                 bgg_upside: Some(round4(recoverable)),
                 upside_metric_label: format!("recover +{recoverable:.3} BGG modeled drag"),
                 effort: EffortLevel::Low,
                 evidence_tier: EvidenceTier::ModeledAssumption,
-                rationale: format!(
-                    "{:.1}% of 4–6P tables include a red-green CVD player; typography & wrap fixes require zero rule changes.",
-                    craft.table_rg_cvd_incidence_pct
-                ),
+                rationale,
                 route: "/style/icons".to_owned(),
             });
         }

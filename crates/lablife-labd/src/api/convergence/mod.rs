@@ -300,20 +300,96 @@ fn cvd_indistinguishable(visual_leg: Option<&Value>, mode_name: &str) -> usize {
         .unwrap_or(0) as usize
 }
 
+const MM_PER_PRINT_UNIT: f64 = 88.9 / 180_180.0;
+const SQRT3: f64 = 1.732_050_807_568_877_2;
+const HALF_SQRT3: f64 = SQRT3 * 0.5;
+
+fn role_char_width_em(ch: char) -> f64 {
+    match ch {
+        ' ' => 0.28,
+        'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => 0.26,
+        'f' | 'j' | 'r' | 't' | '-' | '(' | ')' => 0.36,
+        'm' | 'w' | 'M' | 'W' => 0.86,
+        'A'..='Z' => 0.68,
+        '0'..='9' => 0.56,
+        _ => 0.54,
+    }
+}
+
+/// Computes `lablife_jury::measure_multiline_role_clearance_mm` reusing one prebuilt print
+/// geometry snapshot across the entire deck instead of rebuilding it 120 times.
+fn role_clearance_mm_with_metrics(
+    print_text: &str,
+    metrics: &lablife_core::CardNLayoutMetrics,
+) -> f64 {
+    let lines: Vec<&str> = print_text
+        .split('\n')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return 0.0;
+    }
+    let a_prime = metrics.role_hex_radius * HALF_SQRT3 - metrics.role_hex_border_width * 0.5;
+    let cap_height = metrics.role_font_size * 0.72;
+    let descender = metrics.role_font_size * 0.22;
+    let n = lines.len() as f64;
+    let mut min_clearance_units = f64::INFINITY;
+    for (idx, line) in lines.iter().enumerate() {
+        let baseline_y =
+            (idx as f64 - (n - 1.0) * 0.5) * metrics.role_line_height + metrics.role_baseline_shift;
+        let half_w =
+            line.chars().map(role_char_width_em).sum::<f64>() * metrics.role_font_size * 0.5;
+        let abs_x = half_w.abs();
+        for corner_y in [baseline_y - cap_height, baseline_y + descender] {
+            let abs_y = corner_y.abs();
+            let vertical_margin = a_prime - abs_x;
+            let slanted_margin = a_prime - (0.5 * abs_x + HALF_SQRT3 * abs_y);
+            min_clearance_units = min_clearance_units.min(vertical_margin.min(slanted_margin));
+        }
+    }
+    ((min_clearance_units * MM_PER_PRINT_UNIT) * 100.0).round() / 100.0
+}
+
+/// Fail-closed analytical clip census returning `None` on missing/corrupt `base.json`,
+/// non-array `roles`, or `0` named roles so readiness never awards fake zero-clip credit.
+fn count_hard_clipped_roles(path: &std::path::Path) -> Option<(usize, usize)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc = serde_json::from_str::<Value>(&text).ok()?;
+    let roles = doc.get("roles")?.as_array()?;
+    let geom = lablife_core::build_static_card_geometry();
+    let mut total = 0usize;
+    let mut clipped = 0usize;
+    for role in roles {
+        if let Some(name) = role.get("name").and_then(Value::as_str) {
+            total += 1;
+            if role_clearance_mm_with_metrics(name, &geom.print) < 0.0 {
+                clipped += 1;
+            }
+        }
+    }
+    (total > 0).then_some((clipped, total))
+}
+
 fn build_craft_input(
     icon_audit: Option<&Value>,
     visual_leg: Option<&Value>,
     micro_round: Option<&Value>,
+    clip_census: Option<(usize, usize)>,
 ) -> Option<VisualCraftConvergenceInput> {
-    if icon_audit.is_none() && visual_leg.is_none() {
-        return None;
-    }
-    let typo = visual_leg.and_then(|v| v.get("typographyAudit"));
+    let typo = visual_leg?.get("typographyAudit")?;
+    let power_title_table_arcminutes = f64_at(typo, "powerTitleArcminutesTilted")?;
+    let role_table_arcminutes = f64_at(typo, "roleArcminutesTilted")?;
+    let power_blurb_x_height_mm = f64_at(typo, "powerBlurbXHeightMm")?;
     let geometry_composite100 = micro_round
         .and_then(|m| m.get("rankedCardAndSetArms"))
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|arm| f64_at(arm, "composite100"));
+    let severe_rg_cvd_indistinguishable_pairs = cvd_indistinguishable(visual_leg, "deuteranopia")
+        .max(cvd_indistinguishable(visual_leg, "protanopia"));
+    let (hard_clipped_roles, total_roles_audited) =
+        clip_census.map_or((None, 0), |(c, t)| (Some(c), t));
 
     Some(VisualCraftConvergenceInput {
         geometry_locked: true,
@@ -339,24 +415,18 @@ fn build_craft_input(
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),
         roles_with_4plus_lines: typo
-            .and_then(|t| t.get("rolesWith4PlusLines"))
+            .get("rolesWith4PlusLines")
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize,
-        lines_exceeding_safe_chord: typo
-            .and_then(|t| t.get("linesExceedingSafeHexChord"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize,
-        power_blurb_below_snellen_20_20: typo
-            .and_then(|t| t.get("powerBlurbBelowSnellen2020Limit"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        deuteranopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "deuteranopia"),
-        protanopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "protanopia"),
+        hard_clipped_roles,
+        total_roles_audited,
+        power_title_table_arcminutes,
+        role_table_arcminutes,
+        power_blurb_x_height_mm,
         normal_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "normal"),
-        table_rg_cvd_incidence_pct: typo
-            .and_then(|t| f64_at(t, "table4To6PlayerRedGreenCvdIncidencePct"))
-            .unwrap_or(0.0)
-            .clamp(0.0, 100.0),
+        mild_rg_cvd_indistinguishable_pairs: 0,
+        severe_rg_cvd_indistinguishable_pairs,
+        tritanopia_indistinguishable_pairs: cvd_indistinguishable(visual_leg, "tritanopia"),
         release_gates: PhysicalReleaseGates::default(),
         human_playtest_games_completed: 0,
     })
@@ -372,7 +442,8 @@ pub(super) async fn load_release_convergence_cached(
     solo_stamps: &ConvergenceSoloStamps,
 ) -> Option<ReleaseConvergenceReport> {
     let model_cfg = ReleaseConvergenceConfig::default();
-    let (bgg_conf, roles_audit, human_ppi, icon_audit, visual_leg, micro_round, solo) = tokio::join!(
+    let roles_path = cfg.repo_root.join("data/roles/base.json");
+    let (bgg_conf, roles_audit, human_ppi, icon_audit, visual_leg, micro_round, solo, clip_join) = tokio::join!(
         load_audience_file_cached(cfg, cache, "bgg-confidence-calibration-study.json"),
         load_audience_file_cached(cfg, cache, "all-120-roles-deck-audit.json"),
         load_audience_file_cached(cfg, cache, "human-2rater-ppi-calibration-study.json"),
@@ -384,7 +455,9 @@ pub(super) async fn load_release_convergence_cached(
             solo_stamps,
             model_cfg.default_pair_rules_overhead_bgg
         ),
+        tokio::task::spawn_blocking(move || count_hard_clipped_roles(&roles_path)),
     );
+    let clip_census = clip_join.ok().flatten();
 
     let multi = build_multi_input(
         overview_ruleset,
@@ -400,6 +473,7 @@ pub(super) async fn load_release_convergence_cached(
         icon_audit.as_ref().map(|(v, _, _)| v.as_ref()),
         visual_leg.as_ref().map(|(v, _, _)| v.as_ref()),
         micro_round.as_ref().map(|(v, _, _)| v.as_ref()),
+        clip_census,
     );
 
     let input = ReleaseConvergenceInput {
@@ -413,6 +487,61 @@ pub(super) async fn load_release_convergence_cached(
         Err(err) => {
             tracing::warn!(error = %err, "release convergence computation skipped");
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn reused_geometry_clearance_matches_lablife_jury_on_canonical_deck() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/roles/base.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+            return;
+        };
+        let Some(roles) = doc.get("roles").and_then(Value::as_array) else {
+            return;
+        };
+        let geom = lablife_core::build_static_card_geometry();
+        let mut expected_clipped = 0usize;
+        let mut expected_total = 0usize;
+        for role in roles {
+            if let Some(name) = role.get("name").and_then(Value::as_str) {
+                expected_total += 1;
+                let a = role_clearance_mm_with_metrics(name, &geom.print);
+                let b = lablife_jury::measure_multiline_role_clearance_mm(name);
+                assert_eq!(a.to_bits(), b.to_bits(), "mismatch on role `{name}`");
+                if b < 0.0 {
+                    expected_clipped += 1;
+                }
+            }
+        }
+        assert_eq!(
+            count_hard_clipped_roles(&path),
+            Some((expected_clipped, expected_total))
+        );
+    }
+
+    #[test]
+    fn count_hard_clipped_roles_fails_closed_on_missing_or_empty() {
+        assert_eq!(
+            count_hard_clipped_roles(std::path::Path::new("/nonexistent/base.json")),
+            None
+        );
+        let dir = tempfile::tempdir();
+        if let Ok(d) = dir {
+            let bad = d.path().join("bad.json");
+            let _ = std::fs::write(&bad, "{not json");
+            assert_eq!(count_hard_clipped_roles(&bad), None);
+            let empty = d.path().join("empty.json");
+            let _ = std::fs::write(&empty, r#"{"roles":[]}"#);
+            assert_eq!(count_hard_clipped_roles(&empty), None);
         }
     }
 }
