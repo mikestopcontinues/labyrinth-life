@@ -1,7 +1,7 @@
 //! Reverse [`SoloConfig`] -> [`MultiModeCellId`] mapping, paired CRN signature ablations,
 //! and canonical `solo-v7` crowned anchor configs inside the unified 4-mode space.
 
-use super::space::BayesAblationSpec;
+use super::space::{BayesAblationSpec, cell_to_solo_config};
 use lablife_lab::surrogate::{MultiModeCellId, MultiModeFactorSpace};
 use lablife_solo::config::{
     CharmCommandTreatment, ClockCoupling, ErosionRule, HunterMotion, OtherYouSynergy, PatronMotion,
@@ -197,7 +197,12 @@ pub fn solo_config_to_cell(
         key.push('=');
         key.push_str(v);
     }
-    space.cell_from_key(&key)
+    let cell = space.cell_from_key(&key)?;
+    let decoded = cell_to_solo_config(space, cell).ok()?;
+    if decoded.common != cfg.common || decoded.archetype != cfg.archetype {
+        return None;
+    }
+    Some(cell)
 }
 
 /// Returns paired 120-card CRN ablations for a promoted High-fidelity cell (`dead-charm-command-120`
@@ -285,57 +290,84 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
             });
         }
         SoloArchetypeConfig::PatronTour {
-            diva_selfie: true, ..
-        } => {
-            let mut c = cfg.clone();
-            c.label = format!("{}#no-diva", cfg.label);
-            c.is_control = true;
-            if let SoloArchetypeConfig::PatronTour { diva_selfie, .. } = &mut c.archetype {
-                *diva_selfie = false;
-            }
-            out.push(BayesAblationSpec {
-                kind: "no-diva-selfie",
-                ablated: c,
-            });
-        }
-        SoloArchetypeConfig::PatronTour {
-            taste_persona: true,
+            diva_selfie,
+            scoring,
+            taste_persona,
             ..
         } => {
-            let mut c = cfg.clone();
-            c.label = format!("{}#no-taste", cfg.label);
-            c.is_control = true;
-            if let SoloArchetypeConfig::PatronTour { taste_persona, .. } = &mut c.archetype {
-                *taste_persona = false;
+            if *diva_selfie {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-diva", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::PatronTour { diva_selfie, .. } = &mut c.archetype {
+                    *diva_selfie = false;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-diva-selfie",
+                    ablated: c,
+                });
             }
-            out.push(BayesAblationSpec {
-                kind: "no-taste-persona",
-                ablated: c,
-            });
+            if *scoring == PatronScoring::DualLens {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-dual-lens", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::PatronTour { scoring, .. } = &mut c.archetype {
+                    *scoring = PatronScoring::StrictSightline;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-dual-lens",
+                    ablated: c,
+                });
+            }
+            if *taste_persona {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-taste", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::PatronTour { taste_persona, .. } = &mut c.archetype {
+                    *taste_persona = false;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-taste-persona",
+                    ablated: c,
+                });
+            }
         }
         SoloArchetypeConfig::ShadowHunt { .. }
         | SoloArchetypeConfig::UsurpersWake { .. }
-        | SoloArchetypeConfig::TheOtherYou { .. }
-        | SoloArchetypeConfig::PatronTour { .. } => {}
+        | SoloArchetypeConfig::TheOtherYou { .. } => {}
     }
 
     out
 }
 
-/// Canonical `solo-v7` crowned finalist configs (one per mode + `PatronTour` cozy anchor)
-/// guaranteed to lie inside the unified 4-mode space.
-#[cfg(test)]
+/// Canonical Batch-0 anchor and control configs (7 in-grid cells):
+/// the 4 crowned `solo-v7` champions, `PatronTour` cozy rung-1 anchor, paired `PatronTour`
+/// `diva_selfie=false` positive fix control, and `ShadowHunt` over-easy cozy negative control.
 #[must_use]
 pub fn crowned_v7_anchor_configs() -> Vec<SoloConfig> {
     let (cfgs, _) = crate::matrix::build_wave5_final_matrix();
     let keep = [
         "v7-shadow/r3-s5-1entry-t12-d30-l3",
+        "v7-shadow/r1-s3-1entry-cozy-t9-d30-l4",
         "v7-rival/r3-r4-moatpause-burn2-t12-r4-d30",
         "v7-orbit/r3-o5-muse-zerodeath-53-burn2-d29",
         "v7-patron/alt-panorama-diva-notaste-t13-d30",
         "v7-patron/r1-panorama-cozy-t13-d32",
     ];
-    cfgs.into_iter()
+    let mut out: Vec<SoloConfig> = cfgs
+        .into_iter()
         .filter(|c| keep.contains(&c.label.as_str()))
-        .collect()
+        .collect();
+    if let Some(mut nodiva) = out
+        .iter()
+        .find(|c| c.label == "v7-patron/alt-panorama-diva-notaste-t13-d30")
+        .cloned()
+    {
+        nodiva.label = "v7-patron/alt-panorama-nodiva-notaste-t13-d30".into();
+        if let SoloArchetypeConfig::PatronTour { diva_selfie, .. } = &mut nodiva.archetype {
+            *diva_selfie = false;
+        }
+        out.push(nodiva);
+    }
+    out
 }

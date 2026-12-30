@@ -1,5 +1,5 @@
 //! Stage A (`Screen`) and Stage B (`High`) cell evaluators, canonical `lablife-audience` 1P BGG
-//! projection, analytical uncertainty estimates, and `lablife-store` row mapping.
+//! projection, multi-tier uncertainty estimates, and `lablife-store` row mapping.
 
 use super::space::cell_to_solo_config;
 use super::space_map::signature_ablations_for;
@@ -14,11 +14,14 @@ use lablife_lab::surrogate::{
     EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeObservation,
 };
 use lablife_rules::types::CardDef;
-use lablife_solo::config::{DefenseSlot, ErosionRule, SoloConfig};
+use lablife_solo::config::{
+    DefenseSlot, ErosionRule, PatronScoring, SoloArchetypeConfig, SoloConfig, UsurperCoupRule,
+    UsurperObsession,
+};
 use lablife_solo_ai::{
     MAX_SOLO_TRUNK_BATCH, SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary,
     SoloFastNet, SoloGumbelConfig, SoloScoreBreakdown, compute_solo_score,
-    play_solo_games_with_net_batched, summarize_results,
+    compute_solo_screen_score, play_solo_games_with_net_batched, summarize_results,
 };
 use lablife_store::solo::{SoloAblationRow, SoloConfigRow, SoloEvalRow, SoloScoreRow};
 use rayon::prelude::*;
@@ -26,6 +29,11 @@ use std::sync::Arc;
 
 /// Shared `lablife-labd` solo audience voter share (`DEFAULT_SOLO_VOTER_SHARE`).
 pub const DEFAULT_SOLO_VOTER_SHARE: f64 = 0.22;
+
+/// Neutral `SF` and `MN` placeholders used ONLY for Stage A `1P BGG` audience projection so
+/// unmeasured Oracle/ablation pillars do not inject `-0.12..-0.30` bias.
+pub const SCREEN_AUDIENCE_SF_PLACEHOLDER: f64 = 75.0;
+pub const SCREEN_AUDIENCE_MN_PLACEHOLDER: f64 = 65.0;
 
 /// Shared parameters for Stage A / Stage B cell evaluation.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +46,18 @@ pub struct EvalStageParams<'a> {
     pub solo_voter_share: f64,
 }
 
+/// Multi-tier binomial sample metadata for [`estimate_obs_se`].
+#[derive(Debug, Clone, Copy)]
+pub struct SeSample {
+    pub fidelity: EvalFidelity,
+    pub clb_win_rate: f64,
+    pub clb_games: u32,
+    pub primary_win_rate: f64,
+    pub primary_games: u32,
+    pub oracle_win_rate: Option<f64>,
+    pub oracle_games: u32,
+}
+
 /// One evaluated cell record ready for both `MultiModeSurrogate` and portfolio status summaries.
 #[derive(Debug, Clone)]
 pub struct EvaluatedCellRecord {
@@ -48,6 +68,8 @@ pub struct EvaluatedCellRecord {
     pub fidelity: EvalFidelity,
     pub score: f64,
     pub audience: SoloAudienceResult,
+    pub high_minus_clb32: Option<f64>,
+    pub is_inverted: Option<bool>,
 }
 
 /// Output of evaluating one cell at either Stage A (`Screen`) or Stage B (`High`).
@@ -59,10 +81,10 @@ pub struct CellEvalOutcome {
     pub eval_rows: Vec<SoloEvalRow>,
     pub score_row: SoloScoreRow,
     pub ablation_rows: Vec<SoloAblationRow>,
-    pub ablation_config_rows: Vec<SoloConfigRow>,
 }
 
-/// Matches `lablife-labd/src/solo/audience.rs` extra-rule complexity counting bit-for-bit.
+/// Counts both common optional rules and active archetype-specific optional rules (contract
+/// synchronized with `lablife-labd/src/solo/audience.rs`).
 #[must_use]
 pub fn extra_rules_count_for_config(cfg: &SoloConfig) -> usize {
     let mut count = 0usize;
@@ -75,36 +97,93 @@ pub fn extra_rules_count_for_config(cfg: &SoloConfig) -> usize {
     if cfg.common.defense_slot == DefenseSlot::Sanctuary {
         count += 1;
     }
+    match &cfg.archetype {
+        SoloArchetypeConfig::ShadowHunt {
+            stalker_stun_on_match,
+            gaze_dare,
+            dare_bonus,
+            ..
+        } => {
+            count += usize::from(*stalker_stun_on_match)
+                + usize::from(*gaze_dare)
+                + usize::from(*dare_bonus);
+        }
+        SoloArchetypeConfig::UsurpersWake {
+            obsession,
+            auditor_spotlight,
+            coup,
+            ..
+        } => {
+            count += usize::from(*obsession != UsurperObsession::None)
+                + usize::from(*auditor_spotlight)
+                + usize::from(*coup != UsurperCoupRule::None);
+        }
+        SoloArchetypeConfig::TheOtherYou {
+            muse_on_bank,
+            mentor_persona,
+            spent_reunion,
+            zero_death_burn_cards,
+            ..
+        } => {
+            count += usize::from(*muse_on_bank)
+                + usize::from(*mentor_persona)
+                + usize::from(*spent_reunion)
+                + usize::from(*zero_death_burn_cards > 0);
+        }
+        SoloArchetypeConfig::PatronTour {
+            taste_persona,
+            diva_selfie,
+            scoring,
+            ..
+        } => {
+            count += usize::from(*taste_persona)
+                + usize::from(*diva_selfie)
+                + usize::from(*scoring == PatronScoring::DualLens);
+        }
+    }
     count
 }
 
-fn binomial_se(p: f64, n: u32) -> f64 {
+fn binomial_var(p: f64, n: u32) -> f64 {
     let p_c = p.clamp(0.0, 1.0);
-    ((p_c * (1.0 - p_c) + 0.01) / n.max(1) as f64).sqrt()
+    (p_c * (1.0 - p_c) + 0.01) / n.max(1) as f64
 }
 
-/// Computes analytical `(score_se, appeal_se)` from fidelity tier, win rate, and game count.
+/// Computes analytical `(score_se, appeal_se)` from combined multi-tier binomial variance
+/// (`~4.5–6.5 pt` at `32` Screen games, `~2.3–3.5 pt` at `96/64` High/Oracle games).
 #[must_use]
-pub fn estimate_obs_se(fidelity: EvalFidelity, win_rate: f64, n_games: u32) -> (f64, f64) {
-    let p_se = binomial_se(win_rate, n_games);
-    match fidelity {
-        EvalFidelity::Screen => (
-            (55.0 * p_se + 2.5).clamp(1.5, 18.0),
-            (0.65 * p_se + 0.06).clamp(0.03, 0.45),
-        ),
-        EvalFidelity::High => (
-            (45.0 * p_se + 1.0).clamp(0.8, 12.0),
-            (0.55 * p_se + 0.03).clamp(0.02, 0.30),
-        ),
+pub fn estimate_obs_se(sample: SeSample) -> (f64, f64) {
+    let clb_var = binomial_var(sample.clb_win_rate, sample.clb_games);
+    match sample.fidelity {
+        EvalFidelity::Screen => {
+            let clb_se = clb_var.sqrt();
+            (
+                (55.0 * clb_se + 0.6).clamp(1.5, 18.0),
+                (0.75 * clb_se + 0.025).clamp(0.03, 0.45),
+            )
+        }
+        EvalFidelity::High => {
+            let pri_var = binomial_var(sample.primary_win_rate, sample.primary_games);
+            let orc_var = sample
+                .oracle_win_rate
+                .map_or(pri_var, |op| binomial_var(op, sample.oracle_games.max(1)));
+            let comb_se = (0.35 * clb_var + 0.45 * pri_var + 0.20 * orc_var).sqrt();
+            (
+                (50.0 * comb_se + 0.4).clamp(0.8, 12.0),
+                (0.60 * comb_se + 0.015).clamp(0.02, 0.30),
+            )
+        }
     }
 }
 
-/// Evaluates canonical `1P BGG` audience rating & uplift for a `(cfg, score, primary_eval)`.
+/// Evaluates canonical `1P BGG` audience rating & uplift for a `(cfg, score, clb_win_rate)`.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_audience_bundle(
     cfg: &SoloConfig,
     score: &SoloScoreBreakdown,
-    primary_win_rate: f64,
+    sf_override: Option<f64>,
+    mn_override: Option<f64>,
+    human_clb_win_rate: f64,
     avg_turns: f64,
     pure_rotary_rate: f64,
     stall_rotary_rate: f64,
@@ -118,9 +197,9 @@ pub fn evaluate_audience_bundle(
         dr: f64::from(score.dr),
         tn: f64::from(score.tn),
         ae: f64::from(score.ae),
-        sf: f64::from(score.sf),
-        mn: f64::from(score.mn),
-        win_rate: primary_win_rate,
+        sf: sf_override.unwrap_or_else(|| f64::from(score.sf)),
+        mn: mn_override.unwrap_or_else(|| f64::from(score.mn)),
+        win_rate: human_clb_win_rate,
         avg_turns,
         pure_rotary_rate,
         stall_rotary_rate,
@@ -222,12 +301,11 @@ pub fn to_score_row(run_id: &str, config_id: &str, sc: &SoloScoreBreakdown) -> S
     }
 }
 
-/// Evaluates Stage A (`Screen`): `Rnd` + `Grd` + `Clb32` + optional `Pol` prior.
+/// Evaluates Stage A (`Screen`): strictly `(Rnd, Grd, Clb32)` with zero weak `Pol` inversion.
 pub fn evaluate_cell_screen(
     space: &MultiModeFactorSpace,
     cell: MultiModeCellId,
     cards: &Arc<[CardDef]>,
-    net: Option<&SoloFastNet>,
     params: &EvalStageParams<'_>,
 ) -> Result<CellEvalOutcome> {
     let cfg = cell_to_solo_config(space, cell)?;
@@ -235,47 +313,35 @@ pub fn evaluate_cell_screen(
     let rnd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Random, params.games, &prefix)?;
     let grd = eval_tier_parallel(&cfg, cards, SoloAgentTier::Greedy, params.games, &prefix)?;
     let clb = eval_tier_parallel(&cfg, cards, SoloAgentTier::Ismcts32, params.games, &prefix)?;
-    let pol = if let Some(n) = net {
-        Some(eval_net_tier(
-            &cfg,
-            cards,
-            n,
-            SoloAgentTier::NeuralPolicy,
-            SoloGumbelConfig::policy_only(),
-            params.games,
-            &prefix,
-        )?)
-    } else {
-        None
-    };
 
-    let primary = pol.as_ref().unwrap_or(&clb);
-    let score = compute_solo_score(&rnd, &grd, &clb, pol.as_ref(), None, &[]);
+    let score = compute_solo_screen_score(&rnd, &grd, &clb);
     let bundle = evaluate_audience_bundle(
         &cfg,
         &score,
-        f64::from(primary.win_rate),
-        f64::from(primary.avg_turns),
-        f64::from(primary.pure_rotary_rate),
-        f64::from(primary.stall_rotary_rate),
+        Some(SCREEN_AUDIENCE_SF_PLACEHOLDER),
+        Some(SCREEN_AUDIENCE_MN_PLACEHOLDER),
+        f64::from(clb.win_rate),
+        f64::from(clb.avg_turns),
+        f64::from(clb.pure_rotary_rate),
+        f64::from(clb.stall_rotary_rate),
         params.base_mp_bgg,
         params.solo_voter_share,
     )?;
-    let (score_se, appeal_se) = estimate_obs_se(
-        EvalFidelity::Screen,
-        f64::from(primary.win_rate),
-        params.games,
-    );
+    let (score_se, appeal_se) = estimate_obs_se(SeSample {
+        fidelity: EvalFidelity::Screen,
+        clb_win_rate: f64::from(clb.win_rate),
+        clb_games: params.games,
+        primary_win_rate: f64::from(clb.win_rate),
+        primary_games: params.games,
+        oracle_win_rate: None,
+        oracle_games: 0,
+    });
 
-    let mut eval_rows = vec![
+    let eval_rows = vec![
         to_eval_row(params.run_id, &rnd)?,
         to_eval_row(params.run_id, &grd)?,
         to_eval_row(params.run_id, &clb)?,
     ];
-    if let Some(p) = &pol {
-        eval_rows.push(to_eval_row(params.run_id, p)?);
-    }
-
     let config_id = cfg.config_id();
     let config_row = to_config_row(&cfg)?;
     let score_row = to_score_row(params.run_id, &config_id, &score);
@@ -295,6 +361,8 @@ pub fn evaluate_cell_screen(
         fidelity: EvalFidelity::Screen,
         score: f64::from(score.total),
         audience: bundle.audience,
+        high_minus_clb32: None,
+        is_inverted: None,
     };
 
     Ok(CellEvalOutcome {
@@ -304,17 +372,18 @@ pub fn evaluate_cell_screen(
         eval_rows,
         score_row,
         ablation_rows: Vec::new(),
-        ablation_config_rows: Vec::new(),
     })
 }
 
-/// Evaluates Stage B (`High`): `AZ` + `Oracle` (or `Exp128` + `Orc128` when `--model` omitted)
-/// plus paired-CRN ablations (`MN`), preserving Stage A `rnd`/`grd`/`clb32`/`pol` rows in SQLite.
+/// Evaluates Stage B (`High`): `Exp128` + `Orc128` (default) or explicit `--model` `AZ` + `Oracle`,
+/// plus namespaced paired-CRN ablations (`MN`) stored strictly in `solo_ablations` (never colliding
+/// with `solo_configs` or polluting `solo_evaluations`).
 pub fn evaluate_cell_high(
     space: &MultiModeFactorSpace,
     cell: MultiModeCellId,
     cards: &Arc<[CardDef]>,
     net: Option<&SoloFastNet>,
+    screen_archive: &[SoloEvalRow],
     params: &EvalStageParams<'_>,
 ) -> Result<CellEvalOutcome> {
     let cfg = cell_to_solo_config(space, cell)?;
@@ -355,16 +424,32 @@ pub fn evaluate_cell_high(
         (exp, o)
     };
 
+    let high_minus_clb32 = f64::from(high.win_rate) - f64::from(clb.win_rate);
+    let is_inverted = high.win_rate < clb.win_rate;
+    if net.is_some() && high.win_rate < clb.win_rate + 0.03 {
+        tracing::warn!(
+            label = %cfg.label,
+            az_wr = %format!("{:.3}", high.win_rate),
+            clb32_wr = %format!("{:.3}", clb.win_rate),
+            delta = %format!("{:+.3}", high_minus_clb32),
+            "Neural AZ failed to clear Clb32 + 0.03 margin (OOD inversion signal)"
+        );
+    }
+
     let config_id = cfg.config_id();
     let abls = signature_ablations_for(&cfg);
     let jsd_seeds = params.games.clamp(4, 24);
     let mut signals = Vec::with_capacity(abls.len());
     let mut ablation_rows = Vec::with_capacity(abls.len());
-    let mut ablation_config_rows = Vec::with_capacity(abls.len());
-    let mut eval_rows = vec![
-        to_eval_row(params.run_id, &high)?,
-        to_eval_row(params.run_id, &orc)?,
-    ];
+
+    // Canonical CRN-aligned High-seed rows + archived Stage A `screen_*` rows inside one tx.
+    let mut eval_rows = Vec::with_capacity(5 + screen_archive.len());
+    eval_rows.extend(screen_archive.iter().cloned());
+    eval_rows.push(to_eval_row(params.run_id, &rnd)?);
+    eval_rows.push(to_eval_row(params.run_id, &grd)?);
+    eval_rows.push(to_eval_row(params.run_id, &clb)?);
+    eval_rows.push(to_eval_row(params.run_id, &high)?);
+    eval_rows.push(to_eval_row(params.run_id, &orc)?);
 
     for abl in abls {
         let abl_eval = if let Some(n) = net {
@@ -410,12 +495,13 @@ pub fn evaluate_cell_high(
         };
         let wr_delta = high.win_rate - abl_eval.win_rate;
         let prog_delta = high.avg_progress_norm - abl_eval.avg_progress_norm;
-        ablation_config_rows.push(to_config_row(&abl.ablated)?);
-        eval_rows.push(to_eval_row(params.run_id, &abl_eval)?);
+        // Namespace ablation IDs so 1-edit sibling configs never collide in `solo_configs` or
+        // inject stray rows into `solo_evaluations`.
+        let abl_ns_id = format!("{}#abl:{}", abl.ablated.config_id(), abl.kind);
         ablation_rows.push(SoloAblationRow {
             run_id: params.run_id.to_owned(),
             base_config_id: config_id.clone(),
-            ablation_config_id: abl.ablated.config_id(),
+            ablation_config_id: abl_ns_id,
             ablation_kind: abl.kind.to_owned(),
             win_rate_delta: f64::from(wr_delta),
             progress_delta: f64::from(prog_delta),
@@ -434,15 +520,24 @@ pub fn evaluate_cell_high(
     let bundle = evaluate_audience_bundle(
         &cfg,
         &score,
-        f64::from(high.win_rate),
+        None,
+        None,
+        f64::from(clb.win_rate),
         f64::from(high.avg_turns),
         f64::from(high.pure_rotary_rate),
         f64::from(high.stall_rotary_rate),
         params.base_mp_bgg,
         params.solo_voter_share,
     )?;
-    let (score_se, appeal_se) =
-        estimate_obs_se(EvalFidelity::High, f64::from(high.win_rate), params.games);
+    let (score_se, appeal_se) = estimate_obs_se(SeSample {
+        fidelity: EvalFidelity::High,
+        clb_win_rate: f64::from(clb.win_rate),
+        clb_games: params.games,
+        primary_win_rate: f64::from(high.win_rate),
+        primary_games: params.games,
+        oracle_win_rate: Some(f64::from(orc.win_rate)),
+        oracle_games: params.oracle_games,
+    });
 
     let config_row = to_config_row(&cfg)?;
     let score_row = to_score_row(params.run_id, &config_id, &score);
@@ -462,6 +557,8 @@ pub fn evaluate_cell_high(
         fidelity: EvalFidelity::High,
         score: f64::from(score.total),
         audience: bundle.audience,
+        high_minus_clb32: Some(high_minus_clb32),
+        is_inverted: Some(is_inverted),
     };
 
     Ok(CellEvalOutcome {
@@ -471,6 +568,5 @@ pub fn evaluate_cell_high(
         eval_rows,
         score_row,
         ablation_rows,
-        ablation_config_rows,
     })
 }

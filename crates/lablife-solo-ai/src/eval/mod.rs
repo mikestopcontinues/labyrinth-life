@@ -23,7 +23,10 @@ pub use jsd::{
     measure_paired_crn_policy_jsd_seed_with_net, measure_paired_crn_policy_jsd_with_net,
     reduce_jsd_samples,
 };
-pub use score::{SoloAblationSignal, SoloScoreBreakdown, compute_solo_score, summarize_results};
+pub use score::{
+    SoloAblationSignal, SoloScoreBreakdown, compute_solo_score, compute_solo_screen_score,
+    summarize_results,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SoloGameResult {

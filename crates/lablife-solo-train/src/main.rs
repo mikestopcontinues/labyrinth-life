@@ -148,34 +148,31 @@ enum Command {
         /// Target SQLite DB path (defaults to `~/.local/share/lablife/solo-bayes.sqlite`).
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Optional `LLNN` checkpoint path (defaults to `checkpoints/solo-v7b/best.llnn`; falls back to non-NN `clb32` if omitted and default file is absent).
-        #[arg(long, conflicts_with = "no_model")]
+        /// Optional `LLNN` checkpoint path. Omitting runs OOD-free heuristic mode (`Exp128`+`Orc128`); passing `--model` opts into neural `AZ`+`Oracle` and fails loudly if missing.
+        #[arg(long)]
         model: Option<PathBuf>,
-        /// Explicitly disable `LLNN` neural evaluation (uses `clb32` Screen + `exp128`/`orc128` High).
-        #[arg(long, default_value_t = false)]
-        no_model: bool,
         #[arg(long, default_value_t = 6)]
         threads: usize,
-        /// Number of batches to execute (`0` = run continuously until `SIGINT`/`SIGTERM`).
+        /// Number of adaptive batches to execute after Batch-0 anchors (`0` = run continuously until `SIGINT`/`SIGTERM`).
         #[arg(long, default_value_t = 0)]
         batches: usize,
-        #[arg(long, default_value_t = 8)]
+        #[arg(long, default_value_t = 12)]
         screen_budget: usize,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 4)]
         promote_budget: usize,
-        #[arg(long, default_value_t = 24)]
-        screen_games: u32,
-        #[arg(long, default_value_t = 64)]
-        promote_games: u32,
-        #[arg(long, default_value_t = 64)]
-        az_sims: usize,
         #[arg(long, default_value_t = 32)]
+        screen_games: u32,
+        #[arg(long, default_value_t = 96)]
+        promote_games: u32,
+        #[arg(long, default_value_t = 128)]
+        az_sims: usize,
+        #[arg(long, default_value_t = 64)]
         oracle_games: u32,
-        #[arg(long, default_value_t = 0.70)]
+        #[arg(long, default_value_t = 0.65)]
         frontier_alpha: f64,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 1)]
         min_per_mode_screen: usize,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 3)]
         min_pairs_per_mode: usize,
         #[arg(long, default_value_t = 7.40)]
         base_mp_bgg: f64,
@@ -358,7 +355,6 @@ async fn main() -> Result<()> {
         Command::BayesExplore {
             db,
             model,
-            no_model,
             threads,
             batches,
             screen_budget,
@@ -374,27 +370,11 @@ async fn main() -> Result<()> {
             seed,
         } => {
             let db = db.unwrap_or_else(|| default_solo_db("solo-bayes.sqlite"));
-            let resolved_model = if no_model {
-                None
-            } else if let Some(explicit) = model {
-                Some(explicit)
-            } else {
-                let default_path = PathBuf::from("checkpoints/solo-v7b/best.llnn");
-                if default_path.exists() {
-                    Some(default_path)
-                } else {
-                    tracing::warn!(
-                        path = %default_path.display(),
-                        "Default LLNN model not found; falling back to non-NN clb32/exp128 heuristics"
-                    );
-                    None
-                }
-            };
             let stop_flag = Arc::new(AtomicBool::new(false));
             spawn_shutdown_signal_listener(Arc::clone(&stop_flag))?;
             let args = bayes::BayesExploreArgs {
                 db,
-                model: resolved_model,
+                model,
                 threads,
                 batches,
                 screen_budget,
@@ -410,6 +390,7 @@ async fn main() -> Result<()> {
                 solo_voter_share: bayes::BayesExploreArgs::with_defaults(PathBuf::new(), None)
                     .solo_voter_share,
                 seed,
+                seed_anchors: true,
             };
             bayes::run_bayes_explore(args, &stop_flag).await?;
         }
