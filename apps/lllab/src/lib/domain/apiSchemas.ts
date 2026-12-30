@@ -16,6 +16,7 @@ import {
   JointRecordSchema,
   PriorityRequestSchema,
 } from './schemas';
+import { ReleaseConvergenceReportSchema } from './releaseConvergence';
 import { SweepConfigSchema, SweepStatusSchema } from './sweepSchemas';
 
 const ModelScoresSchema = v.object({
@@ -568,6 +569,8 @@ export const OverviewPayloadSchema = v.object({
     audienceCount: v.number(),
   }),
   canonicalTileLoops: v.optional(v.nullable(CanonicalTileLoopsSchema)),
+  convergenceConfigKey: v.optional(v.nullable(v.string())),
+  releaseConvergence: v.optional(v.nullable(ReleaseConvergenceReportSchema)),
 });
 export type OverviewPayload = v.InferOutput<typeof OverviewPayloadSchema>;
 

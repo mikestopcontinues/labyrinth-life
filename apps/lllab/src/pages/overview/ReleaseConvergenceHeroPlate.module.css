@@ -1,0 +1,313 @@
+.heroTop {
+  display: grid;
+  grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.forecastBlock {
+  display: grid;
+  gap: var(--space-2);
+  padding-right: var(--space-4);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.forecastLabel {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.forecastValueRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.forecastValue {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.forecastTarget {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.forecastMeta {
+  display: grid;
+  gap: 3px;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.provenanceRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+}
+
+.waterfall {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.waterfallAxis {
+  display: grid;
+  grid-template-columns: minmax(250px, 315px) minmax(120px, 1fr) 70px;
+  gap: var(--space-3);
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.axisTrack {
+  display: flex;
+  justify-content: space-between;
+  position: relative;
+}
+
+.waterfallRow {
+  display: grid;
+  grid-template-columns: minmax(250px, 315px) minmax(120px, 1fr) 70px;
+  gap: var(--space-3);
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.waterfallLabelCol {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.waterfallTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.waterfallNote {
+  font-size: var(--text-2xs);
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.barTrack {
+  position: relative;
+  height: 16px;
+  background: var(--surface-soft);
+  border-radius: var(--radius-xs);
+}
+
+.targetRule {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  border-left: 1px dashed var(--ink-primary);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.barSeg {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.barBase {
+  background: var(--ink-secondary);
+}
+
+.barPos {
+  background: var(--delta-pos);
+}
+
+.barNeg {
+  background: var(--delta-neg);
+}
+
+.waterfallDelta {
+  text-align: right;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.waterfallTotal {
+  display: grid;
+  grid-template-columns: minmax(250px, 315px) minmax(120px, 1fr) 70px;
+  gap: var(--space-3);
+  align-items: center;
+  padding-top: 6px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pillarStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+}
+
+.pillarCell {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: var(--space-3) var(--space-4);
+  border-right: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.pillarCell:last-child {
+  border-right: 0;
+}
+
+.pillarHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pillarTitle {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.pillarValueRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.pillarValue {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pillarUnit {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-left: 4px;
+}
+
+.pillarDelta {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pillarNote {
+  margin: 0;
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.pillarFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.pillarLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--accent-select);
+  text-decoration: none;
+}
+
+.pillarLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 1080px) {
+  .heroTop {
+    grid-template-columns: 1fr;
+  }
+
+  .forecastBlock {
+    padding-right: 0;
+    padding-bottom: var(--space-3);
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .pillarStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pillarCell:nth-child(2) {
+    border-right: 0;
+  }
+
+  .pillarCell:nth-child(1),
+  .pillarCell:nth-child(2) {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 680px) {
+  .waterfallAxis,
+  .waterfallRow,
+  .waterfallTotal {
+    grid-template-columns: 1fr 68px;
+  }
+
+  .axisTrack,
+  .barTrack {
+    display: none;
+  }
+
+  .pillarStrip {
+    grid-template-columns: 1fr;
+  }
+
+  .pillarCell {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .pillarCell:last-child {
+    border-bottom: 0;
+  }
+}

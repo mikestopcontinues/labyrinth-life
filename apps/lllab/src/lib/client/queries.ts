@@ -18,7 +18,10 @@ import {
 import type { SoloDatasetKey } from '~/lib/domain/solo';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
-export const getOverviewQuery = query(() => fetchOverviewData(), 'lllab:overview');
+export const getOverviewQuery = query(
+  (configKey: string | null = null) => fetchOverviewData(configKey),
+  'lllab:overview',
+);
 export const getRulesQuery = query(
   (epoch: DatasetEpoch | null = null) => fetchRulesData(epoch),
   'lllab:rules',

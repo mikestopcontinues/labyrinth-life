@@ -8,8 +8,8 @@ use crate::solo::{
     SOLO_RULES_REPORT_FILENAME, get_solo_fingerprint, load_solo_rules_report,
     load_solo_rules_report_cached,
 };
-pub(crate) use scan::FRONTIER_AUDIENCE_FILES;
 pub use scan::MP_SQLITE_FILENAME;
+pub(crate) use scan::{CONVERGENCE_AUDIENCE_FILES, FRONTIER_AUDIENCE_FILES};
 use scan::{
     ICON_STUDIO_FILES, OVERVIEW_AUDIENCE_FILES, ROLE_RATE_FILES, ROLE_STUDIO_FILES,
     ScannedManifestDirs, join_or_empty, resolve_report_section, scan_manifest_dirs, stat_part,
@@ -281,6 +281,25 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
     ]));
     overview_parts.extend(pick_aud(OVERVIEW_AUDIENCE_FILES));
     overview_parts.extend(page_files.iter().map(|f| stat_part("p/", f)));
+    let solo_stamps = crate::api::convergence::probe_solo_stamps(cfg);
+    let mut solo_conv_parts = Vec::new();
+    let mut push_solo_stamp =
+        |label: &str, opt: &Option<(std::path::PathBuf, crate::cache::FileStamp)>| {
+            if let Some((path, st)) = opt {
+                solo_conv_parts.push(format!(
+                    "{label}:{}:{}:{}:{}:{}",
+                    path.display(),
+                    st.len,
+                    st.inode.ino,
+                    st.mtime_sec,
+                    st.mtime_nsec
+                ));
+            }
+        };
+    push_solo_stamp("solo-confirm", &solo_stamps.confirm_summary);
+    push_solo_stamp("solo-confirm-ps", &solo_stamps.confirm_per_seed);
+    push_solo_stamp("solo-bayes", &solo_stamps.bayes_status);
+    overview_parts.extend(solo_conv_parts.iter().cloned());
 
     rules_parts.extend(pick_root(&[
         "v7-joint-rules-audience.json",
@@ -331,6 +350,7 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
     );
     all_fp.extend(ablation_files.iter().map(|f| stat_part("ab/", f)));
     all_fp.extend(page_files.iter().map(|f| stat_part("p/", f)));
+    all_fp.extend(solo_conv_parts);
 
     let mut mtimes: Vec<String> = Vec::new();
     mtimes.extend(root_files.iter().map(|f| f.mtime_iso.clone()));

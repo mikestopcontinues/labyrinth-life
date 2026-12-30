@@ -8,7 +8,7 @@ use crate::api::audience::{
 use crate::api::icon::{load_icon_candidates_bytes_cached, load_icon_studio_data_cached};
 use crate::api::overview::{
     enqueue_priority_batch, load_ablations_data_cached, load_loops_data_cached,
-    load_overview_bytes_arc_cached, load_priority_requests_cached, load_sweep_data_cached,
+    load_overview_bytes_for_key_arc_cached, load_priority_requests_cached, load_sweep_data_cached,
     save_sweep_config,
 };
 use crate::api::role_health::{RoleHealthRequest, evaluate_role_deck_health_cached};
@@ -91,6 +91,12 @@ struct SoloQuery {
     dataset: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OverviewQuery {
+    #[serde(rename = "configKey")]
+    config_key: Option<String>,
+}
+
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "service": "lablife-labd" }))
 }
@@ -100,9 +106,14 @@ async fn get_manifest(State(st): State<Arc<LabdState>>) -> Json<Value> {
     Json(load_manifest_cached(&st.cfg, &st.cache, cqr.is_some()).await)
 }
 
-async fn get_overview(State(st): State<Arc<LabdState>>) -> LabdResult<JsonBytesResponse> {
+async fn get_overview(
+    State(st): State<Arc<LabdState>>,
+    Query(q): Query<OverviewQuery>,
+) -> LabdResult<JsonBytesResponse> {
     let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
-    let bytes = load_overview_bytes_arc_cached(&st.cfg, &st.cache, cqr).await?;
+    let bytes =
+        load_overview_bytes_for_key_arc_cached(&st.cfg, &st.cache, cqr, q.config_key.as_deref())
+            .await?;
     Ok(json_bytes_response(bytes))
 }
 

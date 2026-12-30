@@ -47,6 +47,14 @@ pub(crate) const FRONTIER_AUDIENCE_FILES: &[&str] = &[
     "role-category-calibration-study.json",
 ];
 
+pub(crate) const CONVERGENCE_AUDIENCE_FILES: &[&str] = &[
+    "bgg-confidence-calibration-study.json",
+    "human-2rater-ppi-calibration-study.json",
+    "icon-system-audit.json",
+    "visual-legibility-audit.json",
+    "card-micro-rounding-study.json",
+];
+
 pub(crate) const OVERVIEW_AUDIENCE_FILES: &[&str] = &[
     "bgg-cqr-runtime-model.json",
     "bgg-confidence-calibration-study.json",
@@ -58,6 +66,10 @@ pub(crate) const OVERVIEW_AUDIENCE_FILES: &[&str] = &[
     "human-role-calibration-pool.json",
     "human-role-ratings.json",
     "icon-permutation-study.json",
+    "human-2rater-ppi-calibration-study.json",
+    "icon-system-audit.json",
+    "visual-legibility-audit.json",
+    "card-micro-rounding-study.json",
 ];
 
 pub(crate) struct ScannedManifestDirs {

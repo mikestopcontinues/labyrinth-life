@@ -291,11 +291,15 @@ pub struct SoloResponseCacheKey {
 pub struct OverviewCacheKey {
     pub rules_snap_id: u64,
     pub has_cqr_model: bool,
+    pub effective_config_key: Option<String>,
     pub priority_stamp: Option<FileStamp>,
     pub sweep_config_stamp: Option<FileStamp>,
     pub sweep_status_stamp: Option<FileStamp>,
     pub manifest_stamp: Option<FileStamp>,
     pub solo_rules_report_stamp: Option<FileStamp>,
+    pub solo_confirm_stamp: Option<(PathBuf, FileStamp)>,
+    pub solo_per_seed_stamp: Option<(PathBuf, FileStamp)>,
+    pub solo_bayes_status_stamp: Option<(PathBuf, FileStamp)>,
     pub page_stamps: Vec<(String, FileStamp)>,
     pub ratings_stamp: Option<FileStamp>,
     pub base_roles_stamp: Option<FileStamp>,
@@ -308,8 +312,10 @@ type SoloWaveMap = HashMap<String, WaveArchRaw>;
 type SoloWaveCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloWaveMap>)>;
 type SoloDatasetCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloDatasetDbSnap>)>;
 type SoloResponseCacheMap = HashMap<String, (SoloResponseCacheKey, Bytes)>;
+type OverviewCacheMap = HashMap<Option<String>, (OverviewCacheKey, Bytes)>;
 
 const MAX_SOLO_RESPONSE_ENTRIES: usize = 32;
+const MAX_OVERVIEW_ENTRIES: usize = 16;
 
 /// Central stat- and `publishSeq`-validated cache attached to `LabdState`.
 #[derive(Default)]
@@ -324,7 +330,7 @@ pub struct LabdCache {
     rules_rebuild_lock: tokio::sync::Mutex<()>,
     surrogate: StdMutex<Option<(SurrogateCacheKey, Arc<OnDemandSurrogateEngine>)>>,
     rules_snapshot: StdMutex<Option<(RulesSnapshotKey, Arc<RulesSnapshot>)>>,
-    overview_bytes: StdMutex<Option<(OverviewCacheKey, Bytes)>>,
+    overview_bytes: StdMutex<OverviewCacheMap>,
     role_studio_bytes: StdMutex<Option<RoleStudioCacheEntry>>,
     solo_waves: StdMutex<SoloWaveCacheMap>,
     solo_datasets: StdMutex<SoloDatasetCacheMap>,
@@ -404,13 +410,17 @@ impl LabdCache {
     #[must_use]
     pub fn get_overview_bytes(&self, key: &OverviewCacheKey) -> Option<Bytes> {
         lock_unpoison(&self.overview_bytes)
-            .as_ref()
+            .get(&key.effective_config_key)
             .filter(|(k, _)| k == key)
             .map(|(_, bytes)| bytes.clone())
     }
 
     pub fn set_overview_bytes(&self, key: OverviewCacheKey, bytes: Bytes) {
-        *lock_unpoison(&self.overview_bytes) = Some((key, bytes));
+        let mut guard = lock_unpoison(&self.overview_bytes);
+        if !guard.contains_key(&key.effective_config_key) && guard.len() >= MAX_OVERVIEW_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key.effective_config_key.clone(), (key, bytes));
     }
 
     #[must_use]

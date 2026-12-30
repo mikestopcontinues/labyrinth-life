@@ -2,6 +2,10 @@
 //! contracts verbatim (re-exporting sweep config & priority queue helpers from `sweep_api`).
 
 use super::audience::{load_overview_audience_summary_cached, load_rater_overview_stats_cached};
+use super::convergence::{
+    ConvergenceSoloStamps, load_release_convergence_cached, probe_solo_stamps,
+    resolve_effective_config_key,
+};
 pub use super::sweep::{
     PRIORITY_REQUESTS_FILENAME, enqueue_priority_batch, load_priority_requests,
     load_priority_requests_cached, load_sweep_data, load_sweep_data_cached, save_sweep_config,
@@ -9,11 +13,13 @@ pub use super::sweep::{
 use crate::cache::{FileStamp, LabdCache, OverviewCacheKey, read_json_value_blocking, stat_file};
 use crate::config::{LabdConfig, format_bytes, read_json_with_stat, safe_resolve};
 use crate::error::{LabdError, LabdResult};
-use crate::manifest::{FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached};
+use crate::manifest::{
+    CONVERGENCE_AUDIENCE_FILES, FRONTIER_AUDIENCE_FILES, load_manifest, load_manifest_cached,
+};
 use crate::rules::load_rules_snapshot_arc_cached;
 use crate::solo::SOLO_RULES_REPORT_FILENAME;
 use axum::body::Bytes;
-use lablife_audience::BggCqrModelV3;
+use lablife_audience::{BggCqrModelV3, ReleaseConvergenceReport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -196,10 +202,15 @@ fn probe_overview_cache_key(
     cfg: &LabdConfig,
     rules_snap_id: u64,
     has_cqr_model: bool,
+    effective_config_key: Option<&str>,
+    solo_stamps: &ConvergenceSoloStamps,
 ) -> OverviewCacheKey {
     let mut seen_aud = HashSet::new();
     let mut audience_stamps = Vec::new();
-    for name in OVERVIEW_AUDIENCE_CANDIDATES {
+    for name in OVERVIEW_AUDIENCE_CANDIDATES
+        .iter()
+        .chain(CONVERGENCE_AUDIENCE_FILES.iter())
+    {
         for (_, path) in cfg.audience_candidate_paths(name) {
             if seen_aud.insert(path.clone())
                 && let Some((stamp, _)) = stat_file(&path)
@@ -211,6 +222,7 @@ fn probe_overview_cache_key(
     OverviewCacheKey {
         rules_snap_id,
         has_cqr_model,
+        effective_config_key: effective_config_key.map(str::to_owned),
         priority_stamp: stat_file(&cfg.priority_requests_path()).map(|(st, _)| st),
         sweep_config_stamp: stat_file(&cfg.sweep_config_path()).map(|(st, _)| st),
         sweep_status_stamp: safe_resolve(&cfg.data_dir, "sweep-status.json")
@@ -222,6 +234,9 @@ fn probe_overview_cache_key(
         solo_rules_report_stamp: safe_resolve(&cfg.data_dir, SOLO_RULES_REPORT_FILENAME)
             .and_then(|p| stat_file(&p))
             .map(|(st, _)| st),
+        solo_confirm_stamp: solo_stamps.confirm_summary.clone(),
+        solo_per_seed_stamp: solo_stamps.confirm_per_seed.clone(),
+        solo_bayes_status_stamp: solo_stamps.bayes_status.clone(),
         page_stamps: probe_overview_pages(cfg),
         ratings_stamp: stat_file(&cfg.ratings_store_path()).map(|(st, _)| st),
         base_roles_stamp: super::deck_tiles::stat_canonical_tile_loops(cfg).map(|(_, st)| st),
@@ -239,18 +254,30 @@ struct OverviewWire<'a> {
     rater: Value,
     reports: Value,
     canonical_tile_loops: Option<&'a super::deck_tiles::CanonicalTileLoops>,
+    convergence_config_key: Option<String>,
+    release_convergence: Option<ReleaseConvergenceReport>,
 }
 
-/// `GET /api/overview` returning pre-serialized JSON `Bytes` cached in `LabdCache`, avoiding
-/// sync `std::fs` on Tokio workers and skipping 700 KB re-serialization on warm hits.
-pub async fn load_overview_bytes_arc_cached(
+/// `GET /api/overview?configKey=<key>` returning pre-serialized JSON `Bytes` cached in
+/// `LabdCache`, keyed strictly by the finite set of known snapshot candidates.
+pub async fn load_overview_bytes_for_key_arc_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     cqr_model: Option<Arc<BggCqrModelV3>>,
+    requested_config_key: Option<&str>,
 ) -> LabdResult<Bytes> {
     let has_cqr = cqr_model.is_some();
     let rules_snap = load_rules_snapshot_arc_cached(cfg, cache, cqr_model).await?;
-    let pre_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+    let effective_key =
+        resolve_effective_config_key(&rules_snap.overview_ruleset, requested_config_key);
+    let solo_stamps = probe_solo_stamps(cfg);
+    let pre_key = probe_overview_cache_key(
+        cfg,
+        rules_snap.snap_id,
+        has_cqr,
+        effective_key,
+        &solo_stamps,
+    );
     if let Some(hit) = cache.get_overview_bytes(&pre_key) {
         return Ok(hit);
     }
@@ -262,6 +289,15 @@ pub async fn load_overview_bytes_arc_cached(
         load_rater_overview_stats_cached(cfg, cache),
         load_manifest_cached(cfg, cache, has_cqr),
     );
+    let release_convergence = load_release_convergence_cached(
+        cfg,
+        cache,
+        &rules_snap.overview_ruleset,
+        effective_key,
+        &rater,
+        &solo_stamps,
+    )
+    .await;
     let prio_count = prio_reqs.len();
 
     let pages = manifest
@@ -287,6 +323,7 @@ pub async fn load_overview_bytes_arc_cached(
         "audienceCount": audience_count,
     });
     let rules_snap_ser = Arc::clone(&rules_snap);
+    let convergence_config_key = effective_key.map(str::to_owned);
     let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
     let bytes = tokio::task::spawn_blocking(move || -> LabdResult<Bytes> {
         let wire = OverviewWire {
@@ -296,6 +333,8 @@ pub async fn load_overview_bytes_arc_cached(
             rater,
             reports,
             canonical_tile_loops: tile_loops.as_deref(),
+            convergence_config_key,
+            release_convergence,
         };
         Ok(Bytes::from(serde_json::to_vec(&wire)?))
     })
@@ -303,12 +342,28 @@ pub async fn load_overview_bytes_arc_cached(
     .map_err(|e| LabdError::Internal(anyhow::anyhow!("overview serialize task failed: {e}")))??;
 
     if rules_snap.cacheable {
-        let post_key = probe_overview_cache_key(cfg, rules_snap.snap_id, has_cqr);
+        let post_solo_stamps = probe_solo_stamps(cfg);
+        let post_key = probe_overview_cache_key(
+            cfg,
+            rules_snap.snap_id,
+            has_cqr,
+            effective_key,
+            &post_solo_stamps,
+        );
         if post_key == pre_key {
             cache.set_overview_bytes(post_key, bytes.clone());
         }
     }
     Ok(bytes)
+}
+
+/// `GET /api/overview` (default champion key) returning cached JSON `Bytes`.
+pub async fn load_overview_bytes_arc_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<Arc<BggCqrModelV3>>,
+) -> LabdResult<Bytes> {
+    load_overview_bytes_for_key_arc_cached(cfg, cache, cqr_model, None).await
 }
 
 /// `GET /api/overview` returning zero-clone serialized JSON `Bytes` backed by `LabdCache`.
@@ -318,6 +373,23 @@ pub async fn load_overview_bytes_cached(
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<Bytes> {
     load_overview_bytes_arc_cached(cfg, cache, cqr_model.cloned().map(Arc::new)).await
+}
+
+/// `GET /api/overview?configKey=<key>` returning parsed JSON for tests and callers.
+pub async fn load_overview_data_for_key_cached(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    cqr_model: Option<&BggCqrModelV3>,
+    requested_config_key: Option<&str>,
+) -> LabdResult<Value> {
+    let bytes = load_overview_bytes_for_key_arc_cached(
+        cfg,
+        cache,
+        cqr_model.cloned().map(Arc::new),
+        requested_config_key,
+    )
+    .await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// `GET /api/overview` backed by cached `RulesSnapshot`, `IconIndex`, and `StatFileCache`.

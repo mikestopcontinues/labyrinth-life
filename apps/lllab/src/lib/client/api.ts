@@ -226,8 +226,9 @@ export function fetchLoopsData(): Promise<LoopsPayload> {
   return apiJson('/api/loops', LoopsPayloadSchema);
 }
 
-export function fetchOverviewData(): Promise<OverviewPayload> {
-  return apiJson('/api/overview', OverviewPayloadSchema);
+export function fetchOverviewData(configKey: string | null = null): Promise<OverviewPayload> {
+  const qs = configKey ? `?configKey=${encodeURIComponent(configKey)}` : '';
+  return apiJson(`/api/overview${qs}`, OverviewPayloadSchema);
 }
 
 export function fetchRoleStudioData(): Promise<RoleStudioPayload> {
