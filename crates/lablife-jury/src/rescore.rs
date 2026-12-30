@@ -219,22 +219,29 @@ pub fn load_rescore_targets_from_pool_json(
     Ok((source_hash, targets))
 }
 
+/// Projects a 5-model panel evaluation onto canonical `[grok, fable, astra, carbon, decision2]`
+/// raw `1..=10` scores using the shared `0.55 * labyrinthWit10 + 0.45 * deckFitAndAppeal10` blend.
+#[must_use]
+pub(crate) fn score_panel_raw10(panel: &FiveModelPanelResult) -> RawModelScores10 {
+    let comb = |ev: &SingleCriticEvaluation| -> f64 {
+        round2(0.55 * ev.labyrinth_wit10 + 0.45 * ev.deck_fit_and_appeal10)
+    };
+    RawModelScores10 {
+        grok: comb(&panel.grok),
+        fable: comb(&panel.fable),
+        astra: comb(&panel.astra),
+        carbon: comb(&panel.carbon),
+        decision2: round2(panel.decision2.score10_equiv),
+    }
+}
+
 fn summarize_card_result(
     target: RescoreTargetRole,
     panel: FiveModelPanelResult,
     scored_at: String,
     elapsed_ms: u64,
 ) -> Rescore120CardResult {
-    let comb = |ev: &SingleCriticEvaluation| -> f64 {
-        round2(0.55 * ev.labyrinth_wit10 + 0.45 * ev.deck_fit_and_appeal10)
-    };
-    let raw10 = RawModelScores10 {
-        grok: comb(&panel.grok),
-        fable: comb(&panel.fable),
-        astra: comb(&panel.astra),
-        carbon: comb(&panel.carbon),
-        decision2: round2(panel.decision2.score10_equiv),
-    };
+    let raw10 = score_panel_raw10(&panel);
     let mean_punch10 = round2(
         (panel.grok.labyrinth_wit10
             + panel.fable.labyrinth_wit10

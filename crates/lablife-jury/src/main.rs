@@ -5,10 +5,11 @@ use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
     AudienceArtifactPaths, EvalRoleWorkflowInput, GenRolesWorkflowInput,
-    RESCORE_DEFAULT_CONCURRENCY, Rescore120Input, default_rescore_out_path,
-    evaluate_canonical_icon_system, load_queued_gen_request, resolve_custom_role_formatting,
-    run_calibrate_files, run_eval_role_workflow, run_gen_roles_workflow, run_rescore_120_workflow,
-    write_json_atomically,
+    RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput, Rescore120Input,
+    default_rescore_out_path, evaluate_canonical_icon_system, format_recalibrate_summary,
+    load_queued_gen_request, resolve_custom_role_formatting, run_calibrate_files,
+    run_eval_role_workflow, run_gen_roles_workflow, run_recalibrate_panel,
+    run_rescore_120_workflow, write_json_atomically,
 };
 use std::path::PathBuf;
 
@@ -97,6 +98,26 @@ enum Command {
         concurrency: usize,
         #[arg(long)]
         mock_panel: bool,
+    },
+    /// Fit leak-free LOCO 2-human judge weights & PPI++ diagnostics via `lablife-audience`.
+    #[command(name = "recalibrate-panel")]
+    RecalibratePanel {
+        #[arg(long)]
+        raw: PathBuf,
+        #[arg(long)]
+        ratings: PathBuf,
+        #[arg(long)]
+        pool: PathBuf,
+        #[arg(long)]
+        roles: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value_t = RecalibrateAlignArg::MeanOffset)]
+        alignment: RecalibrateAlignArg,
+        #[arg(long, default_value_t = 0.6)]
+        mike_weight: f64,
+        #[arg(long, default_value_t = false)]
+        allow_partial: bool,
     },
 }
 
@@ -202,6 +223,29 @@ async fn main() -> Result<()> {
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+            Ok(())
+        }
+        Command::RecalibratePanel {
+            raw,
+            ratings,
+            pool,
+            roles,
+            out,
+            alignment,
+            mike_weight,
+            allow_partial,
+        } => {
+            let report = run_recalibrate_panel(&RecalibratePanelInput {
+                raw_path: raw,
+                ratings_path: ratings,
+                pool_path: pool,
+                roles_path: roles,
+                out_path: out,
+                alignment,
+                mike_weight,
+                allow_partial,
+            })?;
+            print!("{}", format_recalibrate_summary(&report));
             Ok(())
         }
     }

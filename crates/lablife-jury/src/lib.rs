@@ -9,6 +9,7 @@ pub mod error;
 pub mod icons;
 pub mod linguistics;
 pub mod provider;
+pub mod recalibrate;
 pub mod rescore;
 pub mod role_eval;
 pub mod role_prompts;
@@ -53,6 +54,11 @@ pub use provider::{
 pub use provider::{
     AnthropicJudgeProvider, GeminiDecisionProvider, GeminiJudgeProvider, OpenRouterJudgeProvider,
     build_anthropic_request_body, build_openrouter_request_body, ensure_pq_tls_provider,
+};
+pub use recalibrate::{
+    EqualWeightBaselineSummary, PanelCoverageSummary, RecalibrateAlignArg, RecalibratePanelInput,
+    RecalibratePanelReport, RecalibratePoolEntry, RecalibratePoolFile, format_recalibrate_summary,
+    run_recalibrate_panel,
 };
 pub use rescore::{
     RESCORE_DEFAULT_CONCURRENCY, RESCORE_DEFAULT_FILENAME, RESCORE_DEFAULT_STUDY_ID,
