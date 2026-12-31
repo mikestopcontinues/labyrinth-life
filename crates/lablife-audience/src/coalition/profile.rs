@@ -315,12 +315,6 @@ pub fn translate_telemetry_to_design_profile(
         0.56 + if is_choice_turn { 0.03 } else { 0.0 } + if has_sanctuary { 0.02 } else { 0.0 }
     };
 
-    let luck_filter_bonus = match ruleset.luck_mode {
-        LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.05,
-        LuckMode::TopDeckPower => 0.02,
-        LuckMode::DiscardAndDraw | LuckMode::Sanctuary => 0.0,
-    };
-
     let base_playmat_spatial = match diag.playmat_profile {
         "open_table" => 0.94,
         "pm9_balanced" | "pm6_taut" => 0.93,
@@ -373,7 +367,6 @@ pub fn translate_telemetry_to_design_profile(
         + if ruleset.optional_power { 0.02 } else { 0.0 }
         + fresh_hex_agency_bonus
         + goal_swap_agency_bonus
-        + luck_filter_bonus
         + full_ricochet_blind_void_penalty
         + zero_point_wall_bounce_softness
         - 0.18 * dead_turn_excess
@@ -499,7 +492,7 @@ pub fn translate_telemetry_to_design_profile(
         0.0
     };
     let top_deck_chaos_tax = if ruleset.luck_mode == LuckMode::TopDeckPower {
-        0.025
+        0.015
     } else {
         0.0
     };
@@ -521,8 +514,7 @@ pub fn translate_telemetry_to_design_profile(
         + command_chaos_tax
         + top_deck_chaos_tax
         + goal_swap_chaos_delta
-        + full_ricochet_chaos_tax
-        - luck_filter_bonus)
+        + full_ricochet_chaos_tax)
         .clamp(0.03, 0.85);
     let luck_combo_bonus = if ruleset.luck_mode == LuckMode::TopDeckPower {
         0.03

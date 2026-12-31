@@ -275,7 +275,6 @@ fn compute_latent_and_exec(
             + p.fresh_agency
             + p.swap_agency
             + p.wave.agency
-            + p.luck_filter
             + p.hm_blind_void
             + p.hm_soft_wall
             - 0.18 * pacing.dead_turn_excess
@@ -332,8 +331,7 @@ fn compute_latent_and_exec(
             + p.deck_chaos
             + p.steps_chaos
             + p.swap_chaos
-            + p.wave.chaos
-            - p.luck_filter)
+            + p.wave.chaos)
             .clamp(0.03, 0.88),
     );
 
@@ -378,7 +376,6 @@ fn compute_latent_and_exec(
     );
     let tactical_combo_crispness_centered = round4(
         (pacing.empirical_skill - 0.58
-            + 1.1 * p.luck_filter
             + p.turn_crisp
             + p.wave.crisp
             + if p.has_sanctuary { 0.04 } else { -0.04 }

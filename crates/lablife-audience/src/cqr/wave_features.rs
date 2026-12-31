@@ -194,7 +194,6 @@ pub(super) struct AxisProjections<'a> {
     pub cmd_active_chaos: f64,
     pub cmd_crowd_factor: f64,
     pub cmd_teach: f64,
-    pub luck_filter: f64,
     pub luck_chaos: f64,
     pub luck_teach: f64,
     pub deck_chaos: f64,
@@ -258,11 +257,9 @@ impl<'a> AxisProjections<'a> {
                 "hijack3" => (0.21, 0.012, 1.06, 0.18),
                 other => return Err(invalid_axis("command", other)),
             };
-        let (luck_filter, luck_chaos, luck_teach) = match axes.luck.as_str() {
-            "replace-hand" | "sanctuary" => (0.0, 0.0, 0.0),
-            "draw2-keep3" => (0.05, 0.0, 0.0),
-            "draw3-keep3" => (0.052, 0.0, 0.0),
-            "top-deck-power" => (0.02, 0.025, 0.1),
+        let (luck_chaos, luck_teach) = match axes.luck.as_str() {
+            "replace-hand" | "sanctuary" | "draw2-keep3" | "draw3-keep3" => (0.0, 0.0),
+            "top-deck-power" => (0.015, 0.10),
             other => return Err(invalid_axis("luck", other)),
         };
         let (deck_chaos, deck_teach) = match axes.deck_exhaustion.as_str() {
@@ -330,7 +327,6 @@ impl<'a> AxisProjections<'a> {
             cmd_active_chaos,
             cmd_crowd_factor,
             cmd_teach,
-            luck_filter,
             luck_chaos,
             luck_teach,
             deck_chaos,
