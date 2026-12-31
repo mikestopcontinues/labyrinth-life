@@ -138,6 +138,29 @@ describe('playtest URL search schemas & helpers', () => {
       v.parse(playSearchSchema, { kit: 'v8-kit3-max-bgg-open' }),
     );
     expect(resolvedShort.ruleset).toEqual(resolvedFull.ruleset);
+    expect(resolvedShort.ruleset.knowHowMode).toBe('sanctuary');
+    expect(resolvedShort.ruleset.optionalPower).toBe(true);
+
+    // Older URLs overriding any of the 5 locked MP axes are locked back to canonical values
+    const legacy = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'legacy-locked',
+        de: 'sudden-death-only',
+        kh: 'remove-and-draw',
+        hz: 'canonical',
+        pu: 'mandatory',
+        to: 'move-first',
+      }),
+    );
+    expect(legacy.ruleset).toMatchObject({
+      deckExhaustionMode: 'reshuffle-then-sudden-death',
+      knowHowMode: 'remove-only',
+      mismatchPoints: 0,
+      deadEndPenalty: -1,
+      voidPoints: -1,
+      optionalPower: true,
+      turnOrderMode: 'choice-per-turn',
+    });
   });
 
   test('flags gated-off online variations explicitly when decoded from a shared URL', () => {

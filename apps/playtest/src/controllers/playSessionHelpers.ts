@@ -1,5 +1,4 @@
 import {
-  CANONICAL_ONLINE_RULESET,
   diffRulesetFromBase,
   getActingPlayerIndex,
   getDefaultTargetPoints,
@@ -13,6 +12,7 @@ import {
   type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import type { HistoryEntry } from '../playHelpers';
 import {
   buildPlayersFromSearch,
@@ -129,7 +129,7 @@ export const resolvePlaySessionConfig = (
     ruleset: resolved.ruleset,
     safeEngineRuleset: resolved.coherenceValidation.ok
       ? resolved.ruleset
-      : CANONICAL_ONLINE_RULESET,
+      : PLAYTEST_CANONICAL_RULESET,
     policyViolations,
     players,
     targetPoints,
@@ -148,7 +148,7 @@ export const formatActiveRulesSummary = (
   ruleset: RulesetConfig,
   basePreset: RulesetConfig,
 ): string => {
-  const diffsFromCanonical = diffRulesetFromBase(ruleset, CANONICAL_ONLINE_RULESET);
+  const diffsFromCanonical = diffRulesetFromBase(ruleset, PLAYTEST_CANONICAL_RULESET);
   if (diffsFromCanonical.length === 0) return 'Canonical rules';
   const diffsFromBase = diffRulesetFromBase(ruleset, basePreset);
   if (diffsFromBase.length === 0) return basePreset.name;

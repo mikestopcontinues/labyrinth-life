@@ -9,6 +9,7 @@ import {
 } from '@lablife/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryEntry } from '../playHelpers';
+import { applyLockedRulesetAxes, PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   derivePlayInteractionMode,
   fetchOrStoreDeck,
@@ -128,7 +129,7 @@ describe('playSessionHelpers', () => {
     const incoherent = resolvePlaySessionConfig({ cr: 'board-or-market' }, 'seed-incoh');
     expect(incoherent.policyViolations.length).toBeGreaterThan(0);
     expect(incoherent.ruleset.creativityMode).toBe('board-or-market');
-    expect(incoherent.safeEngineRuleset).toBe(CANONICAL_ONLINE_RULESET);
+    expect(incoherent.safeEngineRuleset).toBe(PLAYTEST_CANONICAL_RULESET);
 
     // Policy-blocked but coherent ruleset preserves ruleset as safeEngineRuleset while flagging violation
     const blocked = resolvePlaySessionConfig({ rx: 'sabotageCooldownTurns:2' }, 'seed-blocked');
@@ -137,16 +138,18 @@ describe('playSessionHelpers', () => {
   });
 
   it('formatActiveRulesSummary distinguishes canonical, preset, and custom diffs', () => {
-    expect(formatActiveRulesSummary(CANONICAL_ONLINE_RULESET, CANONICAL_ONLINE_RULESET)).toBe(
+    expect(formatActiveRulesSummary(PLAYTEST_CANONICAL_RULESET, PLAYTEST_CANONICAL_RULESET)).toBe(
       'Canonical rules',
     );
 
-    const kit2 = RULESET_PRESETS.find((r) => r.id === 'v8-kit2-simpler-ring')!;
+    const kit2 = applyLockedRulesetAxes(
+      RULESET_PRESETS.find((r) => r.id === 'v8-kit2-simpler-ring')!,
+    );
     expect(formatActiveRulesSummary(kit2, kit2)).toBe(kit2.name);
 
     const customized = createRuleset({
       ...kit2,
-      optionalPower: true,
+      midStridePlay: true,
     });
     const summary = formatActiveRulesSummary(customized, kit2);
     expect(summary).toContain(kit2.name);

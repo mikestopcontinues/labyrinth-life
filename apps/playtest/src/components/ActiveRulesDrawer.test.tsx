@@ -1,6 +1,7 @@
-import { CANONICAL_ONLINE_RULESET, createRuleset } from '@lablife/engine';
+import { createRuleset } from '@lablife/engine';
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import { ActiveRulesDrawer } from './ActiveRulesDrawer';
 
 const disposers: (() => void)[] = [];
@@ -31,7 +32,7 @@ describe('ActiveRulesDrawer', () => {
         seed="canon-seed"
         targetPoints={18}
         playerCount={3}
-        ruleset={CANONICAL_ONLINE_RULESET}
+        ruleset={PLAYTEST_CANONICAL_RULESET}
         activeRulesSummary="Canonical rules"
         settingsHref="/settings"
         onClose={onClose}
@@ -46,7 +47,7 @@ describe('ActiveRulesDrawer', () => {
 
   it('lists exact rule-by-rule diffs vs Canonical for custom rulesets', () => {
     const custom = createRuleset({
-      ...CANONICAL_ONLINE_RULESET,
+      ...PLAYTEST_CANONICAL_RULESET,
       marketMode: 'open3',
       midStridePlay: true,
     });

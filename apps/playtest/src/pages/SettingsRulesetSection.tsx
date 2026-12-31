@@ -1,6 +1,5 @@
 import { getPowerThemeMeta } from '@lablife/contract';
 import {
-  ALL_TUNABLE_RULESET_KEYS,
   getEffectiveRulesetValue,
   getOptionDisabledReason,
   getVariationDisabledReason,
@@ -16,6 +15,7 @@ import {
 } from '@lablife/engine';
 import { Lock, RotateCcw } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
+import { EXPOSED_TUNABLE_RULESET_KEYS } from '../lockedRulesetAxes';
 import styles from './SettingsPage.module.css';
 
 export type SettingsRulesetSectionProps = {
@@ -177,21 +177,21 @@ const renderVariationControl = (
 
 export function SettingsRulesetSection(props: SettingsRulesetSectionProps) {
   const disabledSpecs = createMemo(() =>
-    ALL_TUNABLE_RULESET_KEYS.filter((k) => !isVariationEnabledOnline(k, ONLINE_RULESET_POLICY)).map(
-      (k) => ({
-        spec: RULESET_VARIATION_CATALOG[k],
-        reason: getVariationDisabledReason(k, ONLINE_RULESET_POLICY) ?? 'Unavailable online.',
-      }),
-    ),
+    EXPOSED_TUNABLE_RULESET_KEYS.filter(
+      (k) => !isVariationEnabledOnline(k, ONLINE_RULESET_POLICY),
+    ).map((k) => ({
+      spec: RULESET_VARIATION_CATALOG[k],
+      reason: getVariationDisabledReason(k, ONLINE_RULESET_POLICY) ?? 'Unavailable online.',
+    })),
   );
 
   return (
     <>
-      {/* Synced Engine Ruleset Variation Groups */}
+      {/* Synced Engine Ruleset Variation Groups (locked core axes omitted) */}
       <For each={RULESET_VARIATION_GROUPS}>
         {(group) => {
           const enabledSpecs = createMemo(() =>
-            ALL_TUNABLE_RULESET_KEYS.map((k) => RULESET_VARIATION_CATALOG[k]).filter(
+            EXPOSED_TUNABLE_RULESET_KEYS.map((k) => RULESET_VARIATION_CATALOG[k]).filter(
               (spec) =>
                 spec.group === group.id &&
                 isVariationEnabledOnline(spec.key, ONLINE_RULESET_POLICY),

@@ -139,13 +139,26 @@ test('advanced settings page syncs engine variations, shows online policy gate, 
   await unavailableSummary.click();
   await expect(page.getByText('Sabotage cooldown')).toBeVisible();
 
-  // Toggle an enabled variation (Optional power activation) -> Modified pill + change counter
-  await page.getByRole('checkbox', { name: 'Optional power activation' }).check();
+  // Verify the 5 locked MP rule axes (7 wire keys) are absent from both active and collapsed sections
+  await Promise.all(
+    [
+      'Turn order',
+      'Non-match points',
+      'Dead-end wall penalty',
+      'Void penalty',
+      'Empty deck rule',
+      'Optional power activation',
+      'Know-How power',
+    ].map((lockedLabel) => expect(page.getByText(lockedLabel, { exact: true })).toHaveCount(0)),
+  );
+
+  // Toggle an enabled variation (Mid-stride play) -> Modified pill + change counter
+  await page.getByRole('checkbox', { name: 'Mid-stride play' }).check();
   await expect(page.getByText('1 change from Canonical')).toBeVisible();
 
   // Launch custom game directly from Settings
   await page.getByRole('button', { name: 'Start Game' }).click();
-  await expect(page).toHaveURL(/\/play\?.*pu=optional/);
+  await expect(page).toHaveURL(/\/play\?.*ms=on/);
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
   expect(consoleErrors).toEqual([]);

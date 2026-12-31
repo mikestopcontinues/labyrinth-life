@@ -1,7 +1,5 @@
 import { CANONICAL_SEAT_COLORS } from '@lablife/contract';
 import {
-  ALL_TUNABLE_RULESET_KEYS,
-  CANONICAL_ONLINE_RULESET,
   createRuleset,
   diffRulesetFromBase,
   getDefaultTargetPoints,
@@ -22,6 +20,12 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import { SoloModePicker } from '../components/SoloModePicker';
 import { isSoloPresetId } from '../controllers/soloAdapters';
 import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
+import {
+  applyLockedRulesetAxes,
+  EXPOSED_TUNABLE_RULESET_KEYS,
+  isLockedRulesetKey,
+  PLAYTEST_CANONICAL_RULESET,
+} from '../lockedRulesetAxes';
 import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
 import {
@@ -45,7 +49,7 @@ const CURATED_PRESETS: readonly {
     id: 'v8-kit1-double-crown',
     title: 'Canonical',
     summary:
-      'Choice-per-turn, +3 Goal matches, Optional Void Swap, Sanctuary ring + explorer shields, and Luck Draw 3 Keep 3.',
+      'Optional powers, +3 Goal matches, Optional Void Swap, Sanctuary ring + explorer shields, and Luck Draw 3 Keep 3.',
   },
   {
     id: 'v8-kit1-playmat-pm9',
@@ -75,7 +79,7 @@ const CURATED_PRESETS: readonly {
     id: 'mp-frontier-open',
     title: 'Frontier · Open Table (n=17)',
     summary:
-      'Exploratory #1 measured Open candidate (Joint5 92.10, T* 26/21/20/18): KH→Sanctuary, Hijack-3, Optional Power, 3-Act Chapters, Greed+, Faith table fallback.',
+      'Exploratory #1 measured Open candidate (Joint5 92.10, T* 26/21/20/18): KH→Sanctuary, Hijack-3, 3-Act Chapters, Greed+, Faith table fallback.',
   },
   {
     id: 'mp-frontier-pm18',
@@ -88,12 +92,6 @@ const CURATED_PRESETS: readonly {
     title: 'Frontier · PM9 Play Mat (n=11)',
     summary:
       'Exploratory #1 measured PM9 candidate (Joint5 91.98, T* 27/21/20/18): Draw2-Keep3 Luck, Fresh Hex, 3-Act Chapters, Greed Side Hustle, Greed+.',
-  },
-  {
-    id: 'sudden-death-armageddon',
-    title: 'Classic PDF Rules',
-    summary:
-      'Original 3-page PDF ruleset: Move-then-Play, Sudden Death or Armageddon endgame, and 21/18/15/12/9 targets.',
   },
 ];
 
@@ -150,17 +148,19 @@ function SettingsPage() {
   const presets = createMemo(() =>
     CURATED_PRESETS.map((meta) => {
       const config = RULESET_PRESETS.find((r) => r.id === meta.id);
-      return config ? { ...meta, config } : null;
+      return config ? { ...meta, config: applyLockedRulesetAxes(config) } : null;
     }).filter((entry): entry is (typeof CURATED_PRESETS)[number] & { config: RulesetConfig } =>
       Boolean(entry),
     ),
   );
 
   const diffsFromCanonical = createMemo(() =>
-    diffRulesetFromBase(ruleset(), CANONICAL_ONLINE_RULESET),
+    diffRulesetFromBase(ruleset(), PLAYTEST_CANONICAL_RULESET),
   );
   const diffKeySet = createMemo(() => new Set(diffsFromCanonical().map((d) => d.key)));
-  const policyCheck = createMemo(() => validateOnlineRuleset(ruleset(), ONLINE_RULESET_POLICY));
+  const policyCheck = createMemo(() =>
+    validateOnlineRuleset(ruleset(), ONLINE_RULESET_POLICY, PLAYTEST_CANONICAL_RULESET),
+  );
   const coherenceCheck = createMemo(() => validateRulesetCoherence(ruleset()));
   const policyViolations = createMemo(() => {
     const check = policyCheck();
@@ -173,33 +173,37 @@ function SettingsPage() {
   const canStartGame = createMemo(() => policyCheck().ok && coherenceCheck().ok);
 
   const updateRuleKey = (key: TunableRulesetKey, value: unknown) => {
+    if (isLockedRulesetKey(key)) return;
     const curr = ruleset();
     const patch = resolveCoherentRulePatch(curr, key, value);
 
     setRuleset(
-      createRuleset({
-        ...curr,
-        ...patch,
-        id: curr.id,
-        name: curr.name,
-        description: curr.description,
-        targetPointsByPlayerCount: curr.targetPointsByPlayerCount,
-      }),
+      applyLockedRulesetAxes(
+        createRuleset({
+          ...curr,
+          ...patch,
+          id: curr.id,
+          name: curr.name,
+          description: curr.description,
+          targetPointsByPlayerCount: curr.targetPointsByPlayerCount,
+        }),
+      ),
     );
   };
 
   const resetRuleKey = (key: TunableRulesetKey) => {
-    updateRuleKey(key, getEffectiveRulesetValue(CANONICAL_ONLINE_RULESET, key));
+    updateRuleKey(key, getEffectiveRulesetValue(PLAYTEST_CANONICAL_RULESET, key));
   };
 
   const applyPreset = (preset: RulesetConfig) => {
-    setBasePreset(preset);
-    setRuleset(preset);
-    setTargetPoints(getDefaultTargetPoints(playerCount(), preset));
+    const locked = applyLockedRulesetAxes(preset);
+    setBasePreset(locked);
+    setRuleset(locked);
+    setTargetPoints(getDefaultTargetPoints(playerCount(), locked));
   };
 
   const resetAllToCanonical = () => {
-    applyPreset(CANONICAL_ONLINE_RULESET);
+    applyPreset(PLAYTEST_CANONICAL_RULESET);
   };
 
   const handleCountChange = (count: number) => {
@@ -276,8 +280,8 @@ function SettingsPage() {
           <div>
             <h1>Advanced Settings &amp; Rules Variations</h1>
             <p>
-              Synced 1:1 with the game engine ({ALL_TUNABLE_RULESET_KEYS.length} ruleset
-              parameters). Any configuration produces a shareable game link.
+              Synced 1:1 with the game engine ({EXPOSED_TUNABLE_RULESET_KEYS.length} active ruleset
+              variations). Any configuration produces a shareable game link.
             </p>
           </div>
         </div>
@@ -346,7 +350,7 @@ function SettingsPage() {
                 const isActive = () =>
                   basePreset().id === entry.config.id &&
                   diffRulesetFromBase(ruleset(), entry.config).length === 0;
-                const isCanonical = entry.config.id === CANONICAL_ONLINE_RULESET.id;
+                const isCanonical = entry.config.id === PLAYTEST_CANONICAL_RULESET.id;
                 return (
                   <button
                     type="button"

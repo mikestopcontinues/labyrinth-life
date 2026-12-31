@@ -1,6 +1,5 @@
 import { THEME_CATALOG } from '@lablife/contract';
 import {
-  CANONICAL_ONLINE_RULESET,
   createRuleset,
   getCoordsWithinRadius,
   getDefaultTargetPoints,
@@ -18,6 +17,7 @@ import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'sol
 import { SoloModePicker } from '../components/SoloModePicker';
 import ui from '../components/ui.module.css';
 import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -128,13 +128,13 @@ function SplashPage() {
   const activeRuleset = createMemo(() =>
     playmat()
       ? createRuleset({
-          ...CANONICAL_ONLINE_RULESET,
+          ...PLAYTEST_CANONICAL_RULESET,
           infinitePlaymat: true,
           playmatRimMode: 'half9-loops',
           boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
           placementOverflowMode: 'replace-to-discard',
         })
-      : CANONICAL_ONLINE_RULESET,
+      : PLAYTEST_CANONICAL_RULESET,
   );
 
   const cardOverrides = createMemo(() => getCardFacePowerOverrides(activeRuleset()));
@@ -170,7 +170,7 @@ function SplashPage() {
     return paths.settings(
       serializePlaySearch({
         ruleset: rs,
-        basePreset: CANONICAL_ONLINE_RULESET,
+        basePreset: PLAYTEST_CANONICAL_RULESET,
         players: seats,
         targetPoints: getDefaultTargetPoints(players(), rs),
       }),
@@ -190,7 +190,7 @@ function SplashPage() {
         serializePlaySearch({
           seed: rollFreshSeed(),
           ruleset: rs,
-          basePreset: CANONICAL_ONLINE_RULESET,
+          basePreset: PLAYTEST_CANONICAL_RULESET,
           players: seats,
           targetPoints,
         }),

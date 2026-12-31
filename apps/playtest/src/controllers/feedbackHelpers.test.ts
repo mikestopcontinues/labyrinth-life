@@ -1,5 +1,6 @@
-import { CANONICAL_ONLINE_RULESET, createRuleset } from '@lablife/engine';
+import { createRuleset } from '@lablife/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   buildRuleDiffRows,
   saveReplayWithFeedback,
@@ -13,10 +14,10 @@ afterEach(() => {
 
 describe('buildRuleDiffRows', () => {
   it('returns empty rows for canonical and human-readable labels for modified axes', () => {
-    expect(buildRuleDiffRows(CANONICAL_ONLINE_RULESET)).toEqual([]);
+    expect(buildRuleDiffRows(PLAYTEST_CANONICAL_RULESET)).toEqual([]);
 
     const custom = createRuleset({
-      ...CANONICAL_ONLINE_RULESET,
+      ...PLAYTEST_CANONICAL_RULESET,
       marketMode: 'open3',
       midStridePlay: true,
       matchPoints: 4,

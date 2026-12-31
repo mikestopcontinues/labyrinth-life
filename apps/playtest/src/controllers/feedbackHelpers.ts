@@ -1,11 +1,11 @@
 import {
-  CANONICAL_ONLINE_RULESET,
   diffRulesetFromBase,
   RULESET_VARIATION_CATALOG,
   type RulesetConfig,
   type TunableRulesetKey,
 } from '@lablife/engine';
 import * as v from 'valibot';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 
 export type RuleDiffDisplayRow = {
   readonly key: TunableRulesetKey;
@@ -59,7 +59,7 @@ const formatVariationValue = (key: TunableRulesetKey, value: unknown): string =>
  */
 export const buildRuleDiffRows = (
   ruleset: RulesetConfig,
-  baseline: RulesetConfig = CANONICAL_ONLINE_RULESET,
+  baseline: RulesetConfig = PLAYTEST_CANONICAL_RULESET,
 ): readonly RuleDiffDisplayRow[] =>
   diffRulesetFromBase(ruleset, baseline).map((diff) => {
     const spec = RULESET_VARIATION_CATALOG[diff.key];

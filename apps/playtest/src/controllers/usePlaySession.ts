@@ -1,5 +1,4 @@
 import {
-  CANONICAL_ONLINE_RULESET,
   diffRulesetFromBase,
   getActingPlayerIndex,
   getDefaultTargetPoints,
@@ -12,6 +11,7 @@ import {
 } from '@lablife/engine';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   appendHistoryEntry,
   appendHistorySequence,
@@ -187,7 +187,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   const activeRulesSummary = createMemo(() => formatActiveRulesSummary(ruleset(), basePreset()));
   const activeRuleDiffCount = createMemo(
-    () => diffRulesetFromBase(ruleset(), CANONICAL_ONLINE_RULESET).length,
+    () => diffRulesetFromBase(ruleset(), PLAYTEST_CANONICAL_RULESET).length,
   );
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
@@ -541,10 +541,10 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       paths.play(
         serializePlaySearch({
           seed: seed(),
-          ruleset: CANONICAL_ONLINE_RULESET,
-          basePreset: CANONICAL_ONLINE_RULESET,
+          ruleset: PLAYTEST_CANONICAL_RULESET,
+          basePreset: PLAYTEST_CANONICAL_RULESET,
           players: playerConfigs(),
-          targetPoints: getDefaultTargetPoints(playerConfigs().length, CANONICAL_ONLINE_RULESET),
+          targetPoints: getDefaultTargetPoints(playerConfigs().length, PLAYTEST_CANONICAL_RULESET),
           speed: latestAiSpeed,
           goals: highlightGoalMatches(),
         }),

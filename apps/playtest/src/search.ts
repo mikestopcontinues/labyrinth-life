@@ -6,7 +6,6 @@ import {
   type CompactAxisShortKey,
 } from '@lablife/contract';
 import {
-  CANONICAL_ONLINE_RULESET,
   createRuleset,
   getDefaultTargetPoints,
   ONLINE_RULESET_POLICY,
@@ -25,6 +24,7 @@ import {
   type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
+import { applyLockedRulesetAxes, PLAYTEST_CANONICAL_RULESET } from './lockedRulesetAxes';
 
 const AI_TIERS = [
   'easy',
@@ -189,7 +189,7 @@ export const playSearchSchema = v.object({
 export type PlaySearchInput = v.InferInput<typeof playSearchSchema>;
 export type PlaySearch = v.InferOutput<typeof playSearchSchema>;
 
-export const DEFAULT_RULESET: RulesetConfig = CANONICAL_ONLINE_RULESET;
+export const DEFAULT_RULESET: RulesetConfig = PLAYTEST_CANONICAL_RULESET;
 
 const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
   easy: 'Easy',
@@ -284,7 +284,7 @@ export const resolveRulesetFromSearch = (
   const basePreset = resolveRulesetPreset(search.kit);
   const decoded = decodeRulesetUrlDiff({ axisParams: search, extraParam: search.rx }, basePreset);
   const hasPatch = Object.keys(decoded.patch).length > 0;
-  const ruleset = hasPatch
+  const merged = hasPatch
     ? createRuleset({
         ...basePreset,
         ...decoded.patch,
@@ -294,6 +294,7 @@ export const resolveRulesetFromSearch = (
         targetPointsByPlayerCount: basePreset.targetPointsByPlayerCount,
       })
     : basePreset;
+  const ruleset = applyLockedRulesetAxes(merged);
   const policyValidation = validateOnlineRuleset(ruleset, policy, DEFAULT_RULESET);
   const coherenceValidation = validateRulesetCoherence(ruleset);
 
