@@ -193,6 +193,24 @@ describe('SoloRulesetSentence live outcome strip and popover tweaking', () => {
     expect(host.textContent).toContain('Surrogate estimate · 0g');
     expect(host.textContent).toContain('Paused in sweep');
     expect(host.textContent).toContain('vs baseline');
+
+    // Open the Deck clock size popover and pick 24 cards.
+    const trigger = host.querySelector(
+      'button[aria-label^="Deck clock size:"]',
+    ) as HTMLButtonElement;
+    expect(trigger).toBeTruthy();
+    trigger.click();
+    flush();
+
+    const opt24Btn = [...document.body.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('24 cards'),
+    );
+    expect(opt24Btn).toBeTruthy();
+    opt24Btn!.click();
+    flush();
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    expect(onSelectOption.mock.calls[0]?.[0]).toBe('deck_size');
+    expect(onSelectOption.mock.calls[0]?.[1]).toMatchObject({ value: '24' });
   });
 
   it('surfaces forbidden-pair incompatibility alerts clearly', () => {

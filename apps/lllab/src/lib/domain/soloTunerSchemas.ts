@@ -205,35 +205,49 @@ function countCoherentCellsForMode(
   axisSelections: Readonly<Record<string, readonly string[]>> | undefined,
 ): number {
   if (!axisSelections) return 0;
-  const counts: number[] = [];
-  const sets: ReadonlySet<string>[] = [];
+  const chosenLists: string[][] = [];
   for (const ax of mode.axes) {
     const picked = axisSelections[ax.name] ?? [];
     if (picked.length === 0) return 0;
     const valid = new Set(ax.options.map((o) => o.value));
-    const chosen = new Set(picked.filter((val) => valid.has(val)));
-    if (chosen.size === 0) return 0;
-    counts.push(chosen.size);
-    sets.push(chosen);
+    const chosen = [...new Set(picked.filter((val) => valid.has(val)))];
+    if (chosen.length === 0) return 0;
+    chosenLists.push(chosen);
   }
-  const totalProduct = counts.reduce((acc, n) => acc * n, 1);
-  if (mode.forbiddenPairs.length === 0) return totalProduct;
+  if (mode.forbiddenPairs.length === 0) {
+    return chosenLists.reduce((acc, list) => acc * list.length, 1);
+  }
 
+  // Exact backtracking count with partial forbidden-pair pruning so overlapping pairs never double-subtract.
   const axisIdx = new Map(mode.axes.map((ax, i) => [ax.name, i]));
-  let forbidden = 0;
+  const conflicts: { ia: number; va: string; ib: number; vb: string }[] = [];
   for (const [axA, lvA, axB, lvB] of mode.forbiddenPairs) {
     const ia = axisIdx.get(axA);
     const ib = axisIdx.get(axB);
     if (ia === undefined || ib === undefined || ia === ib) continue;
-    if (sets[ia]!.has(lvA) && sets[ib]!.has(lvB)) {
-      let overlap = 1;
-      for (let i = 0; i < counts.length; i += 1) {
-        if (i !== ia && i !== ib) overlap *= counts[i]!;
-      }
-      forbidden += overlap;
-    }
+    if (ia < ib) conflicts.push({ ia, va: lvA, ib, vb: lvB });
+    else conflicts.push({ ia: ib, va: lvB, ib: ia, vb: lvA });
   }
-  return Math.max(0, totalProduct - forbidden);
+  const byLater = new Map<number, { ia: number; va: string; vb: string }[]>();
+  for (const c of conflicts) {
+    const bucket = byLater.get(c.ib);
+    if (bucket) bucket.push({ ia: c.ia, va: c.va, vb: c.vb });
+    else byLater.set(c.ib, [{ ia: c.ia, va: c.va, vb: c.vb }]);
+  }
+
+  const assigned: string[] = Array.from({ length: chosenLists.length }, () => '');
+  const dfs = (depth: number): number => {
+    if (depth === chosenLists.length) return 1;
+    const checks = byLater.get(depth);
+    let total = 0;
+    for (const val of chosenLists[depth]!) {
+      if (checks && checks.some((ch) => ch.vb === val && assigned[ch.ia] === ch.va)) continue;
+      assigned[depth] = val;
+      total += dfs(depth + 1);
+    }
+    return total;
+  };
+  return dfs(0);
 }
 
 /** Exact client-side mirror of `MultiModeFactorSpace::compile_active_mask` validation & counts. */
@@ -283,6 +297,13 @@ export function computeSoloSweepStats(
   }
   if (config.sampler.promoteBudget < 0 || config.sampler.promoteBudget > 32) {
     errors.push('Promote batch size must be between 0 and 32.');
+  }
+  if (
+    !Number.isInteger(config.sampler.minPerModeScreen) ||
+    config.sampler.minPerModeScreen < 0 ||
+    config.sampler.minPerModeScreen > 8
+  ) {
+    errors.push('Minimum per-mode screen count must be an integer between 0 and 8.');
   }
 
   return {

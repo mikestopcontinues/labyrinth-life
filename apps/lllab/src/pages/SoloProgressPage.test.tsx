@@ -1,4 +1,4 @@
-import type * as SolidRouter from '@solidjs/router';
+import * as SolidRouter from '@solidjs/router';
 import { render } from '@solidjs/web';
 import { createSignal, flush, Loading } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -427,5 +427,108 @@ describe('SoloProgressPage Wave-6 parity and continuous sweep toggles', () => {
     await settleAsync();
     expect(mockSaveSoloSweepConfig).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain('pushed live to Cosmo');
+  });
+
+  it('revalidates solo and sweep queries on Sync from Cosmo, styles cosmoError as caution, and guards activeGridSize 0', async () => {
+    const revalidateSpy = vi.mocked(SolidRouter.revalidate);
+    revalidateSpy.mockReset();
+
+    const payload = makeSweepPayload();
+    payload.status = {
+      runId: 'w6-r1',
+      state: 'running',
+      engineMode: 'neural',
+      deckMode: 'per-seed',
+      host: 'cosmo',
+      iteration: 2,
+      totalCoherentCells: 4,
+      activeGridSize: 0,
+      configUpdatedAt: null,
+      enabledModes: ['patron-tour', 'shadow-hunt'],
+      warning: null,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [
+        {
+          modeId: 'shadow-hunt',
+          totalCells: 1,
+          screened: 1,
+          promoted: 0,
+          calibrationPairs: 0,
+          scoreDeltaMean: 0,
+          scoreDeltaSd: 0,
+          appealDeltaMean: 0,
+          appealDeltaSd: 0,
+        },
+      ],
+      paretoHypervolume: 5.0,
+      paretoFrontier: [],
+      portfolio: null,
+    };
+    mockGetSoloSweepConfigQuery.mockResolvedValue(payload);
+    mockGetSoloQuery.mockResolvedValue(makePayload('bayes-wave6', 'bx/w6-1', null));
+    mockSyncSoloFromCosmo.mockResolvedValue({
+      ok: true,
+      output: 'synced',
+      syncedAt: '2026-12-30T16:10:00Z',
+    });
+    mockSaveSoloSweepConfig.mockResolvedValue({
+      ok: true,
+      config: payload.config,
+      activeGridSize: 3,
+      totalCoherentCells: 4,
+      modeActiveCells: { 'patron-tour': 3, 'shadow-hunt': 0 },
+      cosmoSynced: false,
+      cosmoError: 'ssh unreachable',
+    });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const dispose = render(
+      () => (
+        <Loading fallback={<div>loading</div>}>
+          <SoloProgressPage />
+        </Loading>
+      ),
+      host,
+    );
+    disposers.push(() => {
+      dispose();
+      host.remove();
+    });
+
+    await settleAsync();
+
+    // activeGridSize: 0 must fall back to totalCoherentCells (4), never rendering "/0 screened".
+    expect(host.textContent).toContain('1/4');
+    expect(host.textContent).not.toContain('1/0');
+
+    // Sync from Cosmo revalidates both solo and solo-sweep-config queries.
+    const syncBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Sync from Cosmo'),
+    ) as HTMLButtonElement;
+    syncBtn.click();
+    await settleAsync();
+    expect(mockSyncSoloFromCosmo).toHaveBeenCalledTimes(1);
+    expect(revalidateSpy).toHaveBeenCalledWith('lllab:solo');
+    expect(revalidateSpy).toHaveBeenCalledWith('lllab:solo-sweep-config');
+
+    // cosmoError must render caution styling (never green isSaved).
+    const shToggle = host.querySelector(
+      'input[aria-label="Enable Shadow Hunt in continuous testing"]',
+    ) as HTMLInputElement;
+    shToggle.click();
+    flush();
+    const saveBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Save & Apply to Cosmo'),
+    ) as HTMLButtonElement;
+    saveBtn.click();
+    await settleAsync();
+    expect(host.textContent).toContain('Cosmo push warning: ssh unreachable');
+    const warnStrip = [...host.querySelectorAll('span')].find((s) =>
+      s.textContent?.includes('Cosmo push warning: ssh unreachable'),
+    )?.parentElement;
+    expect(warnStrip?.className).toContain('isCaution');
+    expect(warnStrip?.className).not.toContain('isSaved');
   });
 });

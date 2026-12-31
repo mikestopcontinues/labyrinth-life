@@ -1,9 +1,10 @@
 //! Live multi-mode Solo Bayesian surrogate & interactive configurator (`POST /api/solo/tuner`).
 
-use super::sweep::{load_active_sweep_mask, serialize_wave6_space_meta};
+use super::audience::{DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE};
+use super::sweep::{load_active_sweep_mask_cached, serialize_wave6_space_meta};
 use super::tuner_fit::{MeasuredSoloPillars, encode_mode_levels, load_surrogate_session};
 pub use super::tuner_fit::{
-    SoloSurrogateCacheKey, SoloSurrogateSession, canonical_wave6_multi_mode_space,
+    SoloSurrogateCacheKey, SoloSurrogateSession, try_canonical_wave6_multi_mode_space,
 };
 use super::{resolve_solo_dbs_with_stamps, solo_wave6_mode_def};
 use crate::cache::LabdCache;
@@ -88,6 +89,19 @@ fn forbidden_reason_for(
 }
 
 fn build_box_uplift(base_mp_bgg: f64, solo_bgg: f64, voter_share: f64) -> (f64, f64) {
+    let safe_base = if base_mp_bgg.is_finite() {
+        base_mp_bgg
+    } else {
+        DEFAULT_BASE_MP_BGG
+    };
+    let safe_share = if voter_share.is_finite() {
+        voter_share.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_SOLO_VOTER_SHARE
+    };
+    if !solo_bgg.is_finite() {
+        return (safe_base, 0.0);
+    }
     let clamped_bgg = solo_bgg.clamp(3.0, 9.2);
     let approval = ((clamped_bgg - 5.2) / 2.6).clamp(0.05, 0.96);
     let proxy = SoloAudienceResult {
@@ -101,11 +115,14 @@ fn build_box_uplift(base_mp_bgg: f64, solo_bgg: f64, voter_share: f64) -> (f64, 
         automa_skeptic_bgg: clamped_bgg,
         bounce_flags: Vec::new(),
     };
-    if let Ok(u) = try_evaluate_shared_box_uplift(base_mp_bgg, &proxy, voter_share) {
+    if let Ok(u) = try_evaluate_shared_box_uplift(safe_base, &proxy, safe_share)
+        && u.combined_box_bgg.is_finite()
+        && u.solo_uplift_delta.is_finite()
+    {
         (u.combined_box_bgg, u.solo_uplift_delta)
     } else {
-        let combined = (1.0 - voter_share) * base_mp_bgg + voter_share * clamped_bgg;
-        (combined, combined - base_mp_bgg)
+        let combined = (1.0 - safe_share) * safe_base + safe_share * clamped_bgg;
+        (combined, combined - safe_base)
     }
 }
 
@@ -333,6 +350,7 @@ pub async fn evaluate_solo_tuner_cached(
     cache: &LabdCache,
     req: &SoloTunerRequest,
 ) -> LabdResult<Value> {
+    let space_meta = serialize_wave6_space_meta()?;
     let found = resolve_solo_dbs_with_stamps(cfg);
     let chosen = req
         .dataset
@@ -344,7 +362,7 @@ pub async fn evaluate_solo_tuner_cached(
             "supported": false,
             "coherent": true,
             "reason": "No Solo SQLite dataset found.",
-            "spaceMeta": serialize_wave6_space_meta(),
+            "spaceMeta": space_meta,
         }));
     };
 
@@ -355,12 +373,27 @@ pub async fn evaluate_solo_tuner_cached(
             "coherent": true,
             "dataset": ds_key,
             "reason": "This dataset has no configs mapped onto the Wave-6 4-mode parameter space.",
-            "spaceMeta": serialize_wave6_space_meta(),
+            "spaceMeta": space_meta,
         }));
     }
 
-    let space = canonical_wave6_multi_mode_space();
-    let mask = load_active_sweep_mask(cfg, space);
+    if let Some(cid) = req.config_id.as_deref()
+        && req.cell_key.is_none()
+        && req.axes.as_ref().is_none_or(BTreeMap::is_empty)
+        && !session.cell_by_config_id.contains_key(cid)
+    {
+        return Ok(json!({
+            "supported": false,
+            "coherent": true,
+            "dataset": ds_key,
+            "modeId": req.mode_id,
+            "reason": "This config is a control or outside the Wave-6 4-mode parameter space.",
+            "spaceMeta": space_meta,
+        }));
+    }
+
+    let space = try_canonical_wave6_multi_mode_space()?;
+    let mask = load_active_sweep_mask_cached(cfg, cache, space).await;
     let target_cell = match resolve_target_cell(&session, space, req) {
         ResolvedTarget::Cell(c) => c,
         ResolvedTarget::Forbidden(f) => {
@@ -376,7 +409,7 @@ pub async fn evaluate_solo_tuner_cached(
                 "axes": axes,
                 "jumpTargets": session.best_by_mode.get(f.mode_def.mode_id).cloned().unwrap_or_default(),
                 "globalJumpTargets": session.global_bests,
-                "spaceMeta": serialize_wave6_space_meta(),
+                "spaceMeta": space_meta,
             }));
         }
         ResolvedTarget::None => {
@@ -385,7 +418,7 @@ pub async fn evaluate_solo_tuner_cached(
                 "coherent": false,
                 "dataset": ds_key,
                 "reason": "No coherent cell could be resolved.",
-                "spaceMeta": serialize_wave6_space_meta(),
+                "spaceMeta": space_meta,
             }));
         }
     };
@@ -454,6 +487,6 @@ pub async fn evaluate_solo_tuner_cached(
         "axes": axes,
         "jumpTargets": jump_targets,
         "globalJumpTargets": session.global_bests,
-        "spaceMeta": serialize_wave6_space_meta(),
+        "spaceMeta": space_meta,
     }))
 }

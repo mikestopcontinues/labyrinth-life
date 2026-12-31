@@ -1,9 +1,11 @@
-//! Cached Wave-6 `MultiModeFactorSpace` construction, SQLite observation reconstruction,
-//! and weighted ridge surrogate fitting for `POST /api/solo/tuner`.
+//! Cached Wave-6 `MultiModeFactorSpace` construction, paired `(Screen, High)` SQLite
+//! observation reconstruction, and hierarchical multi-fidelity surrogate fitting for
+//! `POST /api/solo/tuner`.
 
 use super::audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, extra_rules_count_from_config_json,
 };
+use super::screen_score::compute_screen_score_from_rows;
 use crate::cache::{LabdCache, SqliteWalStamp, stat_sqlite_wal};
 use crate::error::{LabdError, LabdResult};
 use lablife_audience::solo::{SoloEvalProfileInput, try_evaluate_solo_eval_profile};
@@ -95,10 +97,9 @@ pub struct SoloSurrogateSession {
 }
 
 /// Builds and caches the canonical Wave-6 `MultiModeFactorSpace` (`18,288` coherent cells).
-#[must_use]
-pub fn canonical_wave6_multi_mode_space() -> &'static MultiModeFactorSpace {
-    static SPACE: OnceLock<MultiModeFactorSpace> = OnceLock::new();
-    SPACE.get_or_init(|| {
+pub fn try_canonical_wave6_multi_mode_space() -> LabdResult<&'static MultiModeFactorSpace> {
+    static SPACE: OnceLock<Result<MultiModeFactorSpace, String>> = OnceLock::new();
+    let res = SPACE.get_or_init(|| {
         let def = canonical_solo_wave6_space();
         let modes = def
             .modes
@@ -135,14 +136,10 @@ pub fn canonical_wave6_multi_mode_space() -> &'static MultiModeFactorSpace {
             modes,
             shared_axes: def.shared_axes.iter().map(|&s| s.to_owned()).collect(),
         };
-        match MultiModeFactorSpace::try_new(&spec) {
-            Ok(sp) => sp,
-            Err(err) => {
-                tracing::error!(error = %err, "canonical Wave-6 factor space failed validation");
-                std::process::abort();
-            }
-        }
-    })
+        MultiModeFactorSpace::try_new(&spec).map_err(|e| e.to_string())
+    });
+    res.as_ref()
+        .map_err(|msg| LabdError::Internal(anyhow::anyhow!("invalid Wave-6 space: {msg}")))
 }
 
 pub(super) fn encode_mode_levels(
@@ -233,15 +230,32 @@ fn update_jump_targets(targets: &mut SoloJumpTargets, cand: &SoloJumpTargetDto) 
     }
 }
 
+fn is_finite_pillars(sk: f64, dr: f64, tn: f64, ae: f64, sf: f64, mn: f64) -> bool {
+    sk.is_finite()
+        && dr.is_finite()
+        && tn.is_finite()
+        && ae.is_finite()
+        && sf.is_finite()
+        && mn.is_finite()
+}
+
+/// Reconstructs true paired `(Screen, High)` observations matching `lablife-solo-train`'s
+/// `bayes/snapshot.rs` so the hierarchical `Screen -> High` discrepancy model calibrates
+/// systematic inversions and uncertainty across modes.
 fn fit_session_from_rows(
+    space: &MultiModeFactorSpace,
     dataset_key: String,
     configs: &[SoloDatasetConfigRow],
     evals: &[SoloDatasetEvalRow],
     base_mp_bgg: f64,
     base_mp_bgg_source: &'static str,
 ) -> SoloSurrogateSession {
-    let space = canonical_wave6_multi_mode_space();
     let solo_voter_share = DEFAULT_SOLO_VOTER_SHARE;
+    let safe_base_mp = if base_mp_bgg.is_finite() {
+        base_mp_bgg
+    } else {
+        DEFAULT_BASE_MP_BGG
+    };
 
     let mut evals_by_cfg: HashMap<&str, HashMap<&str, &SoloDatasetEvalRow>> = HashMap::new();
     for ev in evals {
@@ -258,7 +272,7 @@ fn fit_session_from_rows(
     let mut global_bests = SoloJumpTargets::default();
 
     for row in configs {
-        if row.is_control {
+        if row.is_control || !row.total.is_finite() {
             continue;
         }
         let Some((mode_id, levels)) = solo_config_json_to_wave6_parts(&row.config_json) else {
@@ -279,108 +293,158 @@ fn fit_session_from_rows(
             .get("az_orc")
             .or_else(|| tier_map.get("orc128"))
             .copied();
-        let clb_ev = tier_map
-            .get("clb32")
-            .or_else(|| tier_map.get("screen_clb32"))
-            .copied();
-        let primary_ev = high_ev.or(clb_ev).or_else(|| {
-            tier_map
-                .get("grd")
-                .or_else(|| tier_map.get("screen_grd"))
-                .copied()
-        });
-        let Some(pri) = primary_ev else {
-            continue;
-        };
-        let is_high = high_ev.is_some();
-        let clb_wr = clb_ev.map_or(pri.win_rate, |c| c.win_rate).clamp(0.0, 1.0);
-        let clb_games = clb_ev.map_or(pri.num_games, |c| c.num_games).max(1) as u32;
-        let pri_games = pri.num_games.max(1) as u32;
-        let orc_meta = orc_ev.map(|o| (o.win_rate, o.num_games.max(1) as u32));
-
-        let (sf, mn) = if !is_high && row.sf == 0.0 && row.mn == 0.0 {
-            (
-                SCREEN_AUDIENCE_SF_PLACEHOLDER,
-                SCREEN_AUDIENCE_MN_PLACEHOLDER,
-            )
-        } else {
-            (row.sf, row.mn)
-        };
         let extra_rules_count =
             extra_rules_count_from_config_json(mode_id, &row.config_json).unwrap_or(0);
-        let input = SoloEvalProfileInput {
-            archetype: mode_id.to_owned(),
-            label: row.label.clone(),
-            sk: row.sk,
-            dr: row.dr,
-            tn: row.tn,
-            ae: row.ae,
-            sf,
-            mn,
-            win_rate: clb_wr,
-            avg_turns: pri.avg_turns.clamp(6.0, 50.0),
-            pure_rotary_rate: pri.pure_rotary_rate.clamp(0.0, 1.0),
-            stall_rotary_rate: pri.stall_rotary_rate.unwrap_or(0.0).clamp(0.0, 1.0),
-            extra_rules_count,
-        };
-        let Ok(bundle) = try_evaluate_solo_eval_profile(&input, base_mp_bgg, solo_voter_share)
-        else {
-            continue;
-        };
-        let (score_se, appeal_se) = estimate_obs_se(
-            is_high,
-            clb_wr,
-            clb_games,
-            pri.win_rate,
-            pri_games,
-            orc_meta,
-        );
 
-        // SQLite `solo_scores` stores only the latest stage's `total`, so both High and
-        // Screen-only cells enter the ridge fit as `EvalFidelity::High` weighted by their
-        // respective binomial SEs. This avoids uncalibrated +15 pt / +0.60 BGG delta spikes
-        // while preserving exact `"high"` / `"screen"` fidelity inside `measured_by_cell`.
-        if row.total.is_finite() && bundle.audience.solo_bgg.is_finite() {
-            observations.push(MultiModeObservation {
-                cell,
-                fidelity: EvalFidelity::High,
-                score: row.total,
-                score_se,
-                appeal: bundle.audience.solo_bgg,
-                appeal_se,
-            });
+        let screen_triple = match (
+            tier_map.get("screen_rnd"),
+            tier_map.get("screen_grd"),
+            tier_map.get("screen_clb32"),
+        ) {
+            (Some(r), Some(g), Some(c)) => Some((*r, *g, *c)),
+            _ if high_ev.is_none() => match (
+                tier_map.get("rnd"),
+                tier_map.get("grd"),
+                tier_map.get("clb32"),
+            ) {
+                (Some(r), Some(g), Some(c)) => Some((*r, *g, *c)),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        if let Some((rnd_r, grd_r, clb_r)) = screen_triple {
+            let sc = compute_screen_score_from_rows(rnd_r, grd_r, clb_r);
+            let clb_wr = clb_r.win_rate.clamp(0.0, 1.0);
+            let clb_games = clb_r.num_games.max(1) as u32;
+            let input = SoloEvalProfileInput {
+                archetype: mode_id.to_owned(),
+                label: row.label.clone(),
+                sk: sc.sk,
+                dr: sc.dr,
+                tn: sc.tn,
+                ae: sc.ae,
+                sf: SCREEN_AUDIENCE_SF_PLACEHOLDER,
+                mn: SCREEN_AUDIENCE_MN_PLACEHOLDER,
+                win_rate: clb_wr,
+                avg_turns: clb_r.avg_turns.clamp(6.0, 50.0),
+                pure_rotary_rate: clb_r.pure_rotary_rate.clamp(0.0, 1.0),
+                stall_rotary_rate: clb_r.stall_rotary_rate.unwrap_or(0.0).clamp(0.0, 1.0),
+                extra_rules_count,
+            };
+            if sc.total.is_finite()
+                && let Ok(bundle) =
+                    try_evaluate_solo_eval_profile(&input, safe_base_mp, solo_voter_share)
+                && bundle.audience.solo_bgg.is_finite()
+                && bundle.uplift.combined_box_bgg.is_finite()
+                && bundle.uplift.solo_uplift_delta.is_finite()
+            {
+                let (score_se, appeal_se) =
+                    estimate_obs_se(false, clb_wr, clb_games, clb_wr, clb_games, None);
+                observations.push(MultiModeObservation {
+                    cell,
+                    fidelity: EvalFidelity::Screen,
+                    score: sc.total,
+                    score_se,
+                    appeal: bundle.audience.solo_bgg,
+                    appeal_se,
+                });
+                if high_ev.is_none() {
+                    cell_by_config_id.insert(row.config_id.clone(), cell);
+                    measured_by_cell.entry(cell).or_insert(MeasuredSoloCell {
+                        config_id: row.config_id.clone(),
+                        label: row.label.clone(),
+                        fidelity: "screen",
+                        solo_score: sc.total,
+                        score_se,
+                        solo_bgg: bundle.audience.solo_bgg,
+                        bgg_se: appeal_se,
+                        combined_box_bgg: bundle.uplift.combined_box_bgg,
+                        shared_box_uplift: bundle.uplift.solo_uplift_delta,
+                        win_rate: clb_r.win_rate.is_finite().then_some(clb_r.win_rate),
+                        avg_turns: clb_r.avg_turns.is_finite().then_some(clb_r.avg_turns),
+                        games_tested: clb_games,
+                        pass_phase0: row.pass_phase0,
+                        pillars: MeasuredSoloPillars {
+                            sk: sc.sk,
+                            dr: sc.dr,
+                            tn: sc.tn,
+                            ae: sc.ae,
+                            sf: 0.0,
+                            mn: 0.0,
+                        },
+                    });
+                }
+            }
         }
 
-        let fidelity = if is_high { "high" } else { "screen" };
-        cell_by_config_id.insert(row.config_id.clone(), cell);
-        let measured = MeasuredSoloCell {
-            config_id: row.config_id.clone(),
-            label: row.label.clone(),
-            fidelity,
-            solo_score: row.total,
-            score_se,
-            solo_bgg: bundle.audience.solo_bgg,
-            bgg_se: appeal_se,
-            combined_box_bgg: bundle.uplift.combined_box_bgg,
-            shared_box_uplift: bundle.uplift.solo_uplift_delta,
-            win_rate: Some(pri.win_rate),
-            avg_turns: Some(pri.avg_turns),
-            games_tested: pri_games,
-            pass_phase0: row.pass_phase0,
-            pillars: MeasuredSoloPillars {
+        if let Some(hv) = high_ev
+            && is_finite_pillars(row.sk, row.dr, row.tn, row.ae, row.sf, row.mn)
+        {
+            let clb_hi = tier_map.get("clb32").copied();
+            let clb_wr = clb_hi.map_or(hv.win_rate, |c| c.win_rate).clamp(0.0, 1.0);
+            let clb_games = clb_hi.map_or(hv.num_games, |c| c.num_games).max(1) as u32;
+            let pri_games = hv.num_games.max(1) as u32;
+            let orc_meta = orc_ev.map(|o| (o.win_rate, o.num_games.max(1) as u32));
+            let input = SoloEvalProfileInput {
+                archetype: mode_id.to_owned(),
+                label: row.label.clone(),
                 sk: row.sk,
                 dr: row.dr,
                 tn: row.tn,
                 ae: row.ae,
                 sf: row.sf,
                 mn: row.mn,
-            },
-        };
-        let replace = measured_by_cell
-            .get(&cell)
-            .is_none_or(|prev| is_high && prev.fidelity != "high");
-        if replace {
-            measured_by_cell.insert(cell, measured);
+                win_rate: clb_wr,
+                avg_turns: hv.avg_turns.clamp(6.0, 50.0),
+                pure_rotary_rate: hv.pure_rotary_rate.clamp(0.0, 1.0),
+                stall_rotary_rate: hv.stall_rotary_rate.unwrap_or(0.0).clamp(0.0, 1.0),
+                extra_rules_count,
+            };
+            if let Ok(bundle) =
+                try_evaluate_solo_eval_profile(&input, safe_base_mp, solo_voter_share)
+                && bundle.audience.solo_bgg.is_finite()
+                && bundle.uplift.combined_box_bgg.is_finite()
+                && bundle.uplift.solo_uplift_delta.is_finite()
+            {
+                let (score_se, appeal_se) =
+                    estimate_obs_se(true, clb_wr, clb_games, hv.win_rate, pri_games, orc_meta);
+                observations.push(MultiModeObservation {
+                    cell,
+                    fidelity: EvalFidelity::High,
+                    score: row.total,
+                    score_se,
+                    appeal: bundle.audience.solo_bgg,
+                    appeal_se,
+                });
+                cell_by_config_id.insert(row.config_id.clone(), cell);
+                measured_by_cell.insert(
+                    cell,
+                    MeasuredSoloCell {
+                        config_id: row.config_id.clone(),
+                        label: row.label.clone(),
+                        fidelity: "high",
+                        solo_score: row.total,
+                        score_se,
+                        solo_bgg: bundle.audience.solo_bgg,
+                        bgg_se: appeal_se,
+                        combined_box_bgg: bundle.uplift.combined_box_bgg,
+                        shared_box_uplift: bundle.uplift.solo_uplift_delta,
+                        win_rate: hv.win_rate.is_finite().then_some(hv.win_rate),
+                        avg_turns: hv.avg_turns.is_finite().then_some(hv.avg_turns),
+                        games_tested: pri_games,
+                        pass_phase0: row.pass_phase0,
+                        pillars: MeasuredSoloPillars {
+                            sk: row.sk,
+                            dr: row.dr,
+                            tn: row.tn,
+                            ae: row.ae,
+                            sf: row.sf,
+                            mn: row.mn,
+                        },
+                    },
+                );
+            }
         }
     }
 
@@ -412,7 +476,7 @@ fn fit_session_from_rows(
 
     SoloSurrogateSession {
         dataset_key,
-        base_mp_bgg,
+        base_mp_bgg: safe_base_mp,
         base_mp_bgg_source,
         solo_voter_share,
         surrogate,
@@ -430,8 +494,8 @@ pub(super) async fn load_surrogate_session(
 ) -> LabdResult<Arc<SoloSurrogateSession>> {
     let mp_opt = cache.cached_mp_default_bgg();
     let (base_mp_bgg, base_mp_source) = match mp_opt {
-        Some(v) => (v, "mp-snapshot"),
-        None => (DEFAULT_BASE_MP_BGG, "studio-baseline"),
+        Some(v) if v.is_finite() => (v, "mp-snapshot"),
+        _ => (DEFAULT_BASE_MP_BGG, "studio-baseline"),
     };
     let Some((wal_stamp, _)) = stat_sqlite_wal(db_path) else {
         return Ok(Arc::new(SoloSurrogateSession {
@@ -454,6 +518,7 @@ pub(super) async fn load_surrogate_session(
     if let Some(hit) = cache.get_solo_surrogate(&key) {
         return Ok(hit);
     }
+    let space = try_canonical_wave6_multi_mode_space()?;
     let Some((_, post_wal_stamp, _, (pre_wal, snap))) = cache
         .pools
         .open_consistent(db_path, 2, |cp| async move {
@@ -473,6 +538,7 @@ pub(super) async fn load_surrogate_session(
     let ds_owned = ds_key.to_owned();
     let session = tokio::task::spawn_blocking(move || {
         fit_session_from_rows(
+            space,
             ds_owned,
             &snap.configs,
             &snap.evals,

@@ -1,6 +1,14 @@
 import { useSearchParams } from '@solidjs/router';
-import { ArrowRight } from '@lucide/solid';
-import { createDeferred, createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { AlertTriangle, ArrowRight } from '@lucide/solid';
+import {
+  createDeferred,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from 'solid-js';
 import * as v from 'valibot';
 import { evaluateSoloTuner } from '~/lib/client/api';
 import { getSoloQuery } from '~/lib/client/queries';
@@ -33,15 +41,18 @@ import type {
 } from '~/lib/domain/soloTunerSchemas';
 import { paths } from '~/router';
 import {
+  Button,
   buttonClassName,
   EmptyState,
   FilterBar,
   LinkButton,
   PageHeader,
   PageShell,
+  Plate,
   SegmentedControl,
   Select,
 } from '~/ui';
+import { isEditableTarget } from './rules/rulesLandscapeHelpers';
 import { SoloAllModesParetoPlate } from './solo/SoloAllModesParetoPlate';
 import { SoloConfigDetailPlate } from './solo/SoloConfigDetailPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
@@ -56,6 +67,8 @@ export default function SoloPage() {
 
   const [tuner, setTuner] = createSignal<SoloTunerResponse | null>(null);
   const [tunerPending, setTunerPending] = createSignal(false);
+  const [tunerError, setTunerError] = createSignal<string | null>(null);
+  const [tunerRetryTick, setTunerRetryTick] = createSignal(0);
   const [tunerMetric, setTunerMetric] = createSignal<SoloTunerMetric>('soloScore');
   const [previousTunerEval, setPreviousTunerEval] = createSignal<SoloTunerEval | null>(null);
   const [stepBackDepth, setStepBackDepth] = createSignal(0);
@@ -84,8 +97,7 @@ export default function SoloPage() {
     }
     const arch = searchParams.archetype;
     if (arch) {
-      const champ = champions().find((c) => c.archetype === arch);
-      if (champ) return champ;
+      return champions().find((c) => c.archetype === arch) ?? null;
     }
     return champions()[0] ?? all[0] ?? null;
   });
@@ -96,6 +108,7 @@ export default function SoloPage() {
 
   // Sync live Wave-6 surrogate tuner whenever dataset, active cell/config/mode, or baseline changes.
   let tunerSeq = 0;
+  let lastTunerDataset: string | null = null;
   createEffect(
     () => ({
       ready: data().ready,
@@ -103,30 +116,41 @@ export default function SoloPage() {
       updatedAt: data().updatedAt,
       cell: searchParams.cell,
       configId: selectedConfig()?.configId ?? searchParams.config,
-      archetype: searchParams.archetype,
+      modeId: selectedConfig()?.archetype ?? searchParams.archetype,
       base: searchParams.base,
+      retry: tunerRetryTick(),
     }),
-    ({ ready, dataset, cell, configId, archetype, base }) => {
+    ({ ready, dataset, cell, configId, modeId, base }) => {
       if (!ready || typeof window === 'undefined') return;
+      if (lastTunerDataset !== null && lastTunerDataset !== dataset) {
+        setTuner(null);
+        setTunerError(null);
+        setPreviousTunerEval(null);
+        setStepBackDepth(0);
+      }
+      lastTunerDataset = dataset;
       const seq = ++tunerSeq;
       setTunerPending(true);
+      setTunerError(null);
       const isBaseCell = Boolean(base && base.includes(':'));
       void evaluateSoloTuner({
         dataset,
         cellKey: cell,
         configId: cell ? undefined : configId,
-        modeId: !cell && !configId ? archetype : undefined,
+        modeId,
         baselineCellKey: isBaseCell ? base : undefined,
         baselineConfigId: base && !isBaseCell ? base : undefined,
       })
         .then((res) => {
           if (seq === tunerSeq) {
             setTuner(res);
+            setTunerError(null);
             setTunerPending(false);
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (seq === tunerSeq) {
+            setTunerError(err instanceof Error ? err.message : String(err));
             setTunerPending(false);
           }
         });
@@ -274,6 +298,7 @@ export default function SoloPage() {
   }
 
   function togglePinBaseline() {
+    if (tunerPending()) return;
     const curCell = tuner()?.selected?.cellKey;
     const curId = selectedConfig()?.configId;
     const nextRef = curCell ?? curId;
@@ -287,6 +312,34 @@ export default function SoloPage() {
     setStepBackDepth((d) => Math.max(0, d - 1));
     window.history.back();
   }
+
+  function onPopState() {
+    setStepBackDepth((d) => Math.max(0, d - 1));
+  }
+
+  function onKeyDown(ev: KeyboardEvent) {
+    if (
+      ev.key === 'Backspace' &&
+      !ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
+      !isEditableTarget(ev.target)
+    ) {
+      if (stepBackDepth() > 0) {
+        ev.preventDefault();
+        stepBack();
+      }
+    }
+  }
+
+  onSettled(() => {
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   return (
     <PageShell>
@@ -358,7 +411,7 @@ export default function SoloPage() {
       />
 
       <Show
-        when={data().ready && (selectedConfig() || activeSurrogateEval())}
+        when={data().ready && data().configs.length > 0}
         fallback={
           <EmptyState
             eyebrow="Solo telemetry unavailable"
@@ -373,6 +426,55 @@ export default function SoloPage() {
         }
       >
         <>
+          <Show when={tunerError()}>
+            {(msg) => (
+              <Plate role="alert">
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                    gap: '12px',
+                    color: 'var(--delta-neg)',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}>
+                    <AlertTriangle size={14} strokeWidth={2} />
+                    <span>Live solo tuner unavailable: {msg()}</span>
+                  </span>
+                  <Button onClick={() => setTunerRetryTick((n) => n + 1)}>Retry</Button>
+                </div>
+              </Plate>
+            )}
+          </Show>
+
+          <Show
+            when={
+              !tunerPending() &&
+              !tunerError() &&
+              searchParams.cell &&
+              tuner() &&
+              !tuner()!.supported
+            }
+          >
+            <Plate role="alert">
+              <div
+                style={{
+                  padding: '10px 14px',
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '8px',
+                }}
+              >
+                <AlertTriangle size={14} strokeWidth={2} />
+                <span>
+                  {tuner()!.reason ?? 'Requested solo ruleset cell could not be resolved.'}
+                </span>
+              </div>
+            </Plate>
+          </Show>
+
           <Show
             when={tunerActive() && tuner()}
             fallback={

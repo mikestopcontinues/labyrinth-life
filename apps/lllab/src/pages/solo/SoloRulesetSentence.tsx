@@ -237,12 +237,14 @@ export function SoloRulesetSentence(props: SoloRulesetSentenceProps) {
 
       <div class={styles.categoryRows}>
         <div class={styles.categoryRow}>
-          <For each={groupedAxes()}>
+          <For each={groupedAxes()} keyed={(g) => g.group}>
             {(grp) => (
               <div class={styles.catGroup}>
-                <span class={`eyebrow ${styles.catLabel}`}>{grp.group}</span>
+                <span class={`eyebrow ${styles.catLabel}`}>{grp().group}</span>
                 <div class={styles.catChips}>
-                  <For each={grp.axes}>{(ax) => <SoloClauseEditor axis={ax} />}</For>
+                  <For each={grp().axes} keyed={(a) => a.name}>
+                    {(ax) => <SoloClauseEditor axis={ax()} />}
+                  </For>
                 </div>
               </div>
             )}
@@ -348,6 +350,12 @@ export function SoloRulesetSentence(props: SoloRulesetSentenceProps) {
               Boolean(jumpTargets()?.bestScore) &&
               selected()?.cellKey === jumpTargets()?.bestScore?.cellKey
             }
+            aria-pressed={
+              Boolean(jumpTargets()?.bestScore) &&
+              selected()?.cellKey === jumpTargets()?.bestScore?.cellKey
+                ? 'true'
+                : 'false'
+            }
             disabled={!jumpTargets()?.bestScore}
             onClick={() => {
               const t = jumpTargets()?.bestScore;
@@ -366,6 +374,12 @@ export function SoloRulesetSentence(props: SoloRulesetSentenceProps) {
               Boolean(jumpTargets()?.bestAppeal) &&
               selected()?.cellKey === jumpTargets()?.bestAppeal?.cellKey
             }
+            aria-pressed={
+              Boolean(jumpTargets()?.bestAppeal) &&
+              selected()?.cellKey === jumpTargets()?.bestAppeal?.cellKey
+                ? 'true'
+                : 'false'
+            }
             disabled={!jumpTargets()?.bestAppeal}
             onClick={() => {
               const t = jumpTargets()?.bestAppeal;
@@ -383,6 +397,12 @@ export function SoloRulesetSentence(props: SoloRulesetSentenceProps) {
             active={
               Boolean(jumpTargets()?.bestTradeoff) &&
               selected()?.cellKey === jumpTargets()?.bestTradeoff?.cellKey
+            }
+            aria-pressed={
+              Boolean(jumpTargets()?.bestTradeoff) &&
+              selected()?.cellKey === jumpTargets()?.bestTradeoff?.cellKey
+                ? 'true'
+                : 'false'
             }
             disabled={!jumpTargets()?.bestTradeoff}
             onClick={() => {

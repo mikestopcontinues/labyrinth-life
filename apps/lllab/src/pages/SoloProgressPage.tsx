@@ -47,12 +47,20 @@ export default function SoloProgressPage() {
   const sweepData = createDeferred(() => getSoloSweepConfigQuery(requestedDb()));
 
   const [localDraft, setLocalDraft] = createSignal<SoloSweepConfig | null>(null);
+  const [savedOverride, setSavedOverride] = createSignal<SoloSweepConfig | null>(null);
   const [saving, setSaving] = createSignal(false);
   const [syncing, setSyncing] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
-  const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
+  const [savedBanner, setSavedBanner] = createSignal<{
+    tone: 'saved' | 'caution';
+    text: string;
+  } | null>(null);
 
-  const serverConfig = createMemo(() => sweepData().config);
+  const serverConfig = createMemo(() => {
+    const s = sweepData().config;
+    const ov = savedOverride();
+    return ov && s.updatedAt < ov.updatedAt ? ov : s;
+  });
   const draft = createMemo(() => localDraft() ?? serverConfig());
   const sweepStats = createMemo(() => computeSoloSweepStats(draft(), sweepData().spaceMeta));
 
@@ -122,25 +130,33 @@ export default function SoloProgressPage() {
 
   async function handleSave() {
     if (saving() || sweepStats().validationErrors.length > 0) return;
+    const submitted = draft();
     setSaving(true);
     setActionError(null);
     setSavedBanner(null);
     try {
-      const res = await saveSoloSweepConfig(draft());
-      setLocalDraft(null);
+      const res = await saveSoloSweepConfig(submitted);
+      setSavedOverride(res.config);
       revalidate(getSoloSweepConfigQuery.key);
+      const curLocal = localDraft();
+      if (curLocal && soloSweepConfigDraftEqual(curLocal, submitted)) {
+        setLocalDraft(null);
+      }
       if (res.cosmoSynced) {
-        setSavedBanner(
-          `Saved ${res.activeGridSize.toLocaleString()} active cells and pushed live to Cosmo.`,
-        );
+        setSavedBanner({
+          tone: 'saved',
+          text: `Saved ${res.activeGridSize.toLocaleString()} active cells and pushed live to Cosmo.`,
+        });
       } else if (res.cosmoError) {
-        setSavedBanner(
-          `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo push warning: ${res.cosmoError}).`,
-        );
+        setSavedBanner({
+          tone: 'caution',
+          text: `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo push warning: ${res.cosmoError}).`,
+        });
       } else {
-        setSavedBanner(
-          `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo sync disabled).`,
-        );
+        setSavedBanner({
+          tone: 'saved',
+          text: `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo sync disabled).`,
+        });
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -158,7 +174,10 @@ export default function SoloProgressPage() {
       await syncSoloFromCosmo();
       revalidate(getSoloQuery.key);
       revalidate(getSoloSweepConfigQuery.key);
-      setSavedBanner('Synced latest Solo Wave-6 database and status sidecar from Cosmo.');
+      setSavedBanner({
+        tone: 'saved',
+        text: 'Synced latest Solo Wave-6 database and status sidecar from Cosmo.',
+      });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -225,7 +244,8 @@ export default function SoloProgressPage() {
       iteration: st.iteration,
       screened,
       promoted,
-      totalCells: st.activeGridSize ?? st.totalCoherentCells,
+      totalCells:
+        st.activeGridSize && st.activeGridSize > 0 ? st.activeGridSize : st.totalCoherentCells,
       host: st.host ?? sweepData().cosmoHost ?? 'local',
       state: st.state ?? 'idle',
       warning: st.warning ?? null,
@@ -431,10 +451,17 @@ export default function SoloProgressPage() {
         </Show>
 
         <Show when={savedBanner()}>
-          {(msg) => (
-            <div class={`${progressStyles.alertStrip} ${progressStyles.isSaved}`}>
-              <Check size={14} strokeWidth={2.2} />
-              <span>{msg()}</span>
+          {(banner) => (
+            <div
+              class={`${progressStyles.alertStrip} ${banner().tone === 'caution' ? progressStyles.isCaution : progressStyles.isSaved}`}
+            >
+              <Show
+                when={banner().tone === 'caution'}
+                fallback={<Check size={14} strokeWidth={2.2} />}
+              >
+                <AlertTriangle size={14} strokeWidth={2} />
+              </Show>
+              <span>{banner().text}</span>
             </div>
           )}
         </Show>
@@ -519,6 +546,7 @@ export default function SoloProgressPage() {
         draft={draft()}
         spaceMeta={sweepData().spaceMeta}
         stats={sweepStats()}
+        disabled={saving()}
         onToggleMode={toggleMode}
         onToggleAxisOption={toggleAxisOption}
         onUpdateSampler={updateSampler}

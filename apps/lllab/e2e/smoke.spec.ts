@@ -109,15 +109,17 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
 
   // Canonical 5-category selector bar: Void & Market + Endgame share Row 2, Powers on Row 3
   const controlsSection = page.getByLabel('Active ruleset controls');
-  const categoryLabels = await controlsSection.locator('.eyebrow').allTextContents();
+  const categoryLabels = await controlsSection.locator('[data-cat-label]').allTextContents();
   expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void & Market', 'Endgame', 'Powers']);
   const voidBox = await controlsSection
-    .locator('.eyebrow', { hasText: 'Void & Market' })
+    .locator('[data-cat-label]', { hasText: 'Void & Market' })
     .boundingBox();
   const endgameBox = await controlsSection
-    .locator('.eyebrow', { hasText: 'Endgame' })
+    .locator('[data-cat-label]', { hasText: 'Endgame' })
     .boundingBox();
-  const powersBox = await controlsSection.locator('.eyebrow', { hasText: 'Powers' }).boundingBox();
+  const powersBox = await controlsSection
+    .locator('[data-cat-label]', { hasText: 'Powers' })
+    .boundingBox();
   expect(Math.abs((endgameBox?.y ?? 0) - (voidBox?.y ?? 999))).toBeLessThan(10);
   expect(endgameBox?.x ?? 0).toBeGreaterThan(voidBox?.x ?? 999);
   expect(powersBox?.y ?? 0).toBeGreaterThan((voidBox?.y ?? 0) + 20);
@@ -541,12 +543,22 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
 }) => {
   const inv = trackPageInvariants(page);
 
-  // 1. /rules/solo/progress -> click e2e-contender navigates to /rules/solo?config= and persists across reload
+  // 1. /rules/solo/progress hides All Tested Configs and renders live continuous sweep editor;
+  //    /rules/solo?config= persists across reload.
   await page.goto('/rules/solo/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
-  const secondSoloRow = page.locator('table tbody tr', { hasText: 'e2e-contender' }).first();
-  await expect(secondSoloRow).toBeVisible({ timeout: 15_000 });
-  await secondSoloRow.click();
+  await expect(page.getByText('All Tested Configs')).toHaveCount(0);
+  const shSwitch = page.getByRole('switch', {
+    name: 'Enable Shadow Hunt in continuous testing',
+  });
+  await expect(shSwitch).toBeVisible({ timeout: 15_000 });
+  const impactBefore = await page.getByLabel('Live solo sweep impact summary').textContent();
+  await shSwitch.click();
+  await expect(page.getByLabel('Live solo sweep impact summary')).not.toHaveText(
+    impactBefore ?? '',
+  );
+
+  await page.goto(`/rules/solo?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`);
   await expect(page).toHaveURL(
     new RegExp(`/rules/solo\\?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
   );

@@ -17,6 +17,7 @@ export interface SoloSweepGridEditorPlateProps {
   readonly draft: SoloSweepConfig;
   readonly spaceMeta: SoloWave6SpaceMeta;
   readonly stats: SoloSweepStats;
+  readonly disabled?: boolean;
   readonly onToggleMode: (modeId: string) => void;
   readonly onToggleAxisOption: (modeId: string, axisName: string, value: string) => void;
   readonly onUpdateSampler: (patch: Partial<SoloSweepConfig['sampler']>) => void;
@@ -26,6 +27,7 @@ function ModeSweepSection(props: {
   readonly mode: SoloWave6ModeMeta;
   readonly draft: SoloSweepConfig;
   readonly activeCells: number;
+  readonly disabled?: boolean;
   readonly onToggleMode: (modeId: string) => void;
   readonly onToggleAxisOption: (modeId: string, axisName: string, value: string) => void;
 }) {
@@ -52,6 +54,7 @@ function ModeSweepSection(props: {
               role="switch"
               aria-checked={isEnabled() ? 'true' : 'false'}
               aria-label={`Enable ${props.mode.label} in continuous testing`}
+              disabled={props.disabled}
               checked={isEnabled()}
               onChange={() => props.onToggleMode(props.mode.modeId)}
             />
@@ -87,6 +90,7 @@ function ModeSweepSection(props: {
                           type="button"
                           role="checkbox"
                           aria-checked={checked() ? 'true' : 'false'}
+                          disabled={props.disabled}
                           class={cx(styles.optTile, checked() && styles.isChecked)}
                           onClick={() =>
                             props.onToggleAxisOption(props.mode.modeId, ax().name, opt().value)
@@ -124,6 +128,7 @@ export function SoloSweepGridEditorPlate(props: SoloSweepGridEditorPlateProps) {
             mode={mode()}
             draft={props.draft}
             activeCells={props.stats.modeActiveCells[mode().modeId] ?? 0}
+            disabled={props.disabled}
             onToggleMode={props.onToggleMode}
             onToggleAxisOption={props.onToggleAxisOption}
           />
@@ -151,6 +156,7 @@ export function SoloSweepGridEditorPlate(props: SoloSweepGridEditorPlateProps) {
               min={0}
               max={1}
               step={0.05}
+              disabled={props.disabled}
               class={styles.slider}
               value={props.draft.sampler.frontierAlpha}
               onInput={(e) => {
@@ -172,6 +178,7 @@ export function SoloSweepGridEditorPlate(props: SoloSweepGridEditorPlateProps) {
                 {(n) => (
                   <Button
                     active={props.draft.sampler.screenBudget === n}
+                    disabled={props.disabled}
                     onClick={() => props.onUpdateSampler({ screenBudget: n })}
                   >
                     {n}
@@ -193,6 +200,7 @@ export function SoloSweepGridEditorPlate(props: SoloSweepGridEditorPlateProps) {
                 {(n) => (
                   <Button
                     active={props.draft.sampler.promoteBudget === n}
+                    disabled={props.disabled}
                     onClick={() => props.onUpdateSampler({ promoteBudget: n })}
                   >
                     {n}

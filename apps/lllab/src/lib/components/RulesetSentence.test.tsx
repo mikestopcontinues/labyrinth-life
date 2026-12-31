@@ -146,4 +146,78 @@ describe('RulesetSentence live outcome strip', () => {
     expect(host.textContent).toContain('Target override');
     expect(host.textContent).toContain('Pass');
   });
+
+  it('renders vs prev, Measured badge, Fails checks, and vs T* target override comparison on same key', () => {
+    const prev = makeRecord('prev-key', 80.0, 7.2, 79.0, false);
+    const cur = makeRecord('same-key', 83.5, 7.45, 82.0, false);
+    const curFail: JointRecord = { ...cur, okAll: false };
+    const index = buildLandscapeIndex([prev, curFail]);
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const dispose = render(
+      () => (
+        <RulesetSentence
+          record={curFail}
+          effectiveRecord={curFail}
+          previousRecord={prev}
+          baseline={null}
+          ladder={[]}
+          index={index}
+          metric="eb5"
+          canGoBack
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+          onTogglePin={vi.fn()}
+          onJumpGlobalBest={vi.fn()}
+          onJumpBestAudience={vi.fn()}
+          onJumpPareto={vi.fn()}
+        />
+      ),
+      host,
+    );
+    disposers.push(() => {
+      dispose();
+      host.remove();
+    });
+    flush();
+
+    expect(host.textContent).toContain('vs prev');
+    expect(host.textContent).toContain('Measured · 180g');
+    expect(host.textContent).toContain('Fails checks');
+
+    const hostOverride = document.createElement('div');
+    document.body.append(hostOverride);
+    const effective = makeRecord('same-key', 85.0, 7.55, 84.0, true);
+    const dispose2 = render(
+      () => (
+        <RulesetSentence
+          record={cur}
+          effectiveRecord={effective}
+          baseline={null}
+          targetOverrideActive
+          ladder={[]}
+          index={index}
+          metric="eb5"
+          canGoBack={false}
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+          onTogglePin={vi.fn()}
+          onJumpGlobalBest={vi.fn()}
+          onJumpBestAudience={vi.fn()}
+          onJumpPareto={vi.fn()}
+        />
+      ),
+      hostOverride,
+    );
+    disposers.push(() => {
+      dispose2();
+      hostOverride.remove();
+    });
+    flush();
+
+    expect(hostOverride.textContent).toContain('vs T*');
+    expect(hostOverride.textContent).toContain('+1.5');
+    expect(hostOverride.textContent).toContain('Target override');
+  });
 });

@@ -5,6 +5,7 @@ pub mod audience;
 pub mod overlay;
 mod overlay_types;
 mod queries;
+mod screen_score;
 pub mod swaps;
 pub mod sweep;
 pub mod tuner;

@@ -87,6 +87,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
     if (prev && prev.key !== props.record.key) {
       return { label: 'vs prev', record: prev };
     }
+    if (props.targetOverrideActive && props.effectiveRecord) {
+      return { label: 'vs T*', record: props.record };
+    }
     return null;
   });
   const outcomeEb5 = createMemo(() => outcomeRec().ai.eb5 ?? outcomeRec().ai.eb246);
@@ -398,7 +401,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
       <div class={styles.categoryRows}>
         <div class={styles.categoryRow}>
           <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`}>Board &amp; Turn</span>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Board &amp; Turn
+            </span>
             <div class={styles.catChips}>
               <ClauseEditor axis="board" />
               <ClauseEditor axis="turn_order" />
@@ -410,7 +415,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
           </div>
 
           <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`}>Hazards</span>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Hazards
+            </span>
             <div class={styles.catChips}>
               <ClauseEditor axis="hazards" compact />
               <ClauseEditor axis="hazard_move" compact />
@@ -420,7 +427,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
         <div class={styles.categoryRow}>
           <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`}>Void &amp; Market</span>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Void &amp; Market
+            </span>
             <div class={styles.catChips}>
               <ClauseEditor axis="void_rule" />
               <Show when={props.record.axes.void_rule === 'optional-swap'}>
@@ -431,7 +440,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
           </div>
 
           <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`}>Endgame</span>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Endgame
+            </span>
             <div class={styles.catChips}>
               <ClauseEditor axis="deck_exhaustion" />
               <ClauseEditor axis="chapters_mode" />
@@ -448,7 +459,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
         <div class={styles.categoryRow}>
           <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`}>Powers</span>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Powers
+            </span>
             <div class={styles.catChips}>
               <Show when={props.record.axes.sanctuary_slot !== 'luck'}>
                 <ClauseEditor axis="luck" />

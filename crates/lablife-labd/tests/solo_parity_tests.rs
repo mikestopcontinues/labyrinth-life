@@ -3,10 +3,11 @@
 //! Cosmo sync guardrails (`POST /api/solo/sync-cosmo`), and `liveSync` fingerprinting.
 
 use lablife_labd::cache::LabdCache;
-use lablife_labd::config::LabdConfig;
+use lablife_labd::config::{LabdConfig, validate_cosmo_host};
 use lablife_labd::solo::get_solo_fingerprint;
 use lablife_labd::solo::sweep::{
-    load_solo_sweep_config_response, save_solo_sweep_config, sync_solo_from_cosmo,
+    build_cosmo_push_ssh_command, load_solo_sweep_config_response, save_solo_sweep_config,
+    sync_solo_from_cosmo,
 };
 use lablife_labd::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
 use lablife_labd::{LabdState, build_router};
@@ -182,6 +183,36 @@ async fn seed_wave6_db(path: &Path) -> TestResult {
             .bind(turns)
             .execute(&pool)
             .await?;
+        if tier.starts_with("screen_") {
+            for (extra_tier, extra_wr, extra_prog) in
+                [("screen_rnd", 0.04, 0.20), ("screen_grd", 0.22, 0.55)]
+            {
+                sqlx::query("INSERT INTO solo_evaluations VALUES ('w6-r1', ?, ?, 32, ?, ?, ?, 0.0, 0.02, 0.0, 0.8, 0.3, 0.4, 0.2, 0.3, 0.05, 0.1, 2.5, 0.1, '{}', '[]', '[]', '{}')")
+                    .bind(id)
+                    .bind(extra_tier)
+                    .bind(extra_wr)
+                    .bind(turns)
+                    .bind(extra_prog)
+                    .execute(&pool)
+                    .await?;
+            }
+        } else {
+            // Seed paired Stage-A rows with deliberate low Screen scores so Screen->High
+            // discrepancy calibration is actively exercised for promoted cells.
+            for (sc_tier, sc_wr, sc_prog) in [
+                ("screen_rnd", 0.12, 0.25),
+                ("screen_grd", 0.14, 0.28),
+                ("screen_clb32", 0.18, 0.32),
+            ] {
+                sqlx::query("INSERT INTO solo_evaluations VALUES ('w6-r1', ?, ?, 32, ?, 28.0, ?, 0.2, 0.35, 0.08, 0.4, 0.1, 0.2, 0.1, 0.1, 0.20, 0.01, 6.0, 0.02, '{}', '[]', '[]', '{}')")
+                    .bind(id)
+                    .bind(sc_tier)
+                    .bind(sc_wr)
+                    .bind(sc_prog)
+                    .execute(&pool)
+                    .await?;
+            }
+        }
     }
     pool.close().await;
     Ok(())
@@ -222,8 +253,31 @@ async fn solo_tuner_serves_measured_surrogate_baseline_and_forbidden_pairs() -> 
     assert_eq!(res["selected"]["source"], "measured");
     assert_eq!(res["selected"]["fidelity"], "high");
     assert_eq!(res["selected"]["soloScore"], 86.0);
-    assert_eq!(res["deltas"]["soloScore"], 5.0);
+    assert_eq!(res["baseline"]["source"], "measured");
+    assert_eq!(res["baseline"]["fidelity"], "screen");
+    let baseline_score = res["baseline"]["soloScore"]
+        .as_f64()
+        .ok_or("missing baseline soloScore")?;
+    let delta_score = res["deltas"]["soloScore"]
+        .as_f64()
+        .ok_or("missing deltas.soloScore")?;
+    assert!((delta_score - (86.0 - baseline_score)).abs() < 1e-6);
     assert_eq!(res["axes"].as_array().map(Vec::len), Some(8));
+
+    // Unknown/control config_id without cell_key/axes fails closed instead of falling back.
+    let unknown = evaluate_solo_tuner_cached(
+        &cfg,
+        &cache,
+        &SoloTunerRequest {
+            dataset: Some("bayes-wave6".to_owned()),
+            config_id: Some("not-in-wave6".to_owned()),
+            mode_id: Some("shadow-hunt".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(unknown["supported"], false);
+    assert_eq!(unknown["modeId"], "shadow-hunt");
 
     // 2. Untested surrogate cell (deck_size=24 not seeded) returns live predictions + uncertainty.
     let deck_axis = res["axes"]
@@ -258,6 +312,13 @@ async fn solo_tuner_serves_measured_surrogate_baseline_and_forbidden_pairs() -> 
         surr["selected"]["soloScoreSd"]
             .as_f64()
             .is_some_and(|v| v > 0.0 && v.is_finite())
+    );
+    assert!(
+        surr["selected"]["soloScore"]
+            .as_f64()
+            .is_some_and(|v| v > 60.0 && v.is_finite()),
+        "paired Screen->High discrepancy calibration should keep untested High-scale prediction calibrated above 60, got {}",
+        surr["selected"]["soloScore"]
     );
     assert!(
         surr["selected"]["combinedBoxBgg"]
@@ -392,5 +453,98 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
         .await?;
     assert_eq!(sync_resp.status(), reqwest::StatusCode::BAD_REQUEST);
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn cosmo_host_validation_and_ssh_push_command_are_hardened() -> TestResult {
+    assert_eq!(validate_cosmo_host("cosmo").as_deref(), Some("cosmo"));
+    assert_eq!(
+        validate_cosmo_host("mike@cosmo.local").as_deref(),
+        Some("mike@cosmo.local")
+    );
+    assert_eq!(
+        validate_cosmo_host("192.168.1.10").as_deref(),
+        Some("192.168.1.10")
+    );
+    for bad in ["", "-oProxyCommand=x", "cosmo;id", "bad host", "cosmo$(id)"] {
+        assert!(
+            validate_cosmo_host(bad).is_none(),
+            "expected `{bad}` to be rejected"
+        );
+    }
+
+    let cmd = build_cosmo_push_ssh_command("cosmo")?;
+    let args: Vec<String> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let dd_idx = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or("missing `--` option terminator before ssh host")?;
+    assert_eq!(args.get(dd_idx + 1).map(String::as_str), Some("cosmo"));
+    let remote = args
+        .get(dd_idx + 2)
+        .ok_or("missing single-token remote shell command")?;
+    assert_eq!(
+        args.len(),
+        dd_idx + 3,
+        "remote command must be one argv token"
+    );
+    assert!(
+        remote.starts_with("sh -c '"),
+        "remote cmd not POSIX-quoted: {remote}"
+    );
+    assert!(remote.contains("mktemp") && remote.contains("[ -s "));
+    assert!(build_cosmo_push_ssh_command("-oProxyCommand=id").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_object_status_returns_null_and_sweep_mask_refreshes_immediately() -> TestResult {
+    let tmp = tempdir()?;
+    seed_wave6_db(&tmp.path().join("solo-bayes-wave6.sqlite")).await?;
+    std::fs::write(tmp.path().join("solo-bayes-wave6-status.json"), "[1, 2, 3]")?;
+    let cfg = make_cfg(tmp.path());
+    let cache = LabdCache::new();
+
+    let payload = load_solo_sweep_config_response(&cfg, &cache, Some("bayes-wave6")).await?;
+    assert!(
+        payload["status"].is_null(),
+        "non-object status must return null"
+    );
+
+    let mut only_sh = payload["config"].clone();
+    only_sh["enabledModes"] = json!(["shadow-hunt"]);
+    save_solo_sweep_config(&cfg, only_sh).await?;
+    let first = evaluate_solo_tuner_cached(
+        &cfg,
+        &cache,
+        &SoloTunerRequest {
+            dataset: Some("bayes-wave6".to_owned()),
+            config_id: Some("pt-hi-1".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(first["selected"]["activeInSweep"], false);
+
+    // Expand enabledModes (distinct byte size guarantees immediate mtime/size cache refresh).
+    let mut with_pt = payload["config"].clone();
+    with_pt["enabledModes"] = json!(["shadow-hunt", "patron-tour"]);
+    save_solo_sweep_config(&cfg, with_pt).await?;
+    let second = evaluate_solo_tuner_cached(
+        &cfg,
+        &cache,
+        &SoloTunerRequest {
+            dataset: Some("bayes-wave6".to_owned()),
+            config_id: Some("pt-hi-1".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(second["selected"]["activeInSweep"], true);
     Ok(())
 }

@@ -48,6 +48,20 @@ pub struct LabdConfig {
     pub solo_cosmo_host: Option<String>,
 }
 
+/// Validates a Cosmo SSH host alias/address strictly (rejects empty strings, leading `-`,
+/// whitespace, and shell/option metacharacters outside `[A-Za-z0-9._@-]`).
+#[must_use]
+pub fn validate_cosmo_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let ok = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'-'));
+    ok.then(|| trimmed.to_owned())
+}
+
 fn resolve_solo_cosmo_host(data_dir: &Path) -> Option<String> {
     if let Ok(raw) = std::env::var("LABLIFE_SOLO_COSMO_HOST") {
         let trimmed = raw.trim();
@@ -55,7 +69,14 @@ fn resolve_solo_cosmo_host(data_dir: &Path) -> Option<String> {
             if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
                 return None;
             }
-            return Some(trimmed.to_owned());
+            if let Some(valid) = validate_cosmo_host(trimmed) {
+                return Some(valid);
+            }
+            tracing::warn!(
+                host = %trimmed,
+                "ignoring invalid LABLIFE_SOLO_COSMO_HOST (allowed: [A-Za-z0-9._@-], no leading '-')"
+            );
+            return None;
         }
     }
     (data_dir == resolve_default_data_dir()).then(|| "cosmo".to_owned())
