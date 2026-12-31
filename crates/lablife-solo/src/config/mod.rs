@@ -12,7 +12,7 @@ pub use archetypes::{
 };
 pub use common::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, CommonSoloAxes, DefenseSlot, ErosionRule,
-    SoloLuckMode,
+    SoloLuckMode, SoloPlaymatRimMode, SoloTurnOrderMode,
 };
 
 use serde::{Deserialize, Serialize};

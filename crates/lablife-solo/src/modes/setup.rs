@@ -1,7 +1,7 @@
 use super::dispatch::setup_mode;
 use crate::board::{best_connected_explorer_on, find_connecting_rotation, place_setup_card};
 use crate::cards::shares_any_power;
-use crate::config::{SoloArchetypeConfig, SoloConfig};
+use crate::config::{SoloArchetypeConfig, SoloConfig, SoloTurnOrderMode};
 use crate::error::SoloError;
 use crate::types::{
     AfterSoloMove, ArchetypeState, HunterPawn, OtherYouState, ShadowHuntState, SoloActor,
@@ -46,7 +46,7 @@ pub fn setup_archetype(
         ))?;
 
     let mut initial_phase = match config.common.turn_order {
-        lablife_rules::types::TurnOrderMode::MoveThenPlay => SoloPhase::Move {
+        SoloTurnOrderMode::MoveThenPlay => SoloPhase::Move {
             actor: SoloActor::Primary,
             steps_remaining: 5,
             kind: crate::types::MoveKind::Normal,
@@ -55,11 +55,11 @@ pub fn setup_archetype(
             hit_hazard_this_move: false,
             entered_other_hex_this_move: false,
         },
-        lablife_rules::types::TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
+        SoloTurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
             is_greed_bonus: false,
             greed_depth: 0,
         },
-        lablife_rules::types::TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
+        SoloTurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
     };
 
     let (explorer, mode) = setup_mode(

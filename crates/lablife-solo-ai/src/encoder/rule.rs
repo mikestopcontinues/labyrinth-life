@@ -3,8 +3,8 @@ use lablife_solo::config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence, ErosionRule,
     HunterMotion, HunterRelocation, OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode,
     RivalMotion, RivalSanctuaryMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig,
-    SoloLuckMode, StalkerBountyMode, StrikeSeverity, TwinCollisionRule, UsurperCoupRule,
-    UsurperObsession,
+    SoloLuckMode, SoloTurnOrderMode, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
+    UsurperCoupRule, UsurperObsession,
 };
 
 /// Encodes `SoloConfig` into a fixed `RULE_DIM = 64` feature vector.
@@ -69,9 +69,9 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
         .map_or(1.0, |g| f32::from(g) / 4.0);
     out[27
         + match cfg.common.turn_order {
-            lablife_rules::types::TurnOrderMode::PlayThenMove => 0,
-            lablife_rules::types::TurnOrderMode::MoveThenPlay => 1,
-            lablife_rules::types::TurnOrderMode::ChoicePerTurn => 2,
+            SoloTurnOrderMode::PlayThenMove => 0,
+            SoloTurnOrderMode::MoveThenPlay => 1,
+            SoloTurnOrderMode::ChoicePerTurn => 2,
         }] = 1.0;
     out[30] = match cfg.common.luck_mode {
         SoloLuckMode::Draw2Keep3ReturnBottom => 0.0,

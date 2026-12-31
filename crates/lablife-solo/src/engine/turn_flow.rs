@@ -1,13 +1,13 @@
 use super::get_actor_explorer;
 use crate::board::best_connected_explorer_on;
 use crate::cards::draw_top;
+use crate::config::SoloTurnOrderMode;
 use crate::modes::{
     apply_end_of_turn_archetype, apply_end_of_turn_erosion, check_clock_expiration, lead_actor,
     lead_move_cadence, on_deck_or_clock_empty, start_turn_phase, validate_pawns_after_rollover,
 };
 use crate::types::{AfterSoloMove, MoveKind, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState};
 use lablife_rules::graph::is_valid_tile_pos;
-use lablife_rules::types::TurnOrderMode;
 
 pub(super) fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
     match after {
@@ -171,11 +171,11 @@ fn finish_turn_rollover(state: &mut SoloState) {
     }
 
     state.phase = match state.config.common.turn_order {
-        TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
+        SoloTurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
             is_greed_bonus: false,
             greed_depth: 0,
         },
-        TurnOrderMode::MoveThenPlay => begin_primary_move_phase(state, AfterSoloMove::PlayCard),
-        TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
+        SoloTurnOrderMode::MoveThenPlay => begin_primary_move_phase(state, AfterSoloMove::PlayCard),
+        SoloTurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
     };
 }

@@ -1,6 +1,38 @@
 use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
-use lablife_rules::types::{PlaymatRimMode, PlaymatSpec, TurnOrderMode};
+use lablife_rules::types::{PlaymatRimMode, PlaymatSpec};
 use serde::{Deserialize, Serialize};
+
+/// Solo-owned turn order enum decoupling `lablife-solo` from multiplayer `RulesetConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoloTurnOrderMode {
+    MoveThenPlay,
+    PlayThenMove,
+    ChoicePerTurn,
+}
+
+/// Solo-owned playmat rim loop mode (`pm9` / `pm18`), mapped to the shared graph kernel only at
+/// `BoardGeometry::playmat_spec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoloPlaymatRimMode {
+    Full18Loops,
+    Half9Loops,
+}
+
+impl SoloPlaymatRimMode {
+    #[inline]
+    pub const fn to_playmat_spec(self) -> PlaymatSpec {
+        let rim_mode = match self {
+            Self::Full18Loops => PlaymatRimMode::Full18Loops,
+            Self::Half9Loops => PlaymatRimMode::Half9Loops,
+        };
+        PlaymatSpec {
+            radius: INFINITE_PLAYMAT_RADIUS,
+            rim_mode,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -51,17 +83,19 @@ impl BoardGeometry {
     }
 
     #[inline]
-    pub const fn playmat_spec(self) -> Option<PlaymatSpec> {
+    pub const fn rim_mode(self) -> Option<SoloPlaymatRimMode> {
         match self {
             Self::OpenTable | Self::ArenaR2 => None,
-            Self::PlaymatR3Pm9 => Some(PlaymatSpec {
-                radius: INFINITE_PLAYMAT_RADIUS,
-                rim_mode: PlaymatRimMode::Half9Loops,
-            }),
-            Self::PlaymatR3Pm18 => Some(PlaymatSpec {
-                radius: INFINITE_PLAYMAT_RADIUS,
-                rim_mode: PlaymatRimMode::Full18Loops,
-            }),
+            Self::PlaymatR3Pm9 => Some(SoloPlaymatRimMode::Half9Loops),
+            Self::PlaymatR3Pm18 => Some(SoloPlaymatRimMode::Full18Loops),
+        }
+    }
+
+    #[inline]
+    pub const fn playmat_spec(self) -> Option<PlaymatSpec> {
+        match self.rim_mode() {
+            None => None,
+            Some(rim) => Some(rim.to_playmat_spec()),
         }
     }
 
@@ -101,7 +135,7 @@ pub struct CommonSoloAxes {
     pub luck_mode: SoloLuckMode,
     pub restless_labyrinth: bool,
     pub clock: ClockCoupling,
-    pub turn_order: TurnOrderMode,
+    pub turn_order: SoloTurnOrderMode,
     pub starting_flower: bool,
 }
 
@@ -116,7 +150,7 @@ impl CommonSoloAxes {
             luck_mode: SoloLuckMode::Draw2Keep3ReturnBottom,
             restless_labyrinth: false,
             clock: ClockCoupling::DeckAsClock { deck_size },
-            turn_order: TurnOrderMode::PlayThenMove,
+            turn_order: SoloTurnOrderMode::PlayThenMove,
             starting_flower: true,
         }
     }

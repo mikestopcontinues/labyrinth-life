@@ -1,7 +1,7 @@
 use super::archetype::append_archetype_deltas;
 use crate::config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, CommonSoloAxes, DefenseSlot, ErosionRule,
-    SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    SoloArchetypeConfig, SoloConfig, SoloLuckMode, SoloTurnOrderMode,
 };
 use crate::error::SoloError;
 use crate::modes::SoloMode;
@@ -9,8 +9,24 @@ use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use lablife_rules::types::{
     ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode, FaithMode,
     FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
-    Power, RulesetConfig, SanctuaryMode, SideHustleMode, VoidBehavior,
+    Power, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior,
 };
+
+const fn from_mp_turn_order(mode: TurnOrderMode) -> SoloTurnOrderMode {
+    match mode {
+        TurnOrderMode::MoveThenPlay => SoloTurnOrderMode::MoveThenPlay,
+        TurnOrderMode::PlayThenMove => SoloTurnOrderMode::PlayThenMove,
+        TurnOrderMode::ChoicePerTurn => SoloTurnOrderMode::ChoicePerTurn,
+    }
+}
+
+const fn to_mp_turn_order(mode: SoloTurnOrderMode) -> TurnOrderMode {
+    match mode {
+        SoloTurnOrderMode::MoveThenPlay => TurnOrderMode::MoveThenPlay,
+        SoloTurnOrderMode::PlayThenMove => TurnOrderMode::PlayThenMove,
+        SoloTurnOrderMode::ChoicePerTurn => TurnOrderMode::ChoicePerTurn,
+    }
+}
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -154,7 +170,7 @@ impl RulesetToSoloAdapter {
                 mp.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
             }
         }
-        mp.turn_order_mode = solo.common.turn_order;
+        mp.turn_order_mode = to_mp_turn_order(solo.common.turn_order);
         mp.greed_chain_limit = solo.common.greed_chain_limit.filter(|&g| g > 0);
         mp.know_how_mode = match solo.common.defense_slot {
             DefenseSlot::Sanctuary => KnowHowMode::Sanctuary,
@@ -228,7 +244,7 @@ fn derive_common_axes(mp: &RulesetConfig) -> CommonSoloAxes {
         clock: ClockCoupling::DeckAsClock {
             deck_size: DEFAULT_PROJECTED_DECK_SIZE,
         },
-        turn_order: mp.turn_order_mode,
+        turn_order: from_mp_turn_order(mp.turn_order_mode),
         starting_flower: true,
     }
 }

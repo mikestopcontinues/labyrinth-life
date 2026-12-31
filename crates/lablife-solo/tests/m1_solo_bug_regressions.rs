@@ -9,7 +9,7 @@ use lablife_rules::hex::{
 };
 use lablife_rules::types::{
     BoardMap, CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, Portal, Power,
-    TilePos, TileType, TurnOrderMode, default_canonical_deck,
+    TilePos, TileType, default_canonical_deck,
 };
 use lablife_solo::board::{
     best_connected_explorer_on, choose_hunter_branch, connected_occupied_component,
@@ -18,7 +18,7 @@ use lablife_solo::board::{
 use lablife_solo::config::{
     BoardGeometry, CharmCommandTreatment, DefenseSlot, ErosionRule, HunterMotion, OtherYouSynergy,
     PatronMotion, RivalBoardMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig,
-    StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
+    SoloTurnOrderMode, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
 };
 use lablife_solo::engine::{
     apply_action, create_solo_game, get_all_legal_actions, get_legal_actions, is_power_live,
@@ -105,7 +105,7 @@ fn bug1_hunter_path_follow_chooses_ccw_branch_at_internal_fork() {
 fn bug2_shadow_hunt_move_then_play_multi_dare_command_clawback_is_lossless() {
     let cards = test_deck();
     let mut cfg = SoloConfig::shadow_hunt_baseline();
-    cfg.common.turn_order = TurnOrderMode::MoveThenPlay;
+    cfg.common.turn_order = SoloTurnOrderMode::MoveThenPlay;
     cfg.common.charm_command = CharmCommandTreatment::VerbatimPawn;
     if let SoloArchetypeConfig::ShadowHunt {
         hunter_count,

@@ -22,7 +22,8 @@ pub use config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, CommonSoloAxes, DefenseSlot, DualCadence,
     ErosionRule, HunterMotion, PatronMotion, PatronScoring, RivalBoardMode, RivalMotion,
     RivalSanctuaryMode, RulesetToSoloAdapter, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
-    SoloRulebookDelta, SoloRulebookProjection, StalkerBountyMode, StrikeSeverity,
+    SoloPlaymatRimMode, SoloRulebookDelta, SoloRulebookProjection, SoloTurnOrderMode,
+    StalkerBountyMode, StrikeSeverity,
 };
 pub use engine::{
     apply_action, apply_action_mut, create_solo_game, get_all_legal_actions, get_legal_actions,

@@ -6,7 +6,7 @@ use lablife_core::{
 use lablife_rules::types::{
     CardDef, ChaptersMode, CommandMode, CreativityMode, DevianceMode, FaithMode, FreshHexMode,
     HazardMoveMode, HexCoord, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode, Power,
-    RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior,
+    RulesetConfig, SanctuaryMode, SideHustleMode, VoidBehavior,
 };
 use lablife_solo::config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence, HunterMotion,
@@ -296,7 +296,10 @@ fn ruleset_to_solo_adapter_deduplicates_tracks_all_axes_and_aligns_hints() {
     assert_eq!(open_proj.common.board, BoardGeometry::OpenTable);
     assert_eq!(open_proj.common.defense_slot, DefenseSlot::KnowHow);
     assert_eq!(open_proj.common.luck_mode, SoloLuckMode::DiscardAndDraw);
-    assert_eq!(open_proj.common.turn_order, TurnOrderMode::MoveThenPlay);
+    assert_eq!(
+        open_proj.common.turn_order,
+        lablife_solo::config::SoloTurnOrderMode::MoveThenPlay
+    );
     for expected in [
         "clock",
         "void-behavior",
@@ -594,7 +597,7 @@ fn solo_session_emits_positive_points_delta_on_turn_rollover_scoring_step() {
 
     for seed_idx in 0..48u32 {
         let mut cfg = SoloConfig::shadow_hunt_baseline();
-        cfg.common.turn_order = TurnOrderMode::PlayThenMove;
+        cfg.common.turn_order = lablife_solo::config::SoloTurnOrderMode::PlayThenMove;
         if let SoloArchetypeConfig::ShadowHunt {
             open_goal_count,
             goal_entries_to_bank,

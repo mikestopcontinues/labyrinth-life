@@ -3,14 +3,14 @@ use super::movement::resolve_step_move;
 use super::powers::apply_power_resolution;
 use super::turn_flow::{advance_after_power, begin_primary_move_phase, resume_after_move};
 use crate::cards::{draw_top, push_bottom_known};
-use crate::config::{OtherYouSynergy, SoloArchetypeConfig, SoloLuckMode};
+use crate::config::{OtherYouSynergy, SoloArchetypeConfig, SoloLuckMode, SoloTurnOrderMode};
 use crate::error::SoloError;
 use crate::modes::{has_swappable_goal, replace_active_goal};
 use crate::types::{
     AfterSoloMove, ArchetypeState, SoloAction, SoloDefeatReason, SoloOutcome, SoloPhase, SoloState,
 };
 use lablife_rules::hex::hex_distance;
-use lablife_rules::types::{PlacedCard, Power, TurnOrderMode};
+use lablife_rules::types::{PlacedCard, Power};
 
 /// Applies a single legal `SoloAction` purely, returning a new `SoloState`.
 pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, SoloError> {
@@ -35,14 +35,14 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 oy.lead_is_a = primary;
             }
             state.phase = match state.config.common.turn_order {
-                TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
+                SoloTurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
                     is_greed_bonus: false,
                     greed_depth: 0,
                 },
-                TurnOrderMode::MoveThenPlay => {
+                SoloTurnOrderMode::MoveThenPlay => {
                     begin_primary_move_phase(state, AfterSoloMove::PlayCard)
                 }
-                TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
+                SoloTurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
             };
         }
         SoloAction::ChooseTurnOrder { play_first } => {

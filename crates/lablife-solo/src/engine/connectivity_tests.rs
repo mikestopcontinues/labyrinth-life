@@ -1,7 +1,8 @@
 use super::BeforeConnectivity;
 use crate::board::{card_outer_portal_mask, find_connecting_rotation, rotate_portal_mask};
+use crate::config::BoardGeometry;
 use crate::types::SplitMix64;
-use lablife_core::{DeckGenerationConfig, PlaymatRimMode, default_canonical_deck};
+use lablife_core::{DeckGenerationConfig, default_canonical_deck};
 use lablife_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, resolve_outer_neighbor,
 };
@@ -117,14 +118,8 @@ fn before_connectivity_matches_clone_oracle_across_240_random_states() {
     let mut rng = SplitMix64::new(0xC0DE_5010_7777_1234);
     let playmats = [
         None,
-        Some(PlaymatSpec {
-            radius: 3,
-            rim_mode: PlaymatRimMode::Half9Loops,
-        }),
-        Some(PlaymatSpec {
-            radius: 3,
-            rim_mode: PlaymatRimMode::Full18Loops,
-        }),
+        BoardGeometry::PlaymatR3Pm9.playmat_spec(),
+        BoardGeometry::PlaymatR3Pm18.playmat_spec(),
     ];
 
     let mut total_checks = 0usize;

@@ -37,9 +37,9 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
         ],
         prop_oneof![Just(0u8), Just(1u8), Just(2u8)],
         prop_oneof![
-            Just(lablife_rules::types::TurnOrderMode::PlayThenMove),
-            Just(lablife_rules::types::TurnOrderMode::MoveThenPlay),
-            Just(lablife_rules::types::TurnOrderMode::ChoicePerTurn),
+            Just(crate::config::SoloTurnOrderMode::PlayThenMove),
+            Just(crate::config::SoloTurnOrderMode::MoveThenPlay),
+            Just(crate::config::SoloTurnOrderMode::ChoicePerTurn),
         ],
         prop_oneof![
             Just(crate::config::SoloLuckMode::Draw2Keep3ReturnBottom),
@@ -802,12 +802,12 @@ fn shadow_hunt_sanctuary_prevents_colocation_and_command_only_skips_commanded_hu
 
 #[test]
 fn other_you_move_then_play_both5_runs_both_twins_then_play_card_and_void_swaps_actor_goal() {
+    use crate::config::SoloTurnOrderMode;
     use crate::types::{AfterSoloMove, ArchetypeState, SoloAction, SoloActor, SoloPhase};
-    use lablife_rules::types::TurnOrderMode;
 
     let deck = shared_deck();
     let mut cfg = SoloConfig::other_you_baseline();
-    cfg.common.turn_order = TurnOrderMode::MoveThenPlay;
+    cfg.common.turn_order = SoloTurnOrderMode::MoveThenPlay;
     let mut state = create_solo_game("oy-mtp", cfg, deck).expect("create oy mtp");
     assert!(matches!(
         state.phase,
@@ -945,14 +945,15 @@ fn apply_action_mut_matches_apply_action_bit_for_bit() {
 
 #[test]
 fn audit_loop2_void_swap_sets_turn_moved_and_hunter_command_hazards_never_dock_player() {
+    use crate::config::SoloTurnOrderMode;
     use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase};
-    use lablife_rules::types::{Facing, HexCoord, TilePos, TurnOrderMode};
+    use lablife_rules::types::{Facing, HexCoord, TilePos};
 
     let deck = shared_deck();
 
     // H1: In MoveThenPlay, hitting Void -> ChooseSwapGoal MUST set turn_moved = true so no 2nd Move fires!
     let mut cfg = SoloConfig::shadow_hunt_baseline();
-    cfg.common.turn_order = TurnOrderMode::MoveThenPlay;
+    cfg.common.turn_order = SoloTurnOrderMode::MoveThenPlay;
     let mut st = create_solo_game("h1-void-swap", cfg, deck.clone()).expect("create");
     // Place Explorer facing out into an empty neighbor (guaranteed Void step).
     let origin_placed = st.board.get(&HexCoord::ORIGIN).expect("origin");
