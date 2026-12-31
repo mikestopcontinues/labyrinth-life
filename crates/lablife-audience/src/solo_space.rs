@@ -1,9 +1,6 @@
-//! Canonical pure, zero-I/O Labyrinth Life Wave-6 4-mode solo factor space schema and UI
-//! metadata, shared as the single source of truth across `lablife-solo-train` and `lablife-labd`.
-//!
-//! Matches `crates/lablife-solo-train/src/bayes/space.rs` 100% bit-for-bit (`18,288` coherent
-//! cells total) across `shadow-hunt`, `usurpers-wake`, `the-other-you`, and `patron-tour` with
-//! shared axes `["deck_size", "restless_burn_cards"]`.
+//! Canonical pure, zero-I/O Labyrinth Life Wave-6.5 4-mode solo factor space schema and UI
+//! metadata, shared as the single source of truth across `lablife-solo-train` and `lablife-labd`
+//! (`43,200` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
 
 pub use super::solo_space_parse::{solo_config_json_to_wave6_key, solo_config_json_to_wave6_parts};
 use serde::{Deserialize, Serialize};
@@ -77,7 +74,7 @@ pub struct SoloWave6ModeDef {
     pub interactions: &'static [SoloWave6PairDef],
 }
 
-/// Complete canonical Wave-6 4-mode solo factor space descriptor (`18,288` coherent cells).
+/// Complete canonical Wave-6.5 4-mode solo factor space descriptor (`43,200` coherent cells).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoloWave6SpaceDef {
@@ -110,7 +107,8 @@ const SH_HUNTER_MOTION: [SoloWave6OptionDef; 3] = [
         "Advances only after you score",
     ),
 ];
-const SH_TARGET_POINTS: [SoloWave6OptionDef; 5] = [
+const SH_TARGET_POINTS: [SoloWave6OptionDef; 6] = [
+    opt("6", "6 pts", "Ultra-brisk sprint"),
     opt("7", "7 pts", "Quick sprint"),
     opt("8", "8 pts", "Short target"),
     opt("9", "9 pts", "Balanced target"),
@@ -205,11 +203,13 @@ const SHADOW_HUNT_INTERACTIONS: [SoloWave6PairDef; 3] = [
 ];
 
 // ---- Usurper's Wake / Auditor's Spotlight ----
-const UW_DECK_SIZE: [SoloWave6OptionDef; 4] = [
+const UW_DECK_SIZE: [SoloWave6OptionDef; 6] = [
     opt("28", "28 cards", "Short duel clock"),
     opt("30", "30 cards", "Balanced duel clock"),
     opt("32", "32 cards", "Room to contest claims"),
     opt("34", "34 cards", "Extended race"),
+    opt("36", "36 cards", "Deep duel arc"),
+    opt("38", "38 cards", "Marathon market duel"),
 ];
 const UW_EROSION: [SoloWave6OptionDef; 2] = [
     opt("none", "None", "Tiles stay on the table"),
@@ -232,11 +232,13 @@ const UW_RIVAL_BOARD_MODE: [SoloWave6OptionDef; 3] = [
         "Shortest-path chase toward target hexes",
     ),
 ];
-const UW_WIN_RACE: [SoloWave6OptionDef; 4] = [
+const UW_WIN_RACE: [SoloWave6OptionDef; 6] = [
     opt("9", "9 points", "Fast player finish"),
     opt("10", "10 points", "Standard finish"),
     opt("11", "11 points", "Challenging finish"),
     opt("12", "12 points", "Long climb"),
+    opt("13", "13 points", "Extended climb"),
+    opt("14", "14 points", "Marathon climb"),
 ];
 const UW_RIVAL_RACE: [SoloWave6OptionDef; 4] = [
     opt("3", "3 claims", "Very aggressive rival clock"),
@@ -249,9 +251,10 @@ const UW_RIVAL_START: [SoloWave6OptionDef; 3] = [
     opt("1", "1 claim", "Rival opens ahead"),
     opt("2", "2 claims", "Steep opening handicap"),
 ];
-const UW_MARKET_WIDTH: [SoloWave6OptionDef; 2] = [
+const UW_MARKET_WIDTH: [SoloWave6OptionDef; 3] = [
     opt("3", "3 cards", "Tighter shared market"),
     opt("4", "4 cards", "Broader contested market"),
+    opt("5", "5 cards", "Wide open market row"),
 ];
 const UW_OBSESSION: [SoloWave6OptionDef; 2] = [
     opt(
@@ -343,7 +346,9 @@ const USURPERS_WAKE_INTERACTIONS: [SoloWave6PairDef; 4] = [
 ];
 
 // ---- The Other You / Twin Sightline ----
-const TOY_DECK_SIZE: [SoloWave6OptionDef; 5] = [
+const TOY_DECK_SIZE: [SoloWave6OptionDef; 7] = [
+    opt("20", "20 cards", "Ultra-tight sprint puzzle"),
+    opt("22", "22 cards", "Tight dual-twin clock"),
     opt("24", "24 cards", "Compact dual-twin puzzle"),
     opt("26", "26 cards", "Brisk pace"),
     opt("29", "29 cards", "Mid-length benchmark"),
@@ -467,7 +472,9 @@ const THE_OTHER_YOU_INTERACTIONS: [SoloWave6PairDef; 3] = [
 ];
 
 // ---- Patron Tour / The Grand Tour ----
-const PT_DECK_SIZE: [SoloWave6OptionDef; 6] = [
+const PT_DECK_SIZE: [SoloWave6OptionDef; 8] = [
+    opt("18", "18 cards", "Sprint exhibit run"),
+    opt("20", "20 cards", "Very brisk tour"),
     opt("22", "22 cards", "Compact exhibit run"),
     opt("24", "24 cards", "Fast tour"),
     opt("26", "26 cards", "Brisk pace"),
@@ -505,10 +512,11 @@ const PT_SCORING: [SoloWave6OptionDef; 4] = [
         "Distance-scaled up to 3 pts",
     ),
 ];
-const PT_COMMISSIONS: [SoloWave6OptionDef; 3] = [
+const PT_COMMISSIONS: [SoloWave6OptionDef; 4] = [
     opt("2", "2 open", "Narrow commission choice"),
     opt("3", "3 open", "Standard gallery"),
     opt("4", "4 open", "Wide commission board"),
+    opt("5", "5 open", "Expansive commission gallery"),
 ];
 const PT_TARGET_POINTS: [SoloWave6OptionDef; 5] = [
     opt("10", "10 pts", "Short tour"),

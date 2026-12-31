@@ -369,7 +369,7 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
         );
     }
 
-    for bad_width in [1u8, 5u8] {
+    for bad_width in [1u8, 6u8] {
         let mut cfg = SoloConfig::usurpers_wake_baseline();
         if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut cfg.archetype {
             *market_width = bad_width;
@@ -378,9 +378,9 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
             .validate()
             .expect_err("bad market_width must fail")
             .to_string();
-        assert!(err.contains("market_width must be 2..=4"), "got: {err}");
+        assert!(err.contains("market_width must be 2..=5"), "got: {err}");
     }
-    for ok_width in [2u8, 4u8] {
+    for ok_width in [2u8, 5u8] {
         let mut cfg = SoloConfig::usurpers_wake_baseline();
         if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut cfg.archetype {
             *market_width = ok_width;
@@ -527,7 +527,7 @@ fn usurpers_wake_validation_guards_enforce_bounds_spotlight_races_and_persona_re
 
 #[test]
 fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
-    for bad_comm in [0u8, 5u8] {
+    for bad_comm in [0u8, 6u8] {
         let mut cfg = SoloConfig::patron_tour_baseline();
         if let SoloArchetypeConfig::PatronTour {
             open_commissions, ..
@@ -539,9 +539,9 @@ fn patron_tour_validation_guards_enforce_bounds_and_taste_persona_reserve() {
             .validate()
             .expect_err("bad open_commissions must fail")
             .to_string();
-        assert!(err.contains("open_commissions must be 1..=4"), "got: {err}");
+        assert!(err.contains("open_commissions must be 1..=5"), "got: {err}");
     }
-    for ok_comm in [1u8, 4u8] {
+    for ok_comm in [1u8, 5u8] {
         let mut cfg = SoloConfig::patron_tour_baseline();
         if let SoloArchetypeConfig::PatronTour {
             open_commissions, ..

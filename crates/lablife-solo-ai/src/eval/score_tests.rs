@@ -64,7 +64,8 @@ fn summarize_results_gates_sanctuary_pick_rate_on_defense_slot() {
 fn summary_fixture(tier: &str, win_rate: f32, prog: f32) -> crate::eval::SoloEvalSummary {
     let mut mode_metrics = BTreeMap::new();
     mode_metrics.insert("avg_q_consequence".into(), 0.14);
-    mode_metrics.insert("power_entropy_norm".into(), 0.85);
+    mode_metrics.insert("power_entropy_norm".into(), 0.977);
+    mode_metrics.insert("worst3_power_pick_rate".into(), 0.27);
     mode_metrics.insert("victory_lap_frac".into(), 0.04);
     mode_metrics.insert("live_finish_rate".into(), 0.38);
     crate::eval::SoloEvalSummary {
@@ -227,4 +228,128 @@ fn paired_win_delta_se_computes_exact_mcnemar_se_and_handles_unequal_lengths() {
     let all_flip = vec![b.clone(), b.clone(), a.clone(), a.clone()];
     assert!((super::paired_win_delta_se(&base, &all_flip) - 0.5).abs() < 1e-6);
     assert_eq!(super::paired_win_delta_se(&[], &[]), 0.0);
+}
+
+#[test]
+fn dr_ae_sf_knees_separate_wave6_percentiles_without_saturation() {
+    let rnd = summary_fixture("rnd", 0.02, 0.22);
+    let grd = summary_fixture("grd", 0.16, 0.48);
+    let clb = summary_fixture("clb32", 0.42, 0.68);
+
+    let make_case = |cc: f32, q_cons: f32, p_ent: f64, w3: f64, min_p: f32, uniq: f32, wr: f32| {
+        let mut s = summary_fixture("exp128", wr, 0.85);
+        s.charm_cmd_pick_rate = cc;
+        s.unique_coord_ratio = uniq;
+        s.min_power_pick_rate = min_p;
+        s.mode_metrics
+            .insert("avg_q_consequence".into(), f64::from(q_cons));
+        s.mode_metrics.insert("power_entropy_norm".into(), p_ent);
+        s.mode_metrics.insert("worst3_power_pick_rate".into(), w3);
+        s
+    };
+
+    // Wave-6 empirical exp128 p10 / p50 / p90 profiles from LL Science audit (N=1,595).
+    let p10_exp = make_case(0.656, 0.070, 0.969, 0.241, 0.161, 0.712, 0.45);
+    let p50_exp = make_case(0.580, 0.152, 0.977, 0.269, 0.200, 0.798, 0.62);
+    let p90_exp = make_case(0.492, 0.197, 0.990, 0.311, 0.247, 0.881, 0.76);
+    let p10_orc = summary_fixture("orc128", 0.65, 0.85);
+    let p50_orc = summary_fixture("orc128", 0.82, 0.90);
+    let p90_orc = summary_fixture("orc128", 0.94, 0.96);
+
+    let s10 = super::compute_solo_score(&rnd, &grd, &clb, Some(&p10_exp), Some(&p10_orc), &[]);
+    let s50 = super::compute_solo_score(&rnd, &grd, &clb, Some(&p50_exp), Some(&p50_orc), &[]);
+    let s90 = super::compute_solo_score(&rnd, &grd, &clb, Some(&p90_exp), Some(&p90_orc), &[]);
+
+    for s in [&s10, &s50, &s90] {
+        assert!((0.0..=100.0).contains(&s.dr), "DR out of bounds: {}", s.dr);
+        assert!((0.0..=100.0).contains(&s.ae), "AE out of bounds: {}", s.ae);
+        assert!((0.0..=100.0).contains(&s.sf), "SF out of bounds: {}", s.sf);
+    }
+    assert!(
+        s10.dr < s50.dr && s50.dr < s90.dr && s90.dr < 98.0,
+        "expected unsat monotone DR across p10/p50/p90: {:.1} < {:.1} < {:.1}",
+        s10.dr,
+        s50.dr,
+        s90.dr
+    );
+    assert!(
+        s10.ae < s50.ae && s50.ae < s90.ae && s90.ae < 98.0,
+        "expected unsat monotone AE across p10/p50/p90: {:.1} < {:.1} < {:.1}",
+        s10.ae,
+        s50.ae,
+        s90.ae
+    );
+    // Softened SF keeps clear solvability separation while compressing the 0.65..0.94 spread below ~30 pts.
+    let sf_spread = s90.sf - s10.sf;
+    assert!(
+        s10.sf < s50.sf && s50.sf < s90.sf && sf_spread < 32.0,
+        "expected softer monotone SF spread <32: {:.1} < {:.1} < {:.1} (spread={sf_spread:.1})",
+        s10.sf,
+        s50.sf,
+        s90.sf
+    );
+    // Pure-luck oracle gap (orc=0.95, exp=0.35 -> gap=0.60) still loses cleanly vs skilled (exp=0.75).
+    let lucky_exp = make_case(0.50, 0.15, 0.98, 0.28, 0.22, 0.80, 0.35);
+    let skilled_exp = make_case(0.50, 0.15, 0.98, 0.28, 0.22, 0.80, 0.75);
+    let hi_orc = summary_fixture("orc128", 0.95, 0.97);
+    let s_lucky = super::compute_solo_score(&rnd, &grd, &clb, Some(&lucky_exp), Some(&hi_orc), &[]);
+    let s_skill =
+        super::compute_solo_score(&rnd, &grd, &clb, Some(&skilled_exp), Some(&hi_orc), &[]);
+    assert!(
+        s_skill.sf > s_lucky.sf + 20.0,
+        "expected skilled SF ({:.1}) > lucky SF ({:.1}) + 20",
+        s_skill.sf,
+        s_lucky.sf
+    );
+}
+
+#[test]
+fn mn_mean_max_blend_preserves_single_identity_and_avoids_rare_event_dilution() {
+    let rnd = summary_fixture("rnd", 0.02, 0.22);
+    let grd = summary_fixture("grd", 0.16, 0.48);
+    let clb = summary_fixture("clb32", 0.42, 0.68);
+    let exp = summary_fixture("exp128", 0.72, 0.85);
+    let orc = summary_fixture("orc128", 0.88, 0.94);
+
+    let core = super::SoloAblationSignal {
+        kind: "no-synergy".into(),
+        win_delta: 0.60,
+        win_delta_se: 0.18,
+        prog_delta: 0.17,
+        play_card_jsd: 0.20,
+    };
+    let rare = super::SoloAblationSignal {
+        kind: "no-collision".into(),
+        win_delta: 0.10,
+        win_delta_se: 0.10,
+        prog_delta: 0.03,
+        play_card_jsd: 0.002,
+    };
+    let dead = super::SoloAblationSignal {
+        kind: "dead-toggle".into(),
+        win_delta: 0.0,
+        win_delta_se: 0.0,
+        prog_delta: 0.0,
+        play_card_jsd: 0.0,
+    };
+    let mn_of = |sigs: &[super::SoloAblationSignal]| {
+        super::compute_solo_score(&rnd, &grd, &clb, Some(&exp), Some(&orc), sigs).mn
+    };
+    let s_core = mn_of(std::slice::from_ref(&core));
+    let s_core_rare = mn_of(&[core.clone(), rare]);
+    let s_core_dead = mn_of(&[core, dead]);
+    assert!(
+        s_core > 80.0,
+        "expected strong core MN >80, got {s_core:.2}"
+    );
+    // Rare event still applies moderate drag without halving MN (flat mean would drop below ~55).
+    assert!(
+        s_core_rare > 65.0 && s_core_rare < s_core,
+        "expected rare rule to preserve core MN >65 without free pass: {s_core_rare:.2} vs {s_core:.2}"
+    );
+    // Dead zero-effect bloat still pays clear penalty (~25% of core MN).
+    assert!(
+        s_core_dead < s_core - 18.0,
+        "expected dead rule bloat penalty >18 pts: {s_core_dead:.2} vs {s_core:.2}"
+    );
 }

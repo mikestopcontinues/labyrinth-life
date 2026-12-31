@@ -139,6 +139,7 @@ pub fn solo_config_to_cell(
             let coll = match collision_rule {
                 TwinCollisionRule::SwapGoals => "swap-goals",
                 TwinCollisionRule::LoseLife => "lose-life",
+                TwinCollisionRule::None => return None,
             };
             vec![
                 ("collision_rule", coll.into()),
@@ -293,18 +294,47 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
             }
         }
         SoloArchetypeConfig::TheOtherYou {
-            muse_on_bank: true, ..
+            synergy,
+            collision_rule,
+            muse_on_bank,
+            ..
         } => {
-            let mut c = cfg.clone();
-            c.label = format!("{}#no-muse", cfg.label);
-            c.is_control = true;
-            if let SoloArchetypeConfig::TheOtherYou { muse_on_bank, .. } = &mut c.archetype {
-                *muse_on_bank = false;
+            if *synergy != OtherYouSynergy::None {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-synergy", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::TheOtherYou { synergy, .. } = &mut c.archetype {
+                    *synergy = OtherYouSynergy::None;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-synergy",
+                    ablated: c,
+                });
             }
-            out.push(BayesAblationSpec {
-                kind: "no-muse",
-                ablated: c,
-            });
+            if *collision_rule != TwinCollisionRule::None {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-collision", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::TheOtherYou { collision_rule, .. } = &mut c.archetype {
+                    *collision_rule = TwinCollisionRule::None;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-collision",
+                    ablated: c,
+                });
+            }
+            if *muse_on_bank {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-muse", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::TheOtherYou { muse_on_bank, .. } = &mut c.archetype {
+                    *muse_on_bank = false;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-muse",
+                    ablated: c,
+                });
+            }
         }
         SoloArchetypeConfig::PatronTour {
             diva_selfie,
@@ -336,6 +366,18 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
                     ablated: c,
                 });
             }
+            if matches!(scoring, PatronScoring::DistanceScaled { .. }) {
+                let mut c = cfg.clone();
+                c.label = format!("{}#no-panorama", cfg.label);
+                c.is_control = true;
+                if let SoloArchetypeConfig::PatronTour { scoring, .. } = &mut c.archetype {
+                    *scoring = PatronScoring::StrictSightline;
+                }
+                out.push(BayesAblationSpec {
+                    kind: "no-panorama",
+                    ablated: c,
+                });
+            }
             if *taste_persona {
                 let mut c = cfg.clone();
                 c.label = format!("{}#no-taste", cfg.label);
@@ -349,7 +391,7 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
                 });
             }
         }
-        SoloArchetypeConfig::ShadowHunt { .. } | SoloArchetypeConfig::TheOtherYou { .. } => {}
+        SoloArchetypeConfig::ShadowHunt { .. } => {}
     }
 
     out

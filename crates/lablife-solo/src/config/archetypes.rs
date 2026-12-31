@@ -34,6 +34,8 @@ pub enum OtherYouSynergy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TwinCollisionRule {
+    /// Ablation control disabling both collision penalty and goal swapping.
+    None,
     #[default]
     LoseLife,
     /// Claude O2: stepping onto sibling's hex swaps active Goal cards once/turn (no Life lost).

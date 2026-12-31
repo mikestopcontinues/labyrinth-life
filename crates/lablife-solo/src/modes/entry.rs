@@ -65,6 +65,7 @@ pub(super) fn on_hex_entered_other_you(
         }
         if my_coord == other_coord {
             match collision_rule {
+                TwinCollisionRule::None => {}
                 TwinCollisionRule::LoseLife => {
                     if !sanc_active {
                         state.telemetry.partner_collisions += 1;

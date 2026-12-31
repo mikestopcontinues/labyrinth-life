@@ -190,11 +190,11 @@ fn canonical_wave6_space_matches_exact_counts_and_defaults() {
     let c_uw = coherent_count(MODE_USURPERS_WAKE);
     let c_ty = coherent_count(MODE_THE_OTHER_YOU);
     let c_pt = coherent_count(MODE_PATRON_TOUR);
-    assert_eq!(c_sh, 3_600);
-    assert_eq!(c_uw, 8_448);
-    assert_eq!(c_ty, 1_920);
-    assert_eq!(c_pt, 4_320);
-    assert_eq!(c_sh + c_uw + c_ty + c_pt, 18_288);
+    assert_eq!(c_sh, 4_320);
+    assert_eq!(c_uw, 28_512);
+    assert_eq!(c_ty, 2_688);
+    assert_eq!(c_pt, 7_680);
+    assert_eq!(c_sh + c_uw + c_ty + c_pt, 43_200);
 
     let d = solo_wave6_default_sampler_config();
     assert_eq!(d.screen_budget, 12);
@@ -320,6 +320,37 @@ fn parses_every_wave6_mode_and_enum_encoding_and_rejects_controls_or_drift() {
     let mut bad_bonus = patron_json("wandering-celebrity", &json!("strict-sightline"), false);
     bad_bonus["archetype"]["taste_bonus_pts"] = json!(2);
     assert!(solo_config_json_to_wave6_key(&bad_bonus.to_string()).is_none());
+
+    // Wave-6.5 extended boundary levels must parse cleanly.
+    let mut sh_ext = shadow_json("always-one-hex-toward", "one-torch-only");
+    sh_ext["archetype"]["target_points"] = json!(6);
+    assert!(
+        solo_config_json_to_wave6_key(&sh_ext.to_string())
+            .is_some_and(|k| k.contains("target_points=6"))
+    );
+    let mut uw_ext = usurper_json("clockwork-advance", "none", 0, 5);
+    uw_ext["common"]["clock"] = json!({ "deck-as-clock": { "deck_size": 38 } });
+    uw_ext["archetype"]["market_width"] = json!(5);
+    uw_ext["archetype"]["win_race_target"] = json!(14);
+    assert!(
+        solo_config_json_to_wave6_key(&uw_ext.to_string())
+            .is_some_and(|k| k.contains("deck_size=38")
+                && k.contains("market_width=5")
+                && k.contains("win_race_target=14"))
+    );
+    let mut toy_ext = twin_json("twin-sightline", "swap-goals", 0, 3);
+    toy_ext["common"]["clock"] = json!({ "deck-as-clock": { "deck_size": 20 } });
+    assert!(
+        solo_config_json_to_wave6_key(&toy_ext.to_string())
+            .is_some_and(|k| k.contains("deck_size=20"))
+    );
+    let mut pt_ext = patron_json("wandering-celebrity", &json!("strict-sightline"), false);
+    pt_ext["common"]["clock"] = json!({ "deck-as-clock": { "deck_size": 18 } });
+    pt_ext["archetype"]["open_commissions"] = json!(5);
+    assert!(
+        solo_config_json_to_wave6_key(&pt_ext.to_string())
+            .is_some_and(|k| k.contains("deck_size=18") && k.contains("open_commissions=5"))
+    );
 
     assert!(solo_config_json_to_wave6_key("{invalid").is_none());
 }

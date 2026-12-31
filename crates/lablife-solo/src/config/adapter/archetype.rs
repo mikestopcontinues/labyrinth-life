@@ -47,12 +47,15 @@ pub(super) fn append_archetype_deltas(
                     format!("{synergy:?}"),
                 ));
             }
-            if *collision_rule != TwinCollisionRule::LoseLife {
-                deltas.push(SoloRulebookDelta::new(
-                    "twin-collision",
-                    "none",
-                    format!("{collision_rule:?}"),
-                ));
+            match collision_rule {
+                TwinCollisionRule::None | TwinCollisionRule::LoseLife => {}
+                TwinCollisionRule::SwapGoals => {
+                    deltas.push(SoloRulebookDelta::new(
+                        "twin-collision",
+                        "none",
+                        format!("{collision_rule:?}"),
+                    ));
+                }
             }
             if *mentor_persona || *muse_on_bank {
                 deltas.push(SoloRulebookDelta::new(

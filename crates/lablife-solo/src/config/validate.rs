@@ -153,9 +153,9 @@ impl SoloConfig {
                         "UsurpersWake restless_burn_cards must be 1..=3, got {restless_burn_cards}"
                     )));
                 }
-                if !matches!(market_width, 2..=4) {
+                if !matches!(market_width, 2..=5) {
                     return Err(invalid_cfg(format!(
-                        "market_width must be 2..=4, got {market_width}"
+                        "market_width must be 2..=5, got {market_width}"
                     )));
                 }
                 if *net_target <= 0 {
@@ -205,9 +205,9 @@ impl SoloConfig {
                 restless_burn_cards,
                 ..
             } => {
-                if !matches!(open_commissions, 1..=4) {
+                if !matches!(open_commissions, 1..=5) {
                     return Err(invalid_cfg(format!(
-                        "PatronTour open_commissions must be 1..=4, got {open_commissions}"
+                        "PatronTour open_commissions must be 1..=5, got {open_commissions}"
                     )));
                 }
                 if *target_points <= 0 {

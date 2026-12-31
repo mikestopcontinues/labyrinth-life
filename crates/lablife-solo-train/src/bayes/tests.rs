@@ -53,11 +53,11 @@ fn space_counts_validation_no_rule_collisions_and_encoder_hash() {
     );
 
     let cells = space.enumerate_coherent_cells();
-    assert_eq!(cells.len(), 18_288);
+    assert_eq!(cells.len(), 43_200);
     let per_mode: Vec<usize> = (0..4)
         .map(|i| space.enumerate_mode_cells(i).len())
         .collect();
-    assert_eq!(per_mode, vec![3_600, 8_448, 1_920, 4_320]);
+    assert_eq!(per_mode, vec![4_320, 28_512, 2_688, 7_680]);
 
     let mut seen_config_ids = HashSet::with_capacity(cells.len());
     let mut seen_rule_vecs: HashSet<Vec<u32>> = HashSet::with_capacity(cells.len());
@@ -427,7 +427,7 @@ async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
     assert_eq!(st1.deck_mode, "per-seed");
     assert_ne!(st1.host, "");
     assert_ne!(st1.updated_at, "");
-    assert_eq!(st1.total_coherent_cells, 18_288);
+    assert_eq!(st1.total_coherent_cells, 43_200);
     let screened_1: usize = st1.modes.iter().map(|m| m.screened).sum();
     let promoted_1: usize = st1.modes.iter().map(|m| m.promoted).sum();
     assert_eq!(screened_1, 4);
@@ -610,4 +610,207 @@ fn wave6_champions_round_trip_and_auditor_threat_produces_rival_defeats() {
         base_rival_defeats < threat_rival_defeats,
         "expected baseline auditor-4 ({base_rival_defeats}/24) < high-pressure Wave-6 threat ({threat_rival_defeats}/24)"
     );
+}
+
+#[test]
+fn twin_and_patron_symmetric_ablations_and_wave65_extremes_play_cleanly() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let champs = wave6_champion_seed_configs();
+    let twin = champs
+        .iter()
+        .find(|c| c.archetype.key() == MODE_THE_OTHER_YOU)
+        .expect("twin champ");
+    let twin_abls: HashSet<&str> = signature_ablations_for(twin)
+        .into_iter()
+        .map(|a| a.kind)
+        .collect();
+    assert!(twin_abls.contains("dead-charm-command-120"));
+    assert!(twin_abls.contains("no-synergy"));
+    assert!(twin_abls.contains("no-collision"));
+    assert!(twin_abls.contains("no-muse"));
+    // LoseLife Twin must also receive a `no-collision` ablation.
+    let mut twin_ll = twin.clone();
+    if let SoloArchetypeConfig::TheOtherYou { collision_rule, .. } = &mut twin_ll.archetype {
+        *collision_rule = lablife_solo::config::TwinCollisionRule::LoseLife;
+    }
+    assert!(
+        signature_ablations_for(&twin_ll)
+            .iter()
+            .any(|a| a.kind == "no-collision")
+    );
+    // Panorama Patron Tour must receive `no-panorama`.
+    let patron = champs
+        .iter()
+        .find(|c| c.archetype.key() == MODE_PATRON_TOUR)
+        .expect("patron champ");
+    assert!(
+        signature_ablations_for(patron)
+            .iter()
+            .any(|a| a.kind == "no-panorama")
+    );
+
+    // Smoke-play one extreme Wave-6.5 config per mode on real deals.
+    let cards = build_canonical_cards(SoloDeckMode::Canonical)
+        .expect("cards")
+        .expect("canonical");
+    let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
+    let extreme_keys = [
+        "shadow-hunt:deck_size=24|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=2|stalker_stun_on_match=false|strike_severity=torch-only|target_points=6|torches=3",
+        "usurpers-wake:deck_size=38|erosion=none|market_width=5|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=5|rival_starting_claims=1|win_race_target=14",
+        "the-other-you:collision_rule=swap-goals|deck_size=20|follow_steps=4|goal_quota_each=3|muse_on_bank=true|synergy=twin-sightline|zero_death_burn_cards=0",
+        "patron-tour:deck_size=18|diva_selfie=false|motion=wandering|open_commissions=5|restless_burn_cards=1|scoring=panorama-3|target_points=10|taste_persona=false",
+    ];
+    for key in extreme_keys {
+        let cell = space
+            .cell_from_key(key)
+            .unwrap_or_else(|| panic!("missing extreme cell `{key}`"));
+        let cfg = cell_to_solo_config(&space, cell).expect("decode extreme");
+        let res = play_solo_game("w65-ext:0", cfg, cards.clone(), agent, 0x6500_0001)
+            .expect("play extreme cell");
+        assert!(res.turns >= 1, "expected valid game on {key}");
+    }
+}
+
+#[test]
+fn twin_mn_probe_measures_before_and_after_synergy_and_collision_ablations() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let cards = build_canonical_cards(SoloDeckMode::Canonical)
+        .expect("cards")
+        .expect("canonical");
+    let sample_keys = [
+        "the-other-you:collision_rule=lose-life|deck_size=24|follow_steps=4|goal_quota_each=4|muse_on_bank=false|synergy=cross-twin|zero_death_burn_cards=0",
+        "the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=3|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=0",
+    ];
+    let games = 16u32;
+    let jsd_seeds = 8u32;
+    for key in sample_keys {
+        let cell = space.cell_from_key(key).expect("twin cell");
+        let cfg = cell_to_solo_config(&space, cell).expect("decode twin");
+        let prefix = "w65-twin-mn-probe";
+        let (rnd, _) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+            &cfg,
+            Some(&cards),
+            SoloAgentTier::Random,
+            games,
+            prefix,
+        )
+        .expect("rnd");
+        let (grd, _) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+            &cfg,
+            Some(&cards),
+            SoloAgentTier::Greedy,
+            games,
+            prefix,
+        )
+        .expect("grd");
+        let (clb, _) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+            &cfg,
+            Some(&cards),
+            SoloAgentTier::Ismcts32,
+            games,
+            prefix,
+        )
+        .expect("clb");
+        let (exp, exp_res) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+            &cfg,
+            Some(&cards),
+            SoloAgentTier::Ismcts128,
+            games,
+            prefix,
+        )
+        .expect("exp");
+        let (orc, _) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+            &cfg,
+            Some(&cards),
+            SoloAgentTier::Oracle128,
+            games,
+            prefix,
+        )
+        .expect("orc");
+
+        let mut all_sigs = Vec::new();
+        let mut legacy_sigs = Vec::new();
+        println!("=== TWIN MN PROBE: {key} (exp_wr={:.3}) ===", exp.win_rate);
+        for abl in signature_ablations_for(&cfg) {
+            let (a_eval, a_res) = crate::deck_mode::eval_tier_raw_for_deck_mode(
+                &abl.ablated,
+                Some(&cards),
+                SoloAgentTier::Ismcts128,
+                games,
+                prefix,
+            )
+            .expect("abl eval");
+            let jsd = crate::deck_mode::measure_paired_crn_jsd_for_deck_mode(
+                &cfg,
+                &abl.ablated,
+                Some(&cards),
+                jsd_seeds,
+                prefix,
+            )
+            .expect("jsd");
+            let wd = exp.win_rate - a_eval.win_rate;
+            let se = lablife_solo_ai::paired_win_delta_se(&exp_res, &a_res);
+            let pd = exp.avg_progress_norm - a_eval.avg_progress_norm;
+            println!(
+                "  abl={:<24} dW={:+.3} (se={:.3}) dP={:+.3} JSD={:.4}",
+                abl.kind, wd, se, pd, jsd
+            );
+            let sig = lablife_solo_ai::SoloAblationSignal {
+                kind: abl.kind.to_owned(),
+                win_delta: wd,
+                win_delta_se: se,
+                prog_delta: pd,
+                play_card_jsd: jsd,
+            };
+            if matches!(abl.kind, "dead-charm-command-120" | "no-muse") {
+                legacy_sigs.push(sig.clone());
+            }
+            all_sigs.push(sig);
+        }
+        let flat_mean = |sigs: &[lablife_solo_ai::SoloAblationSignal]| -> f32 {
+            let sum: f32 = sigs
+                .iter()
+                .map(|a| {
+                    let wd_abs = a.win_delta.abs();
+                    let shrink = if wd_abs == 0.0 {
+                        0.0
+                    } else if !a.win_delta_se.is_finite() || a.win_delta_se <= 0.0 {
+                        1.0
+                    } else {
+                        (a.win_delta * a.win_delta)
+                            / (a.win_delta * a.win_delta + 2.0 * a.win_delta_se * a.win_delta_se)
+                    };
+                    let out_w = ((wd_abs * shrink) / 0.12).tanh();
+                    let out_p = (a.prog_delta.abs() / 0.06).tanh();
+                    let causal_jsd = 1.0 - (-a.play_card_jsd.max(0.0) / 0.10).exp();
+                    (0.70 * causal_jsd + 0.30 * (0.50 * out_w + 0.50 * out_p)) * 100.0
+                })
+                .sum();
+            sum / sigs.len().max(1) as f32
+        };
+        let legacy_flat = flat_mean(&legacy_sigs);
+        let new_flat = flat_mean(&all_sigs);
+        let sc_after = lablife_solo_ai::compute_solo_score(
+            &rnd,
+            &grd,
+            &clb,
+            Some(&exp),
+            Some(&orc),
+            &all_sigs,
+        );
+        println!(
+            "  MN legacy_flat={legacy_flat:.2} | new_flat={new_flat:.2} | new_mean_max={:.2} (delta={:+.2}) | DR={:.2} AE={:.2} SF={:.2} Total={:.2}",
+            sc_after.mn,
+            sc_after.mn - legacy_flat,
+            sc_after.dr,
+            sc_after.ae,
+            sc_after.sf,
+            sc_after.total
+        );
+        assert!(
+            sc_after.mn > legacy_flat + 5.0,
+            "expected Twin MN ({:.2}) > legacy_flat ({legacy_flat:.2}) + 5 on {key}",
+            sc_after.mn
+        );
+    }
 }

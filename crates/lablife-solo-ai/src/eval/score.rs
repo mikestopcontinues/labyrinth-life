@@ -224,17 +224,18 @@ fn compute_sk_base(
 
 fn compute_dr_pillar(best: &SoloEvalSummary) -> f32 {
     let cc = best.charm_cmd_pick_rate;
-    let cc_score = if (0.28..=0.72).contains(&cc) {
+    // Balanced band [0.42, 0.60] centered near 0.51; Wave-6 exp128 p10..p90 spanned 0.49..0.66.
+    let cc_score = if (0.42..=0.60).contains(&cc) {
         35.0
     } else {
-        (1.0 - ((cc - 0.50).abs() - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0) * 35.0
+        (1.0 - ((cc - 0.51).abs() - 0.09).max(0.0) / 0.25).clamp(0.0, 1.0) * 35.0
     };
     let q_cons = best
         .mode_metrics
         .get("avg_q_consequence")
         .copied()
         .unwrap_or(f64::from(best.avg_q_gap)) as f32;
-    let cons_score = (q_cons / 0.18).clamp(0.0, 1.0) * 23.0;
+    let cons_score = (q_cons / 0.22).clamp(0.0, 1.0) * 23.0;
     // Healthy Q_gap band [0.02, 0.22] rewards real tactical stakes without trivial autopilot blowouts.
     let gap_score = if (0.02..=0.22).contains(&best.avg_q_gap) {
         12.0
@@ -248,8 +249,15 @@ fn compute_dr_pillar(best: &SoloEvalSummary) -> f32 {
         .get("power_entropy_norm")
         .copied()
         .unwrap_or(0.0) as f32;
-    let div_score = ((p_ent - 0.55) / 0.35).clamp(0.0, 1.0) * 20.0
-        + (best.min_power_pick_rate / 0.20).clamp(0.0, 1.0) * 10.0;
+    let worst3 = best
+        .mode_metrics
+        .get("worst3_power_pick_rate")
+        .copied()
+        .unwrap_or(f64::from(best.min_power_pick_rate)) as f32;
+    // Tightened entropy [0.94, 0.995] + worst-3 pick rate [0.20, 0.34] + min pick [0, 0.28].
+    let div_score = ((p_ent - 0.94) / 0.055).clamp(0.0, 1.0) * 12.0
+        + ((worst3 - 0.20) / 0.14).clamp(0.0, 1.0) * 8.0
+        + (best.min_power_pick_rate / 0.28).clamp(0.0, 1.0) * 10.0;
     (cc_score + cons_score + gap_score + div_score).clamp(0.0, 100.0)
 }
 
@@ -277,7 +285,8 @@ fn compute_tn_common(best: &SoloEvalSummary) -> f32 {
 }
 
 fn compute_ae_pillar(best: &SoloEvalSummary) -> f32 {
-    let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 40.0;
+    // Tightened unique-coord span [0.55, 0.90]; Wave-6 exp128 p10..p90 spanned 0.71..0.88.
+    let uniq_score = ((best.unique_coord_ratio - 0.55) / 0.35).clamp(0.0, 1.0) * 40.0;
     let stall_rot_score = (1.0 - (best.stall_rotary_rate / 0.08).clamp(0.0, 1.0)) * 25.0;
     let raw_rot_hinge =
         (1.0 - ((best.pure_rotary_rate - 0.28).max(0.0) / 0.18).clamp(0.0, 1.0)) * 15.0;
@@ -377,43 +386,46 @@ pub fn compute_solo_score(
     // AE (15%): aggregate unique scored coords + true stall_rotary <= 8% + raw rotary hinge + streaks.
     let ae = compute_ae_pillar(best);
 
-    // SF (10%): matched-budget Oracle solvability + blind-luck agency gap!
+    // SF (10%): softened solvability [0.30, 1.00] + gentler luck-gap slope so SF stays near
+    // its 10% nominal variance share instead of driving ~24% of total variance.
     let sf = if let Some(o) = orc {
-        let solv = ((o.win_rate - 0.50) / 0.45).clamp(0.0, 1.0) * 65.0;
+        let solv = ((o.win_rate - 0.30) / 0.70).clamp(0.0, 1.0) * 65.0;
         let luck_gap = (o.win_rate - best.win_rate).max(0.0);
-        let agency = (1.0 - ((luck_gap - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0)) * 35.0;
+        let agency = (1.0 - ((luck_gap - 0.20).max(0.0) / 0.55).clamp(0.0, 1.0)) * 35.0;
         (solv + agency).clamp(0.0, 100.0)
     } else {
         (best.win_rate * 50.0).clamp(0.0, 50.0)
     };
 
-    // MN (10%): variance-stabilized Empirical-Bayes + smooth JSD causal impact across ALL tested
-    // ablations (70% smooth non-saturating `PlayCard` JSD + 30% James-Stein shrunk `win_delta` and
-    // continuous `prog_delta`). Eliminates the 0.12 binary cliff and 0.05 JSD saturation that caused
-    // `r = 0.38` / `MAD = 7.66` across canonical vs. per-seed decks.
+    // MN (10%): variance-stabilized Empirical-Bayes + smooth JSD causal impact blended
+    // `50% mean + 50% max` across all tested ablations so adding a rare-event safety rule (e.g.
+    // `no-collision`) does not dilute core-mechanic leverage (`no-synergy`), while genuinely dead
+    // optional rules still incur half-weight mean drag.
     let mn = if ablations.is_empty() {
         0.0
     } else {
-        let sum_sig: f32 = ablations
-            .iter()
-            .map(|a| {
-                let wd = a.win_delta;
-                let wd_abs = wd.abs();
-                let se = a.win_delta_se;
-                let win_shrink = if wd_abs == 0.0 {
-                    0.0
-                } else if !se.is_finite() || se <= 0.0 {
-                    1.0
-                } else {
-                    (wd * wd) / (wd * wd + 2.0 * se * se)
-                };
-                let out_w = ((wd_abs * win_shrink) / 0.12).tanh();
-                let out_p = (a.prog_delta.abs() / 0.06).tanh();
-                let causal_jsd = 1.0 - (-a.play_card_jsd.max(0.0) / 0.10).exp();
-                (0.70 * causal_jsd + 0.30 * (0.50 * out_w + 0.50 * out_p)) * 100.0
-            })
-            .sum();
-        (sum_sig / ablations.len() as f32).clamp(0.0, 100.0)
+        let mut sum_sig = 0.0f32;
+        let mut max_sig = 0.0f32;
+        for a in ablations {
+            let wd = a.win_delta;
+            let wd_abs = wd.abs();
+            let se = a.win_delta_se;
+            let win_shrink = if wd_abs == 0.0 {
+                0.0
+            } else if !se.is_finite() || se <= 0.0 {
+                1.0
+            } else {
+                (wd * wd) / (wd * wd + 2.0 * se * se)
+            };
+            let out_w = ((wd_abs * win_shrink) / 0.12).tanh();
+            let out_p = (a.prog_delta.abs() / 0.06).tanh();
+            let causal_jsd = 1.0 - (-a.play_card_jsd.max(0.0) / 0.10).exp();
+            let sig = (0.70 * causal_jsd + 0.30 * (0.50 * out_w + 0.50 * out_p)) * 100.0;
+            sum_sig += sig;
+            max_sig = max_sig.max(sig);
+        }
+        let mean_sig = sum_sig / ablations.len() as f32;
+        (0.50 * mean_sig + 0.50 * max_sig).clamp(0.0, 100.0)
     };
 
     let total = 0.25 * sk + 0.20 * dr + 0.20 * tn + 0.15 * ae + 0.10 * sf + 0.10 * mn;
@@ -422,11 +434,12 @@ pub fn compute_solo_score(
         && clb.win_rate >= 0.20
         && rnd.win_rate <= 0.18;
     let notes = if orc.is_some() && !ablations.is_empty() {
-        "v3-stabilized: SK(gated)+DR(Q_cons+entropy)+TN(dual-band+hopeless)+AE(agg)+SF(matched-orc)+MN(EB-JSD)".into()
+        "v3.5-rebalanced: SK(gated)+DR(tight-knees+w3)+TN(dual-band)+AE(u90)+SF(soft)+MN(EB-JSD)"
+            .into()
     } else if !ablations.is_empty() {
-        "v3-stabilized: SK+DR+TN+AE+MN(EB-JSD) [matched-oracle pending]".into()
+        "v3.5-rebalanced: SK+DR+TN+AE+MN(EB-JSD) [matched-oracle pending]".into()
     } else {
-        "v3-stabilized: preliminary [ablations & matched-oracle pending]".into()
+        "v3.5-rebalanced: preliminary [ablations & matched-oracle pending]".into()
     };
 
     SoloScoreBreakdown {
