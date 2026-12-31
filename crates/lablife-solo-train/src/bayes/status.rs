@@ -10,7 +10,7 @@ use lablife_audience::solo::{
     try_evaluate_shared_box_portfolio,
 };
 use lablife_lab::surrogate::{
-    EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeSurrogate,
+    EvalFidelity, MultiModeActiveMask, MultiModeCellId, MultiModeFactorSpace, MultiModeSurrogate,
     compute_multi_mode_pareto,
 };
 use lablife_store::io::write_json_atomic;
@@ -18,11 +18,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeStatusRow {
     pub mode_id: String,
     pub total_cells: usize,
+    #[serde(default)]
+    pub active_cells: usize,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub screened: usize,
     pub promoted: usize,
     pub calibration_pairs: usize,
@@ -57,6 +65,14 @@ pub struct BayesStatusSnapshot {
     pub updated_at: String,
     pub iteration: usize,
     pub total_coherent_cells: usize,
+    #[serde(default)]
+    pub active_grid_size: usize,
+    #[serde(default)]
+    pub config_updated_at: Option<String>,
+    #[serde(default)]
+    pub enabled_modes: Vec<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
     pub base_mp_bgg: f64,
     pub solo_voter_share: f64,
     pub modes: Vec<ModeStatusRow>,
@@ -100,9 +116,12 @@ pub struct StatusWriteCtx<'a> {
     pub iteration: usize,
     pub base_mp_bgg: f64,
     pub solo_voter_share: f64,
+    pub active_mask: Option<&'a MultiModeActiveMask>,
+    pub config_updated_at: Option<&'a str>,
+    pub warning: Option<&'a str>,
 }
 
-/// Builds and atomically writes `solo-bayes-status.json` next to `ctx.db_path`.
+/// Builds and atomically writes `<db-stem>-status.json` next to `ctx.db_path`.
 pub fn write_status_snapshot(
     ctx: &StatusWriteCtx<'_>,
     space: &MultiModeFactorSpace,
@@ -119,13 +138,21 @@ pub fn write_status_snapshot(
         iteration,
         base_mp_bgg,
         solo_voter_share,
+        active_mask,
+        config_updated_at,
+        warning,
     } = *ctx;
     let mut modes = Vec::with_capacity(space.mode_count());
     let mut total_coherent_cells = 0usize;
+    let mut fallback_enabled_modes = Vec::with_capacity(space.mode_count());
     for m_idx in 0..space.mode_count() {
         let mode_id = space.mode_id(m_idx).unwrap_or("").to_owned();
+        fallback_enabled_modes.push(mode_id.clone());
         let total_cells = space.enumerate_mode_cells(m_idx).len();
         total_coherent_cells += total_cells;
+        let (enabled, active_cells) = active_mask.map_or((true, total_cells), |m| {
+            (m.is_mode_enabled(m_idx), m.active_mode_cell_count(m_idx))
+        });
         let screened = records.keys().filter(|c| c.mode_idx == m_idx).count();
         let promoted = records
             .values()
@@ -149,6 +176,8 @@ pub fn write_status_snapshot(
         modes.push(ModeStatusRow {
             mode_id,
             total_cells,
+            active_cells,
+            enabled,
             screened,
             promoted,
             calibration_pairs: surrogate.pair_count(m_idx),
@@ -160,6 +189,10 @@ pub fn write_status_snapshot(
             mean_high_minus_clb32,
         });
     }
+    let active_grid_size =
+        active_mask.map_or(total_coherent_cells, MultiModeActiveMask::active_cell_count);
+    let enabled_modes =
+        active_mask.map_or(fallback_enabled_modes, |m| m.enabled_mode_ids().to_vec());
 
     let cands: Vec<(MultiModeCellId, f64, f64)> = records
         .values()
@@ -234,6 +267,10 @@ pub fn write_status_snapshot(
         updated_at: Timestamp::now().to_string(),
         iteration,
         total_coherent_cells,
+        active_grid_size,
+        config_updated_at: config_updated_at.map(str::to_owned),
+        enabled_modes,
+        warning: warning.map(str::to_owned),
         base_mp_bgg,
         solo_voter_share,
         modes,

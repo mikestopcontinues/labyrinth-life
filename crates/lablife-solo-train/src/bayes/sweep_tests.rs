@@ -1,0 +1,384 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
+use super::space::{build_solo_multi_mode_space, cell_to_solo_config};
+use super::space_map::{
+    crowned_v7_anchor_configs, solo_config_to_cell, wave6_champion_seed_configs,
+};
+use super::status::{BayesStatusSnapshot, status_path_for_db};
+use super::sweep_reload::SweepReloadState;
+use super::{BayesExploreArgs, run_bayes_explore};
+use lablife_audience::solo_space::solo_config_json_to_wave6_key;
+use lablife_lab::surrogate::MultiModeSamplerConfig;
+use lablife_solo::config::SoloArchetypeConfig;
+use lablife_store::solo::{SoloSqliteReader, SoloSqliteWriter};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::AtomicBool;
+
+fn test_sampler() -> MultiModeSamplerConfig {
+    MultiModeSamplerConfig {
+        screen_budget: 4,
+        promote_budget: 2,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.65,
+    }
+}
+
+#[test]
+fn single_source_space_matches_audience_wave6_key_and_rejects_controls() {
+    let space = build_solo_multi_mode_space().expect("build Wave-6 space");
+    assert_eq!(space.enumerate_coherent_cells().len(), 18_288);
+    let per_mode: Vec<usize> = (0..4)
+        .map(|i| space.enumerate_mode_cells(i).len())
+        .collect();
+    assert_eq!(per_mode, vec![3_600, 8_448, 1_920, 4_320]);
+
+    let mut samples = crowned_v7_anchor_configs();
+    samples.extend(wave6_champion_seed_configs());
+    // Sample evenly across every coherent mode slice (64+ cells total across all 4 modes).
+    for mode_idx in 0..space.mode_count() {
+        let cells = space.enumerate_mode_cells(mode_idx);
+        let step = (cells.len() / 20).max(1);
+        for cell in cells.into_iter().step_by(step).take(20) {
+            samples.push(cell_to_solo_config(&space, cell).expect("decode cell"));
+        }
+    }
+    assert!(samples.len() >= 80);
+
+    for cfg in &samples {
+        let expected_cell = solo_config_to_cell(&space, cfg)
+            .unwrap_or_else(|| panic!("expected in-grid config `{}`", cfg.label));
+        let expected_key = space.key_for_cell(expected_cell).expect("key for cell");
+        let cfg_json = serde_json::to_string(cfg).expect("serialize SoloConfig");
+        let got_key = solo_config_json_to_wave6_key(&cfg_json)
+            .unwrap_or_else(|| panic!("audience parser rejected in-grid config `{}`", cfg.label));
+        assert_eq!(
+            got_key, expected_key,
+            "key mismatch between solo_config_to_cell and audience parser on `{}`",
+            cfg.label
+        );
+    }
+
+    // Rejected control & out-of-grid configs must return None in BOTH implementations.
+    let mut rejected = Vec::new();
+    let anchors = crowned_v7_anchor_configs();
+    let mut ctrl = anchors[0].clone();
+    ctrl.is_control = true;
+    rejected.push(ctrl);
+
+    let mut bad_mw = anchors
+        .iter()
+        .find(|c| c.archetype.key() == "usurpers-wake")
+        .expect("usurpers anchor")
+        .clone();
+    if let SoloArchetypeConfig::UsurpersWake { market_width, .. } = &mut bad_mw.archetype {
+        *market_width = 2;
+    }
+    rejected.push(bad_mw);
+
+    let mut bad_dare = anchors
+        .iter()
+        .find(|c| c.archetype.key() == "shadow-hunt")
+        .expect("shadow anchor")
+        .clone();
+    if let SoloArchetypeConfig::ShadowHunt { dare_bonus, .. } = &mut bad_dare.archetype {
+        *dare_bonus = true;
+    }
+    rejected.push(bad_dare);
+
+    let mut bad_taste = anchors
+        .iter()
+        .find(|c| c.archetype.key() == "patron-tour")
+        .expect("patron anchor")
+        .clone();
+    if let SoloArchetypeConfig::PatronTour {
+        taste_bonus_pts, ..
+    } = &mut bad_taste.archetype
+    {
+        *taste_bonus_pts = 2;
+    }
+    rejected.push(bad_taste);
+
+    for cfg in &rejected {
+        assert!(
+            solo_config_to_cell(&space, cfg).is_none(),
+            "space_map must reject `{}`",
+            cfg.label
+        );
+        let json = serde_json::to_string(cfg).expect("serialize rejected");
+        assert!(
+            solo_config_json_to_wave6_key(&json).is_none(),
+            "audience parser must reject `{}`",
+            cfg.label
+        );
+    }
+}
+
+#[tokio::test]
+async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-hotreload-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave6.sqlite");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let stop = AtomicBool::new(false);
+
+    let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+    args.threads = 4;
+    args.batches = 1;
+    args.screen_budget = 4;
+    args.promote_budget = 2;
+    args.min_per_mode_screen = 1;
+    args.min_pairs_per_mode = 1;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.oracle_games = 2;
+    args.seed = 77;
+    args.seed_anchors = false;
+    args.sweep_config = Some(cfg_path.clone());
+
+    let st1 = run_bayes_explore(args.clone(), &stop)
+        .await
+        .expect("batch 1")
+        .expect("status 1");
+    assert_eq!(st1.active_grid_size, 18_288);
+    assert_eq!(st1.config_updated_at, None);
+    assert_eq!(st1.warning, None);
+    assert_eq!(st1.enabled_modes.len(), 4);
+    assert!(st1.modes.iter().all(|m| m.enabled));
+
+    let ids_after_b1: HashSet<String> = {
+        let w = SoloSqliteWriter::open(&db_path).await.expect("open db");
+        let snap = {
+            let mut conn = w.pool().acquire().await.expect("conn");
+            SoloSqliteReader::read_dataset_snapshot(&mut conn)
+                .await
+                .expect("snap")
+        };
+        w.close(false).await;
+        snap.configs.into_iter().map(|c| c.config_id).collect()
+    };
+
+    // Disable patron-tour & usurpers-wake, narrow shadow-hunt deck_size=26 & the-other-you deck_size=29.
+    let space = build_solo_multi_mode_space().expect("space");
+    let mut sweep_cfg = space.default_sweep_config(MultiModeSamplerConfig {
+        screen_budget: 4,
+        promote_budget: 2,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.50,
+    });
+    sweep_cfg.updated_at = "2026-12-31T04:05:00Z".to_owned();
+    sweep_cfg.updated_by = "test-lllab".to_owned();
+    sweep_cfg.enabled_modes = vec!["shadow-hunt".to_owned(), "the-other-you".to_owned()];
+    sweep_cfg
+        .modes
+        .get_mut("shadow-hunt")
+        .expect("shadow")
+        .insert("deck_size".to_owned(), vec!["26".to_owned()]);
+    sweep_cfg
+        .modes
+        .get_mut("the-other-you")
+        .expect("twin")
+        .insert("deck_size".to_owned(), vec!["29".to_owned()]);
+    std::fs::write(
+        &cfg_path,
+        serde_json::to_string_pretty(&sweep_cfg).expect("json"),
+    )
+    .expect("write sweep config");
+
+    let st2 = run_bayes_explore(args, &stop)
+        .await
+        .expect("batch 2")
+        .expect("status 2");
+    assert_eq!(st2.iteration, 2);
+    assert_eq!(st2.warning, None);
+    assert_eq!(
+        st2.config_updated_at.as_deref(),
+        Some("2026-12-31T04:05:00Z")
+    );
+    assert_eq!(
+        st2.enabled_modes,
+        vec!["shadow-hunt".to_owned(), "the-other-you".to_owned()]
+    );
+    // shadow-hunt: 3600 / 5 = 720; the-other-you: 1920 / 5 = 384; total = 1104.
+    assert_eq!(st2.active_grid_size, 1_104);
+    let by_mode: BTreeMap<&str, _> = st2.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
+    assert!(by_mode["shadow-hunt"].enabled);
+    assert_eq!(by_mode["shadow-hunt"].active_cells, 720);
+    assert!(by_mode["the-other-you"].enabled);
+    assert_eq!(by_mode["the-other-you"].active_cells, 384);
+    assert!(!by_mode["usurpers-wake"].enabled);
+    assert_eq!(by_mode["usurpers-wake"].active_cells, 0);
+    assert!(!by_mode["patron-tour"].enabled);
+    assert_eq!(by_mode["patron-tour"].active_cells, 0);
+
+    // Every newly added config must strictly match the reloaded mask.
+    let w = SoloSqliteWriter::open(&db_path).await.expect("reopen db");
+    let snap = {
+        let mut conn = w.pool().acquire().await.expect("conn");
+        SoloSqliteReader::read_dataset_snapshot(&mut conn)
+            .await
+            .expect("snap")
+    };
+    w.close(false).await;
+    let new_cfgs: Vec<_> = snap
+        .configs
+        .iter()
+        .filter(|c| !c.is_control && !ids_after_b1.contains(&c.config_id))
+        .collect();
+    assert_eq!(new_cfgs.len(), 4);
+    for row in new_cfgs {
+        assert!(
+            row.archetype == "shadow-hunt" || row.archetype == "the-other-you",
+            "disabled mode leaked into batch 2: {}",
+            row.label
+        );
+        if row.archetype == "shadow-hunt" {
+            assert!(row.label.contains("deck_size=26"), "label={}", row.label);
+        } else {
+            assert!(row.label.contains("deck_size=29"), "label={}", row.label);
+        }
+    }
+
+    // Verify persisted JSON matches status sidecar and supports legacy deserialization defaults.
+    let parsed: BayesStatusSnapshot = serde_json::from_str(
+        &std::fs::read_to_string(status_path_for_db(&db_path)).expect("read status"),
+    )
+    .expect("parse status");
+    assert_eq!(parsed.active_grid_size, 1_104);
+    assert_eq!(parsed.enabled_modes, st2.enabled_modes);
+}
+
+#[test]
+fn corrupt_sweep_config_retains_last_good_mask_and_sets_warning() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-corrupt-cfg-")
+        .tempdir()
+        .expect("tempdir");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+    let mut state = SweepReloadState::new(cfg_path.clone(), test_sampler());
+
+    // Valid initial narrowed config.
+    let mut valid = space.default_sweep_config(test_sampler());
+    valid.updated_at = "2026-12-31T04:10:00Z".to_owned();
+    valid.enabled_modes = vec!["shadow-hunt".to_owned()];
+    valid
+        .modes
+        .get_mut("shadow-hunt")
+        .expect("shadow")
+        .insert("deck_size".to_owned(), vec!["26".to_owned()]);
+    std::fs::write(&cfg_path, serde_json::to_string(&valid).expect("json")).expect("write valid");
+    state.reload(&space);
+    assert!(state.warning.is_none());
+    let good_mask = state.active_mask.clone().expect("good mask");
+    assert_eq!(good_mask.active_cell_count(), 720);
+
+    // Corrupt JSON retains last known good mask and sets warning.
+    std::fs::write(&cfg_path, "{ not valid json").expect("write corrupt");
+    state.reload(&space);
+    assert!(state.warning.is_some());
+    assert_eq!(state.active_mask.as_ref(), Some(&good_mask));
+    assert_eq!(
+        state.config_updated_at.as_deref(),
+        Some("2026-12-31T04:10:00Z")
+    );
+
+    // Forbidden-pair wipeout (`rotate-60` + `diva_selfie=true` only in patron-tour) also warns & retains.
+    let mut wipeout = space.default_sweep_config(test_sampler());
+    wipeout.enabled_modes = vec!["patron-tour".to_owned()];
+    let pt = wipeout.modes.get_mut("patron-tour").expect("patron");
+    pt.insert("motion".to_owned(), vec!["rotate-60".to_owned()]);
+    pt.insert("diva_selfie".to_owned(), vec!["true".to_owned()]);
+    std::fs::write(&cfg_path, serde_json::to_string(&wipeout).expect("json"))
+        .expect("write wipeout");
+    state.reload(&space);
+    assert!(state.warning.is_some());
+    assert_eq!(state.active_mask.as_ref(), Some(&good_mask));
+
+    // Removing the file cleanly resets to unmasked full space and clears warning.
+    std::fs::remove_file(&cfg_path).expect("remove cfg");
+    state.reload(&space);
+    assert!(state.warning.is_none());
+    assert!(state.active_mask.is_none());
+    assert!(state.config_updated_at.is_none());
+}
+
+#[tokio::test]
+async fn exhausted_active_grid_exits_cleanly_in_finite_mode() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-exhausted-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave6.sqlite");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+
+    // Narrow to exactly 1 coherent Shadow Hunt cell.
+    let mut tiny = space.default_sweep_config(test_sampler());
+    tiny.updated_at = "2026-12-31T04:12:00Z".to_owned();
+    tiny.enabled_modes = vec!["shadow-hunt".to_owned()];
+    let sh = tiny.modes.get_mut("shadow-hunt").expect("shadow");
+    for levels in sh.values_mut() {
+        levels.truncate(1);
+    }
+    std::fs::write(&cfg_path, serde_json::to_string(&tiny).expect("json")).expect("write tiny");
+
+    let stop = AtomicBool::new(false);
+    let mut args = BayesExploreArgs::with_defaults(db_path, None);
+    args.threads = 4;
+    args.batches = 2;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.oracle_games = 2;
+    args.seed_anchors = false;
+    args.sweep_config = Some(cfg_path);
+
+    let st = run_bayes_explore(args, &stop)
+        .await
+        .expect("exhausted finite run")
+        .expect("status");
+    assert_eq!(st.state, "completed");
+    assert_eq!(st.active_grid_size, 1);
+    assert_eq!(st.iteration, 1);
+    assert_eq!(st.modes.iter().map(|m| m.screened).sum::<usize>(), 1);
+    assert_eq!(st.modes.iter().map(|m| m.promoted).sum::<usize>(), 1);
+}
+
+#[test]
+fn status_snapshot_backward_compat_deserializes_missing_wave6_fields() {
+    let legacy = r#"{
+        "runId": "bayes-explore-old",
+        "state": "completed",
+        "engineMode": "heuristic",
+        "host": "cosmo",
+        "updatedAt": "2026-12-30T10:00:00Z",
+        "iteration": 61,
+        "totalCoherentCells": 4248,
+        "baseMpBgg": 7.4,
+        "soloVoterShare": 0.22,
+        "modes": [{
+            "modeId": "shadow-hunt",
+            "totalCells": 1152,
+            "screened": 252,
+            "promoted": 107,
+            "calibrationPairs": 107,
+            "scoreDeltaMean": 0.0,
+            "scoreDeltaSd": 1.0,
+            "appealDeltaMean": 0.0,
+            "appealDeltaSd": 0.1,
+            "inversionRate": 0.0,
+            "meanHighMinusClb32": 0.25
+        }],
+        "paretoHypervolume": 118.9,
+        "paretoFrontier": [],
+        "portfolio": null
+    }"#;
+    let parsed: BayesStatusSnapshot = serde_json::from_str(legacy).expect("parse legacy status");
+    assert_eq!(parsed.active_grid_size, 0);
+    assert_eq!(parsed.config_updated_at, None);
+    assert_eq!(parsed.enabled_modes, Vec::<String>::new());
+    assert_eq!(parsed.warning, None);
+    assert_eq!(parsed.modes[0].active_cells, 0);
+    assert!(parsed.modes[0].enabled);
+}

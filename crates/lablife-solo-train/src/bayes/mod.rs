@@ -7,13 +7,17 @@
 //!   `--model <path>` for neural `AZ` + `Oracle`, plus namespaced paired-CRN ablations (`MN`).
 //! - Seeds a Batch-0 anchor & control wave (7 in-grid configs) on fresh DBs, persists atomically
 //!   via `SoloSqliteWriter::upsert_cell_atomic`, resumes cleanly with monotonic `iteration` and
-//!   exact `screen_*` score reconstruction, and writes `solo-bayes-status.json` each batch.
+//!   exact `screen_*` score reconstruction, hot-reloads `solo-sweep-config.json` each batch, and
+//!   writes `<db-stem>-status.json` each batch.
 
 mod eval_cell;
 mod snapshot;
 mod space;
 mod space_map;
 mod status;
+mod sweep_reload;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,8 +34,8 @@ use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
 use anyhow::{Context, Result};
 use eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
 use lablife_lab::surrogate::{
-    MultiModeBatchConfig, MultiModeCellId, MultiModeSurrogateConfig, fit_multi_mode_surrogate,
-    select_multi_mode_batch,
+    MultiModeBatchConfig, MultiModeCellId, MultiModeSamplerConfig, MultiModeSurrogateConfig,
+    fit_multi_mode_surrogate, select_multi_mode_batch_masked,
 };
 use lablife_solo_ai::SoloFastNet;
 use lablife_store::solo::{SoloEvalRow, SoloSqliteReader, SoloSqliteWriter};
@@ -39,7 +43,8 @@ use snapshot::{archive_screen_rows, archive_screen_rows_from_dataset, reconstruc
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use sweep_reload::{SweepReloadState, sweep_config_path_for_db};
 
 /// CLI parameters for `lablife-solo-az bayes-explore`.
 #[derive(Debug, Clone)]
@@ -63,6 +68,7 @@ pub struct BayesExploreArgs {
     pub deck_mode: SoloDeckMode,
     pub seed_anchors: bool,
     pub seed_champions: bool,
+    pub sweep_config: Option<PathBuf>,
 }
 
 impl BayesExploreArgs {
@@ -88,6 +94,7 @@ impl BayesExploreArgs {
             deck_mode: SoloDeckMode::Canonical,
             seed_anchors: true,
             seed_champions: false,
+            sweep_config: None,
         }
     }
 
@@ -216,6 +223,18 @@ pub async fn run_bayes_explore(
     );
 
     let sur_cfg = MultiModeSurrogateConfig::default();
+    let cli_sampler = MultiModeSamplerConfig {
+        screen_budget: args.screen_budget,
+        promote_budget: args.promote_budget,
+        min_per_mode_screen: args.min_per_mode_screen,
+        frontier_alpha: args.frontier_alpha,
+    };
+    let sweep_cfg_path = args
+        .sweep_config
+        .clone()
+        .unwrap_or_else(|| sweep_config_path_for_db(&args.db));
+    let mut sweep_state = SweepReloadState::new(sweep_cfg_path, cli_sampler);
+    sweep_state.reload(&space);
     let mut last_status: Option<BayesStatusSnapshot> = None;
     let mut stopped_by_signal = false;
 
@@ -321,6 +340,9 @@ pub async fn run_bayes_explore(
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,
             solo_voter_share: args.solo_voter_share,
+            active_mask: sweep_state.active_mask.as_ref(),
+            config_updated_at: sweep_state.config_updated_at.as_deref(),
+            warning: sweep_state.warning.as_deref(),
         };
         let st = status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
         println!(
@@ -344,19 +366,25 @@ pub async fn run_bayes_explore(
             break;
         }
         let bt0 = Instant::now();
+        sweep_state.reload(&space);
         let surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
             .context("fit multi-mode solo surrogate")?;
         let batch_cfg = MultiModeBatchConfig {
-            screen_budget: args.screen_budget,
-            promote_budget: args.promote_budget,
-            min_per_mode_screen: args.min_per_mode_screen,
+            screen_budget: sweep_state.sampler.screen_budget,
+            promote_budget: sweep_state.sampler.promote_budget,
+            min_per_mode_screen: sweep_state.sampler.min_per_mode_screen,
             min_pairs_per_mode: args.min_pairs_per_mode,
-            frontier_alpha: args.frontier_alpha,
+            frontier_alpha: sweep_state.sampler.frontier_alpha,
             ucb_beta: 1.0,
             seed: args.seed.wrapping_add((iter + 1) as u64),
         };
-        let screen_batch = select_multi_mode_batch(&space, &surrogate, &batch_cfg)
-            .context("select multi-mode solo screen batch")?;
+        let screen_batch = select_multi_mode_batch_masked(
+            &space,
+            &surrogate,
+            &batch_cfg,
+            sweep_state.active_mask.as_ref(),
+        )
+        .context("select multi-mode solo screen batch")?;
         let mut did_work = false;
         let next_iter = iter + 1;
 
@@ -404,6 +432,9 @@ pub async fn run_bayes_explore(
                     iteration: iter,
                     base_mp_bgg: args.base_mp_bgg,
                     solo_voter_share: args.solo_voter_share,
+                    active_mask: sweep_state.active_mask.as_ref(),
+                    config_updated_at: sweep_state.config_updated_at.as_deref(),
+                    warning: sweep_state.warning.as_deref(),
                 };
                 last_status = Some(status::write_status_snapshot(
                     &ctx, &space, &updated, &records,
@@ -418,8 +449,13 @@ pub async fn run_bayes_explore(
 
         let post_screen_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
             .context("refit multi-mode solo surrogate after screen stage")?;
-        let promo_batch = select_multi_mode_batch(&space, &post_screen_surrogate, &batch_cfg)
-            .context("select multi-mode solo promote batch")?;
+        let promo_batch = select_multi_mode_batch_masked(
+            &space,
+            &post_screen_surrogate,
+            &batch_cfg,
+            sweep_state.active_mask.as_ref(),
+        )
+        .context("select multi-mode solo promote batch")?;
 
         for cell in promo_batch.promote_cells {
             if stop_flag.load(Ordering::SeqCst) {
@@ -465,7 +501,43 @@ pub async fn run_bayes_explore(
         }
 
         if !did_work {
-            tracing::info!(iteration = iter, "All coherent solo cells evaluated");
+            if args.batches == 0 && sweep_state.active_mask.is_some() {
+                let idle_ctx = status::StatusWriteCtx {
+                    db_path: &args.db,
+                    run_id: &run_id,
+                    state: "idle",
+                    engine_mode,
+                    deck_mode: deck_mode_str,
+                    host: &run_meta.host,
+                    iteration: iter,
+                    base_mp_bgg: args.base_mp_bgg,
+                    solo_voter_share: args.solo_voter_share,
+                    active_mask: sweep_state.active_mask.as_ref(),
+                    config_updated_at: sweep_state.config_updated_at.as_deref(),
+                    warning: sweep_state.warning.as_deref(),
+                };
+                last_status = Some(status::write_status_snapshot(
+                    &idle_ctx,
+                    &space,
+                    &post_screen_surrogate,
+                    &records,
+                )?);
+                tracing::info!(
+                    iteration = iter,
+                    active_grid_size = sweep_state
+                        .active_mask
+                        .as_ref()
+                        .map_or(0, lablife_lab::surrogate::MultiModeActiveMask::active_cell_count),
+                    path = %sweep_state.path.display(),
+                    "All active masked solo cells evaluated; waiting for sweep config update or shutdown"
+                );
+                if sweep_state.wait_for_change_or_stop(stop_flag, Duration::from_secs(2)) {
+                    continue;
+                }
+                stopped_by_signal = true;
+                break;
+            }
+            tracing::info!(iteration = iter, "All active solo cells evaluated");
             break;
         }
         iter = next_iter;
@@ -488,6 +560,9 @@ pub async fn run_bayes_explore(
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,
             solo_voter_share: args.solo_voter_share,
+            active_mask: sweep_state.active_mask.as_ref(),
+            config_updated_at: sweep_state.config_updated_at.as_deref(),
+            warning: sweep_state.warning.as_deref(),
         };
         let st = status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
         println!(
@@ -518,6 +593,9 @@ pub async fn run_bayes_explore(
             iteration: iter,
             base_mp_bgg: args.base_mp_bgg,
             solo_voter_share: args.solo_voter_share,
+            active_mask: sweep_state.active_mask.as_ref(),
+            config_updated_at: sweep_state.config_updated_at.as_deref(),
+            warning: sweep_state.warning.as_deref(),
         };
         last_status = Some(status::write_status_snapshot(
             &final_ctx,

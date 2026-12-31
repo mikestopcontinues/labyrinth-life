@@ -152,6 +152,9 @@ enum Command {
         /// Target SQLite DB path (defaults to `~/.local/share/lablife/solo-bayes-wave6.sqlite`).
         #[arg(long)]
         db: Option<PathBuf>,
+        /// Optional hot-reloadable sweep config JSON path (defaults to `<db-parent>/solo-sweep-config.json`).
+        #[arg(long)]
+        sweep_config: Option<PathBuf>,
         /// Optional `LLNN` checkpoint path. Omitting runs OOD-free heuristic mode (`Exp128`+`Orc128`); passing `--model` opts into neural `AZ`+`Oracle` and fails loudly if missing.
         #[arg(long)]
         model: Option<PathBuf>,
@@ -369,6 +372,7 @@ async fn main() -> Result<()> {
         }
         Command::BayesExplore {
             db,
+            sweep_config,
             model,
             threads,
             batches,
@@ -414,6 +418,7 @@ async fn main() -> Result<()> {
                 deck_mode,
                 seed_anchors: true,
                 seed_champions,
+                sweep_config,
             };
             bayes::run_bayes_explore(args, &stop_flag).await?;
         }
